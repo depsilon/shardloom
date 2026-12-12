@@ -15,9 +15,10 @@ row order. A sink can retain the producer's result. Each fact has a limited
 scope. A row mask can invalidate a dictionary summary, a duplicate can
 invalidate row identity, and a reused path can point at a new generation.
 
-The first finding below reproduced two incorrect answers at the pinned
-provider boundary. The rest of the review distinguishes behavior already in
-ShardLoom from changes that would need independent evidence. Dates on pull
+We reproduced a wrong minimum and a spurious division by zero in the
+pinned Vortex reader. An unrelated damaged data page also broke an Iceberg
+partition query. The review distinguishes the repairs from proposals
+that need independent evidence. Dates on pull
 requests denote merges unless a release is cited. For managed services,
 the evidence concerns the public contract. Internal algorithms are unknown.
 
@@ -26,11 +27,12 @@ the evidence concerns the public contract. Internal algorithms are unknown.
 | Priority | Decision | Evidence that would change it |
 | --- | --- | --- |
 | Correct now | Scope dictionary facts and fallible expressions to live rows. | Keep regression tests across future Vortex pins. |
+| Correct now | [Remove the arbitrary first column from table projections](#prove-that-a-read-can-be-omitted). | A damaged unrelated page must leave the result intact. Require a failure on that page when it supplies a hidden delete key. |
 | Verify now | Check both the semantic tree and the selected physical operators on the same action. | A surface-specific provider choice for equivalent bindings is a regression even with matching rows. |
 | First candidate | Carry all or empty selections without ordinal storage. | Drop if downstream work recreates the ordinals or results, error order or credit change. |
-| Second candidate | Avoid reading a physical column solely to count a table file's rows. | Stop whenever equality deletes, physical overrides, validation or a missing row count need the column. |
-| Third candidate | Look for duplicate retention of the same compressed bytes. | Stop unless independent counters show duplicated copies within a held generation. |
-| Conditional | Preserve exact row identity in joins, reduce equal group runs and retire state when order permits. | Require an exact proof and a workload that would actually avoid materialization or state. |
+| Second candidate | [Keep a whole session-owned segment through the scan](#when-a-cache-hit-still-copies-the-data). | The repeated-filter fixture copies two cache hits. Require exact ownership, bounded capacity and final release. Keep the current copy when any proof is missing. |
+| Third candidate | Forward probe columns under a proven identity mapping. | Reject any missing match, duplicate, reordered row or skipped validation. |
+| Conditional | Reduce equal group runs and retire state when order permits. | Require an exact proof and a workload that would actually avoid materialization or state. |
 | Defer | New scheduling, background clustering, incremental windows, multi-target transaction promises. | These require independent demand, durability and authority evidence. |
 
 The candidates use existing operators. DataFrame, SQL, typed relations, the
@@ -59,10 +61,13 @@ The [local reader](../../vendor/vortex-layout/src/layouts/dict/reader.rs)
 now requires the complete source range and full returned code count before
 retaining that fact. It handles delayed masks, evaluates fallible expressions
 on live codes and restores surviving positions in the original mask by rank.
-The same reader must still fail when the zero is selected again. The three
-`dict_selection_` tests exercise the projection, predicate and extrema.
-Keep the full-domain control. Clearing every dictionary optimization would
-also hide this defect in a subset-only test.
+The same reader must still fail when the zero is selected again. The four
+`dict_selection_` tests exercise the projection, predicate, extrema and
+NULLs. The last case selects physical rows 1, 2, 3, 6 and 7. Codes at 1 and 7
+are null. Row 3 has a valid code pointing to a null. A filter for `IS NULL`
+must retain all three and leave the masked null at row 4 out. Keep the
+full-domain control. Clearing every dictionary optimization would also hide
+the original defect in a subset-only test.
 
 Two ideas from [Vortex 0.97.0, December 9](https://github.com/vortex-data/vortex/releases/tag/0.97.0)
 belong behind the same admission decision. [Avoiding irrelevant zone
@@ -100,7 +105,11 @@ executes that input. All five callers record seven operator invocations.
 The aliased footer count uses one invocation and no payload arrays. The
 [negative control](../../shardloom-vortex/src/local_primitive_relational_provider_normalization_tests.rs)
 removes file kernels in a test reference. Its semantic tree and values match,
-while its physical observation changes.
+while its physical observation changes. A directory and an explicit manifest
+of two files add a second control. Both bind as a count over two union inputs.
+Each caller records a single physical footer count and zero delivered input
+rows. For file aggregates the physical trace also shows whether exact
+footer statistics suffice or the aggregate must read values.
 
 ## Carry selections to the next operator
 
@@ -121,6 +130,37 @@ drop a probe row.
    identity. Check 0, 65,536 and 65,537 rows, a single missing position,
    NULLs and arbitrary gathers. Require zero ordinal capacity and writes on
    proven all or empty input, and check whether the consumer re-creates them.
+
+   Start with the [typed filter](../../shardloom-vortex/src/local_primitive_relational_transform.rs)
+   that passes a recipe mask directly to `from_mask`. On a 64-bit target, the
+   [capacity rule](../../shardloom-vortex/src/local_primitives/native_capacity.rs)
+   requests 16 KiB of indices for 8,192 rows and 128 KiB for 65,536.
+   The next row widens the index type from two to eight bytes, so a 65,537-row
+   extent requests 524,296 bytes. These figures follow from type widths and
+   requested capacity. They do not measure savings. The [file scan](../../shardloom-vortex/src/local_primitive_relational_scan.rs)
+   already caps batches at 8,192 rows and bypasses empty Bloom selections.
+   Use that case as a negative control and test the width transition directly
+   on the selection owner.
+
+   The [existing contiguous selection test](../../shardloom-vortex/src/local_primitive_relational_selection_tests.rs)
+   starts with an explicit vector of positions. Slicing that consecutive
+   range avoids a second index at the consumer. The first vector has
+   already been allocated. The [serial test observer](../../shardloom-vortex/src/local_primitives/native_local_selection_observation.rs)
+   counts compact owners separately from U16 take arrays. Use both
+   counts on a full mask and an empty mask. Check the reservation directly
+   on the [wide case](../../shardloom-vortex/src/local_primitive_relational_compact_index_tests.rs),
+   since that observer cannot see a wide allocation.
+
+   A second concrete case is [set alignment](../../shardloom-vortex/src/local_primitive_prepared_relational.rs).
+   `cast_batch` constructs a [U64 index](../../shardloom-vortex/src/local_primitives/native_relational_batch.rs)
+   containing `0..rows` and shares it across fields. At 8,192 rows the index
+   payload alone is 64 KiB per batch. An identity range could express the
+   same selection. The [strict float regression](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
+   shows why simply forwarding the batch would be wrong. The existing
+   alignment can reject infinity in a column a later count never returns.
+   Preserve that first error, lossless coercion, independent ownership of
+   copied fields and the credits of any retained buffers. Count index bytes
+   separately from the cost of validating and owning the aligned values.
 2. The [join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
    already has [completed-build uniqueness evidence](../../shardloom-vortex/src/local_primitives/native_relational_join_matches.rs)
    and an [exact integer directory](../../shardloom-vortex/src/local_primitives/native_relational_join_integer.rs).
@@ -149,14 +189,14 @@ includes [metadata-only projections](https://github.com/apache/iceberg-rust/pull
 The implementation merged August 31. This concerns a projection of metadata,
 with separate semantics from a general count. The
 [table mapper](../../shardloom-vortex/src/universal_format_io/demanded/table/mapping.rs)
-includes hidden equality-delete keys before choosing a physical column solely
-to carry row count. A range of physical ordinals from an admitted footer
-could replace that last column when every requested value is a constant.
-Delete positions remain physical across row groups. Apply limits after
-deletes. Include a wide first column, a partition constant shadowed by a
-physical column and a hidden physical equality-delete key. Demand zero
-payload reads only on the constant-only case. Account separately for
-fingerprints and metadata.
+used to request the first physical column even when the query needed only
+partition values. A damaged page in that unrelated column broke the query.
+The [repair and controls](native-execution-design-review-2026-12-11.md#when-a-table-needs-no-physical-field)
+use the existing reader's empty projection for exact row positions. The
+label query now reads zero payload bytes. Requiring the hidden equality
+key restores the read and the failure on a damaged page. Physical overrides,
+position deletes across row groups and limits still apply. Account separately
+for metadata, fingerprints and conversion of the visible result.
 
 Iceberg Rust also merged [empty-manifest pruning](https://github.com/apache/iceberg-rust/pull/3708)
 on November 17 and [negative predicate pruning](https://github.com/apache/iceberg-rust/pull/3888)
@@ -194,16 +234,50 @@ Two systems reached the same problem from different directions.
   corrected a body-read loop that could continue after failure or cancellation.
   Buffer ownership, publication and the last outstanding operation must agree.
 
-ShardLoom already has [session segment retention](../../shardloom-vortex/src/resident_source_segment_cache.rs)
-and [scan-local reuse](../../shardloom-vortex/src/resident_segment_reuse.rs).
-Both can copy. That observation alone cannot prove duplicate retention.
-Trace one cold and one already covered scan by held generation, segment,
-allocation and operation. Compare a repeated filter field with disjoint
-fields. Separate a physical reread, a cache hit, a retained copy and a decode.
-If both indexes retain the same bytes, evaluate sharing a whole immutable
-allocation with known capacity and one live charge. Never let a small slice
-implicitly pin an arbitrarily large coalesced read. Keep the bounded copy or
-decline retention when the owning extent cannot be proved.
+### When a cache hit still copies the data
+
+The [five-row fixture](../../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex)
+has a Struct root. The [source reuse test](../../python/tests/test_native_source_segment_reuse_binding.py)
+binds the following query once and collects twice in a 64 MiB session with
+one worker. It verifies the sum of 90, the same generation and complete
+release. A second plan in its own session changes `value < 5` to
+`metric < 50`. On this file that selects the same rows without repeating
+the filter-only field.
+
+```sql
+SELECT SUM(metric) AS total
+FROM 'shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex'
+WHERE value > 1 AND value < 5
+```
+
+Observed byte counts on December 12, for the selected file segments only.
+The columns describe different events and must not be added as file traffic.
+
+| Upper bound and call | Completed file reads in bytes | Prior session hits in bytes | Copied into session | Copied for this scan |
+| --- | ---: | ---: | ---: | ---: |
+| `value < 5`, first | 684 | 0 | 684 | 684 |
+| `value < 5`, second | 0 | 240 | 0 | 240 |
+| `metric < 50`, first | 1,128 | 0 | 1,128 | Inactive |
+| `metric < 50`, second | 0 | 240 | 0 | Inactive |
+
+Follow the second call. The [session store](../../shardloom-vortex/src/resident_source_segment_cache.rs)
+serves completed entries from earlier operations. [DeferredFileSegments](../../shardloom-vortex/src/resident_execution_context.rs)
+returns the retained buffer on a hit. The [prepared aggregate](../../shardloom-vortex/src/local_primitive_prepared_aggregate.rs)
+admits [scan-local reuse](../../shardloom-vortex/src/resident_segment_reuse.rs)
+for the repeated filter-only field. On a local miss it copies the returned
+host buffer into its own credited allocation. Both requests on this call
+hit the session. The scan copied both, saw zero local hits and released its
+credit at completion. A separate chunked-root control did not admit the
+scan cache. These are fixture observations. They establish a second copy
+on this path, without estimating its frequency or speed impact elsewhere.
+
+Start with a completed session hit. Prove the held generation, segment,
+exact byte range, whole allocation, alignment and capacity. Let the scan
+hold the same immutable buffer under its own admission limits while the
+allocation keeps a single memory charge. Require zero scan copies on those
+two hits and no increase in file reads. Preserve both retention limits and
+the first-call publication rules. Keep the bounded copy or decline retention
+when a slice could pin an unproved coalesced parent.
 
 Cancel during publication, replace the file at the same path, retain a slice
 through eviction and close the original session. Credit must follow the last
@@ -213,6 +287,8 @@ that returns empty batches before delivering rows. Cancel during one empty
 pull. Require no further pulls after observed cancellation and no premature
 completion without cancellation. An in-flight noncooperative callback remains
 a separate lifetime.
+
+### How local a proof can be
 
 **Graphics.** [Unreal Engine 5.9, December 10](https://www.unrealengine.com/news/unreal-engine-5-9-is-now-available)
 separates simple and complex instances in visibility culling. The
@@ -288,9 +364,11 @@ An idle worker waiting on a held sink is insufficient evidence. A proposed
 layout change must account for preparation, writes and subsequent workload
 changes. No background rewrite belongs in an ordinary read.
 
-These ideas remain conceptual except for the tested provider correction and
-observation checks. Use the established correctness, resource and ownership
-gates first. A lower work counter can justify a later experiment. Only a
+The three ranked candidates remain conceptual. The table and dictionary corrections,
+[strict float validation](native-execution-design-review-2026-12-11.md#one-collection-one-prepared-action)
+and observation checks have executable regressions. Use the established
+correctness, resource and ownership gates first. A lower work counter can
+justify a later experiment. Only a
 separately authorized comparison on a matching clock can support a performance
 claim. The [existing measurement plan](native-execution-design-review-2026-12-11.md#what-to-measure-after-the-design-works)
 retains the original observations, including unsuccessful cases.

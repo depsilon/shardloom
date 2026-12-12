@@ -17,6 +17,22 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Shared execution from source to result, December 12 local acceptance**
+  — [PR #1732](https://github.com/depsilon/shardloom/pull/1732) merged at
+  `f4af43f0c`. [PR #1733](https://github.com/depsilon/shardloom/pull/1733)
+  completes the 19 checks in the [item 20 engineering checklist](phased-execution-plan.md#current-execution).
+  Equivalent local actions use the same native binder, physical operators
+  and result delivery. The [checks and commands](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
+  cover required errors, cancellation, memory pressure and independent
+  Vortex readback. On macOS, 3,396 workspace tests, 1,316 release-feature
+  CLI tests and 4,617 Vortex library tests passed. The latter excluded
+  42 ignored cases. The installed Python 3.13 wheel passed 518 tests
+  without skips. These suites overlap. Hosted integration is tracked on the
+  PR. The [research candidates](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
+  remain subject to feasibility and measurement. The comparison remains
+  paused with both failed observations preserved. Broader items 19 and
+  20, deployment, release and competitive gates remain open.
+
 - [x] `Consolidated Dependabot maintenance, Resonance closeout, RFC 0047/Foundry/AI foundations, Resource-admitted deep traversal hosted acceptance, E2E-ARCH-01, and E2E-PERF-02 — merged`
   — [PR #1711](https://github.com/depsilon/shardloom/pull/1711) merged into `main` as
   `91fbee00212e2b4267505ed1b0f63eb68110ce6e` with all `57/57` hosted GitHub Actions and CodeQL
