@@ -25,14 +25,14 @@ use vortex::{
 pub(in crate::local_primitives::native_payload) fn validate(
     core: &ArrayRef,
     typed: &ArrayRef,
-    rows: &[Option<usize>],
+    rows: super::super::Rows<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     let mut execution = context.native_session().create_execution_ctx();
     for (ordinal, row) in rows.iter().enumerate() {
         check(ordinal, context)?;
         let Some(row) = row else { continue };
-        let Some((metadata, value)) = encoded_core(core.clone(), *row, &mut execution, context)?
+        let Some((metadata, value)) = encoded_core(core.clone(), row, &mut execution, context)?
         else {
             continue;
         };
@@ -56,7 +56,7 @@ pub(in crate::local_primitives::native_payload) fn validate(
             metadata.as_slice(),
             parsed.as_ref(),
             typed,
-            *row,
+            row,
             &mut execution,
             context,
             0,

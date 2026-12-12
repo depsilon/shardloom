@@ -669,7 +669,7 @@ fn extract_literal_value(
     }
 }
 
-fn reverse(op: ComparisonOp) -> ComparisonOp {
+pub(super) fn reverse(op: ComparisonOp) -> ComparisonOp {
     match op {
         ComparisonOp::Eq | ComparisonOp::NotEq => op,
         ComparisonOp::Lt => ComparisonOp::Gt,

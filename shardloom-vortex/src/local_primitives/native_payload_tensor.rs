@@ -1,26 +1,23 @@
 //! Validate row-shape relations only in the caller's observed native domain.
 
-use super::{
-    NativeExecutionContext, Value, check, failed, native_list, result_batch, vortex_error,
-};
+use super::{NativeExecutionContext, check, failed, native_list, vortex_error};
 use crate::native_variable_tensor::Metadata;
 use shardloom_core::Result;
 use vortex::array::{
     ArrayRef, VortexSessionExecute as _,
     arrays::{StructArray, struct_::StructArrayExt as _},
-    dtype::{DType, Nullability, PType},
     memory::HostAllocatorRef,
 };
 
 pub(super) fn validate_selection(
     source: Option<&ArrayRef>,
-    rows: &[Option<usize>],
+    rows: super::Rows<'_>,
     metadata: &Metadata,
     context: &NativeExecutionContext<'_>,
     allocator: &HostAllocatorRef,
 ) -> Result<()> {
     context.check_cancelled()?;
-    if !rows.iter().any(Option::is_some) {
+    if !rows.any_present() {
         return Ok(());
     }
     let source = source.ok_or_else(|| failed("variable tensor source is absent"))?;
@@ -34,19 +31,9 @@ pub(super) fn validate_selection(
     let _expansion = context.memory().reserve(expansion)?;
     // Apply arbitrary order, duplicates and ancestor masks before resolving
     // child providers. Component buffers are never read by this validator.
-    let indices = result_batch::build_column(
-        &DType::Primitive(
-            PType::U64,
-            Nullability::from(rows.iter().any(Option::is_none)),
-        ),
-        rows.len(),
-        allocator,
-        |row| Ok(rows[row].map_or(Value::Null, |index| Value::UInt(index as u64))),
-    )?;
     let mut execution = context.native_session().create_execution_ctx();
-    let selected = source
-        .take(indices)
-        .map_err(vortex_error)?
+    let selected = rows
+        .select(source, context, allocator)?
         .execute::<StructArray>(&mut execution)
         .map_err(vortex_error)?;
     let data = native_list::Column::new(selected.unmasked_field(0).clone(), &mut execution)?;

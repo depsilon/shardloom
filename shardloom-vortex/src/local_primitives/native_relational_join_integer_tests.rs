@@ -2,6 +2,9 @@ use super::super::super::native_relational_join_cost::{self as cost, Phase};
 use super::*;
 use vortex::array::arrays::{ChunkedArray, DictArray};
 
+#[path = "native_relational_join_identity_tests.rs"]
+mod identity_tests;
+
 fn signed_spec(kind: Kind) -> Spec {
     let mut binding = spec(kind);
     if matches!(kind, Kind::LeftSemi | Kind::LeftAnti) {

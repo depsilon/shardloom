@@ -839,3 +839,79 @@ fn pure_predicate_masks_retain_credits_and_release_failed_or_cancelled_preparati
     );
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
+
+#[test]
+fn integer_inverse_requires_a_strict_wider_domain_and_a_representable_literal() {
+    let compare = |from: PType, to: PType, value: Scalar, tolerant: bool, reversed: bool| {
+        let col = Expression::new(
+            DType::Primitive(from, Nullability::Nullable),
+            Kind::Column("amount".into()),
+        );
+        let cast = Box::new(Expression::new(
+            DType::Primitive(to, Nullability::Nullable),
+            Kind::Cast {
+                input: Box::new(col),
+                tolerant,
+                temporal: None,
+            },
+        ));
+        let lit = Box::new(Expression::new(value.dtype().clone(), Kind::Literal(value)));
+        let comparison = if reversed {
+            Expression::comparison(lit, ComparisonOp::GtEq, cast)
+        } else {
+            Expression::comparison(cast, ComparisonOp::LtEq, lit)
+        };
+        let Kind::Compare(left, op, right) = comparison else {
+            unreachable!()
+        };
+        if matches!(left.kind, Kind::Column(_)) {
+            assert_eq!(op, ComparisonOp::LtEq);
+            assert_eq!(left.dtype, DType::Primitive(from, Nullability::Nullable));
+            assert!(matches!(right.kind, Kind::Literal(_)));
+            true
+        } else {
+            assert!(matches!(
+                if reversed { &right.kind } else { &left.kind },
+                Kind::Cast { .. }
+            ));
+            false
+        }
+    };
+    for reversed in [false, true] {
+        for (from, to, value, expected) in [
+            (PType::I8, PType::I64, Scalar::from(-128i64), true),
+            (PType::I8, PType::I64, Scalar::from(127u64), true),
+            (PType::I8, PType::I64, Scalar::from(128u64), false),
+            (PType::U16, PType::I64, Scalar::from(65_535i64), true),
+            (
+                PType::U32,
+                PType::U64,
+                Scalar::from(u64::from(u32::MAX)),
+                true,
+            ),
+            (PType::U16, PType::I64, Scalar::from(-1i64), false),
+            (PType::U32, PType::I64, Scalar::from(u64::MAX), false),
+            (PType::I32, PType::U64, Scalar::from(7i64), false),
+            (PType::U64, PType::I64, Scalar::from(7i64), false),
+            (PType::I64, PType::I32, Scalar::from(7i64), false),
+            (PType::I32, PType::F64, Scalar::from(7i64), false),
+            (PType::F32, PType::I64, Scalar::from(7i64), false),
+            (PType::I16, PType::I64, Scalar::from(1.0f64), false),
+            (
+                PType::I16,
+                PType::I64,
+                Scalar::null(DType::Primitive(PType::I64, Nullability::Nullable)),
+                false,
+            ),
+        ] {
+            assert_eq!(compare(from, to, value, false, reversed), expected);
+        }
+        assert!(!compare(
+            PType::I16,
+            PType::I64,
+            Scalar::from(1i64),
+            true,
+            reversed
+        ));
+    }
+}

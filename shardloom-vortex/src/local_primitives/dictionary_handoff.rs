@@ -3,6 +3,12 @@
 use super::{Result, ShardLoomError, vortex_error};
 use vortex::array::{ArrayRef, IntoArray as _, arrays::PrimitiveArray};
 
+/// Sorting selected codes should need substantially less space than
+/// materializing the source domain. This is a capacity policy only.
+pub(super) fn sparse_domain(domain: usize, rows: usize) -> bool {
+    domain > rows.saturating_mul(4)
+}
+
 /// Remap only sparse domains. Scratch is bounded by the surviving code count,
 /// never by the potentially much larger source dictionary. Dense dictionaries
 /// retain their existing representation and do not pay for sorting/remapping.
@@ -25,10 +31,7 @@ pub(super) fn referenced_values(
             return Err(invalid("valid code exceeds dictionary value count"));
         }
     }
-    // A fourfold bound ensures sorting scratch remains small relative to the
-    // domain that would otherwise be materialized. This is an admission policy,
-    // not a measured universal break-even claim.
-    if values.len() <= codes.len().saturating_mul(4) {
+    if !sparse_domain(values.len(), codes.len()) {
         return Ok(values.clone());
     }
     let mut referenced = codes

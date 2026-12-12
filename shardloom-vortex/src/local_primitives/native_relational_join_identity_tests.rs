@@ -1,0 +1,427 @@
+use super::*;
+#[cfg(debug_assertions)]
+use crate::local_primitives::native_relational_observation;
+use vortex::array::arrays::{Primitive, primitive::PrimitiveArrayExt as _};
+
+fn left_only() -> Spec {
+    let mut binding = signed_spec(Kind::Inner);
+    binding.fields.truncate(1);
+    binding.columns.truncate(1);
+    binding
+}
+
+fn ids(context: &NativeExecutionContext<'_>, len: usize) -> ArrayRef {
+    result_batch::build_column_with_float_policy(
+        &DType::Primitive(PType::U32, Nullability::NonNullable),
+        len,
+        &context.native_session().host_allocator(),
+        context.float_policy(),
+        |row| Ok(result_batch::Value::UInt(row as u64 + 7)),
+    )
+    .unwrap()
+}
+
+fn probe(keys: &[Option<i64>], values: ArrayRef) -> ArrayRef {
+    StructArray::new(
+        FieldNames::from(["key", "id"]),
+        vec![
+            PrimitiveArray::from_option_iter(keys.iter().copied()).into_array(),
+            values,
+        ],
+        keys.len(),
+        Validity::NonNullable,
+    )
+    .into_array()
+}
+
+fn address(column: &ArrayRef) -> *const u8 {
+    column
+        .as_opt::<Primitive>()
+        .unwrap()
+        .buffer_handle()
+        .as_host()
+        .as_ptr()
+}
+
+fn dense() -> Vec<Option<i64>> {
+    (0..128).map(Some).collect()
+}
+
+#[test]
+fn exact_dense_membership_forwards_the_whole_credited_column_until_last_use() {
+    for sealed in [false, true] {
+        let binding = left_only();
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        let mut held = None;
+        let mut capacity = 0;
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut join = Join::new(&binding, context.memory())?;
+                for chunk in dense().chunks(27) {
+                    join.build(signed_input(chunk, 0, 0), context, 4)?;
+                }
+                let before = memory.snapshot().reserved_bytes;
+                let values = ids(context, 4);
+                capacity = memory.snapshot().reserved_bytes - before;
+                let original = address(&values);
+                let input = probe(&[Some(127), Some(4), Some(4), Some(0)], values);
+                #[cfg(debug_assertions)]
+                let work = native_relational_observation::Session::start();
+                let mut consume = |array: ArrayRef| {
+                    assert_eq!(
+                        pairs(&array),
+                        vec![
+                            (Some(7), None),
+                            (Some(8), None),
+                            (Some(9), None),
+                            (Some(10), None)
+                        ]
+                    );
+                    let output = logical_field_from_native_array(&array, "left_id")?;
+                    assert_eq!(
+                        address(&output),
+                        original,
+                        "complete mapping copied the probe buffer"
+                    );
+                    held = Some(output);
+                    Ok(())
+                };
+                let rows = if sealed {
+                    let fields = [(
+                        "key".to_owned(),
+                        DType::Primitive(PType::I64, Nullability::Nullable),
+                    )];
+                    let sealed = join
+                        .try_into_sealed_parallel(&fields, context)?
+                        .ok()
+                        .unwrap();
+                    sealed.consume_sealed(input, None, context, 4, &mut consume)?
+                } else {
+                    join.consume(input, context, 4, &mut consume)?
+                };
+                assert_eq!(rows, 4);
+                #[cfg(debug_assertions)]
+                {
+                    let work = work.finish();
+                    assert_eq!(work.join_exact_membership_rows, 4);
+                    assert_eq!(work.join_build_ordinal_writes, 0);
+                    assert_eq!(work.join_probe_ordinal_writes, 0);
+                    assert_eq!(work.take_index_bytes, 0);
+                    assert_eq!(work.numeric_gather_direct_rows, 0);
+                    assert_eq!(work.numeric_output_copy_rows, 0);
+                    assert_eq!(work.join_forwarded_columns, 1);
+                    assert_eq!(work.join_forwarded_capacity, capacity);
+                }
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert!(capacity >= 16);
+        assert_eq!(memory.snapshot().reserved_bytes, capacity);
+        let alias = held.as_ref().unwrap().slice(1..3).unwrap();
+        drop(held);
+        assert_eq!(memory.snapshot().reserved_bytes, capacity);
+        drop(alias);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn dense_match_count_cannot_prove_identity_and_a_partial_batch_never_pins_the_parent() {
+    for (duplicate, keys, limit, expected) in [
+        // A duplicate match for 4 and an absent 128 cancel in the row count.
+        (true, [Some(4), Some(128), Some(7)], 3, vec![7, 7, 9]),
+        (false, [Some(0), None, Some(4)], 3, vec![7, 9]),
+        (false, [None, Some(1), Some(127)], 3, vec![8, 9]),
+        (false, [Some(0), Some(1), Some(-1)], 3, vec![7, 8]),
+        (false, [None, None, Some(128)], 1, vec![]),
+        (false, [Some(2), Some(2), Some(1)], 2, vec![7, 8, 9]),
+        (false, [Some(2), Some(2), Some(1)], 1, vec![7, 8, 9]),
+    ] {
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        let binding = left_only();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(signed_input(&dense(), 0, 0), context, limit)?;
+                join.build(
+                    signed_input(&[None, duplicate.then_some(4)], 128, 0),
+                    context,
+                    limit,
+                )?;
+                let values = ids(context, keys.len());
+                let original = address(&values);
+                let mut actual = Vec::new();
+                #[cfg(debug_assertions)]
+                let work = native_relational_observation::Session::start();
+                let rows = join.consume(probe(&keys, values), context, limit, &mut |batch| {
+                    assert!(batch.len() <= limit);
+                    assert_ne!(
+                        address(&logical_field_from_native_array(&batch, "left_id")?),
+                        original
+                    );
+                    actual.extend(pairs(&batch).iter().map(|pair| pair.0.unwrap()));
+                    Ok(())
+                })?;
+                assert_eq!(rows, expected.len() as u64);
+                assert_eq!(actual, expected);
+                #[cfg(debug_assertions)]
+                {
+                    let work = work.finish();
+                    assert_eq!(work.join_forwarded_columns, 0);
+                    assert_eq!(
+                        work.join_exact_membership_rows,
+                        if duplicate { 0 } else { 3 }
+                    );
+                    assert_eq!(
+                        work.join_build_ordinal_writes,
+                        if duplicate { rows } else { 0 }
+                    );
+                    assert_eq!(work.take_index_bytes, 8 * rows);
+                }
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn whole_probe_mapping_copies_an_unproved_slice_foreign_or_attached_owner() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let foreign = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let foreign_memory = foreign.memory().clone();
+    let memory = session.memory().clone();
+    let binding = left_only();
+    let mut retained = Vec::new();
+    let foreign_ids = foreign
+        .with_native_execution_context(&CancellationToken::default(), |context| Ok(ids(context, 3)))
+        .unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut join = Join::new(&binding, context.memory())?;
+            join.build(signed_input(&dense(), 0, 0), context, 3)?;
+            for values in [
+                foreign_ids,
+                {
+                    let mut buffer = context
+                        .native_session()
+                        .host_allocator()
+                        .allocate(12, vortex::buffer::Alignment::MAX_UNTRUSTED)
+                        .unwrap();
+                    for (slot, value) in buffer
+                        .as_mut_slice()
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(7u32..10)
+                    {
+                        slot.copy_from_slice(&value.to_ne_bytes());
+                    }
+                    PrimitiveArray::from_byte_buffer(
+                        buffer.freeze(),
+                        PType::U32,
+                        Validity::NonNullable,
+                    )
+                    .into_array()
+                },
+                PrimitiveArray::from_iter(7u32..10).into_array(),
+                ids(context, 8192).slice(0..3).unwrap(),
+                {
+                    let source = ids(context, 3);
+                    let leaf = source.as_opt::<Primitive>().unwrap();
+                    let buffer = crate::owned_buffers::retain_credit(
+                        leaf.buffer_handle().as_host().clone(),
+                        memory.reserve(4096)?,
+                    );
+                    PrimitiveArray::from_byte_buffer(buffer, PType::U32, Validity::NonNullable)
+                        .into_array()
+                },
+            ] {
+                let original = address(&values);
+                let rows =
+                    join.consume(probe(&[Some(1); 3], values), context, 3, &mut |batch| {
+                        assert_eq!(
+                            pairs(&batch),
+                            vec![(Some(7), None), (Some(8), None), (Some(9), None)]
+                        );
+                        assert_ne!(
+                            address(&logical_field_from_native_array(&batch, "left_id")?),
+                            original
+                        );
+                        retained.push(batch);
+                        Ok(())
+                    })?;
+                assert_eq!(rows, 3);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop((session, foreign));
+    assert_eq!(foreign_memory.snapshot().reserved_bytes, 0);
+    assert_eq!(retained.len(), 5);
+    let one =
+        crate::owned_buffers::allocation_capacity(12, vortex::buffer::Alignment::new(4)).unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 5 * one);
+    drop(retained);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn hidden_join_payloads_still_validate_only_matched_rows_in_source_order() {
+    for side in [Side::Left, Side::Right] {
+        for bad_matches in [false, true] {
+            let mut binding = left_only();
+            binding.columns.push((side, "bad".into()));
+            binding.fields.push((
+                "bad".into(),
+                DType::Primitive(PType::F64, Nullability::NonNullable),
+            ));
+            binding.retained = Some(vec![true, false]);
+            let with_bad = |array: ArrayRef, bad_row: usize| {
+                StructArray::new(
+                    FieldNames::from(["key", "id", "bad"]),
+                    vec![
+                        logical_field_from_native_array(&array, "key").unwrap(),
+                        logical_field_from_native_array(&array, "id").unwrap(),
+                        PrimitiveArray::from_iter(
+                            (0..array.len())
+                                .map(|row| if row == bad_row { f64::INFINITY } else { 0.0 }),
+                        )
+                        .into_array(),
+                    ],
+                    array.len(),
+                    Validity::NonNullable,
+                )
+                .into_array()
+            };
+            let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+            let memory = session.memory().clone();
+            let mut observed = Vec::new();
+            let result =
+                session.with_native_execution_context(&CancellationToken::default(), |context| {
+                    let mut join = Join::new(&binding, context.memory())?;
+                    let right = signed_input(&dense(), 0, 0);
+                    let right = if side == Side::Right {
+                        with_bad(right, 31)
+                    } else {
+                        right
+                    };
+                    join.build(right, context, 4)?;
+                    let keys = [Some(1), Some(if bad_matches { 31 } else { 128 }), Some(9)];
+                    let left = probe(&keys, ids(context, keys.len()));
+                    let left = if side == Side::Left {
+                        with_bad(left, 1)
+                    } else {
+                        left
+                    };
+                    #[cfg(debug_assertions)]
+                    let work = native_relational_observation::Session::start();
+                    let result = join.consume(left, context, 4, &mut |batch| {
+                        observed.extend(pairs(&batch));
+                        Ok(())
+                    });
+                    #[cfg(debug_assertions)]
+                    assert_eq!(
+                        work.finish().join_exact_membership_rows,
+                        if side == Side::Left { 3 } else { 0 }
+                    );
+                    result
+                });
+            if bad_matches {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("finite declared dtype")
+                );
+                assert_eq!(observed, Vec::<Pair>::new());
+            } else {
+                assert_eq!(result.unwrap(), 2);
+                assert_eq!(observed, [(Some(7), None), (Some(9), None)]);
+            }
+            drop(session);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
+    use crate::local_primitives::native_relational_probe_filter::apply_bloom_mask;
+    use std::sync::Arc;
+    let binding = left_only();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let (last, bytes) = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let baseline = memory.snapshot().reserved_bytes;
+            let mut join = Join::new(&binding, context.memory())?;
+            join.build(signed_input(&dense(), 0, 0), context, 32)?;
+            join.finish_build(context)?;
+            let before = memory.snapshot().reserved_bytes;
+            let original = join.probe_runtime_filters(context)?;
+            let bytes = memory.snapshot().reserved_bytes - before;
+            assert!(bytes > 0);
+            let remapped = original[0]
+                .remap(|key| (key == "key").then(|| "alias".to_owned()))
+                .unwrap();
+            assert!(Arc::ptr_eq(
+                original[0].bloom.as_ref().unwrap(),
+                remapped.bloom.as_ref().unwrap()
+            ));
+            let last = remapped.clone();
+            assert_eq!(memory.snapshot().reserved_bytes, before + bytes);
+            drop((join, original));
+            assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes);
+            let input = StructArray::new(
+                FieldNames::from(["alias"]),
+                vec![PrimitiveArray::from_option_iter([Some(1i64), Some(127), None]).into_array()],
+                3,
+                Validity::NonNullable,
+            )
+            .into_array();
+            let mask = apply_bloom_mask(&input, &[remapped], context)?.unwrap();
+            assert!(mask.value(0) && mask.value(1) && !mask.value(2));
+            assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes);
+            Ok((last, bytes))
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, bytes);
+    drop(last);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn exact_dense_membership_stops_at_a_rejected_batch_boundary() {
+    let binding = left_only();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let memory = session.memory().clone();
+    let result = session.with_native_execution_context(&token, |context| {
+        let mut join = Join::new(&binding, context.memory())?;
+        join.build(signed_input(&dense(), 0, 0), context, 3)?;
+        let input = probe(&[Some(7); 8], ids(context, 8));
+        #[cfg(debug_assertions)]
+        let work = native_relational_observation::Session::start();
+        let result = join.consume(input, context, 3, &mut |batch| {
+            assert_eq!(batch.len(), 3);
+            token.cancel();
+            context.check_cancelled()
+        });
+        #[cfg(debug_assertions)]
+        {
+            let counts = work.finish();
+            assert_eq!(counts.join_exact_membership_rows, 3);
+            assert_eq!(counts.join_forwarded_columns, 0);
+        }
+        result
+    });
+    assert!(result.unwrap_err().to_string().contains("cancel"));
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

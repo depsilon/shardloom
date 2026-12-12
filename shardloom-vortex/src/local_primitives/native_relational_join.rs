@@ -439,14 +439,24 @@ fn consume_equijoin_with(
     batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<u64> {
-    let mut pairs = Pairs::new(batch_rows, context.memory())?;
     let integer_probe = integer.probe(left)?;
+    // The directory is exact and the build is sealed. Even a validation-only
+    // build column needs its ordinal, and duplicate matches need expansion.
+    let probe_only =
+        integer_probe.is_some() && spec.unique_inner(index) && !spec.needs_build_columns();
+    let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
     let mut written = 0u64;
     for row in 0..left.array.len() {
         if row.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
         let entry = if let Some(probe) = &integer_probe {
+            #[cfg(all(test, debug_assertions))]
+            if probe_only {
+                super::native_relational_observation::record(|counts| {
+                    counts.join_exact_membership_rows += 1;
+                });
+            }
             probe.entry(row)
         } else if membership.is_none() {
             left.hash(row, false)?
@@ -467,8 +477,8 @@ fn consume_equijoin_with(
         } else {
             entry.is_some()
         };
-        if matches!(spec.kind, Kind::LeftSemi | Kind::LeftAnti) {
-            if has_match == (spec.kind == Kind::LeftSemi) {
+        if probe_only || spec.short_circuit() {
+            if has_match != (spec.kind == Kind::LeftAnti) {
                 push_pair_with(
                     spec,
                     right_table,
@@ -596,9 +606,8 @@ pub(super) fn push_pair_with(
     context: &NativeExecutionContext<'_>,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    pairs.left.values.push(left_row);
-    pairs.right.values.push(right_row);
-    if pairs.left.values.len() == pairs.limit {
+    pairs.push(left_row, right_row, context)?;
+    if pairs.len() == pairs.limit {
         spec.flush(right_table, left, pairs, written, context, consume)?;
     }
     Ok(())
@@ -634,6 +643,10 @@ impl Spec {
         matches!(self.kind, Kind::LeftSemi | Kind::LeftAnti)
     }
 
+    fn needs_build_columns(&self) -> bool {
+        self.columns.iter().any(|(side, _)| *side == Side::Right)
+    }
+
     #[allow(clippy::too_many_arguments)] // Both join strategies share the exact payload builder.
     fn flush(
         &self,
@@ -644,8 +657,7 @@ impl Spec {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        let rows = pairs.left.values.len();
-        if rows == 0 {
+        if pairs.len() == 0 {
             return Ok(());
         }
         #[cfg(test)]
@@ -654,9 +666,7 @@ impl Spec {
         );
         context.check_cancelled()?;
         let right = self
-            .columns
-            .iter()
-            .any(|(side, _)| *side == Side::Right)
+            .needs_build_columns()
             .then(|| {
                 right_table.gather(
                     &pairs.right.values,
@@ -695,7 +705,7 @@ impl Spec {
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
         mut right_column: impl FnMut(&str, &DType, &[Option<usize>], bool) -> Result<Option<ArrayRef>>,
     ) -> Result<()> {
-        let rows = pairs.left.values.len();
+        let rows = pairs.len();
         if rows == 0 {
             return Ok(());
         }
@@ -703,27 +713,27 @@ impl Spec {
         let next = written
             .checked_add(rows as u64)
             .ok_or_else(|| failed("join cardinality overflow"))?;
-        let left_indices = left
-            .map(|_| {
-                index_array(
-                    rows,
-                    matches!(self.kind, Kind::Right | Kind::Full),
-                    context,
-                    |row| Ok(pairs.left.values[row]),
-                )
-            })
-            .transpose()?;
+        let left_indices = if let Some(array) = left {
+            pairs.left_indices(
+                array.len(),
+                matches!(self.kind, Kind::Right | Kind::Full),
+                context,
+            )?
+        } else {
+            None
+        };
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.fields.len())?;
         for (index, ((side, name), (_, dtype))) in self.columns.iter().zip(&self.fields).enumerate()
         {
             let retained = self.retains(index);
             let array = match side {
-                Side::Left => match (left, &left_indices) {
-                    (Some(left), Some(indices)) => {
+                Side::Left => match left {
+                    Some(left) => {
                         let source = logical_field_from_native_array(left, name)?;
+                        let indices = left_indices.as_ref();
                         if retained {
-                            Some(take_column(&source, indices, dtype, context)?)
+                            Some(probe_column(&source, indices, dtype, context)?)
                         } else {
                             super::native_payload::validate_selection(
                                 &source, indices, dtype, context,
@@ -765,6 +775,8 @@ impl Spec {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
             counts.join_output_rows += rows as u64;
+            counts.join_build_ordinal_writes += pairs.right.values.len() as u64;
+            counts.join_probe_ordinal_writes += pairs.left.values.len() as u64;
             counts.join_output_cells += (rows * output_width) as u64;
             counts.join_payload_validation_only_cells +=
                 (rows * (self.fields.len() - output_width)) as u64;
@@ -787,25 +799,133 @@ impl Spec {
         *written = next;
         pairs.left.values.clear();
         pairs.right.values.clear();
+        if let Some(prefix) = &mut pairs.probe_prefix {
+            *prefix = 0;
+        }
         Ok(())
     }
+}
+
+/// Only the complete in-order probe mapping reaches this function without an
+/// index. Rebuild the primitive around its credited value buffer so the result
+/// cannot pin the parent, its statistics, or other columns. A separate validity
+/// allocation, cast or fallible leaf still uses the checked copy.
+fn probe_column(
+    source: &ArrayRef,
+    indices: Option<&ArrayRef>,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    use vortex::array::arrays::{Primitive, PrimitiveArray, primitive::PrimitiveArrayExt};
+    context.check_cancelled()?;
+    if indices.is_none()
+        && source.dtype() == dtype
+        && let DType::Primitive(ptype, _) = dtype
+        && ptype.is_int()
+        && let Some(leaf) = source.as_opt::<Primitive>()
+        && let validity @ (Validity::NonNullable | Validity::AllValid) =
+            PrimitiveArrayExt::validity(&leaf)
+        && let Some(buffer) = leaf.buffer_handle().as_host_opt()
+        && source.len().checked_mul(ptype.byte_width()) == Some(buffer.len())
+        && let Some(capacity) = crate::owned_buffers::whole_allocation(buffer, context.memory())
+    {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.join_forwarded_columns += 1;
+            counts.join_forwarded_capacity += capacity;
+        });
+        let _ = capacity;
+        return Ok(PrimitiveArray::from_byte_buffer(buffer.clone(), *ptype, validity).into_array());
+    }
+    take_column(source, indices, dtype, context)
 }
 
 pub(super) struct Pairs {
     left: ReservedVec<Option<usize>>,
     right: ReservedVec<Option<usize>>,
     limit: usize,
+    // Some(n) is the implicit prefix 0..n of an exact membership selection.
+    // A gap materializes it into left. Right ordinals are never needed there.
+    probe_prefix: Option<usize>,
 }
 impl Pairs {
     fn new(limit: usize, memory: &LiveMemoryPool) -> Result<Self> {
+        Self::for_output(limit, memory, false)
+    }
+
+    fn for_output(limit: usize, memory: &LiveMemoryPool, probe_only: bool) -> Result<Self> {
         if limit == 0 {
             return Err(failed("output batch rows must be positive"));
         }
         let mut left = ReservedVec::new(memory)?;
         let mut right = ReservedVec::new(memory)?;
-        left.reserve(limit)?;
-        right.reserve(limit)?;
-        Ok(Self { left, right, limit })
+        if !probe_only {
+            left.reserve(limit)?;
+            right.reserve(limit)?;
+        }
+        Ok(Self {
+            left,
+            right,
+            limit,
+            probe_prefix: probe_only.then_some(0),
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.probe_prefix.unwrap_or(0) + self.left.values.len()
+    }
+
+    /// Prefix identity is proved by ordered membership, never by equal
+    /// cardinality alone. A split output must still detach its selected rows.
+    fn left_indices(
+        &self,
+        source_rows: usize,
+        nullable: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
+        if self.probe_prefix == Some(source_rows) {
+            return Ok(None);
+        }
+        let rows = self.len();
+        let prefix = self.probe_prefix == Some(rows);
+        index_array(rows, nullable, context, |row| {
+            Ok(if prefix {
+                Some(row)
+            } else {
+                self.left.values[row]
+            })
+        })
+        .map(Some)
+    }
+
+    fn push(
+        &mut self,
+        left: Option<usize>,
+        right: Option<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let Some(prefix) = &mut self.probe_prefix else {
+            self.left.values.push(left);
+            self.right.values.push(right);
+            return Ok(());
+        };
+        if left.is_none() || right.is_some() {
+            return Err(failed("invalid native probe-only join coordinates"));
+        }
+        if self.left.values.is_empty() && left == Some(*prefix) {
+            *prefix += 1;
+            return Ok(());
+        }
+        self.left.reserve(*prefix + 1)?;
+        for row in 0..*prefix {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            self.left.values.push(Some(row));
+        }
+        *prefix = 0;
+        self.left.values.push(left);
+        Ok(())
     }
 }
 

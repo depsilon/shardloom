@@ -1,4 +1,9 @@
 use super::*;
+use crate::resident_session::segment_reuse::{ScanSegmentReuse, SegmentReusePolicy};
+use futures::FutureExt as _;
+use vortex::buffer::Alignment;
+use vortex::io::runtime::{BlockingRuntime as _, current::CurrentThreadRuntime};
+use vortex::layout::segments::{SegmentFuture, SegmentSource};
 
 #[test]
 fn source_segment_cache_empty_call_drop_revokes_pending_copy_admission() {
@@ -112,6 +117,206 @@ fn source_segment_cache_requires_completed_call_and_exact_prepared_owner() {
         "held hit keeps full capacity credit"
     );
     drop(buffer);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn source_segment_cache_scan_requires_exact_recent_hit_not_matching_contents() {
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    let id = SegmentId::from(0);
+    let scan = ScanHits::new(&store, &owner, 2);
+    retain(&store, &owner, 0, 1);
+    let capacity = store.snapshot().retained_capacity_bytes;
+    let candidate = store.lock().unwrap().entries[0].buffer.clone();
+    let share = |hits: &ScanHits, id, buffer: &ByteBuffer, bytes, pool: &LiveMemoryPool| {
+        hits.whole_buffer(id, buffer, bytes, pool).unwrap()
+    };
+    assert!(share(&scan, id, &candidate, capacity, &memory).is_none());
+    store.complete_operation(1).unwrap();
+    // A prior entry alone is insufficient until this operation has hit it.
+    assert!(share(&scan, id, &candidate, capacity, &memory).is_none());
+    let Lookup::Hit { buffer, .. } = store.lookup(&owner, id, 2).unwrap() else {
+        panic!()
+    };
+    let shared = share(&scan, id, &buffer, capacity, &memory).unwrap();
+    assert_eq!(shared.as_ptr(), buffer.as_ptr());
+    assert_eq!(shared.alignment(), buffer.alignment());
+    assert!(share(&scan, id, &buffer.slice(0..512), capacity, &memory).is_none());
+    assert!(share(&scan, id, &buffer.slice(512..1024), capacity, &memory).is_none());
+    assert!(share(&scan, id, input(1024).as_host(), capacity, &memory).is_none());
+    assert!(share(&scan, id, &buffer, capacity - 1, &memory).is_none());
+    assert!(share(&scan, 1.into(), &buffer, capacity, &memory).is_none());
+    let other = source();
+    for scope in [
+        ScanHits::new(&store, &other, 2),
+        ScanHits::new(&store, &owner, 1),
+        ScanHits::new(&store, &owner, 3),
+    ] {
+        assert!(share(&scope, id, &buffer, capacity, &memory).is_none());
+    }
+    let different = LiveMemoryPool::new(8 << 20).unwrap();
+    assert!(share(&scan, id, &buffer, capacity, &different).is_none());
+    store.invalidate_source(&owner, true);
+    assert!(share(&scan, id, &buffer, capacity, &memory).is_none());
+    drop((shared, buffer, candidate));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+struct ReturnedSegment(ByteBuffer);
+impl SegmentSource for ReturnedSegment {
+    fn request(&self, _id: SegmentId) -> SegmentFuture {
+        futures::future::ready(Ok(BufferHandle::new_host(self.0.clone()))).boxed()
+    }
+}
+
+fn admitted_scan(
+    store: &Arc<Store>,
+    owner: &Arc<SourceIdentity>,
+    buffer: ByteBuffer,
+    limit: u64,
+    validate: impl Fn() -> VortexResult<()> + Send + Sync + 'static,
+) -> ScanSegmentReuse {
+    ScanSegmentReuse::try_new(
+        Arc::new(ReturnedSegment(buffer)),
+        store.memory.clone(),
+        SegmentReusePolicy {
+            max_retained_bytes: limit,
+            max_segment_bytes: 1024,
+            max_entries: 1,
+        },
+        Some(ScanHits::new(store, owner, 2)),
+        validate,
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn source_segment_cache_whole_scan_hit_shares_one_charge_until_last_evicted_slice() {
+    let runtime = CurrentThreadRuntime::new();
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    retain(&store, &owner, 0, 1);
+    store.complete_operation(1).unwrap();
+    let id = SegmentId::from(0);
+    let Lookup::Hit { buffer, .. } = store.lookup(&owner, id, 2).unwrap() else {
+        panic!()
+    };
+    let capacity = store.snapshot().retained_capacity_bytes;
+    let original = buffer.as_ptr();
+    let scan = admitted_scan(&store, &owner, buffer, capacity, || Ok(()));
+    let before = memory.snapshot().reserved_bytes;
+    let first = runtime.block_on(scan.request(id)).unwrap();
+    let second = runtime.block_on(scan.request(id)).unwrap();
+    assert_eq!(first.as_host().as_ptr(), original);
+    assert_eq!(second.as_host().as_ptr(), original);
+    assert_eq!(memory.snapshot().reserved_bytes, before);
+    let snapshot = scan.snapshot().unwrap();
+    assert_eq!(snapshot.counters.hits, 1);
+    assert_eq!(snapshot.counters.shared_session_bytes, 1024);
+    assert_eq!(snapshot.counters.copied_bytes, 0);
+    assert_eq!(snapshot.retention.reserved_bytes, capacity);
+    let held = first.as_host().slice(8..9);
+    drop((first, second));
+    store.reclaim_optional_memory();
+    assert_eq!(store.snapshot().retained_entries, 0);
+    assert_eq!(store.snapshot().retained_capacity_bytes, capacity);
+    let closed = scan.close().unwrap();
+    assert_eq!(closed.retained_entries, 0);
+    assert_eq!(closed.retention.reserved_bytes, capacity);
+    drop((scan, owner, store));
+    assert_eq!(memory.snapshot().reserved_bytes, capacity);
+    assert_eq!(held.as_slice(), &[37]);
+    drop(held);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn source_segment_cache_cancel_before_scan_publication_refunds_only_scan_credit() {
+    use shardloom_exec::compute_pool::CancellationToken;
+    use std::sync::atomic::AtomicUsize;
+    let runtime = CurrentThreadRuntime::new();
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    retain(&store, &owner, 0, 1);
+    store.complete_operation(1).unwrap();
+    let id = SegmentId::from(0);
+    let Lookup::Hit { buffer, .. } = store.lookup(&owner, id, 2).unwrap() else {
+        panic!()
+    };
+    let capacity = store.snapshot().retained_capacity_bytes;
+    let cancellation = CancellationToken::default();
+    let calls = AtomicUsize::new(0);
+    let scan = admitted_scan(&store, &owner, buffer, capacity, move || {
+        // Validate admission, before and after the request, then immediately
+        // before publishing the completed buffer to this scan's consumers.
+        if calls.fetch_add(1, Ordering::SeqCst) == 3 {
+            cancellation.cancel();
+        }
+        cancellation.check().map_err(|e| vortex_err!("{e}"))
+    });
+    let err = runtime.block_on(scan.request(id)).unwrap_err();
+    assert!(err.to_string().contains("cancel"));
+    let snapshot = scan.snapshot().unwrap();
+    assert!(snapshot.closed);
+    assert_eq!(snapshot.in_flight, 0);
+    assert_eq!(snapshot.counters.shared_session_bytes, 1024);
+    assert_eq!(snapshot.retained_entries, 0);
+    assert_eq!(snapshot.retention.reserved_bytes, 0);
+    assert_eq!(store.snapshot().retained_capacity_bytes, capacity);
+    store.discard_uncompleted_operation(2);
+    assert!(matches!(
+        store.lookup(&owner, id, 3).unwrap(),
+        Lookup::Hit { .. }
+    ));
+    drop((scan, store, owner));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn source_segment_cache_scan_bounds_are_independent_and_partial_views_copy() {
+    let runtime = CurrentThreadRuntime::new();
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    retain(&store, &owner, 0, 1);
+    store.complete_operation(1).unwrap();
+    let id = SegmentId::from(0);
+    let Lookup::Hit { buffer, .. } = store.lookup(&owner, id, 2).unwrap() else {
+        panic!()
+    };
+    let capacity = store.snapshot().retained_capacity_bytes;
+    let denied = admitted_scan(&store, &owner, buffer.clone(), capacity - 1, || Ok(()));
+    let served = runtime.block_on(denied.request(id)).unwrap();
+    assert_eq!(served.as_host().as_ptr(), buffer.as_ptr());
+    let snapshot = denied.close().unwrap();
+    assert_eq!(snapshot.counters.pressure_bypasses, 1);
+    assert_eq!(snapshot.counters.shared_session_bytes, 0);
+    assert_eq!(snapshot.counters.copied_bytes, 0);
+    assert_eq!(snapshot.retention.reserved_bytes, 0);
+    drop((denied, served));
+    let part = buffer.slice(256..512);
+    let bounded = admitted_scan(&store, &owner, part.clone(), capacity, || Ok(()));
+    let copy = runtime.block_on(bounded.request(id)).unwrap();
+    assert_ne!(copy.as_host().as_ptr(), part.as_ptr());
+    assert_eq!(copy.as_host().as_slice(), part.as_slice());
+    let snapshot = bounded.close().unwrap();
+    assert_eq!(snapshot.counters.shared_session_bytes, 0);
+    assert_eq!(snapshot.counters.copied_bytes, 256);
+    assert_eq!(
+        snapshot.retention.reserved_bytes,
+        allocation_capacity(part.len(), part.alignment()).unwrap()
+    );
+    drop((bounded, part, buffer, store, owner));
+    assert_eq!(
+        memory.snapshot().reserved_bytes,
+        snapshot.retention.reserved_bytes
+    );
+    drop(copy);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 

@@ -4085,6 +4085,7 @@ fn append_scan_segment_reuse_evidence_fields(
         "completed_segment_bytes",
         "completed_segment_bytes_scope",
         "copied_bytes",
+        "shared_session_bytes",
         "copy_nanos",
         "copy_timing_scope",
         "evictions",

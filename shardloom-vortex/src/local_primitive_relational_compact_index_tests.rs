@@ -37,6 +37,168 @@ fn fields(array: &ArrayRef) -> Vec<(String, DType)> {
 }
 
 #[test]
+fn compact_local_selection_masks_carry_full_and_empty_extents_without_ordinals() {
+    for extent in [0, 1, 8192, 65_536, 65_537] {
+        let input = source(extent);
+        let schema = fields(&input);
+        for keep in [true, false] {
+            let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+            session
+                .with_native_execution_context(&CancellationToken::default(), |context| {
+                    let before = context.memory().snapshot().reserved_bytes;
+                    let mask = if keep {
+                        Mask::new_true(extent)
+                    } else {
+                        Mask::new_false(extent)
+                    };
+                    let selection = LocalSelection::from_mask(&mask, context)?;
+                    assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                    drop(mask);
+                    let mut execution = context.native_session().create_execution_ctx();
+                    for batch_rows in [8192, usize::MAX] {
+                        let mut start = 0;
+                        selection.for_each_batch(
+                            &input,
+                            &schema,
+                            batch_rows,
+                            context,
+                            &mut |batch| {
+                                assert!(keep);
+                                assert_eq!(batch.len(), (extent - start).min(batch_rows));
+                                assert_eq!(batch.dtype(), input.dtype());
+                                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                                for row in [0, batch.len() / 2, batch.len() - 1] {
+                                    assert_eq!(
+                                        batch.execute_scalar(row, &mut execution).unwrap(),
+                                        input.execute_scalar(start + row, &mut execution).unwrap()
+                                    );
+                                }
+                                start += batch.len();
+                                Ok(())
+                            },
+                        )?;
+                        assert_eq!(start, if keep { extent } else { 0 });
+                    }
+                    assert!(
+                        selection
+                            .for_each_batch(&input, &schema, 0, context, &mut |_| unreachable!())
+                            .is_err()
+                    );
+                    assert!(
+                        selection
+                            .for_each_batch(
+                                &source(extent + 1),
+                                &schema,
+                                1,
+                                context,
+                                &mut |_| unreachable!()
+                            )
+                            .is_err()
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            let snapshot = session.snapshot().memory;
+            assert_eq!(snapshot.reserved_bytes, 0);
+            // Only the projection's field metadata can need scratch. Even a
+            // temporary U16 take on a complete batch would exceed this bound.
+            assert!(snapshot.peak_reserved_bytes < 1024);
+        }
+    }
+}
+
+#[test]
+fn compact_local_selection_masks_preserve_missing_rows_and_nonidentity_gathers() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            for extent in [3, 65_536, 65_537] {
+                let input = source(extent);
+                let missing = extent / 2;
+                let mask = Mask::from_indices(extent, (0..extent).filter(|&i| i != missing));
+                let mut selection = LocalSelection::from_mask(&mask, context)?;
+                let mut seen = 0;
+                selection.for_each_batch(&input, &fields(&input), 8191, context, &mut |batch| {
+                    for row in [
+                        0,
+                        batch.len() - 1,
+                        missing.saturating_sub(seen).min(batch.len() - 1),
+                    ] {
+                        let pos = seen + row;
+                        assert_eq!(
+                            batch.execute_scalar(row, &mut execution).unwrap(),
+                            input
+                                .execute_scalar(pos + usize::from(pos >= missing), &mut execution)
+                                .unwrap()
+                        );
+                    }
+                    seen += batch.len();
+                    Ok(())
+                })?;
+                assert_eq!(seen, extent - 1);
+                if extent == 3 {
+                    selection = LocalSelection::new(extent, context)?;
+                    for row in [1, 1, 0] {
+                        selection.push(row)?;
+                    }
+                    let mut delivered = 0;
+                    selection.for_each_batch(
+                        &input,
+                        &fields(&input),
+                        3,
+                        context,
+                        &mut |batch| {
+                            for row in [1, 1, 0] {
+                                assert_eq!(
+                                    batch.execute_scalar(delivered, &mut execution).unwrap(),
+                                    input.execute_scalar(row, &mut execution).unwrap()
+                                );
+                                delivered += 1;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    assert_eq!(delivered, 3);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn compact_local_selection_masks_stop_at_cancellation_including_the_final_batch() {
+    for batch_rows in [2, 4] {
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let input = source(4);
+        let mut calls = 0;
+        let result =
+            session.with_native_execution_context(&CancellationToken::default(), |context| {
+                let selection = LocalSelection::from_mask(&Mask::new_true(4), context)?;
+                let result = selection.for_each_batch(
+                    &input,
+                    &fields(&input),
+                    batch_rows,
+                    context,
+                    &mut |_| {
+                        calls += 1;
+                        context.cancellation().cancel();
+                        Ok(())
+                    },
+                );
+                assert!(LocalSelection::from_mask(&Mask::new_false(4), context).is_err());
+                assert!(result.is_err());
+                result
+            });
+        assert_eq!(calls, 1);
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
     for extent in [0, 1, 65_535, 65_536, 65_537] {
         let input = source(extent);
@@ -45,7 +207,7 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 let mut selection = LocalSelection::new(extent, context)?;
                 assert_eq!(
-                    matches!(selection.rows, Indices::Compact(_)),
+                    matches!(selection.rows, AllOr::Some(Indices::Compact(_))),
                     extent <= 65_536
                 );
                 assert!(selection.push(extent).is_err());
@@ -83,6 +245,77 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
             .unwrap();
         assert_eq!(session.snapshot().memory.reserved_bytes, 0);
     }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn compact_local_selection_typed_filter_uses_no_ordinal_storage_for_uniform_masks() {
+    use crate::local_primitives::{
+        native_relational_expression::{Expression, Kind},
+        native_relational_observation,
+    };
+    use vortex::array::arrays::BoolArray;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let extent = 8192;
+    let flag = || {
+        Expression::new(
+            DType::Bool(Nullability::NonNullable),
+            Kind::Column("keep".into()),
+        )
+    };
+    let negated = Expression::new(
+        DType::Bool(Nullability::NonNullable),
+        Kind::Unary(shardloom_core::UnaryOp::Not, Box::new(flag())),
+    );
+    assert!(negated.filter_recipe().is_some());
+    assert!(flag().filter_recipe().is_none());
+    let values = source(extent);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (predicate, invert) in [(flag(), false), (negated, true)] {
+                for step in [0, 1, 2] {
+                    let keep = BoolArray::from_iter(
+                        (0..extent).map(|i| (step > 0 && i.is_multiple_of(step)) != invert),
+                    )
+                    .into_array();
+                    let input = StructArray::from_fields(&[
+                        ("keep", keep),
+                        ("n", logical_field_from_native_array(&values, "n")?),
+                    ])
+                    .unwrap()
+                    .into_array();
+                    let observation = native_relational_observation::Session::start();
+                    let mut rows = 0;
+                    super::super::transform::apply_filter(
+                        &predicate,
+                        &fields(&values),
+                        &input,
+                        context,
+                        &mut |batch| {
+                            assert_eq!(batch.dtype(), values.dtype());
+                            rows += batch.len();
+                            Ok(())
+                        },
+                    )?;
+                    let counts = observation.finish();
+                    let expected = extent.checked_div(step).unwrap_or(0);
+                    assert_eq!(rows, expected);
+                    // The alternating control needs both the local owner and a U16 take.
+                    let bytes = if step == 2 { (2 * expected) as u64 } else { 0 };
+                    let capacity = if step == 2 && !invert {
+                        2 * extent as u64
+                    } else {
+                        bytes
+                    };
+                    assert_eq!(counts.local_selection_capacity_bytes, capacity);
+                    assert_eq!(counts.take_index_bytes, bytes);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
 }
 
 #[test]

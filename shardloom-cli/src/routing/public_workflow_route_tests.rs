@@ -517,13 +517,25 @@ fn local_primitive_result_summary_lifts_segment_reuse_scopes_and_live_owners() {
     let payload = serde_json::json!({"scan_segment_reuse": {
         "hits": 2, "closed": true, "retained_entries": 0,
         "retention_live_owned_bytes": 97, "completed_segment_bytes": 9_007_199_254_740_993_u64,
+        "copied_bytes": 0, "shared_session_bytes": 240,
         "completed_segment_bytes_scope": "logical segments, not filesystem reads",
         "memory_scope": "evicted result slices retain full allocation credit",
         "unknown_future_counter": 123
     }});
     let mut fields = Vec::new();
     append_local_primitive_result_summary_evidence_fields(&mut fields, Some(&payload.to_string()));
-    assert_eq!(fields.len(), 7);
+    assert_eq!(fields.len(), 9);
+    assert_eq!(
+        field(&fields, "local_primitive_scan_segment_reuse_copied_bytes"),
+        "0"
+    );
+    assert_eq!(
+        field(
+            &fields,
+            "local_primitive_scan_segment_reuse_shared_session_bytes"
+        ),
+        "240"
+    );
     assert_eq!(
         field(&fields, "local_primitive_scan_segment_reuse_closed"),
         "true"

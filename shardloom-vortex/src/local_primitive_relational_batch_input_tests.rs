@@ -256,6 +256,56 @@ fn completion_input_end_is_required_even_for_empty_or_filtered_results() {
 }
 
 #[test]
+fn completion_input_stops_on_cancelled_empty_pull_and_restarts_at_the_first_row() {
+    let prepared = prepare(&scan(), 2 << 20).unwrap();
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    for cancel in [true, false] {
+        let token = CancellationToken::default();
+        let mut pulls = 0;
+        let mut input = |session: &ResidentVortexSession| {
+            pulls += 1;
+            match pulls {
+                1..=4 => {
+                    let empty = source(session, &[], &[])?;
+                    if cancel && pulls == 3 {
+                        token.cancel();
+                    }
+                    Ok(Some(empty))
+                }
+                5 => Ok(Some(source(session, &[Some(7)], &[Some("after empty")])?)),
+                6 => Ok(None),
+                _ => panic!("pulled after end of input"),
+            }
+        };
+        let collected = prepared
+            .with_batch_input(&mut input)
+            .unwrap()
+            .collect_jsonl(&token);
+        if cancel {
+            assert!(collected.err().unwrap().to_string().contains("cancel"));
+            assert_eq!(pulls, 3);
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+        } else {
+            let result = collected.unwrap();
+            assert_eq!(pulls, 6);
+            assert!(
+                result
+                    .execution
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .end_of_input_observed
+            );
+            assert_eq!(
+                json_rows(&result),
+                [serde_json::json!({"n":7,"s":"after empty"})]
+            );
+        }
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    }
+}
+
+#[test]
 fn completion_input_late_failure_cancellation_and_consumer_error_never_complete() {
     for failure in ["producer", "schema", "cancel", "consumer"] {
         let prepared = prepare(&scan(), 2 << 20).unwrap();

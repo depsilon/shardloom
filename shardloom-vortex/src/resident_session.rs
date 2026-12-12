@@ -1451,13 +1451,19 @@ impl PreparedVortexSource {
         let provider_workers = additional + source.runtime.provider_background_workers;
         let started = std::time::Instant::now();
         let generation = Arc::clone(source);
+        let cancellation = context.cancellation().clone();
         let Some(cache) = segment_reuse::ScanSegmentReuse::try_new(
             lease.operation_segment_source(),
             source.runtime.memory.clone(),
             policy,
+            source
+                .identity
+                .as_ref()
+                .map(|identity| context.scan_hits(identity)),
             move || {
-                generation
-                    .validate()
+                cancellation
+                    .check()
+                    .and_then(|()| generation.validate())
                     .map_err(|error| vortex_err!("{error}"))
             },
         )?

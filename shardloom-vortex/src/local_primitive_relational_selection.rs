@@ -1,4 +1,4 @@
-//! Local selection ordinals keep their narrowest admitted native storage width.
+//! Preserve native mask identity. Only mixed selections and gathers need ordinals.
 
 use super::{
     ArrayRef, DType, NativeExecutionContext, ReservedVec, Result, failed, project_selected_batch,
@@ -16,19 +16,28 @@ enum Indices {
     Wide(ReservedVec<usize>),
 }
 
-/// Width is fixed by the complete local source extent, never selected density.
-/// All positions remain explicit, ordered and checked before insertion.
+/// A mask or a complete in-order predicate can establish all or none.
+/// Explicit ordinals may repeat or reorder rows even at equal cardinality.
 pub(super) struct LocalSelection {
-    rows: Indices,
+    rows: AllOr<Indices>,
     source_rows: usize,
 }
 
 impl LocalSelection {
     pub(super) fn new(source_rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
+        Self::with_capacity(source_rows, source_rows, context)
+    }
+
+    fn with_capacity(
+        source_rows: usize,
+        selected_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
         context.check_cancelled()?;
+        // Ordinal width depends on the original extent, never on density.
         let rows = if source_rows <= usize::from(u16::MAX) + 1 {
             let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(source_rows)?;
+            rows.reserve(selected_rows)?;
             #[cfg(all(test, feature = "vortex-write"))]
             if source_rows != 0 {
                 super::selection_observation::owner(source_rows);
@@ -36,34 +45,84 @@ impl LocalSelection {
             Indices::Compact(rows)
         } else {
             let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(source_rows)?;
+            rows.reserve(selected_rows)?;
             Indices::Wide(rows)
+        };
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.local_selection_capacity_bytes += match &rows {
+                Indices::Compact(v) => v.values.capacity() * std::mem::size_of::<u16>(),
+                Indices::Wide(v) => v.values.capacity() * std::mem::size_of::<usize>(),
+            } as u64;
+        });
+        Ok(Self {
+            rows: AllOr::Some(rows),
+            source_rows,
+        })
+    }
+
+    pub(super) fn from_mask(mask: &Mask, context: &NativeExecutionContext<'_>) -> Result<Self> {
+        context.check_cancelled()?;
+        let source_rows = mask.len();
+        let rows = match mask.bit_buffer() {
+            AllOr::All => AllOr::All,
+            AllOr::None => AllOr::None,
+            AllOr::Some(bits) => {
+                let mut selection = Self::with_capacity(source_rows, mask.true_count(), context)?;
+                for (index, row) in bits.set_indices().enumerate() {
+                    if index.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    selection.push(row)?;
+                }
+                context.check_cancelled()?;
+                return Ok(selection);
+            }
         };
         Ok(Self { rows, source_rows })
     }
 
-    pub(super) fn from_mask(mask: &Mask, context: &NativeExecutionContext<'_>) -> Result<Self> {
-        let mut selection = Self::new(mask.len(), context)?;
-        match mask.bit_buffer() {
-            AllOr::All => selection.extend(0..mask.len(), context)?,
-            AllOr::None => {}
-            AllOr::Some(bits) => selection.extend(bits.set_indices(), context)?,
-        }
-        Ok(selection)
-    }
-
-    fn extend(
-        &mut self,
-        rows: impl Iterator<Item = usize>,
+    /// Residual predicates must run exactly once in source order. Until
+    /// the first change of truth value, the prefix needs no storage.
+    pub(super) fn from_predicate(
+        source_rows: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        for (index, row) in rows.enumerate() {
-            if index.is_multiple_of(1024) {
+        mut keep: impl FnMut(usize) -> Result<bool>,
+    ) -> Result<Self> {
+        context.check_cancelled()?;
+        let mut mixed = None;
+        let mut prefix = None;
+        for row in 0..source_rows {
+            if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            self.push(row)?;
+            let selected = keep(row)?;
+            let first = *prefix.get_or_insert(selected);
+            if mixed.is_none() && first != selected {
+                let mut positions = Self::new(source_rows, context)?;
+                if first {
+                    for prior in 0..row {
+                        if prior.is_multiple_of(1024) {
+                            context.check_cancelled()?;
+                        }
+                        positions.push(prior)?;
+                    }
+                }
+                mixed = Some(positions);
+            }
+            if selected && let Some(positions) = mixed.as_mut() {
+                positions.push(row)?;
+            }
         }
-        context.check_cancelled()
+        context.check_cancelled()?;
+        Ok(mixed.unwrap_or(Self {
+            rows: if prefix == Some(true) {
+                AllOr::All
+            } else {
+                AllOr::None
+            },
+            source_rows,
+        }))
     }
 
     pub(super) fn push(&mut self, row: usize) -> Result<()> {
@@ -71,8 +130,11 @@ impl LocalSelection {
             return Err(failed("selection ordinal exceeds its local source extent"));
         }
         match &mut self.rows {
-            Indices::Compact(rows) => rows.push(u16::try_from(row).map_err(vortex_error)?),
-            Indices::Wide(rows) => rows.push(row),
+            AllOr::Some(Indices::Compact(rows)) => {
+                rows.push(u16::try_from(row).map_err(vortex_error)?)
+            }
+            AllOr::Some(Indices::Wide(rows)) => rows.push(row),
+            AllOr::All | AllOr::None => Err(failed("cannot append to a complete mask selection")),
         }
     }
 
@@ -91,18 +153,31 @@ impl LocalSelection {
             ));
         }
         match &self.rows {
-            Indices::Compact(rows) => {
+            AllOr::None => {}
+            AllOr::All => {
+                for start in (0..self.source_rows).step_by(batch_rows) {
+                    context.check_cancelled()?;
+                    let end = start.saturating_add(batch_rows).min(self.source_rows);
+                    let selected = if start == 0 && end == self.source_rows {
+                        array.clone()
+                    } else {
+                        array.slice(start..end).map_err(vortex_error)?
+                    };
+                    consume(project_selected_batch(&selected, fields, context)?)?;
+                }
+            }
+            AllOr::Some(Indices::Compact(rows)) => {
                 for chunk in rows.values.chunks(batch_rows) {
                     consume(select_compact_batch(array, fields, chunk, context)?)?;
                 }
             }
-            Indices::Wide(rows) => {
+            AllOr::Some(Indices::Wide(rows)) => {
                 for chunk in rows.values.chunks(batch_rows) {
                     consume(select_batch(array, fields, chunk, context)?)?;
                 }
             }
         }
-        Ok(())
+        context.check_cancelled()
     }
 }
 
@@ -144,6 +219,10 @@ fn select_compact_batch(
         )?;
         #[cfg(all(test, feature = "vortex-write"))]
         super::selection_observation::take(rows.len());
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.take_index_bytes += std::mem::size_of_val(rows) as u64;
+        });
         array.take(indices).map_err(vortex_error)?
     };
     project_selected_batch(&selected, fields, context)

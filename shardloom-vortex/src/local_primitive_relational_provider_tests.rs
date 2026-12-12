@@ -56,12 +56,20 @@ fn filter(
     op: ComparisonOp,
     literal: ScalarValue,
 ) -> VortexRelationalPlan {
+    filter_expression(input, column(name), op, literal)
+}
+fn filter_expression(
+    input: VortexRelationalPlan,
+    left: Expression,
+    op: ComparisonOp,
+    literal: ScalarValue,
+) -> VortexRelationalPlan {
     VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
         input,
         predicate: Expression::new(
             ExprId::new("predicate").unwrap(),
             ExpressionKind::Compare {
-                left: Box::new(column(name)),
+                left: Box::new(left),
                 op,
                 right: Box::new(Expression::literal(
                     ExprId::new("literal").unwrap(),

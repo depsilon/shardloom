@@ -315,27 +315,13 @@ impl Table {
         }
         match self.slots.values[index] {
             Slot::Count(index) => {
-                for (row, group) in ordinals.iter() {
-                    if row.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    if measure.column.is_some() {
-                        if !validity
-                            .ok_or_else(|| failed("COUNT validity absent"))?
-                            .value(rows.map_or(row, |rows| rows[row]))
-                        {
-                            continue;
-                        }
-                    } else {
-                        #[cfg(all(test, debug_assertions))]
-                        super::super::native_relational_observation::record(|counts| {
-                            counts.aggregate_row_updates += 1;
-                        });
-                    }
-                    update_count(&mut self.counts[group * self.count_width + index], 1)?;
-                    #[cfg(all(test, debug_assertions))]
-                    super::super::native_relational_observation::record_count_update(1);
-                }
+                ordinals.count_runs(
+                    measure.column.is_some(),
+                    validity,
+                    rows,
+                    context,
+                    |group, run| run.apply(&mut self.counts[group * self.count_width + index]),
+                )?;
             }
             Slot::Numeric(index) => {
                 if let Some(KeyColumn::Numeric(owner)) = values {
@@ -376,57 +362,23 @@ impl Table {
         rows: Option<&[usize]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if rows.map_or(owner.len(), <[usize]>::len) != ordinals.len() {
-            return Err(failed("numeric group ordinals changed row count"));
-        }
-        if ordinals.len() != 0 {
-            #[cfg(all(test, debug_assertions))]
-            super::super::native_relational_observation::record(|counts| {
-                counts.aggregate_numeric_bound_batches += 1;
-                counts.aggregate_numeric_bound_rows += ordinals.len() as u64;
+        if owner.is_integer() {
+            return ordinals.visit_integer(owner, rows, context, |group, value| {
+                let state = &mut self.numbers[group * self.numeric_width + index];
+                update_integer_parts(&mut state.count, &mut state.sum, value)
             });
         }
-        if owner.is_integer() {
-            let update = |row: usize, value: Option<i128>| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                if let Some(value) = value {
-                    let state = &mut self.numbers[ordinals.at(row) * self.numeric_width + index];
-                    update_integer_parts(&mut state.count, &mut state.sum, value)?;
-                }
-                Ok(())
-            };
-            if let Some(rows) = rows {
-                owner.visit_selected_integer(rows, update)?;
-            } else {
-                owner.visit_integer(update)?;
-            }
-        } else {
-            let update = |row: usize, value, integer| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                if let Some(value) = value {
-                    let state = &mut self.numbers[ordinals.at(row) * self.numeric_width + index];
-                    update_numeric_parts(
-                        &mut state.count,
-                        &mut state.sum,
-                        &mut state.specials,
-                        value,
-                        integer,
-                        context.float_policy(),
-                    )?;
-                }
-                Ok(())
-            };
-            if let Some(rows) = rows {
-                owner.visit_selected_numeric(rows, update)?;
-            } else {
-                owner.visit_numeric(update)?;
-            }
-        }
-        Ok(())
+        ordinals.visit_numeric(owner, rows, context, |group, value, integer| {
+            let state = &mut self.numbers[group * self.numeric_width + index];
+            update_numeric_parts(
+                &mut state.count,
+                &mut state.sum,
+                &mut state.specials,
+                value,
+                integer,
+                context.float_policy(),
+            )
+        })
     }
 
     pub(super) fn finish(

@@ -655,7 +655,7 @@ impl Gather<'_> {
             );
         }
         let array = self.source_column(name, context)?;
-        take_column_with_policy(&array, &self.indices, dtype, policy, context)
+        take_column_with_policy(&array, Some(&self.indices), dtype, policy, context)
     }
 
     /// Validate the complete selected field before copying its retained prefix.
@@ -681,7 +681,8 @@ impl Gather<'_> {
             } else {
                 dtype
             };
-            let selected = select_column(&array, &self.indices, selected_dtype, &mut execution)?;
+            let selected =
+                select_column(&array, Some(&self.indices), selected_dtype, &mut execution)?;
             let numeric = if selected_dtype == dtype
                 && (matches!(dtype, DType::Primitive(..))
                     || crate::native_payload_schema::temporal_storage(dtype).is_some())
@@ -721,7 +722,7 @@ impl Gather<'_> {
         let retained_indices = self.indices.slice(0..retained).map_err(vortex_error)?;
         take_column_with_policy(
             &array,
-            &retained_indices,
+            Some(&retained_indices),
             dtype,
             native_payload::CopyPolicy::ValidateValues,
             context,
@@ -754,6 +755,12 @@ pub(crate) fn index_array(
     context: &NativeExecutionContext<'_>,
     mut value: impl FnMut(usize) -> Result<Option<usize>>,
 ) -> Result<ArrayRef> {
+    #[cfg(all(test, debug_assertions))]
+    super::native_relational_observation::record(|counts| {
+        counts.take_index_bytes = counts
+            .take_index_bytes
+            .saturating_add((rows as u64).saturating_mul(std::mem::size_of::<u64>() as u64));
+    });
     let dtype = DType::Primitive(
         PType::U64,
         if nullable {
@@ -776,15 +783,18 @@ pub(crate) fn index_array(
     )
 }
 
-pub(crate) fn take_column(
+/// Copy selected values into independent native storage. An absent index
+/// means the complete source in its original order. An explicit gather is
+/// never assumed to be identity, even if it has the same cardinality.
+pub(crate) fn take_column<'a>(
     array: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     take_column_with_policy(
         array,
-        indices,
+        indices.into(),
         dtype,
         native_payload::CopyPolicy::ValidateValues,
         context,
@@ -793,14 +803,14 @@ pub(crate) fn take_column(
 
 fn take_column_with_policy(
     array: &ArrayRef,
-    indices: &ArrayRef,
+    indices: Option<&ArrayRef>,
     dtype: &DType,
     policy: native_payload::CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     context.check_cancelled()?;
     if float16_promotion(array.dtype(), dtype) {
-        let selected = array.take(indices.clone()).map_err(vortex_error)?;
+        let selected = select_rows(array, indices)?;
         let float_policy = if policy == native_payload::CopyPolicy::PreserveUnobserved {
             shardloom_core::FloatPolicy::Extended
         } else {
@@ -809,15 +819,13 @@ fn take_column_with_policy(
         return promote_float16(&selected, dtype, float_policy, context);
     }
     if matches!(dtype, DType::Decimal(..))
+        || native_payload::is_nested(dtype)
         || (policy == native_payload::CopyPolicy::PreserveUnobserved
             && matches!(
                 dtype,
                 DType::Primitive(PType::F16 | PType::F32 | PType::F64, _)
             ))
     {
-        return native_payload::take_with_policy(array, indices, dtype, policy, context);
-    }
-    if native_payload::is_nested(dtype) {
         return native_payload::take_with_policy(array, indices, dtype, policy, context);
     }
     if let Some(output) = numeric_gather::try_copy(array, indices, dtype, context)? {
@@ -864,15 +872,15 @@ fn take_column_with_policy(
     } else {
         let variable = result_batch::VariableValues::try_new(&selected, &mut execution)?;
         #[cfg(test)]
-        super::native_relational_join_cost::leaf_copy(indices.len(), variable.is_some());
+        super::native_relational_join_cost::leaf_copy(selected.len(), variable.is_some());
         if let Some(variable) = variable {
-            variable.copy_column(dtype, indices.len(), &allocator, || {
+            variable.copy_column(dtype, selected.len(), &allocator, || {
                 context.check_cancelled()
             })?
         } else {
             result_batch::build_column_with_float_policy(
                 dtype,
-                indices.len(),
+                selected.len(),
                 &allocator,
                 context.float_policy(),
                 |row| {
@@ -936,15 +944,20 @@ pub(super) fn promote_float16(
     Ok(output)
 }
 
+fn select_rows(array: &ArrayRef, indices: Option<&ArrayRef>) -> Result<ArrayRef> {
+    match indices {
+        Some(indices) => array.take(indices.clone()).map_err(vortex_error),
+        None => Ok(array.clone()),
+    }
+}
+
 fn select_column(
     array: &ArrayRef,
-    indices: &ArrayRef,
+    indices: Option<&ArrayRef>,
     dtype: &DType,
     execution: &mut vortex::array::ExecutionCtx,
 ) -> Result<ArrayRef> {
-    Ok(array
-        .take(indices.clone())
-        .map_err(vortex_error)?
+    Ok(select_rows(array, indices)?
         .cast(dtype.clone())
         .map_err(vortex_error)?
         .execute::<Columnar>(execution)
@@ -991,7 +1004,7 @@ pub(super) fn take_batch_with_unobserved_fields(
     for (index, (name, dtype)) in fields.iter().enumerate() {
         columns.values.push(take_column_with_policy(
             &logical_field_from_native_array(array, name)?,
-            &indices,
+            Some(&indices),
             dtype,
             if unobserved_fields.contains(&index) {
                 native_payload::CopyPolicy::PreserveUnobserved

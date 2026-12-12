@@ -68,37 +68,25 @@ pub(super) fn accept_scan_batch_counts(
     if bloom_mask.as_ref().is_some_and(Mask::all_false) {
         return Ok(());
     }
-    if residual.is_none() {
-        if let Some(mask) = bloom_mask {
-            return LocalSelection::from_mask(&mask, context)?
-                .for_each_batch(array, fields, batch_rows, context, consume);
-        }
-        return emit_unfiltered_scan_batch(array, fields, batch_rows, context, consume);
-    }
-    let mut selection = LocalSelection::new(array.len(), context)?;
-    let mut values = residual
-        .map(|_| {
-            counts.residual_batches = counts
-                .residual_batches
-                .checked_add(1)
-                .ok_or_else(|| failed("residual batch counter overflow"))?;
-            super::super::prepared_unary::values::NativeBatch::new(array, columns, context)
-        })
-        .transpose()?;
-    for row in 0..array.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if bloom_mask.as_ref().is_some_and(|mask| !mask.value(row)) {
-            continue;
-        }
-        if let (Some(predicate), Some(values)) = (residual, values.as_mut())
-            && !predicate.matches_with(&mut |column| values.stat(column, row))?
-        {
-            continue;
-        }
-        selection.push(row)?;
-    }
+    let selection = if let Some(predicate) = residual {
+        counts.residual_batches = counts
+            .residual_batches
+            .checked_add(1)
+            .ok_or_else(|| failed("residual batch counter overflow"))?;
+        let mut values =
+            super::super::prepared_unary::values::NativeBatch::new(array, columns, context)?;
+        LocalSelection::from_predicate(array.len(), context, |row| {
+            if bloom_mask.as_ref().is_some_and(|mask| !mask.value(row)) {
+                return Ok(false);
+            }
+            predicate.matches_with(&mut |column| values.stat(column, row))
+        })?
+    } else {
+        LocalSelection::from_mask(
+            &bloom_mask.unwrap_or_else(|| Mask::new_true(array.len())),
+            context,
+        )?
+    };
     selection.for_each_batch(array, fields, batch_rows, context, consume)
 }
 
@@ -490,37 +478,6 @@ pub(super) fn prune_empty_file(
     })
 }
 
-fn emit_unfiltered_scan_batch(
-    array: &ArrayRef,
-    fields: &[(String, DType)],
-    batch_rows: usize,
-    context: &NativeExecutionContext<'_>,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<()> {
-    if batch_rows == 0 {
-        return Err(failed(
-            "selection source extent or output batch size changed",
-        ));
-    }
-    if array.is_empty() {
-        return Ok(());
-    }
-    let mut start = 0;
-    while start < array.len() {
-        context.check_cancelled()?;
-        let end = array.len().min(start.saturating_add(batch_rows));
-        let batch = if start == 0 && end == array.len() {
-            super::project_selected_batch(array, fields, context)?
-        } else {
-            let sliced = array.slice(start..end).map_err(vortex_error)?;
-            super::project_selected_batch(&sliced, fields, context)?
-        };
-        consume(batch)?;
-        start = end;
-    }
-    Ok(())
-}
-
 fn run_file(
     source: &PreparedVortexSource,
     plan: &LocalVortexScanPlan,
@@ -741,18 +698,14 @@ pub(super) fn run_owned_source_pushdown(
         if bloom_mask.as_ref().is_some_and(Mask::all_false) {
             return Ok(());
         }
-        if let Some(mask) = bloom_mask {
-            return LocalSelection::from_mask(&mask, context)?.for_each_batch(
-                &array,
-                fields,
-                batch_rows,
-                context,
-                &mut |filtered| consume(filter_satisfied, filtered),
-            );
-        }
-        emit_unfiltered_scan_batch(&array, fields, batch_rows, context, &mut |filtered| {
-            consume(filter_satisfied, filtered)
-        })
+        let mask = bloom_mask.unwrap_or_else(|| Mask::new_true(array.len()));
+        LocalSelection::from_mask(&mask, context)?.for_each_batch(
+            &array,
+            fields,
+            batch_rows,
+            context,
+            &mut |filtered| consume(filter_satisfied, filtered),
+        )
     };
     run_owned_array_with_probe_filters(
         owned,

@@ -23,6 +23,10 @@ struct ParquetFixture {
 
 impl ParquetFixture {
     fn new(name: &str, rows: usize, group_rows: usize) -> Self {
+        Self::with_keys(name, rows, group_rows, |i| i64::try_from(i).unwrap())
+    }
+
+    fn with_keys(name: &str, rows: usize, group_rows: usize, key: impl Fn(usize) -> i64) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "shardloom-demanded-contract-{name}-{}-{}",
@@ -38,9 +42,7 @@ impl ParquetFixture {
         let batch = RecordBatch::try_new(
             schema.clone(),
             vec![
-                Arc::new(Int64Array::from_iter_values(
-                    (0..rows).map(|i| i64::try_from(i).unwrap()),
-                )),
+                Arc::new(Int64Array::from_iter_values((0..rows).map(key))),
                 Arc::new(StringArray::from_iter_values(
                     (0..rows).map(|i| format!("row-{i:06}-{}", "x".repeat(32))),
                 )),
@@ -182,6 +184,141 @@ fn worker_execution_scope_shares_policy_merges_delta_and_preserves_chrysalis_cov
 
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
+fn early_filter_keeps_original_positions_and_reads_only_surviving_parquet_groups() {
+    use shardloom_core::{ComparisonOp, StatValue};
+    // The range at 8191..8194 crosses a key batch boundary. The middle
+    // group has only negative keys and each retained group has one such row.
+    const GROUP: usize = 8195;
+    let fixture = ParquetFixture::with_keys("middle", GROUP * 3, GROUP, |i| {
+        if i / GROUP == 1 || i % GROUP == 1 {
+            -1
+        } else {
+            i64::try_from(i).unwrap()
+        }
+    });
+    let expected = [2, 3, 4, 417, 8191, 8192, 8193, 16390, 16392, 16393, 24584];
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |ctx| {
+            let source = LocalColumnarSource::admit(&fixture.path, "parquet", &memory, &token)?;
+            let prepared = source.prepare(
+                &SourceDemand {
+                    projection: ProjectionRequest::Columns(vec![
+                        ColumnRef::new("k")?,
+                        ColumnRef::new("v")?,
+                    ]),
+                    ..SourceDemand::default()
+                },
+                &session,
+                &token,
+            )?;
+            let nonnegative = PredicateExpr::Compare {
+                column: ColumnRef::new("k")?,
+                op: ComparisonOp::GtEq,
+                value: StatValue::Int64(0),
+            };
+            let members = PredicateExpr::InList {
+                column: ColumnRef::new("k")?,
+                values: std::iter::once(-1)
+                    .chain(expected)
+                    .map(StatValue::Int64)
+                    .collect(),
+                negated: false,
+            };
+            let mut reader = prepared.open_row_group_range_with_filters(
+                0..3,
+                Some((nonnegative, true)),
+                Some(members),
+                false,
+                Arc::from([]),
+                false,
+                true,
+                ctx,
+            )?;
+            let metrics = reader.metrics.clone();
+            let observed = metrics.completed_ranges.get_or_init(Default::default);
+            let mut positions = Vec::new();
+            let mut keys = Vec::new();
+            let mut exec = ctx.native_session().create_execution_ctx();
+            while let Some((batch, selection, satisfaction)) =
+                reader.next_native_with_selection(&session, ctx)?
+            {
+                assert!(satisfaction.mandatory_predicate_satisfied);
+                let array = batch.batch_array(ctx)?;
+                let BatchRowSelection::Sparse { ranges, rows } = selection else {
+                    panic!("lost sparse coordinates")
+                };
+                assert_eq!(rows, array.len() as u64);
+                positions.extend(ranges.iter().cloned().flatten());
+                let key = crate::local_primitives::logical_field_from_native_array(array, "k")?;
+                let payload = crate::local_primitives::logical_field_from_native_array(array, "v")?;
+                for i in 0..array.len() {
+                    let k = key
+                        .execute_scalar(i, &mut exec)
+                        .unwrap()
+                        .as_primitive()
+                        .as_::<i64>()
+                        .unwrap();
+                    let v = payload.execute_scalar(i, &mut exec).unwrap();
+                    assert_eq!(
+                        v.as_utf8().value().unwrap().as_str(),
+                        format!("row-{k:06}-{}", "x".repeat(32))
+                    );
+                    keys.push(k);
+                }
+            }
+            assert_eq!(keys, expected);
+            assert_eq!(positions, expected.map(|i| u64::try_from(i).unwrap()));
+            check_pruned_reads(
+                &prepared,
+                &observed.lock().unwrap(),
+                &reader.report()?,
+                (GROUP * 2) as u64,
+                expected.len() as u64,
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+fn check_pruned_reads(
+    prepared: &PreparedColumnarSource,
+    observed: &[(u64, u64)],
+    report: &ColumnarReadReport,
+    key_rows: u64,
+    selected: u64,
+) {
+    let file = prepared.source.parquet_file(0);
+    let metadata = file.metadata.metadata();
+    let chunks = [0, 2]
+        .map(|i| metadata.row_group(i))
+        .into_iter()
+        .flat_map(|group| {
+            group
+                .columns()
+                .iter()
+                .map(parquet::file::metadata::ColumnChunkMetaData::byte_range)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(observed, chunks);
+    assert_eq!(report.row_groups_pruned, 1);
+    assert_eq!(report.key_filter_rows_decoded, key_rows);
+    assert_eq!(report.key_filter_rows_selected, selected);
+    assert_eq!(report.payload_rows_decoded, selected);
+    assert_eq!(report.data_read_requests, chunks.len() as u64);
+    assert_eq!(
+        report.data_read_bytes,
+        chunks.iter().map(|(_, n)| *n).sum::<u64>()
+    );
 }
 
 #[test]

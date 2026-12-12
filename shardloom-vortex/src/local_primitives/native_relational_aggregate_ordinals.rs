@@ -1,0 +1,187 @@
+//! Scalar and grouped measures use the same ordered input. A matched frame
+//! supplies source positions. No numeric values or group IDs are copied here.
+
+use super::{
+    Mask, NativeExecutionContext, NativeNumericOwner, ReservedVec, Result, failed, update_count,
+    vortex_error,
+};
+
+/// Scalar aggregates share one group without allocating an ordinal per row.
+pub(super) enum GroupOrdinals {
+    Scalar(usize),
+    Grouped(ReservedVec<usize>),
+}
+
+/// A scalar mask adds its cardinality atomically. For sequential group or
+/// match updates the valid prefix before the first overflow must survive.
+pub(super) struct CountRun {
+    weight: u64,
+    preserve_prefix: bool,
+}
+
+impl CountRun {
+    pub(super) fn apply(self, state: &mut u64) -> Result<()> {
+        if let Err(error) = update_count(state, self.weight) {
+            if self.preserve_prefix && *state != u64::MAX {
+                #[cfg(all(test, debug_assertions))]
+                super::super::native_relational_observation::record_count_update(u64::MAX - *state);
+                *state = u64::MAX;
+            }
+            return Err(error);
+        }
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record_count_update(self.weight);
+        Ok(())
+    }
+}
+
+impl GroupOrdinals {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Scalar(rows) => *rows,
+            Self::Grouped(groups) => groups.values.len(),
+        }
+    }
+
+    pub(super) fn at(&self, row: usize) -> usize {
+        debug_assert!(row < self.len());
+        match self {
+            Self::Scalar(_) => 0,
+            Self::Grouped(groups) => groups.values[row],
+        }
+    }
+
+    /// Combine only adjacent *resolved* group ordinals. The next batch may
+    /// repeat a group or assign entirely different codes to the same values.
+    /// Source rows can be discontiguous or repeated after a join.
+    pub(super) fn count_runs(
+        &self,
+        column: bool,
+        validity: Option<&Mask>,
+        rows: Option<&[usize]>,
+        context: &NativeExecutionContext<'_>,
+        mut apply: impl FnMut(usize, CountRun) -> Result<()>,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        let validity = if column {
+            Some(validity.ok_or_else(|| failed("COUNT validity absent"))?)
+        } else {
+            None
+        };
+        if rows.is_some_and(|rows| rows.len() != self.len())
+            || (rows.is_none() && validity.is_some_and(|mask| mask.len() != self.len()))
+        {
+            return Err(failed("COUNT group ordinals changed row count"));
+        }
+        let mut emit = |group, weight: usize| -> Result<()> {
+            apply(
+                group,
+                CountRun {
+                    weight: u64::try_from(weight).map_err(vortex_error)?,
+                    preserve_prefix: rows.is_some() || matches!(self, Self::Grouped(_)),
+                },
+            )
+        };
+        if let Self::Scalar(len) = self
+            && (rows.is_none() || validity.is_none())
+        {
+            emit(0, validity.map_or(*len, Mask::true_count))?;
+            return context.check_cancelled();
+        }
+
+        let mut current = 0;
+        // The weight is bounded by the number of ordinals in this batch.
+        let mut weight = 0;
+        for (row, group) in self.iter() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if current != group {
+                if weight != 0 {
+                    emit(current, weight)?;
+                }
+                current = group;
+                weight = 0;
+            }
+            if let Some(validity) = validity {
+                let source = rows.map_or(row, |rows| rows[row]);
+                if source >= validity.len() {
+                    return Err(failed("COUNT source row exceeds validity"));
+                }
+                weight += usize::from(validity.value(source));
+            } else {
+                weight += 1;
+            }
+        }
+        if weight != 0 {
+            emit(current, weight)?;
+        }
+        context.check_cancelled()
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        (0..self.len()).map(|row| (row, self.at(row)))
+    }
+
+    fn bind_numeric(&self, owner: &NativeNumericOwner, rows: Option<&[usize]>) -> Result<()> {
+        if rows.map_or(owner.len(), <[usize]>::len) != self.len() {
+            return Err(failed("numeric group ordinals changed row count"));
+        }
+        #[cfg(all(test, debug_assertions))]
+        if self.len() != 0 {
+            super::super::native_relational_observation::record(|counts| {
+                counts.aggregate_numeric_bound_batches += 1;
+                counts.aggregate_numeric_bound_rows += self.len() as u64;
+            });
+        }
+        Ok(())
+    }
+
+    // Dispatch type and validity once per batch. NULLs still visit the
+    // cancellation boundary. Floating inputs retain their original order.
+    pub(super) fn visit_integer(
+        &self,
+        owner: &NativeNumericOwner,
+        rows: Option<&[usize]>,
+        context: &NativeExecutionContext<'_>,
+        mut update: impl FnMut(usize, i128) -> Result<()>,
+    ) -> Result<()> {
+        self.bind_numeric(owner, rows)?;
+        let visit = |row: usize, value| {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if let Some(value) = value {
+                update(self.at(row), value)?;
+            }
+            Ok(())
+        };
+        match rows {
+            Some(rows) => owner.visit_selected_integer(rows, visit),
+            None => owner.visit_integer(visit),
+        }
+    }
+
+    pub(super) fn visit_numeric(
+        &self,
+        owner: &NativeNumericOwner,
+        rows: Option<&[usize]>,
+        context: &NativeExecutionContext<'_>,
+        mut update: impl FnMut(usize, f64, bool) -> Result<()>,
+    ) -> Result<()> {
+        self.bind_numeric(owner, rows)?;
+        let visit = |row: usize, value, integer| {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if let Some(value) = value {
+                update(self.at(row), value, integer)?;
+            }
+            Ok(())
+        };
+        match rows {
+            Some(rows) => owner.visit_selected_numeric(rows, visit),
+            None => owner.visit_numeric(visit),
+        }
+    }
+}

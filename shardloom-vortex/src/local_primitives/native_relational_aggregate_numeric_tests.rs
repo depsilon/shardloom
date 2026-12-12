@@ -172,12 +172,110 @@ fn compare(column: &ArrayRef, count: u64) {
                 }
                 let retained = memory.snapshot().reserved_bytes;
                 let observed =
-                    accumulate_grouped_numeric(&mut actual, &ordinals, 2, 1, owner, context);
+                    accumulate_numeric(&mut actual, &ordinals, 2, 1, owner, None, context);
                 assert_eq!(observed.err().map(|failure| failure.to_string()), error);
                 for (actual, expected) in actual.iter().zip(&expected) {
                     assert_same(actual, expected);
                 }
                 assert_eq!(memory.snapshot().reserved_bytes, retained);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn numeric_match_positions_keep_repeats_order_and_partial_state_on_error() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for column in [
+                PrimitiveArray::from_option_iter([
+                    None,
+                    Some(i64::MIN),
+                    Some(i64::MAX),
+                    Some(7),
+                    Some(-7),
+                ])
+                .into_array(),
+                PrimitiveArray::from_option_iter([
+                    None,
+                    Some(-1.0e24),
+                    Some(1.0e24),
+                    Some(7.0),
+                    Some(f64::INFINITY),
+                ])
+                .into_array(),
+            ] {
+                let values = keys(&column, context)?;
+                let KeyColumn::Numeric(owner) = &values else {
+                    panic!("numeric owner")
+                };
+                let binding = scalar_spec(Function::Sum);
+                let rows = [2, 0, 3, 3, 1, 3, 4, 2];
+                let mut groups = ReservedVec::new(context.memory())?;
+                for group in [1, 0, 1, 0, 1, 1, 1, 0] {
+                    groups.push(group)?;
+                }
+                for ordinals in [
+                    GroupOrdinals::Grouped(groups),
+                    GroupOrdinals::Scalar(rows.len()),
+                ] {
+                    let mut actual = vec![State::default(); 4];
+                    let mut expected = actual.clone();
+                    let before = memory.snapshot();
+                    let reference = ordinals.iter().try_for_each(|(row, group)| {
+                        let value = values.raw_cell(rows[row])?;
+                        update(
+                            &mut expected[group * 2 + 1],
+                            &binding.measures[0],
+                            Some(value),
+                            context,
+                        )
+                    });
+                    let observed = accumulate_numeric(
+                        &mut actual,
+                        &ordinals,
+                        2,
+                        1,
+                        owner,
+                        Some(&rows),
+                        context,
+                    );
+                    assert_eq!(
+                        reference.err().map(|e| e.to_string()),
+                        observed.err().map(|e| e.to_string())
+                    );
+                    for (actual, expected) in actual.iter().zip(&expected) {
+                        assert_same(actual, expected);
+                    }
+                    assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                    assert_eq!(
+                        memory.snapshot().peak_reserved_bytes,
+                        before.peak_reserved_bytes
+                    );
+                    let short = accumulate_numeric(
+                        &mut actual,
+                        &ordinals,
+                        2,
+                        1,
+                        owner,
+                        Some(&rows[1..]),
+                        context,
+                    );
+                    assert!(
+                        short
+                            .unwrap_err()
+                            .to_string()
+                            .contains("ordinals changed row count")
+                    );
+                    for (actual, expected) in actual.iter().zip(&expected) {
+                        assert_same(actual, expected);
+                    }
+                }
             }
             Ok(())
         })
@@ -491,7 +589,15 @@ fn composed_numeric_consumer_needs_no_heap_kernel_and_checks_cancelled_null_rows
                     )?)
                 };
             let retained = memory.snapshot().reserved_bytes;
-            let result = accumulate_numeric(&mut state, owner, context);
+            let result = accumulate_numeric(
+                std::slice::from_mut(&mut state),
+                &GroupOrdinals::Scalar(array.len()),
+                1,
+                0,
+                owner,
+                None,
+                context,
+            );
             if cancelled {
                 assert!(result.unwrap_err().to_string().contains("cancel"));
             } else {
@@ -500,12 +606,14 @@ fn composed_numeric_consumer_needs_no_heap_kernel_and_checks_cancelled_null_rows
             assert_same(&state, &State::default());
             assert_eq!(memory.snapshot().reserved_bytes, retained);
             let mut grouped = [State::default()];
-            let result = accumulate_grouped_numeric(
+            let rows = [2048, 0, 2048];
+            let result = accumulate_numeric(
                 &mut grouped,
-                &GroupOrdinals::Scalar(array.len()),
+                &GroupOrdinals::Scalar(rows.len()),
                 1,
                 0,
                 owner,
+                Some(&rows),
                 context,
             );
             if cancelled {

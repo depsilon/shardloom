@@ -237,32 +237,9 @@ struct NativeExtreme {
     key: KeyColumn,
 }
 
-/// Scalar aggregates share one group without allocating an ordinal per row.
-enum GroupOrdinals {
-    Scalar(usize),
-    Grouped(ReservedVec<usize>),
-}
-
-impl GroupOrdinals {
-    fn len(&self) -> usize {
-        match self {
-            Self::Scalar(rows) => *rows,
-            Self::Grouped(groups) => groups.values.len(),
-        }
-    }
-
-    fn at(&self, row: usize) -> usize {
-        debug_assert!(row < self.len());
-        match self {
-            Self::Scalar(_) => 0,
-            Self::Grouped(groups) => groups.values[row],
-        }
-    }
-
-    fn iter(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        (0..self.len()).map(|row| (row, self.at(row)))
-    }
-}
+#[path = "native_relational_aggregate_ordinals.rs"]
+mod ordinals;
+use ordinals::GroupOrdinals;
 
 /// Only adjacent compatible measures share this owner, including exact native
 /// aliases of a completed projection result. A different column or
@@ -1280,23 +1257,11 @@ impl<'a> Aggregate<'a> {
                     )?;
                 continue;
             }
-            if measure.function == Function::Count && self.groups.is_none() {
-                // COUNT(column) needs only the already-executed parent validity.
-                // The selected array and its mask share the measure's FILTER
-                // domain, so no value preparation or per-row update is needed.
-                let count = if column.is_some() {
-                    validity
-                        .ok_or_else(|| failed("COUNT validity absent"))?
-                        .true_count()
-                } else {
-                    array.len()
-                };
-                add_count(
-                    &mut self.states.values[measure_index],
-                    u64::try_from(count).map_err(vortex_error)?,
-                )?;
-                #[cfg(all(test, debug_assertions))]
-                super::native_relational_observation::record_count_update(count as u64);
+            if measure.function == Function::Count {
+                let width = self.spec.measures.len();
+                ordinals.count_runs(column.is_some(), validity, None, context, |group, run| {
+                    run.apply(&mut self.states.values[group * width + measure_index].count)
+                })?;
                 continue;
             }
             if let Some(distinct) = self.distinct.values[measure_index].as_mut() {
@@ -1383,15 +1348,14 @@ impl<'a> Aggregate<'a> {
                         owner.len(),
                         context,
                     )?;
-                } else if self.groups.is_none() {
-                    accumulate_numeric(&mut self.states.values[measure_index], owner, context)?;
                 } else {
-                    accumulate_grouped_numeric(
+                    accumulate_numeric(
                         &mut self.states.values,
                         ordinals,
                         self.spec.measures.len(),
                         measure_index,
                         owner,
+                        None,
                         context,
                     )?;
                 }
@@ -1460,15 +1424,6 @@ impl<'a> Aggregate<'a> {
                     continue;
                 }
                 let state = &mut self.states.values[state_index];
-                if count_validity {
-                    if validity
-                        .ok_or_else(|| failed("COUNT validity absent"))?
-                        .value(row)
-                    {
-                        update(state, measure, None, context)?;
-                    }
-                    continue;
-                }
                 let value = values.map(|values| values.raw_cell(row)).transpose()?;
                 #[cfg(all(test, debug_assertions))]
                 super::native_relational_observation::record(|counts| {
@@ -1672,43 +1627,6 @@ impl<'a> Aggregate<'a> {
     }
 }
 
-fn accumulate_numeric(
-    state: &mut State,
-    owner: &NativeNumericOwner,
-    context: &NativeExecutionContext<'_>,
-) -> Result<()> {
-    if owner.len() == 0 {
-        return Ok(());
-    }
-    #[cfg(all(test, debug_assertions))]
-    super::native_relational_observation::record(|counts| {
-        counts.aggregate_numeric_bound_batches += 1;
-        counts.aggregate_numeric_bound_rows += owner.len() as u64;
-    });
-    if owner.is_integer() {
-        return owner.visit_integer(|row, value| {
-            // NULL rows still participate in the original cancellation cadence.
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if let Some(value) = value {
-                update_integer_parts(&mut state.count, &mut state.sum, value)?;
-            }
-            Ok(())
-        });
-    }
-    owner.visit_numeric(|row, value, integer| {
-        // NULL rows still participate in the original cancellation cadence.
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if let Some(value) = value {
-            update_numeric(state, value, integer, context.float_policy())?;
-        }
-        Ok(())
-    })
-}
-
 fn update_integer_parts(count: &mut u64, sum: &mut NumericAggregateSum, value: i128) -> Result<()> {
     update_count(count, 1)?;
     sum.add_i128(value);
@@ -1757,52 +1675,28 @@ fn update_numeric_parts(
     Ok(())
 }
 
-fn accumulate_grouped_numeric(
+fn accumulate_numeric(
     states: &mut [State],
     ordinals: &GroupOrdinals,
     width: usize,
     measure_index: usize,
     owner: &NativeNumericOwner,
+    rows: Option<&[usize]>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
-    if owner.len() != ordinals.len() {
-        return Err(failed("numeric group ordinals changed row count"));
-    }
-    if owner.len() == 0 {
-        return Ok(());
-    }
-    // Dispatch once around the whole borrowed batch, retaining the same
-    // per-measure, per-row update sequence without a boxed call for every row.
-    #[cfg(all(test, debug_assertions))]
-    super::native_relational_observation::record(|counts| {
-        counts.aggregate_numeric_bound_batches += 1;
-        counts.aggregate_numeric_bound_rows += owner.len() as u64;
-    });
     if owner.is_integer() {
-        return owner.visit_integer(|row, value| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if let Some(value) = value {
-                let state = &mut states[ordinals.at(row) * width + measure_index];
-                update_integer_parts(&mut state.count, &mut state.sum, value)?;
-            }
-            Ok(())
+        return ordinals.visit_integer(owner, rows, context, |group, value| {
+            let state = &mut states[group * width + measure_index];
+            update_integer_parts(&mut state.count, &mut state.sum, value)
         });
     }
-    owner.visit_numeric(|row, value, integer| {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if let Some(value) = value {
-            update_numeric(
-                &mut states[ordinals.at(row) * width + measure_index],
-                value,
-                integer,
-                context.float_policy(),
-            )?;
-        }
-        Ok(())
+    ordinals.visit_numeric(owner, rows, context, |group, value, integer| {
+        update_numeric(
+            &mut states[group * width + measure_index],
+            value,
+            integer,
+            context.float_policy(),
+        )
     })
 }
 

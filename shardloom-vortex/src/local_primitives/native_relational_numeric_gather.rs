@@ -25,7 +25,7 @@ struct Chunk {
 
 // Inspect only physical storage whose value and validity access cannot execute
 // another provider. Encoded leaves retain selected-input provider evaluation.
-fn primitive_leaf(mut array: &ArrayRef) -> Option<&ArrayRef> {
+pub(super) fn primitive_leaf(mut array: &ArrayRef) -> Option<&ArrayRef> {
     for _ in 0..8 {
         let Some(chunked) = array.as_opt::<Chunked>() else {
             break;
@@ -49,19 +49,85 @@ fn primitive_leaf(mut array: &ArrayRef) -> Option<&ArrayRef> {
     }
 }
 
-pub(super) fn try_copy(
+/// Positions for already admitted host integer indices. Validate the entire
+/// index domain before observing any source value. A full input needs no
+/// position storage and has no null indices.
+pub(super) struct Positions {
+    indices: Option<NativeNumericOwner>,
+    pub(super) len: usize,
+}
+
+impl Positions {
+    pub(super) fn new(
+        indices: Option<&ArrayRef>,
+        source_len: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let Some(indices) = indices else {
+            return Ok(Self {
+                indices: None,
+                len: source_len,
+            });
+        };
+        let len = indices.len();
+        let indices = NativeNumericOwner::new(
+            indices
+                .as_opt::<Primitive>()
+                .expect("admitted primitive indices")
+                .into_owned(),
+            &mut context.native_session().create_execution_ctx(),
+        )?;
+        for (row, &position) in indices.primitive().as_slice::<u64>().iter().enumerate() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if indices.validity().value(row)
+                && usize::try_from(position).map_or(true, |position| position >= source_len)
+            {
+                return Err(super::failed("gather index exceeds native input"));
+            }
+        }
+        Ok(Self {
+            indices: Some(indices),
+            len,
+        })
+    }
+
+    pub(super) fn position(&self, row: usize) -> Result<Option<usize>> {
+        let Some(indices) = &self.indices else {
+            return Ok(Some(row));
+        };
+        if !indices.validity().value(row) {
+            return Ok(None);
+        }
+        usize::try_from(indices.primitive().as_slice::<u64>()[row])
+            .map(Some)
+            .map_err(vortex_error)
+    }
+}
+
+pub(super) fn try_copy<'a>(
     array: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
     let DType::Primitive(ptype, _) = dtype else {
         return Ok(None);
     };
+    let indices = match indices.into() {
+        Some(array) if matches!(array.dtype(), DType::Primitive(PType::U64, _)) => {
+            let Some(leaf) = primitive_leaf(array) else {
+                return Ok(None);
+            };
+            Some(leaf)
+        }
+        Some(_) => return Ok(None),
+        None => None,
+    };
     if array.dtype().as_nonnullable() != dtype.as_nonnullable()
-        || (!dtype.is_nullable() && (array.dtype().is_nullable() || indices.dtype().is_nullable()))
-        || !matches!(indices.dtype(), DType::Primitive(PType::U64, _))
-        || primitive_leaf(indices).is_none()
+        || (!dtype.is_nullable()
+            && (array.dtype().is_nullable() || indices.is_some_and(|i| i.dtype().is_nullable())))
     {
         return Ok(None);
     }
@@ -72,27 +138,7 @@ pub(super) fn try_copy(
         return Ok(None);
     }
     let mut execution = context.native_session().create_execution_ctx();
-    let selection = NativeNumericOwner::new(
-        primitive_leaf(indices)
-            .expect("admitted selection")
-            .as_opt::<Primitive>()
-            .expect("admitted primitive")
-            .into_owned(),
-        &mut execution,
-    )?;
-    let positions = selection.primitive().as_slice::<u64>();
-    // Check the complete index domain before selected-value validation. The
-    // pinned unchecked scalar take kernel can panic on an invalid coordinate.
-    for (row, &position) in positions.iter().enumerate() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if selection.validity().value(row)
-            && usize::try_from(position).map_or(true, |position| position >= array.len())
-        {
-            return Err(super::failed("gather index exceeds native input"));
-        }
-    }
+    let selection = Positions::new(indices, array.len(), context)?;
     let mut owners = ReservedVec::new(context.memory())?;
     owners.reserve(chunks)?;
     let mut start = 0;
@@ -142,15 +188,15 @@ pub(super) fn try_copy(
     }?;
     #[cfg(test)]
     crate::local_primitives::native_relational_join_cost::direct_numeric_gather(
-        indices.len(),
+        selection.len,
         chunks,
     );
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
         counts.numeric_output_copy_batches += 1;
-        counts.numeric_output_copy_rows += indices.len() as u64;
+        counts.numeric_output_copy_rows += selection.len as u64;
         counts.numeric_gather_direct_batches += 1;
-        counts.numeric_gather_direct_rows += indices.len() as u64;
+        counts.numeric_gather_direct_rows += selection.len as u64;
     });
     context.check_cancelled()?;
     Ok(Some(output))
@@ -159,23 +205,21 @@ pub(super) fn try_copy(
 fn copy<T: NativePType + HostBufferElement + Copy>(
     dtype: &DType,
     sources: &[Chunk],
-    selection: &NativeNumericOwner,
+    selection: &Positions,
     context: &NativeExecutionContext<'_>,
     validate: impl Fn(T) -> Result<()>,
 ) -> Result<ArrayRef> {
-    let positions = selection.primitive().as_slice::<u64>();
     result_batch::build_numeric_column::<T>(
         dtype,
-        positions.len(),
+        selection.len,
         &context.native_session().host_allocator(),
         |row| {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if !selection.validity().value(row) {
+            let Some(position) = selection.position(row)? else {
                 return Ok(None);
-            }
-            let position = usize::try_from(positions[row]).map_err(vortex_error)?;
+            };
             let index = sources.partition_point(|source| source.start <= position) - 1;
             let source = &sources[index];
             let local = position - source.start;

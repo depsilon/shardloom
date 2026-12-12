@@ -501,9 +501,14 @@ fn optional_table_admission_pressure_skips_without_registering_a_source_read() {
     let memory = LiveMemoryPool::new(1024).unwrap();
     let held = memory.reserve(1024).unwrap();
     let source = source(128);
-    let cache =
-        ScanSegmentReuse::try_new(source.clone(), memory.clone(), policy(1024, 2), || Ok(()))
-            .unwrap();
+    let cache = ScanSegmentReuse::try_new(
+        source.clone(),
+        memory.clone(),
+        policy(1024, 2),
+        None,
+        || Ok(()),
+    )
+    .unwrap();
     assert!(cache.is_none());
     assert_eq!(source.calls.load(Ordering::SeqCst), 0);
     assert_eq!(memory.snapshot().reserved_bytes, 1024);

@@ -59,7 +59,7 @@ pub(crate) fn allocation_capacity(len: usize, alignment: Alignment) -> VortexRes
 
 impl HostAllocator for ReservedHostAllocator {
     fn allocate(&self, len: usize, alignment: Alignment) -> VortexResult<WritableHostBuffer> {
-        // Pinned Vortex 0.90 DefaultHostAllocator requests len + preferred
+        // Pinned Vortex 0.93 DefaultHostAllocator requests len + preferred
         // alignment bytes. Charge that capacity, not just the logical slice.
         let capacity = allocation_capacity(len, alignment)?;
         let lease = reserve(&self.memory, capacity)?;
@@ -116,6 +116,29 @@ struct ReservedWritableBuffer {
     lease: MemoryLease,
 }
 
+// Only the allocator which paid for the actual storage can issue this
+// proof. A separate metadata lease, even of equal size, cannot qualify.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+struct HostAllocation {
+    len: usize,
+    lease: MemoryLease,
+}
+
+/// Capacity pinned by one complete native host allocation, if provable.
+/// The owner is attached to the immutable buffer at freeze. A shortened view
+/// shares that owner but cannot recover a larger extent. Extra lifetime
+/// obligations (for example, a delivery credit) hide the proof. A whole
+/// but over-aligned buffer must not pin more than an independent copy.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) fn whole_allocation(buffer: &ByteBuffer, memory: &LiveMemoryPool) -> Option<u64> {
+    let owner = buffer.retained_owner::<HostAllocation>()?;
+    let capacity = owner.lease.bytes();
+    (owner.len == buffer.len()
+        && owner.lease.pool().owns_same_pool(memory)
+        && allocation_capacity(buffer.len(), Alignment::DEFAULT_ALIGNMENT).ok() == Some(capacity))
+    .then_some(capacity)
+}
+
 impl HostBufferMut for ReservedWritableBuffer {
     fn len(&self) -> usize {
         self.buffer.len()
@@ -131,9 +154,17 @@ impl HostBufferMut for ReservedWritableBuffer {
 
     fn freeze(self: Box<Self>) -> ByteBuffer {
         let Self { buffer, lease } = *self;
-        buffer
-            .freeze()
-            .with_retained_owner(std::sync::Arc::new(lease))
+        let buffer = buffer.freeze();
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
+        {
+            let owner = HostAllocation {
+                len: buffer.len(),
+                lease,
+            };
+            buffer.with_typed_retained_owner(std::sync::Arc::new(owner))
+        }
+        #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
+        buffer.with_retained_owner(std::sync::Arc::new(lease))
     }
 }
 
@@ -230,6 +261,29 @@ mod tests {
         assert!(!is_owned_reservation_denial(&vortex_err!(
             "cancelled; memory reservation denied:"
         )));
+    }
+
+    #[test]
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    fn allocation_proof_requires_the_same_grant_complete_extent_and_no_extra_owners() {
+        let memory = LiveMemoryPool::new(8192).unwrap();
+        let foreign = LiveMemoryPool::new(8192).unwrap();
+        let allocator = ReservedHostAllocator::new(memory.clone());
+        let buffer = allocator
+            .allocate(1024, Alignment::new(64))
+            .unwrap()
+            .freeze();
+        let capacity = memory.snapshot().reserved_bytes;
+        assert_eq!(whole_allocation(&buffer, &memory), Some(capacity));
+        assert_eq!(whole_allocation(&buffer, &foreign), None);
+        assert_eq!(whole_allocation(&buffer.slice(0..512), &memory), None);
+        assert_eq!(whole_allocation(&buffer.slice(512..), &memory), None);
+        let covered = retain_credit(buffer.clone(), memory.reserve(7).unwrap());
+        assert_eq!(whole_allocation(&covered, &memory), None);
+        let imported = retain_credit(ByteBuffer::zeroed(1024), memory.reserve(capacity).unwrap());
+        assert_eq!(whole_allocation(&imported, &memory), None);
+        drop((buffer, covered, imported));
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]
