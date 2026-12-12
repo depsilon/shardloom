@@ -253,15 +253,81 @@ Current autonomous execution order:
 
 ### Current execution
 
-This checklist is the current work sequence. The read-only local workboard reads
-these same rows and the completed ledger; there is no separate board status to
-maintain. Hosted closeout continues alongside the next implementation when it
-has no unresolved dependency. Items 19, 20 and CG-1 through CG-23 remain open.
-After the deep-traversal PR checkpoint, shared native capability incorporation
-precedes all unfinished item 20 work. Remaining deep traversal is deferred until
-after Foundry integration under the November 17 maintainer reprioritization. Item 20 obligations absorbed into that plan are
-handled there; every unabsorbed remainder follows it, including capability,
-workflow, performance and acceptance work recorded in the historical notes.
+The December 11 [whole-engine design review](native-execution-design-review-2026-12-11.md)
+sets the next local implementation order inside **item 20**, under RFC 0044.
+The workboard reads this checklist and the completed ledger. Items 19 and 20
+and [CG-1 through CG-23](#competitive-engine-track) remain open. Shared
+incorporation merged in #1699 and the bounded traversal checkpoint in #1711
+keeps public depth limits unchanged. Further depth expansion retains its
+Foundry dependency. Portable host and Foundry proofs proceed when their
+environments are available. Other item 20 obligations remain below.
+
+- [ ] **Shared execution from source to result (item 20)**
+  - Source and scope: the December 11 design direction and the
+    [analytical program](#everyday-analytical-completion). First close differences
+    in supported operations, then advance capabilities through the same owners.
+    Keep source-specific read strategies behind the native relational binder.
+  - Current state and intake review: the local changes below address observed
+    differences under the maintainer's one-path rule. Only surface
+    syntax, transport and I/O adapters vary at the edges. Existing parallel
+    workers stay inside one physical execution. Preserve prior experiment
+    decisions and separate hosted integration requirements.
+  - V1 scope classification: `required_for_v1` covers correctness and ownership
+    of supported requests. New optimization mechanisms are
+    `v1_candidate_pending_feasibility`. Published package scope is unchanged.
+  - ShardLoom technique review: propagate sink demand to metadata and encoded
+    providers. Trace Capillary work units and dynamic admission to actual work.
+    Keep PulseWeave proposals separate from applied scheduling, use existing
+    certificate tiers and keep engine measurements on matching clocks.
+  - Execution checklist:
+    - [x] Correct integer windows, eliminate duplicate Python action serialization
+      and relation preparation, inspect bound inputs and narrow eligible mixed
+      joins. Verify values, hidden-field validation and readback locally
+      (PERF-04, PERF-10, CG-5, CG-19, CG-20).
+    - [x] Use one bound action for native Python inspection and execution.
+      Cover a registered relation joined to a file, one-shot producers,
+      pending metadata and resource checks, and refused policies and targets.
+    - [x] Carry published aggregate names through composition, HAVING and
+      ordering. Remove text-based alias reconstruction and the eight-operation
+      Python cutoff. Keep computed fields in their own scope.
+    - [x] Register portable memory inputs and lower declared operations through
+      shared CLI and embedded workflow preparation. Verify repeated use of a
+      range and keep explicit primitive payloads distinct from advisory SQL.
+    - [x] Exercise a mixed daily report through all five interfaces. Check
+      actual column demand, NULLs, tie order, held batches, failed publication,
+      one execution with two outputs, independent reopen and a second query.
+    - [x] Respect the active compute pool grant during morsel assignment and
+      preserve overlapping restrictions on release. Verify assignment and
+      peak active workers. Preserve the prior advisory ingest decision.
+    - [x] Correct constant-only projection cardinality in the benchmark-only
+      Polars adapter. Keep the original observation and failed rows intact.
+    - [ ] Converge declaration, route, preparation and action for the same
+      request across the five interfaces. Retire duplicate decisions after
+      parity and denial tests (PERF-02, PERF-10, CG-11, CG-12, CG-21).
+    - [ ] Extend the mixed report with generation changes, matched wide
+      controls and shifted key distributions. Verify preserved validation
+      with the same physical requirements (CG-1, CG-2, CG-7, CG-13, CG-15).
+    - [ ] Complete the owner audit across operators and delivery under shared
+      pressure. Include reuse invalidation, explicit preparation and cancellation
+      after a partial commit (CG-3, CG-4, CG-8, CG-14, CG-16, CG-17, CG-19).
+    - [ ] Apply the Order 6 layout and Order 7 scheduling decision tests only
+      where the preceding evidence establishes removable work. Record each
+      retain, drop or deferral and remove losing runtime changes.
+    - [ ] Validate held-out complete workflows and installed interfaces, then
+      evaluate a separately authorized comparable baseline (PERF-12, CG-5, CG-6).
+  - Next outcome and implementation scope: follow the
+    [deletion plan](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions)
+    through Python, typed native, embedded workflow and CLI callers. Remove
+    the duplicate decision for each proved family and update its public contract.
+  - Verification: use the [local checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
+    and owner-specific gates below. Link completed evidence in the ledger
+    after integration. No new benchmark run, external effects or distribution
+    changes are implied.
+  - Acceptance: follow the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
+    and the existing common acceptance contract. Require
+    `fallback_attempted=false` and `external_engine_invoked=false`. A placeholder
+    path cannot satisfy CG-3. No gate or release closes here.
+
 The direct Parquet aggregation concurrency, durable aggregate-state lifetime,
 and early key-first runtime-filter propagation follow-on
 ([design note](native-direct-parquet-agg-runtime-filter-2026-11-25.md),
@@ -2290,6 +2356,10 @@ relevant type, memory, extension and commit contracts. Keep CG-1 through CG-23
 visible and independent; this implementation does not automatically close them.
 
 - [ ] **Item 20: shared analytical breadth, semantics and performance**
+  - The [current execution checklist](#current-execution) owns the next
+    shared changes. The December 11 [design and acceptance tests](native-execution-design-review-2026-12-11.md)
+    apply to both capability and performance work. Keep one planner and
+    executor behind thin user-surface and I/O adapters.
   - Source: the October 24 completion requirements below and the October 26
     [program contract](native-broad-query-program-2026-10-26.md), including the
     maintainer's five-interface parity and shared/modular implementation requirements.
@@ -2300,11 +2370,8 @@ visible and independent; this implementation does not automatically close them.
     analytical capabilities and the broader item-20 completion remain unfinished.
     This is requested post-1.0 implementation, not a retroactive release blocker.
     The November 17 [shared incorporation contract](native-shared-capability-incorporation-2026-11-17.md)
-    extends these owners and investigation F; the Current execution checklist
-    owns its priority. All unfinished item 20 work not absorbed into that plan
-    follows it; historical sequencing in this section does not advance any
-    remainder ahead of the new plan. Completed item 23 remains accepted in its
-    existing scope.
+    merged in #1699 for the recorded scope. Completed item 23 remains
+    accepted in its existing scope.
   - Intake review: existing parity, ordinary CTEs/parameters and harness guards
     are reused; new breadth and strict semantics are accepted; connectors retain
     their owners; one Polars comparison per selected case is now authorized for
@@ -2315,8 +2382,7 @@ visible and independent; this implementation does not automatically close them.
     separate and Vortex-native input/output explicit.
   - **Two unfinished tracks remain inside item 20:** capability/workflow completion
     and the performance checklist immediately below. Capability PRs do not close
-    the performance track. Both unfinished tracks follow the November 17
-    incorporation plan except for obligations absorbed into that plan itself.
+    the performance track. Both use the same source, operator and result owners.
   - **Direct-Parquet aggregation and early join-filter follow-on (`2026-11-25`):**
     anchored against `dd7b441998430aebbcf61bbb3879cc54c339d0af` and **merged** in
     [PR #1722](https://github.com/depsilon/shardloom/pull/1722) at
