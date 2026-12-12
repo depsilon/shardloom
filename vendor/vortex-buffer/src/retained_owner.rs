@@ -3,13 +3,28 @@
 
 //! Ordered release of explicit buffer owners, without opaque nested Bytes owners.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use crate::BufferBacking;
 
 pub(crate) struct RetainedBufferOwner {
     pub(crate) backing: Option<Arc<BufferBacking>>,
-    pub(crate) owner: Option<Arc<dyn Send + Sync>>,
+    pub(crate) owner: Option<Attachment>,
+}
+
+pub(crate) enum Attachment {
+    Opaque(Arc<dyn Send + Sync>),
+    Typed(Arc<dyn Any + Send + Sync>),
+}
+
+impl Attachment {
+    fn into_opaque(self) -> Arc<dyn Send + Sync> {
+        match self {
+            Self::Opaque(owner) => owner,
+            Self::Typed(owner) => owner,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -34,7 +49,7 @@ impl Drop for RetainedBufferOwner {
     fn drop(&mut self) {
         let mut pending = PendingOwners::default();
         if let Some(owner) = self.owner.take() {
-            pending.0.push(owner);
+            pending.0.push(owner.into_opaque());
         }
         let mut current = self.backing.take();
         while let Some(backing) = current {
@@ -47,7 +62,7 @@ impl Drop for RetainedBufferOwner {
                 BufferBacking::Retained(mut retained) => {
                     current = retained.backing.take();
                     if let Some(owner) = retained.owner.take() {
-                        pending.0.push(owner);
+                        pending.0.push(owner.into_opaque());
                     }
                 }
                 backing => {

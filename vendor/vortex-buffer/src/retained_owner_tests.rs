@@ -18,6 +18,24 @@ use crate::{Alignment, Buffer, ByteBuffer};
 const DEPTH: usize = 8192;
 const STACK: usize = 128 * 1024;
 
+#[test]
+fn typed_outer_owner_never_searches_past_a_new_attachment() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let buffer = Buffer::from(vec![1u64, 2]).with_typed_retained_owner(probe(0, &log, None));
+    let slice = buffer.slice(1..2).into_byte_buffer();
+    assert_eq!(slice.retained_owner::<Probe>().unwrap().id, 0);
+    assert!(slice.retained_owner::<usize>().is_none());
+    let opaque: Arc<dyn Send + Sync> = probe(1, &log, None);
+    let covered = slice.with_retained_owner(opaque);
+    assert!(covered.retained_owner::<Probe>().is_none());
+    let last = covered.with_typed_retained_owner(probe(2, &log, None));
+    assert_eq!(last.retained_owner::<Probe>().unwrap().id, 2);
+    drop(buffer);
+    assert!(log.lock().unwrap().is_empty());
+    drop(last);
+    assert_eq!(*log.lock().unwrap(), [0, 1, 2]);
+}
+
 struct Probe {
     id: usize,
     log: Arc<Mutex<Vec<usize>>>,
