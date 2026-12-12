@@ -5261,6 +5261,7 @@ class ReleaseScriptTests(unittest.TestCase):
         current = module.cargo_lock_versions(REPO_ROOT)
         for dependency, previous, expected_prs, patch_pr in (
             ("serde_json", "1.0.151", (1151, 1570), 1570),
+            ("serde_json", "1.0.154", (1151, 1570), 1570),
             ("sha2", "0.11.0", (1152, 1569), 1569),
             ("rusqlite", "0.41.1", (1153, 1636, 1705), 1705),
             ("libsqlite3-sys", "0.39.1", (1153, 1636, 1705), 1705),
@@ -6198,6 +6199,21 @@ jobs:
             "workflow job ci-gate-matrix missing artifact ref: target/ci-gate-matrix-report.json",
             status["blockers"],
         )
+
+    def test_ci_gate_matrix_grouped_rust_commands_are_complete_and_unique(self) -> None:
+        module = self._load_script_module("check_ci_gate_matrix.py", "grouped_rust_ci_test")
+        workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        doc = (REPO_ROOT / "docs/release/ci-gate-matrix.md").read_text(encoding="utf-8")
+        for job_id in ("rust-baseline", "rust-feature-matrix"):
+            lane = next(lane for lane in module.REQUIRED_LANES if lane.job_id == job_id)
+            self.assertEqual(module.lane_status(lane, workflow, doc)["status"], "passed")
+            section = module.workflow_job_section(workflow, job_id)
+            for command in lane.commands:
+                with self.subTest(job=job_id, command=command):
+                    line, = [line for line in section.splitlines() if line.endswith(command)]
+                    for replacement in ("", line + "\n" + line, "      # " + command):
+                        broken = workflow.replace(section, section.replace(line + "\n", replacement + "\n"))
+                        self.assertTrue(module.lane_status(lane, broken, doc)["blockers"])
 
     def test_ci_gate_matrix_requires_cancellable_aggregation_jobs(self) -> None:
         module = self._load_script_module(

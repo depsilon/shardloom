@@ -2332,6 +2332,141 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             native.WindowExpression("sum", "bad", source_column="value",
                                     aggregate_order_by=[("id", False, None)])
 
+    def test_mixed_daily_report_ranking_replay_and_reopen(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        from shardloom import functions as f
+
+        pa, native = self.pa, self.native
+        with tempfile.TemporaryDirectory(prefix="shardloom-mixed-daily-") as directory:
+            root = Path(directory)
+            orders, customers = root / "orders.parquet", root / "customers.vortex"
+            parquet.write_table(pa.table({
+                "k": [7, 7, 8, 8, 7, 9, None, 111], "day": [1, 1, 1, 2, 2, 3, 4, 5],
+                "amount": [1, 5, 3, None, 4, 999, 111, 555], "unused": ["s" * 4096] * 8,
+            }), orders, row_group_size=2)
+            expected = [
+                dict(region="east", day=2, daily=4.0, rolling=10.0, position=1),
+                dict(region="east", day=1, daily=6.0, rolling=6.0, position=2),
+                dict(region="west", day=2, daily=None, rolling=3.0, position=3),
+            ]
+            saved, ipc = root / "report.vortex", root / "report.arrow"
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+                ctx.from_rows([dict(k=7, region="east", active=1), dict(k=8, region="west", active=1),
+                               dict(k=9, region="south", active=0)]).write_vortex(customers, check=True)
+                # The native file comes first. Its format alone cannot determine
+                # whether this action needs a compatibility input adapter.
+                joined = ctx.read_vortex(customers).filter("active=1").join(
+                    ctx.read_parquet(orders), on="k").select(
+                        "f.region AS region", "d.day AS day", "d.amount AS amount")
+                daily = joined.group_by("region", "day").agg(daily=f.sum("amount"))
+                moving = sl.Window.partition_by("region").order_by("day").rows_between(-1, 0)
+                ranked = sl.Window.order_by("rolling", "region", "day", descending=True)
+                frame = (daily.select("region", "day", "daily", f.sum("daily").over(moving).alias("rolling"))
+                         .select("region", "day", "daily", "rolling", f.row_number().over(ranked).alias("position"))
+                         .sort("position").limit(3))
+                self.assertEqual(frame.route(check=True).route_id, "native_vortex_relational_collect")
+                self.assertEqual(frame.run().envelope.field("output_row_count"), "3")
+                bound = native.WindowFrame("rows", ("preceding", native.FrameOffset.number(
+                    native.Expression.literal(1))), ("current_row", None))
+                typed = native.Relation.scan(str(customers)).filter(
+                    native.Expression.column("active") == native.Expression.literal(1))
+                typed = typed.join(native.Relation.scan(str(orders)), [("k", "k")], [
+                    ("left", "region", "region"), ("right", "day", "day"), ("right", "amount", "amount"),
+                ], kind="inner").aggregate(["region", "day"], [("sum", "amount", "daily")])
+                typed = typed.window(["region", "day", "daily"], [native.WindowExpression(
+                    "sum", "rolling", source_column="daily", partition_by=["region"],
+                    order_by=[("day", False, None)], frame=bound)])
+                typed = typed.window(["region", "day", "daily", "rolling"], [native.WindowExpression(
+                    "row_number", "position", order_by=[(key, True, None) for key in ("rolling", "region", "day")]
+                )]).sort([("position", False, None)]).limit(3)
+                statement = (
+                    "WITH grouped AS (SELECT c.region AS region, o.day AS day, SUM(o.amount) AS daily "
+                    f"FROM '{customers}' c JOIN '{orders}' o ON c.k=o.k WHERE c.active=1 "
+                    "GROUP BY c.region, o.day), totals AS (SELECT region, day, daily, SUM(daily) OVER "
+                    "(PARTITION BY region ORDER BY day ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling "
+                    "FROM grouped) SELECT region, day, daily, rolling, ROW_NUMBER() OVER "
+                    "(ORDER BY rolling DESC, region DESC, day DESC) AS position FROM totals ORDER BY position LIMIT 3"
+                )
+                tables = self.all_surfaces(frame, typed, statement, {
+                    "native_source_demand_available_columns": "4",
+                    "native_source_demand_projected_columns": "3",
+                    "native_source_demand_prepared_input_bytes_written": "0",
+                })
+                for table in tables:
+                    self.assertEqual(table.schema, tables[0].schema)
+                    self.assertEqual(table.to_pylist(), expected)
+                retained = frame.collect()
+                with frame.iter_batches(batch_rows=1) as stream:
+                    held = next(stream)
+                existing = root / "existing.arrow"
+                existing.write_bytes(b"unchanged")
+                with self.assertRaises(sl.ShardLoomCommandError):
+                    frame.fanout({"vortex": saved, "arrow_ipc": existing}, check=True)
+                self.assertFalse(saved.exists())
+                self.assertEqual(existing.read_bytes(), b"unchanged")
+                report = frame.fanout({"vortex": saved, "arrow_ipc": ipc}, check=True).envelope
+                self.assertEqual(report.field("native_vortex_result_export_replay_count"), "2")
+                self.assertEqual(report.field("native_vortex_result_export_fanout_count"), "1")
+            orders.unlink()
+            customers.unlink()
+            self.assertEqual(retained.to_arrow().to_pylist(), expected)
+            self.assertEqual(held.to_arrow().to_pylist(), expected[:1])
+            with pa.ipc.open_file(ipc) as independent:
+                self.assertEqual(independent.read_all().to_pylist(), expected)
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=1) as reader:
+                saved_frame = reader.read_vortex(saved)
+                self.assertEqual(saved_frame.collect().to_arrow().to_pylist(), expected)
+                self.assertEqual(saved_frame.filter("position = 1").select("region").collect().to_rows(),
+                                 ({"region": "east"},))
+
+    def test_mixed_file_join_window_prunes_the_private_side_on_every_surface(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        from shardloom import functions as f
+
+        pa, native = self.pa, self.native
+        with tempfile.TemporaryDirectory(prefix="shardloom-mixed-window-") as directory, (
+            sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+        ) as ctx:
+            fact, dim = Path(directory) / "orders.parquet", Path(directory) / "customers.vortex"
+            lo, hi = -(1 << 63), (1 << 63) - 1
+            parquet.write_table(pa.table({
+                "id": [1, 2, 3, 4], "k": [7, 8, 7, 9], "n": [lo, 8, hi, None],
+                "unneeded": ["wide" * 1024] * 4,
+            }), fact, row_group_size=2)
+            ctx.from_rows([{"k": 7}]).write_vortex(dim, check=True)
+            expected = pa.table({"id": [1, 3], "total": [float(lo), -1.0], "mean": [float(lo), -0.5]})
+            window = sl.Window.order_by("id").rows_between(-1, 0)
+            bounds = native.WindowFrame("rows", ("preceding", native.FrameOffset.number(
+                native.Expression.literal(1))), ("current_row", None))
+            for side, alias, left, right in (("left", "f", fact, dim), ("right", "d", dim, fact)):
+                with self.subTest(fact_side=side):
+                    joined = ctx.read(left).join(ctx.read(right), on="k").select(
+                        f"{alias}.id AS id", f"{alias}.n AS n")
+                    frame = joined.select("id", f.sum("n").over(window).alias("total"),
+                                          f.avg("n").over(window).alias("mean")).sort("id")
+                    typed = native.Relation.scan(str(left)).join(
+                        native.Relation.scan(str(right)), [("k", "k")],
+                        [(side, name, name) for name in ("id", "n", "unneeded")],
+                        kind="inner").project([(name, native.Expression.column(name)) for name in ("id", "n")])
+                    relation = typed.window(["id"], [
+                        native.WindowExpression(op, name, source_column="n",
+                            order_by=[("id", False, None)], frame=bounds)
+                        for op, name in (("sum", "total"), ("avg", "mean"))
+                    ]).sort([("id", False, None)])
+                    over = f"OVER (ORDER BY {alias}.id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"
+                    sql = (f"SELECT {alias}.id AS id, SUM({alias}.n) {over} AS total, "
+                           f"AVG({alias}.n) {over} AS mean FROM '{left}' AS f "
+                           f"JOIN '{right}' AS d ON f.k=d.k ORDER BY id")
+                    for table in self.all_surfaces(frame, relation, sql, {
+                        "native_source_demand_available_columns": "4",
+                        "native_source_demand_projected_columns": "3",
+                        "native_source_demand_prepared_input_bytes_written": "0",
+                    }):
+                        self.assertEqual(table.schema, expected.schema)
+                        self.assertEqual(table.to_pylist(), expected.to_pylist())
+
     def test_renamed_grouped_count_filter_selects_shared_provider_on_every_surface(self):
         import shardloom as sl
         native, session, pa = self.native, self.session, self.pa

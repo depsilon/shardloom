@@ -30,10 +30,14 @@ pub(super) fn rebind(
         match plan {
             Plan::Input(_) => return Err(failed("native declaration input is not bound")),
             Plan::Scan(scan) => {
-                let Some(uris) = sources.get(&leaf(&scan.source_uri)) else {
+                let Some(uris) = sources.uris.get(&leaf(&scan.source_uri)) else {
                     // A SQL child already resolved its physical source through
                     // this same map. It must remain inside that admitted set.
-                    if sources.values().any(|uris| uris.contains(&scan.source_uri)) {
+                    if sources
+                        .uris
+                        .values()
+                        .any(|uris| uris.contains(&scan.source_uri))
+                    {
                         continue;
                     }
                     return Err(failed("native source was not declared"));

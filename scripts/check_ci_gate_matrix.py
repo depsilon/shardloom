@@ -832,8 +832,20 @@ def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
             )
         if not re.search(rf"(?m)^    if: {re.escape(condition)}$", job_section):
             blockers.append(f"workflow job {lane.job_id} must aggregate failures but honor cancellation")
+    # A longer cargo command (e.g. --all-features) must never stand in for
+    # a missing default build. Check each grouped command exactly once.
+    if lane.job_id in {"rust-baseline", "rust-feature-matrix"}:
+        commands = re.findall(r"(?m)^ +(?:run: )?(cargo [^\n]+)$", job_section)
+        if lane.job_id == "rust-feature-matrix" and not re.search(
+            r"(?m)^        run: \$\{\{ matrix\.command \}\}$", job_section
+        ):
+            blockers.append("Rust feature matrix must execute its command groups")
+    else:
+        commands = None
     for command in lane.commands:
-        if command not in job_section:
+        if commands is not None and commands.count(command) != 1:
+            blockers.append(f"workflow job {lane.job_id} must run command exactly once: {command}")
+        elif command not in job_section:
             blockers.append(f"workflow job {lane.job_id} missing command: {command}")
         if command not in doc:
             blockers.append(f"doc missing command: {command}")

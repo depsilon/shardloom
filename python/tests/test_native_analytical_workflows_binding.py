@@ -50,7 +50,7 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
                         (actual.schema, expected.schema))
         self.assertEqual(describe(actual), describe(expected))
 
-    def complete(self, cases):
+    def complete(self, cases, *, expected_fields=None):
         """Collect, stream, persist and independently read every declared result."""
         outputs, retained = [], []
         for name, frame, expected in cases:
@@ -58,6 +58,8 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
                 result = frame.collect(check=True)
                 self.assertEqual(result.envelope.field("fallback_attempted"), "false")
                 self.assertEqual(result.envelope.field("external_engine_invoked"), "false")
+                for key, value in (expected_fields or {}).items():
+                    self.assertEqual(result.envelope.field(key), value, key)
                 self.equal(result.to_arrow(), expected)
                 retained.append((result, expected))
                 batches = []
@@ -87,6 +89,206 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
                 self.equal(reader.read_vortex(native_path).collect(check=True).to_arrow(), expected)
                 with self.pa.ipc.open_file(arrow_path) as independent:
                     self.equal(independent.read_all(), expected)
+
+    def test_native_actions_do_not_serialize_a_bound_frame_for_the_cli(self):
+        ctx = self.context
+        ctx.register("items", ctx.from_rows([{"id": 1}, {"id": 2}]))
+        frame = ctx.sql("SELECT id FROM items WHERE id > :floor", parameters={"floor": 1}).limit(1)
+        expected = ({"id": 2},)
+        single = self.root / "one.vortex"
+        native, compat = self.root / "many.vortex", self.root / "many.arrow"
+        with (
+            patch.object(type(frame), "_relation_statement", side_effect=AssertionError("extra SQL")),
+            patch.object(type(frame), "_declared_input_kwargs", side_effect=AssertionError("CLI inputs")),
+        ):
+            self.assertEqual(frame.explain(check=True).field("source_count"), "1")
+            self.assertEqual(frame.route(check=True).envelope.field("source_count"), "1")
+            self.assertEqual(frame.collect().to_rows(), expected)
+            self.assertEqual(frame.count().to_rows(), ({"count": 1},))
+            self.assertEqual(frame.run().envelope.field("output_row_count"), "1")
+            with frame.iter_batches(batch_rows=1) as batches:
+                self.assertEqual([batch.to_arrow().to_pylist() for batch in batches], [list(expected)])
+            frame.write_vortex(single, check=True)
+            frame.fanout({"vortex": native, "arrow_ipc": compat}, check=True)
+        for output in (single, native):
+            self.assertEqual(ctx.read_vortex(output).collect().to_rows(), expected)
+        with self.pa.ipc.open_file(compat) as independent:
+            self.assertEqual(independent.read_all().to_pylist(), list(expected))
+
+    def test_bound_route_and_execution_keep_registered_orders_and_parameters(self):
+        ctx = self.context
+        ctx.register("orders", ctx.from_rows([{"id": 1, "n": 7}, {"id": 3, "n": 10}]))
+        _, path = self.source(self.pa.table({"id": [1, 2, 3], "name": ["A", "B", "C"]}), "customers")
+        query = ctx.sql(f"SELECT o.id AS id, c.name AS name FROM orders o JOIN '{path}' AS c "
+                        "ON o.id = c.id WHERE o.n > :low ORDER BY id LIMIT 2", parameters={"low": 8})
+        binding = query._native_plan.plan
+        report = query.route(bounded=True, check=True)
+        self.assertTrue(report.as_dict()["side_effect_free"])
+        route = report.envelope
+        self.assertEqual(route.field("route_scope"), "bound_action")
+        self.assertEqual(route.field("source_count"), "2")
+        self.assertEqual(route.field("physical_plan_status"), "pending")
+        self.assertEqual(route.field("resource_admission_status"), "pending")
+        self.assertEqual(route.field("runtime_execution"), "false")
+        self.assertFalse(route.fallback.attempted)
+        self.assertNotIn(str(path), str(route.raw))
+        self.assertNotIn("orders", str(route.raw))
+        self.assertIs(query._native_plan.plan, binding)
+        for options in ({"bounded": False}, {"execution_policy": "direct"},
+                        {"materialization_policy": "zero_decode"}, {"requested_output": "write_vortex"}):
+            with self.subTest(options=options):
+                blocked = query.route(**options).envelope
+                self.assertTrue(blocked.is_error)
+                with self.assertRaises(self.sl.ShardLoomCommandError) as error:
+                    query.route(**options, check=True)
+                self.assertEqual(error.exception.envelope.raw, blocked.raw)
+        self.assertEqual(query.collect(check=True).to_rows(), ({"id": 3, "name": "C"},))
+        self.assertEqual(query.route(check=True).envelope.raw, route.raw)
+        memory = ctx.from_rows([{"id": 1}])
+        self.assertTrue(memory.route(execution_policy="native_vortex").envelope.is_error)
+        self.assertTrue(memory.run(execution_policy="native_vortex", check=False).envelope.is_error)
+        target = self.root / "named.arrow"
+        memory.route(requested_output="write-arrow-ipc", output_ref=target, check=True)
+        memory.run(requested_output="write-arrow-ipc", output_ref=target, check=True)
+        with self.pa.ipc.open_file(target) as reader:
+            self.assertEqual(reader.read_all().to_pylist(), [{"id": 1}])
+
+    def test_explain_uses_the_bound_declaration_without_reading_or_exposing_inputs(self):
+        ctx = self.context
+        absent = ctx.read_parquet(self.root / "private-file.parquet")
+        selected = absent.filter("id > 12345").select("id")
+        direct = selected.explain(check=True)
+        target = self.root / "private-destination.vortex"
+        route = selected.route(requested_output="write_vortex", output_ref=target, check=True).envelope
+        self.assertFalse(target.exists())
+        self.assertNotIn("private-", str(route.raw))
+        self.assertIsNone(selected._native_plan.plan)
+        self.assertEqual(direct.command, "explain")
+        self.assertEqual(direct.field("explain_scope"), "native_declaration")
+        self.assertEqual(direct.field("source_count"), "1")
+        self.assertEqual(direct.field("repeated_source_count"), "0")
+        self.assertEqual(direct.field("data_read"), "false")
+        self.assertFalse(direct.fallback.attempted)
+        self.assertNotIn("private-file", str(direct.raw))
+        self.assertNotIn("12345", str(direct.raw))
+        ctx.register("unused", absent)
+        ctx.register("items", ctx.from_rows([{"id": 1}, {"id": 2}]))
+        query = ctx.sql("SELECT l.id FROM items l JOIN items r ON l.id = r.id "
+                        "WHERE l.id > :floor", parameters={"floor": 1})
+        report = query.explain(check=True)
+        self.assertEqual(report.field("bound_relation_count"), "1")
+        self.assertEqual(report.field("source_count"), "1")
+        self.assertEqual(report.field("repeated_source_count"), "1")
+        self.assertEqual(report.field("runtime_execution"), "false")
+        self.assertEqual(report.field("external_engine_invoked"), "false")
+        self.assertEqual(query.collect().to_rows(), ({"id": 2},))
+        self.assertEqual(query.explain().raw, report.raw)
+        self.assertTrue(query.estimate().is_error)
+
+    def test_explain_does_not_replace_a_childs_spill_specific_binding(self):
+        left = self.context.from_rows([{"id": 1}])
+        right = self.context.from_rows([{"id": 1}])
+        query = left.join(right, on="id").select("f.id AS id")
+        cached = right.client._native_backend_for().declaration(right, spill="disabled")
+        self.assertEqual(query.explain(check=True).field("source_count"), "2")
+        self.assertEqual(query.route(check=True).envelope.field("source_count"), "2")
+        self.assertIs(right._native_plan.plan, cached)
+        self.assertIsNone(left.source._native_plan.plan)
+        self.assertIsNone(query._native_plan.plan)
+
+    def test_explain_preserves_native_binding_diagnostics_and_check(self):
+        invalid = self.context.read_parquet(self.root / "absent.parquet").filter("id > :missing")
+        report = invalid.explain()
+        self.assertTrue(report.is_error)
+        self.assertEqual(report.command, "explain")
+        self.assertIn("missing scalar parameter", report.human_text)
+        with self.assertRaises(self.sl.ShardLoomCommandError) as failure:
+            invalid.explain(check=True)
+        self.assertEqual(failure.exception.envelope.raw, report.raw)
+
+    def test_schema_and_collection_share_standalone_vortex_aggregate_names(self):
+        path = self.root / "values.vortex"
+        self.context.from_rows([{"value": 1}, {"value": 2}]).write_vortex(path, check=True)
+        for expression, name in (("SUM(value)", "sum_value_0"), ("SUM(value) AS total", "total")):
+            frame = self.context.sql(f"SELECT {expression} FROM '{path}'")
+            self.assertEqual([column for column, _ in frame.schema()], [name])
+            self.assertEqual(frame.select(name).collect().to_rows(), ({name: 3.0},))
+            for _ in range(2):
+                self.assertEqual(frame.collect().to_rows(), ({name: 3.0},))
+        self.context.register("unused", self.context.from_rows([{"id": 7}]))
+        same = self.context.sql(f"SELECT SUM(value) FROM '{path}'")
+        self.assertEqual(same.explain(check=True).field("bound_relation_count"), "0")
+        self.assertEqual(same.schema()[0][0], "sum_value_0")
+        self.assertEqual(same.collect().to_rows(), ({"sum_value_0": 3.0},))
+        source = self.context.read_vortex(path)
+        for aggregate in (same, source.agg("SUM(value)"), source.select("SUM(value)")):
+            for _ in range(9):
+                aggregate = aggregate.select("sum_value_0")
+            self.assertEqual(aggregate.collect().to_rows(), ({"sum_value_0": 3.0},))
+        grouped = source.group_by("value").agg("SUM(value)").select("sum_value_1").sort("sum_value_1")
+        self.assertEqual(grouped.collect().to_rows(), ({"sum_value_1": 1.0}, {"sum_value_1": 2.0}))
+        filtered = source.filter("value > 1")
+        for stages in range(10):
+            with self.subTest(stages=stages):
+                self.assertEqual(filtered.agg("SUM(value)").collect().to_rows(), ({"sum_value_0": 2.0},))
+            filtered = filtered.select("value")
+        derived = source.select("value + 1 AS delta").agg("SUM(delta)")
+        self.assertEqual(derived.collect().to_rows(), ({"sum_delta": 5.0},))
+
+    def test_insufficient_declaration_credit_precedes_batch_intake(self):
+        opened = []
+
+        def produce():
+            opened.append(True)
+            yield [{"id": 1}]
+
+        with self.sl.context(transport="native", memory_bytes=64 << 10, max_parallelism=1) as ctx:
+            frame = ctx.from_batches(produce, schema={"id": "int64"})
+            with self.assertRaisesRegex(self.sl.ShardLoomCommandError, "memory reservation denied"):
+                frame.collect()
+            self.assertEqual(opened, [])
+
+    def test_integer_windows_across_parquet_vortex_join_and_delivery(self):
+        from shardloom import functions as f
+        ctx, pa = self.context, self.pa
+        n = 1 << 53
+        orders, _ = self.source(pa.table({
+            "id": [1, 2, 3, 4, 5, 6, 7, 8], "customer": [7, 8, 7, 9, 7, 8, 6, 8],
+            "amount": [n + 1, 17, -n, 23, None, 1, 2, 3],
+            "unused": ["x" * 4096] * 8,
+        }), "orders")
+        dimension = self.root / "customers.vortex"
+        ctx.from_rows([{"customer": 7, "active": 1}, {"customer": 8, "active": 0}]).write_vortex(
+            dimension, check=True)
+        self.inputs.append(dimension)
+        customers = ctx.read_vortex(dimension)
+        spec = self.sl.Window.order_by("id").rows_between(-1, 0)
+        joined = orders.join(customers.filter("active = 1"), on="customer").select(
+            "f.id AS id", "f.amount AS amount")
+        frame = joined.select("id", f.sum("amount").over(spec).alias("total"),
+                              f.avg("amount").over(spec).alias("mean")).sort("id")
+        sql = ctx.sql(
+            "SELECT o.id AS id, "
+            "SUM(o.amount) OVER (ORDER BY o.id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS total, "
+            "AVG(o.amount) OVER (ORDER BY o.id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS mean "
+            "FROM orders o JOIN customers c ON o.customer=c.customer WHERE c.active=1 ORDER BY id",
+            relations={"orders": orders, "customers": customers})
+        expected = pa.table({"id": [1, 3, 5], "total": [float(n), 1.0, float(-n)],
+                             "mean": [float(n), 0.5, float(-n)]})
+        for query in (frame, sql):
+            self.assertEqual(query.explain(check=True).field("source_count"), "2")
+        # The last row group straddles key 7 but contains no match. The key
+        # pass must still exclude its payload, including on the composed path.
+        self.complete([("orders-frame", frame, expected), ("orders-sql", sql, expected)],
+                      expected_fields={
+                          "native_source_demand_prepared_input_bytes_written": "0",
+                          "native_source_demand_available_columns": "4",
+                          "native_source_demand_projected_columns": "3",
+                          "native_input_parquet_key_filter_rows_decoded": "8",
+                          "native_input_parquet_key_filter_rows_selected": "3",
+                          "native_input_parquet_payload_rows_decoded": "3",
+                          "native_input_parquet_payload_skipped_row_groups": "1",
+                      })
 
     def test_per_fund_statistics_complete_nullable_workflow(self):
         from shardloom import functions as f

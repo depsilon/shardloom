@@ -110,7 +110,12 @@ def declaration(relation, sources, pl):
     inputs = [declaration(child, sources, pl) for child in relation.inputs]
     source = inputs[0]
     if op == "project":
-        return source.select(*(expression(expr, pl).alias(name) for name, expr in args))
+        values = [expression(expr, pl).alias(name) for name, expr in args]
+        if args and not any(expr.columns() for _, expr in args):
+            # A scalar-only select has height one. Broadcast against the
+            # input first, including empty and filtered inputs.
+            return source.with_columns(values).select([name for name, _ in args])
+        return source.select(values)
     if op == "filter":
         return source.filter(expression(args[0], pl))
     if op == "aggregate":

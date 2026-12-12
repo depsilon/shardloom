@@ -25,9 +25,13 @@ The v1 boundary is local, deterministic, and side-effect-free by default:
   unsupported live profiling/exporter boundaries.
 - `observability-schema-coverage --format json` proves local schema coverage, redaction
   requirements, and certificate-link requirements.
-- `explain local-file-query --format json` and `estimate local-file-query --format json` fail
-  deterministically as plan-only unsupported surfaces until real planning/estimation support is
-  implemented.
+- `explain local-file-query --format json` and `estimate local-file-query --format json` return
+  deterministic unsupported reports for generic operation summaries. In a checkout build,
+  [native Python declaration inspection](../reference/connected-programming.md#inspect-the-bound-inputs-in-a-source-build)
+  reports bound inputs without reading data or predicting execution costs.
+  Native frame `route()` checks the requested action on those inputs and
+  marks resource admission and physical planning as pending. A successful
+  action report still requires actual execution.
 - Benchmark artifacts expose route lane, timing surface, evidence tier, stage inclusion, certificate
   status, sink timing inclusion, and no-fallback fields for ShardLoom rows.
 

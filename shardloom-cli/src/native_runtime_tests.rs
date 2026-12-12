@@ -94,6 +94,39 @@ fn binding(source: ResidentMemorySource) -> SqlSourceBinding {
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
+fn embedded_workflow_binds_portable_memory_before_lowering() {
+    let inputs = serde_json::json!({"memory://rows": {
+        "input_format": "memory", "memory_input": {"kind":"range", "start":1, "end":4, "step":1, "column":"n"}
+    }});
+    let session = session();
+    let workflow = NativeWorkflowDeclaration::new(vec![
+        "sql".into(),
+        "--sql".into(),
+        "SELECT n * 2 AS doubled FROM 'memory://rows' WHERE n > 1 ORDER BY doubled DESC LIMIT 2"
+            .into(),
+        "--source-bindings".into(),
+        inputs.to_string(),
+        "--bounded".into(),
+        "true".into(),
+        "--memory-bytes".into(),
+        allocation().memory_bytes().to_string(),
+        "--max-parallelism".into(),
+        "1".into(),
+    ])
+    .unwrap();
+    let token = CancellationToken::default();
+    let prepared = workflow.prepare(allocation(), &session, &token).unwrap();
+    for _ in 0..2 {
+        let completed = prepared.execute_native(&token, None).unwrap();
+        assert_eq!(integers(&Arc::new(completed.result), 0), vec![6, 4]);
+        let fields = completed.execution.fields(false).unwrap();
+        assert!(fields.iter().any(|(name, value)| {
+            name == "relational_provider_selection_reason" && value == "native_operator_pipeline"
+        }));
+    }
+}
+
+#[test]
 fn file_sql_and_explicit_workflow_share_native_pipeline_and_preserve_output_names() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")

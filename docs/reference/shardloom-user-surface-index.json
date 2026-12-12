@@ -1467,10 +1467,10 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "8dcf9380d03c0473604095d7b66f9cf764d2e19883f5601396b324fdd0365920",
+    "source_identity": "9fa2f59942402c2775607cb3a06a5f93c76b59b74ae715d92eeff8e43239bdf5",
     "source_inputs": {
-      "Cargo.lock": "5f3acf65f32b17185f577c7b54fad6665db007b4c016bc4d746cd3d95830ace8",
-      "Cargo.toml": "1a4d4225c362f225beaf5c54824cf08d7d6a0a1db790e8996dcbc8e4755b62c5",
+      "Cargo.lock": "9dbded31fc197fc20cd51bf5ea2189b6b4d2501e68d54063bf19db28311fceca",
+      "Cargo.toml": "f3f78b64da69f729223844a61880363cb35e4b01cee6eb0d6c2cbc650dd57bcb",
       "docs/release/channel-proofs/pypi-v1.3.0-provenance.json": "a980a271792c8498900c75adfd4e7b1c315718e4fc36536db01fd63a09aaa9b7",
       "docs/release/package-channel-readiness-matrix.json": "c919d4d89c21d41d2754ff820bbfacee74dddf65341c2452048efad3fc98ea36",
       "python/src/shardloom/_batch_function.py": "7664382a8750f196c2ee30f414e92b0c66cd15733e1561d9d1d2c5e0c2ee5cd3",
@@ -1488,13 +1488,13 @@
       "python/src/shardloom/functions.py": "567d95f04a5adb916bf85bd2e9db371b5c378c662178a75add493b37a1965529",
       "python/src/shardloom/models.py": "1c6d78f296f9f44eb826bc281197a516985407070e4253254dec94d7931af4b4",
       "python/src/shardloom/notebook.py": "b6c29d9b6c49ae76333be3fffc214ed05721a158bd4356bafdc020fb951207ab",
-      "python/src/shardloom/query.py": "48585ff9077829b22231bf07b4633e378fda8932f998182de427029f2fb1989b",
+      "python/src/shardloom/query.py": "5073a65716109fda6304a8a50803eef927885bfb073b331b7e8db5545ab3e517",
       "python/src/shardloom/quickstart.py": "5fa6e3d5b5fc8b136407d12a3698365c5d08fccb56474e50891950b4e34cc2b7",
       "python/src/shardloom/runtime_defaults.py": "eed9c30cbd7e76493105bf4ed8274bffa36dff43e3b286cd9d1867992839f45a",
       "python/src/shardloom/session.py": "599d83763d7e6c677e4372cb3c6e1432c518750f2b924549a145f994b400d454",
       "python/src/shardloom/types.py": "6535c0b526cfa85c40165afd5077381ccd8a7f911e8b5564c5b3bb279f22a9b0",
       "shardloom-cli/src/command_registry.rs": "a763d96ac5496c5f445977d4c330c113add3accc7a6df3f96ec6e857f3b78f7b",
-      "shardloom-vortex/Cargo.toml": "b4406cefefe2a3892fb68977cdc87b4bea3bfb8efdc58053ab72d51efe3f9958"
+      "shardloom-vortex/Cargo.toml": "203b9a9d07bc5ce5c04e7629105602551451379a50b35060a2ea051a6d3df448"
     },
     "python_symbols": [
       {

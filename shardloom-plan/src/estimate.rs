@@ -187,12 +187,12 @@ impl EstimateReport {
         reason: impl Into<String>,
     ) -> Self {
         let mut report = Self::unknown(operation_summary);
-        report.add_uncertainty("cost model is not implemented yet");
+        report.add_uncertainty("No cost estimate is available for this request.");
         report.add_diagnostic(Diagnostic::unsupported(
             DiagnosticCode::UnsupportedSql,
             feature,
             reason,
-            Some("Native estimate planning is not implemented yet.".to_string()),
+            Some("Treat work estimates as unknown. Supply explicit execution limits for a data action.".to_string()),
         ));
         report
     }

@@ -662,12 +662,6 @@ pub(crate) fn handle_public_workflow_run(
     execution_session: &mut PublicExecutionSession,
     context: &crate::command_context::CommandContext<'_>,
 ) -> ExitCode {
-    let arguments = args.collect::<Vec<_>>();
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    let explicit_primitive = arguments.iter().any(|argument| {
-        argument.starts_with("--vortex-") || argument == "--native-vortex-right-input"
-    });
-    let args = arguments.into_iter();
     let request = match PublicWorkflowRouteRequest::parse_execution_in_context(args, context) {
         Ok(request) => request,
         Err(error) => {
@@ -681,7 +675,7 @@ pub(crate) fn handle_public_workflow_run(
     let plan = if context.requested_float_policy(None).ok().flatten()
         == Some(shardloom_core::FloatPolicy::Extended)
     {
-        if explicit_primitive {
+        if request.native_operator_options == NativeOperatorOptions::Explicit {
             return emit_error("run", format, "floating policy is not admitted for explicit primitive options", &ShardLoomError::InvalidOperation(
                 "extended float_policy requires a complete shared SQL or typed relational declaration; no fallback execution was attempted".into(),
             ));
@@ -786,13 +780,6 @@ pub(crate) fn handle_batch_workflow(
             return emit_error("run", OutputFormat::Json, "invalid floating policy", &error);
         }
     };
-    if float_policy == shardloom_core::FloatPolicy::Extended
-        && args.iter().any(|argument| {
-            argument.starts_with("--vortex-") || argument == "--native-vortex-right-input"
-        })
-    {
-        return emit_error("run", OutputFormat::Json, "floating policy is not admitted for explicit primitive options", &ShardLoomError::InvalidOperation("extended float_policy requires a complete shared SQL declaration; no fallback execution was attempted".into()));
-    }
     let args = args.into_iter();
     let request = match PublicWorkflowRouteRequest::parse_execution(args) {
         Ok(request) => effective_public_workflow_request(&request),
@@ -805,6 +792,11 @@ pub(crate) fn handle_batch_workflow(
             );
         }
     };
+    if float_policy == shardloom_core::FloatPolicy::Extended
+        && request.native_operator_options == NativeOperatorOptions::Explicit
+    {
+        return emit_error("run", OutputFormat::Json, "floating policy is not admitted for explicit primitive options", &ShardLoomError::InvalidOperation("extended float_policy requires a complete shared SQL declaration; no fallback execution was attempted".into()));
+    }
     let Some(plan) = resident_relational::route_admitted_statement(&request) else {
         return emit_error(
             "run",

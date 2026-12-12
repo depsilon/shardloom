@@ -19,7 +19,7 @@ from query_surface.polars_adapter import compare_result, declaration, expression
 from query_surface.polars_run import comparison_record
 from query_surface.reference import expected
 from query_surface.semantics import ResultContract, ResultMismatch, ResultType, TypedResult, arrow_schema
-from query_surface.specification import Expression
+from query_surface.specification import Expression, Measure, Relation
 
 
 class PolarsQuerySurfaceTests(unittest.TestCase):
@@ -46,6 +46,29 @@ class PolarsQuerySurfaceTests(unittest.TestCase):
                 with self.subTest(case=case.id):
                     output = declaration(case.relation, sources, self.pl).collect().to_arrow()
                     compare_result(expected(case, spec), TypedResult(arrow_schema(output.schema), output.to_pylist()), case.contract)
+
+    def test_constant_projections_preserve_rows_through_composition_and_count(self):
+        pl = self.pl
+        fact = Relation.scan("fact")
+        count = Measure("count", None, "rows", ResultType("uint64", False))
+        with tempfile.TemporaryDirectory(prefix="shardloom-polars-projection-") as directory:
+            path = Path(directory) / "fact.parquet"
+            for n in (0, 1, 257):
+                pl.DataFrame({"value": range(n)}, schema={"value": pl.Int64}).write_parquet(path)
+                sources = {"fact": [str(path)]}
+                for kind in ("int64", "uint64"):
+                    with self.subTest(n=n, kind=kind):
+                        one = Expression.literal(1, ResultType(kind, False))
+                        projected = fact.project(("a", one), ("b", one.binary("add", one)))
+                        result = declaration(projected, sources, pl).collect()
+                        self.assertEqual(result.rows(), [(1, 2)] * n)
+                        self.assertEqual(result.dtypes, [pl.Int64 if kind == "int64" else pl.UInt64] * 2)
+                        renamed = projected.project(("key", projected.col("b")), ("duplicate", projected.col("b")))
+                        grouped = renamed.aggregate(["key", "duplicate"], [count])
+                        self.assertEqual(declaration(grouped, sources, pl).collect().rows(),
+                                         [(2, 2, n)] if n else [])
+                        self.assertEqual(declaration(projected.aggregate([], [count]), sources, pl)
+                                         .collect().rows(), [(n,)])
 
     def test_signed_remainder_uses_integer_precision_for_all_sign_pairs(self):
         pl = self.pl

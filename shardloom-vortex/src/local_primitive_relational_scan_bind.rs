@@ -296,13 +296,13 @@ impl Binder<'_> {
         input: &mut Node,
         needed: impl IntoIterator<Item = &'name str>,
     ) -> Result<()> {
-        let NodeKind::Join { spec, .. } = &mut input.kind else {
+        let NodeKind::Join { left, right, spec } = &mut input.kind else {
             return Ok(());
         };
         self.charge_named_fields(&spec.fields)?;
         let needed: BTreeSet<_> = needed.into_iter().collect();
         let first = (0..spec.fields.len()).find(|&index| spec.retains(index));
-        let retained = spec
+        let mut retained = spec
             .fields
             .iter()
             .enumerate()
@@ -322,9 +322,24 @@ impl Binder<'_> {
             .zip(&retained)
             .filter_map(|(field, &retained)| retained.then_some(field.clone()))
             .collect();
-        spec.retained = Some(retained);
-        // Input scans, match population and column visitation stay with their
-        // original owners. Only validated selected output crosses this mask.
+        // A prepared file still owes validation of its masked columns. Its
+        // private sibling can omit unused payload under ordinary source demand.
+        // Keep caller-owned and effectful inputs behind the existing barrier.
+        let private = if self.scan_accepts_source_demand(left)
+            && provider::single_file(right).is_some()
+        {
+            Some(Side::Left)
+        } else if self.scan_accepts_source_demand(right) && provider::single_file(left).is_some() {
+            Some(Side::Right)
+        } else {
+            None
+        };
+        if let Some(side) = private
+            && prune_private_join_payload(spec, &mut retained, side)
+        {
+            self.narrow_join_inputs(left, right, spec)?;
+        }
+        spec.retained = (!retained.iter().all(|&keep| keep)).then_some(retained);
         Ok(())
     }
 
@@ -875,6 +890,30 @@ fn first_predicate_column(predicate: &PredicateExpr) -> Option<&str> {
             PredicateExpr::And(children) => children.iter().find_map(first_predicate_column),
             _ => None,
         })
+}
+
+/// Compact the three parallel join descriptors in place. Protected payloads
+/// stay in visitation order even when their output bit is false.
+fn prune_private_join_payload(
+    spec: &mut native::native_relational_join::Spec,
+    retained: &mut Vec<bool>,
+    private: Side,
+) -> bool {
+    let mut next = 0;
+    for index in 0..spec.columns.len() {
+        if spec.columns[index].0 == private && !retained[index] {
+            continue;
+        }
+        spec.columns.swap(next, index);
+        spec.fields.swap(next, index);
+        retained.swap(next, index);
+        next += 1;
+    }
+    let narrowed = next < spec.columns.len();
+    spec.columns.truncate(next);
+    spec.fields.truncate(next);
+    retained.truncate(next);
+    narrowed
 }
 
 fn retain_projection(

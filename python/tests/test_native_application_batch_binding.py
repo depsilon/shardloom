@@ -91,7 +91,12 @@ class NativeApplicationBatchTests(unittest.TestCase):
         self.assertEqual(ctx.batch_functions.list(), ("transform",))
         self.assertIs(ctx.batch_functions.get("TRANSFORM"), handle)
         self.assertEqual(tuple(name for name, _ in frame.schema()), ("triple", "label"))
-        frame.explain()
+        explanation = frame.explain(check=True)
+        self.assertEqual(explanation.field("has_batch_input"), "true")
+        route = frame.route(check=True).envelope
+        self.assertEqual(route.field("has_batch_input"), "true")
+        self.assertTrue(frame.route(execution_policy="direct").envelope.is_error)
+        self.assertEqual(explanation.field("runtime_execution"), "false")
         frame.estimate()
         self.assertEqual(opened, [])
         self.assertEqual(invoked, [])

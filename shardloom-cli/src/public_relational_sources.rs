@@ -18,8 +18,8 @@ use std::{
 
 #[path = "public_relational_native_declaration.rs"]
 mod typed;
-pub(super) use typed::{SourceCacheFn, prepare_primitive_in_session_with_cache};
-pub(crate) use typed::{prepare_native_in_session, prepare_primitive_in_session};
+pub(super) use typed::SourceCacheFn;
+pub(crate) use typed::prepare_native_in_session;
 
 pub(super) fn evict_statement_sources(
     request: &PublicWorkflowRouteRequest,
@@ -84,14 +84,17 @@ fn prepare_with_source(
         policy.resource_envelope.memory_budget_bytes,
         policy.max_parallelism,
     )?;
-    prepare_with_source_in_session(
-        statement,
-        request,
+    let mut request = request.clone();
+    request.sql_statement = Some(statement.into());
+    prepare_workflow_in_session(
+        &request,
         source,
         preparations,
         &session,
         &CancellationToken::default(),
+        None,
     )
+    .map(|(operation, _, normalized)| (operation, normalized))
 }
 
 /// Embedded callers use the same source resolver and SQL lowerer while retaining
@@ -125,8 +128,6 @@ pub(crate) fn prepare_in_session_with_reuse(
     cancellation: &CancellationToken,
 ) -> Result<(PreparedVortexRelational, bool), ShardLoomError> {
     cancellation.check()?;
-    let statement = super::super::resident_sql::typed_statement(statement, request, false);
-    let statement = statement.as_ref();
     prepare_sql_in_session(
         statement,
         request,
@@ -184,9 +185,9 @@ fn prepare_sql_in_session_with_cache(
         .and_then(|n| n.checked_add(65_536))
         .ok_or_else(|| failed("SQL parser metadata size overflow"))?;
     let mut metadata = session.reserve_input_scratch(bytes as u64)?;
-    validate_bindings(statement, request)?;
     let declaration = crate::native::NativeRelationDeclaration::sql(statement, Vec::new())?;
     metadata.resize((bytes.max(declaration.metadata_bytes)) as u64)?;
+    validate_bound_sources(declaration.sources.keys(), request)?;
     typed::prepare_native_with_sources_and_cache(
         &declaration,
         request,
@@ -196,142 +197,34 @@ fn prepare_sql_in_session_with_cache(
         metadata,
         None,
         preparations,
-        Some(statement),
         preseeded_uri,
         cache,
     )
 }
 
-/// Preserve the public names of formerly specialized file SQL inside the shared
-/// binder. This admits aliases only: the complete statement still lowers once
-/// and executes the same native operator tree. The retained source is registered
-/// with that binder, so naming never creates a second reader or execution route.
-#[allow(clippy::too_many_arguments)] // Borrow the existing declaration, source and metadata owners.
-fn named_file_sql_declaration(
-    statement: Option<&str>,
-    request: &PublicWorkflowRouteRequest,
-    declaration: &crate::native::NativeRelationDeclaration,
-    sources: &Sources,
-    session: &shardloom_vortex::resident_session::ResidentVortexSession,
-    schemas: &mut shardloom_vortex::local_primitives::prepared_relational::VortexRelationalPreparation<'_>,
-    cancellation: &CancellationToken,
-    metadata: &mut shardloom_exec::live_memory::MemoryLease,
-    already_seeded: &mut std::collections::BTreeSet<PathBuf>,
-    cache: &mut Option<SourceCacheFn<'_>>,
-) -> Result<Option<crate::native::NativeRelationDeclaration>, ShardLoomError> {
-    let Some(statement) = statement else {
-        return Ok(None);
-    };
-    if sources.has_collections || declaration.sources.len() != 1 {
-        return Ok(None);
-    }
-    let leaf = declaration.sources.keys().next().expect("one source");
-    let path = declared_path(leaf, request)?;
-    let raw = path
-        .to_str()
-        .ok_or_else(|| failed("source path must be UTF8"))?;
-    if leaf.memory_input.is_some() || declared_format(raw, request) != Some("vortex") {
-        return Ok(None);
-    }
-    let mut naming = request.clone();
-    naming.infer_defaults();
-    let naming = super::super::effective_public_workflow_request(&naming);
-    let candidate = super::super::resident_sql::typed_statement(statement, &naming, true);
-    if matches!(candidate, std::borrow::Cow::Borrowed(_)) {
-        return Ok(None);
-    }
-    let uris = sources
-        .bound
-        .get(&path)
-        .ok_or_else(|| failed("SQL source is not resolved"))?;
-    let [uri] = uris.as_slice() else {
-        return Ok(None);
-    };
-    let (primitive, _) = super::super::native_vortex_request_and_arg(
-        &naming,
-        super::super::PublicVortexPrimitive::Aggregate,
-        uri.clone(),
-    )?;
-    let source = if let Some(cached) = cache.as_deref_mut().and_then(|f| f(uri).transpose()) {
-        cached?
-    } else {
-        shardloom_vortex::local_primitives::prepared_dispatch::prepare_source_in_session(
-            &primitive,
-            native_vortex_materializing_policy(request)?,
-            session,
-            cancellation,
-        )?
-    };
-    let extended =
-        shardloom_vortex::local_primitives::prepared_dispatch::request_requires_relational(
-            &source, &primitive,
-        )?;
-    if typed::mark_seeded_uri(already_seeded, uri)? {
-        schemas.register_prepared_source(uri, source)?;
-    }
-    // Extended types already used shared names, except for the established
-    // signed arithmetic compatibility rule. Keep that distinction unchanged.
-    let statement = super::super::resident_sql::typed_statement(statement, &naming, !extended);
-    if matches!(statement, std::borrow::Cow::Borrowed(_)) {
-        return Ok(None);
-    }
-    let allowance = statement
-        .len()
-        .checked_mul(1024)
-        .and_then(|n| n.checked_add(65_536))
-        .and_then(|n| u64::try_from(n).ok())
-        .and_then(|n| metadata.bytes().checked_add(n))
-        .ok_or_else(|| failed("SQL output-name metadata overflow"))?;
-    metadata.resize(allowance)?;
-    let named = crate::native::NativeRelationDeclaration::sql(&statement, Vec::new())?;
-    if named.sources != declaration.sources || named.dynamic != declaration.dynamic {
-        return Err(failed("SQL output naming changed the source declaration"));
-    }
-    Ok(Some(named))
-}
-
-/// General commands reuse the same owner as embedded plans and retained results.
-// Preparation owners transfer into the plan when format preparation is enabled.
-#[cfg_attr(
-    not(all(feature = "vortex-write", feature = "universal-format-io")),
-    allow(clippy::needless_pass_by_value)
-)]
-#[cfg(test)]
-pub(super) fn prepare_with_source_in_session(
-    statement: &str,
-    request: &PublicWorkflowRouteRequest,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
-    preparations: PublicSourcePreparations,
-    session: &shardloom_vortex::resident_session::ResidentVortexSession,
-    cancellation: &CancellationToken,
-) -> Result<(PreparedVortexRelational, usize), ShardLoomError> {
-    prepare_with_source_in_session_and_cache(
-        statement,
-        request,
-        source,
-        preparations,
-        session,
-        cancellation,
-        None,
-    )
-}
-
-pub(super) fn prepare_with_source_in_session_and_cache(
-    statement: &str,
+/// Both command transports resolve the same registered memory inputs, file
+/// cache and explicit primitive payloads under the admitted session.
+pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
     request: &PublicWorkflowRouteRequest,
     source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
     cancellation: &CancellationToken,
     cache: Option<SourceCacheFn<'_>>,
-) -> Result<(PreparedVortexRelational, usize), ShardLoomError> {
+) -> Result<(PreparedVortexRelational, bool, usize), ShardLoomError> {
     cancellation.check()?;
-    let statement = super::super::resident_sql::typed_statement_for_source(
-        statement,
-        request,
-        source.as_ref(),
-    )?;
-    let statement = statement.as_ref();
+    if super::super::uses_primitive_source_demand(request) {
+        return typed::prepare_primitive_in_session_with_cache(
+            request,
+            session,
+            cancellation,
+            cache,
+        );
+    }
+    let statement = request
+        .sql_statement
+        .as_deref()
+        .ok_or_else(|| failed("complete SQL declaration is absent"))?;
     let preseeded_uri = if source.is_some() {
         let uri = request
             .input_uri
@@ -342,7 +235,7 @@ pub(super) fn prepare_with_source_in_session_and_cache(
         None
     };
     let seeded_in_inputs = preseeded_uri.clone();
-    let (operation, _, normalized) = prepare_sql_in_session_with_cache(
+    prepare_sql_in_session_with_cache(
         statement,
         request,
         session,
@@ -361,8 +254,7 @@ pub(super) fn prepare_with_source_in_session_and_cache(
         preparations,
         preseeded_uri.as_ref(),
         cache,
-    )?;
-    Ok((operation, normalized))
+    )
 }
 
 /// Establish the input control owner before any source resolution. Dynamic SQL
@@ -485,8 +377,17 @@ pub(super) fn validate_bindings(
     if request.source_bindings.is_empty() {
         return Ok(());
     }
-    let paths = native_relational::source_leaves(statement)?
-        .iter()
+    validate_bound_sources(native_relational::source_leaves(statement)?.iter(), request)
+}
+
+fn validate_bound_sources<'a>(
+    leaves: impl Iterator<Item = &'a native_relational::ParsedRelationLeaf>,
+    request: &PublicWorkflowRouteRequest,
+) -> Result<(), ShardLoomError> {
+    if request.source_bindings.is_empty() {
+        return Ok(());
+    }
+    let paths = leaves
         .map(|leaf| declared_path(leaf, request))
         .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
     for (uri, binding) in &request.source_bindings {
@@ -517,20 +418,34 @@ pub(super) fn normalization_required(
     statement: &str,
     request: &PublicWorkflowRouteRequest,
 ) -> Result<bool, ShardLoomError> {
-    let mut required = false;
-    for leaf in native_relational::source_leaves(statement)? {
+    let leaves = native_relational::source_leaves(statement)?;
+    validate_bound_sources(leaves.iter(), request)?;
+    Ok(source_kinds(leaves.iter(), request)?.compatibility)
+}
+
+pub(in crate::public_workflow_route) fn source_kinds<'a>(
+    leaves: impl Iterator<Item = &'a native_relational::ParsedRelationLeaf>,
+    request: &PublicWorkflowRouteRequest,
+) -> Result<crate::native::BoundSourceKinds, ShardLoomError> {
+    let mut kinds = crate::native::BoundSourceKinds::default();
+    for leaf in leaves {
         if leaf.memory_input.is_some() {
+            kinds.memory = true;
             continue;
         }
-        let path = declared_path(&leaf, request)?;
+        let path = declared_path(leaf, request)?;
         let raw = path
             .to_str()
             .ok_or_else(|| failed("source paths must be UTF8"))?;
         let format = declared_format(raw, request)
             .ok_or_else(|| failed("source format is not declared or recognized"))?;
-        required |= format != "vortex" && format != "memory";
+        match format {
+            "memory" => kinds.memory = true,
+            "vortex" => kinds.vortex = true,
+            _ => kinds.compatibility = true,
+        }
     }
-    Ok(required)
+    Ok(kinds)
 }
 
 /// Resolve only parsed, unquoted identifiers against explicit input contracts.

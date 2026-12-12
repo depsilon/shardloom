@@ -1,15 +1,13 @@
 //! Data-dependent SQL lowering remains syntax/schema work; the native binder
 //! owns every row, sparse pivot state and downstream execution.
 
-use super::{
-    BTreeMap, DatasetUri, ParsedPredicate, ParsedRelationLeaf, ParsedRelationQuery,
-    ParsedRelationSource, ParsedSqlLocalSource,
-};
 #[cfg(test)]
 use super::{
-    BTreeSet, Lowerer, NativeResult, PreparedVortexRelational, SourceResolver,
-    VortexLocalPrimitiveExecutionPolicy, declared_query_sources, unsupported_sql_error,
+    BTreeMap, BTreeSet, DatasetUri, Lowerer, NativeResult, ParsedRelationLeaf,
+    PreparedVortexRelational, SourceResolver, VortexLocalPrimitiveExecutionPolicy,
+    declared_query_sources, unsupported_sql_error,
 };
+use super::{ParsedPredicate, ParsedRelationQuery, ParsedRelationSource, ParsedSqlLocalSource};
 #[cfg(test)]
 use shardloom_vortex::local_primitives::prepared_relational::{
     VortexRelationalPreparation, prepare_relational_with_dynamic_inputs,
@@ -18,7 +16,7 @@ use shardloom_vortex::local_primitives::prepared_relational::{
 
 #[derive(Clone)]
 pub(super) struct Declaration {
-    pub(super) sources: std::sync::Arc<BTreeMap<ParsedRelationLeaf, Vec<DatasetUri>>>,
+    pub(super) sources: std::sync::Arc<super::ResolvedSources>,
     pub(super) bytes: usize,
 }
 
@@ -109,7 +107,10 @@ pub(super) fn prepare(
     }
     let (uris, reused) = partition_source_uses(uses);
     let declaration = Declaration {
-        sources: std::sync::Arc::new(sources),
+        sources: std::sync::Arc::new(super::ResolvedSources {
+            uris: sources,
+            native_files: Vec::new(),
+        }),
         bytes: declaration_bytes,
     };
     let memory_parsed = parsed.clone();
@@ -126,7 +127,7 @@ pub(super) fn prepare(
         }
         let mut resolver =
             |leaf: &ParsedRelationLeaf, _: Option<&shardloom_exec::live_memory::LiveMemoryPool>| {
-                declaration.sources.get(leaf).cloned().ok_or_else(|| {
+                declaration.sources.uris.get(leaf).cloned().ok_or_else(|| {
                     unsupported_sql_error("dynamic SQL referenced an undeclared source")
                 })
             };

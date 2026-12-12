@@ -1,6 +1,7 @@
 //! Owned declarations of the existing typed IR. This layer only binds sources;
 //! expression, operator and storage semantics remain in the shared native engine.
 
+use super::super::resident_sql::FileAggregateNames;
 use super::{
     CancellationToken, DatasetUri, ExecutionResources, PreparedVortexRelational,
     ResidentVortexSession, Result, SqlSourceBinding, failed, register_sources, resident_relational,
@@ -35,6 +36,8 @@ enum Body {
 pub struct NativeRelationDeclaration {
     identity: Arc<()>,
     body: Body,
+    pub(crate) standalone_sql: bool,
+    file_names: Option<Arc<FileAggregateNames>>,
     inputs: BoundRelations,
     pub(crate) sources: BTreeMap<ParsedRelationLeaf, u8>,
     pub(crate) metadata_bytes: usize,
@@ -98,6 +101,8 @@ impl NativeRelationDeclaration {
         Ok(Self {
             identity: Arc::default(),
             body: Body::Typed(Arc::new(plan)),
+            standalone_sql: false,
+            file_names: None,
             inputs,
             sources,
             metadata_bytes,
@@ -154,6 +159,7 @@ impl NativeRelationDeclaration {
         relations: Vec<(String, Arc<Self>)>,
         parameters: BTreeMap<String, shardloom_core::Expression>,
     ) -> Result<Self> {
+        let has_parameters = !parameters.is_empty();
         let mut parameter_bytes = CountBytes(0);
         for value in parameters.values() {
             expressions::parameter(value, 0)?;
@@ -165,6 +171,9 @@ impl NativeRelationDeclaration {
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         let sql = NativeSqlDeclaration::new(raw, &names, parameters)?;
+        // An unrelated catalog entry must not change output names or relax
+        // the binding rules for a standalone statement.
+        let standalone = sql.input_uses.is_empty() && !has_parameters;
         let inputs = relations
             .into_iter()
             .enumerate()
@@ -213,9 +222,24 @@ impl NativeRelationDeclaration {
                     .ok_or_else(|| failed("native plan depth overflow"))?,
             );
         }
+        let file_names =
+            (!has_parameters && !dynamic && sources.len() == 1 && sql.has_unnamed_aggregate())
+                .then(|| FileAggregateNames::from_sql(raw))
+                .flatten()
+                .map(Arc::new);
+        if file_names.is_some() {
+            // Include the projection metadata and its transient bound copy.
+            metadata_bytes = raw
+                .len()
+                .checked_mul(64)
+                .and_then(|extra| metadata_bytes.checked_add(extra))
+                .ok_or_else(|| failed("aggregate output metadata overflow"))?;
+        }
         Ok(Self {
             identity: Arc::default(),
             body: Body::Sql(Arc::new(sql)),
+            standalone_sql: standalone,
+            file_names,
             inputs,
             sources,
             metadata_bytes,
@@ -253,6 +277,25 @@ impl NativeRelationDeclaration {
     /// retain neither declarations nor input owners.
     pub fn input_indices(&self) -> impl Iterator<Item = usize> + '_ {
         self.inputs.keys().copied()
+    }
+
+    /// Describe the bound declaration without opening a source or expanding a
+    /// shared child. Multiplicity saturates at two, so count repeated sources,
+    /// never inferred scans. Paths, parameter values and SQL stay private.
+    #[must_use]
+    pub fn declaration_fields(&self) -> BTreeMap<&'static str, String> {
+        let repeated = self.sources.values().filter(|&&uses| uses > 1).count();
+        BTreeMap::from([
+            ("declaration_depth", self.depth.to_string()),
+            ("bound_relation_count", self.inputs.len().to_string()),
+            ("source_count", self.sources.len().to_string()),
+            ("repeated_source_count", repeated.to_string()),
+            ("data_dependent_schema", self.dynamic.to_string()),
+            (
+                "observation_count",
+                self.observation_names.len().to_string(),
+            ),
+        ])
     }
 
     /// Reserve lowering metadata before a caller opens an input producer.
@@ -501,10 +544,25 @@ impl NativeRelationDeclaration {
     ) -> Result<Lowered> {
         cancellation.check()?;
         if let Body::Sql(sql) = &self.body {
+            let aliases = if let Some(names) = &self.file_names
+                && (self.standalone_sql
+                    || lowered_input
+                        .as_ref()
+                        .is_some_and(|(_, input)| input.preserves_file_fields()))
+                && let Some(leaf) = self.sources.keys().next()
+                && let Some(uris) = sources.uris.get(leaf)
+                && let [uri] = uris.as_slice()
+                && sources.native_files.contains(uri)
+            {
+                names.bind(uri, schemas)?
+            } else {
+                Vec::new()
+            };
             return sql.lower(
                 schemas,
                 cancellation,
                 NativeSqlLowering {
+                    aliases,
                     sources: sources.clone(),
                     inputs: self.inputs.clone(),
                     declaration_bytes: self.metadata_bytes,

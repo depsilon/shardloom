@@ -68,14 +68,6 @@ fn seed_cached_vortex_sources(
 }
 
 /// Primitive payloads share the same source resolver and native plan owner.
-pub(crate) fn prepare_primitive_in_session(
-    request: &PublicWorkflowRouteRequest,
-    session: &ResidentVortexSession,
-    cancellation: &CancellationToken,
-) -> Result<(PreparedVortexRelational, bool, usize)> {
-    prepare_primitive_in_session_with_cache(request, session, cancellation, None)
-}
-
 pub(crate) fn prepare_primitive_in_session_with_cache(
     request: &PublicWorkflowRouteRequest,
     session: &ResidentVortexSession,
@@ -178,7 +170,10 @@ pub(crate) fn prepare_native_in_session(
     metadata: shardloom_exec::live_memory::MemoryLease,
     schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
 ) -> Result<(PreparedVortexRelational, bool)> {
-    prepare_native_with_sources(
+    if declaration.standalone_sql {
+        super::validate_bound_sources(declaration.sources.keys(), request)?;
+    }
+    prepare_native_with_sources_and_cache(
         declaration,
         request,
         session,
@@ -188,35 +183,9 @@ pub(crate) fn prepare_native_in_session(
         schema_aliases,
         super::PublicSourcePreparations::default(),
         None,
+        None,
     )
     .map(|(operation, reusable, _)| (operation, reusable))
-}
-
-#[allow(clippy::too_many_arguments)] // Existing admission plus externally held preparation identities.
-pub(super) fn prepare_native_with_sources(
-    declaration: &crate::native::NativeRelationDeclaration,
-    request: &PublicWorkflowRouteRequest,
-    session: &ResidentVortexSession,
-    inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> Result<()>,
-    cancellation: &CancellationToken,
-    metadata: shardloom_exec::live_memory::MemoryLease,
-    schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
-    preparations: super::PublicSourcePreparations,
-    sql_statement: Option<&str>,
-) -> Result<(PreparedVortexRelational, bool, usize)> {
-    prepare_native_with_sources_and_cache(
-        declaration,
-        request,
-        session,
-        inputs,
-        cancellation,
-        metadata,
-        schema_aliases,
-        preparations,
-        sql_statement,
-        None,
-        None,
-    )
 }
 
 #[allow(clippy::too_many_arguments)] // Existing admission plus externally held preparation identities.
@@ -229,7 +198,6 @@ pub(super) fn prepare_native_with_sources_and_cache(
     mut metadata: shardloom_exec::live_memory::MemoryLease,
     schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
     preparations: super::PublicSourcePreparations,
-    sql_statement: Option<&str>,
     preseeded_uri: Option<&DatasetUri>,
     mut cache: Option<SourceCacheFn<'_>>,
 ) -> Result<(PreparedVortexRelational, bool, usize)> {
@@ -304,7 +272,6 @@ pub(super) fn prepare_native_with_sources_and_cache(
             &mut metadata,
             schema_aliases,
             &preparations,
-            sql_statement,
             &mut sources,
             &mut already_seeded,
             &mut cache,
@@ -344,7 +311,6 @@ fn prepare_static_native_operation(
     metadata: &mut shardloom_exec::live_memory::MemoryLease,
     schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
     preparations: &super::PublicSourcePreparations,
-    sql_statement: Option<&str>,
     sources: &mut Sources,
     already_seeded: &mut BTreeSet<PathBuf>,
     cache: &mut Option<SourceCacheFn<'_>>,
@@ -369,18 +335,6 @@ fn prepare_static_native_operation(
             *sources = resolved.sources;
             register_local_sources(sources, schemas)?;
             let resolved = resolved.resolved;
-            let named = super::named_file_sql_declaration(
-                sql_statement,
-                request,
-                declaration,
-                sources,
-                session,
-                schemas,
-                cancellation,
-                metadata,
-                already_seeded,
-                cache,
-            )?;
             seed_cached_vortex_sources(
                 sources,
                 request,
@@ -389,11 +343,7 @@ fn prepare_static_native_operation(
                 schemas,
                 cache,
             )?;
-            let mut lowered =
-                named
-                    .as_ref()
-                    .unwrap_or(declaration)
-                    .lower(schemas, &resolved, cancellation)?;
+            let mut lowered = declaration.lower(schemas, &resolved, cancellation)?;
             native_relational::prune_bound_plan(&mut lowered.plan, schemas, cancellation)?;
             Ok(lowered.plan)
         },
@@ -530,6 +480,10 @@ fn resolve_sources(
         }
         resolved.insert(leaf.clone(), uris);
     }
+    let resolved = native_relational::ResolvedSources {
+        uris: resolved,
+        native_files: sources.single_file_vortex_uris.clone(),
+    };
     Ok(ResolvedDeclaration {
         sources,
         resolved: Arc::new(resolved),

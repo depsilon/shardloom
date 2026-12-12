@@ -11,7 +11,7 @@ use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_runtime::native::{self, PreparedNativeOperation, SqlSource, SqlSourceBinding};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 #[path = "plan_inputs.rs"]
@@ -31,8 +31,8 @@ pub(super) struct NativePlan {
 
 pub(super) struct PlanCore {
     pub(super) session: Arc<SessionOwner>,
-    statement: String,
     inputs: Arc<InputOwners>,
+    source_kinds: OnceLock<native::BoundSourceKinds>,
     spill: Option<String>,
     workflow: Option<native::NativeWorkflowDeclaration>,
     relation: Option<Arc<native::NativeRelationDeclaration>>,
@@ -48,9 +48,8 @@ impl std::ops::Deref for NativePlan {
 }
 
 impl NativePlan {
-    pub(super) fn sql(
+    pub(super) fn relation(
         session: Arc<SessionOwner>,
-        statement: String,
         declaration: Arc<native::NativeRelationDeclaration>,
         bindings: Vec<SqlSourceBinding>,
         batches: Vec<BatchDeclaration>,
@@ -69,8 +68,8 @@ impl NativePlan {
         Ok(Self {
             core: Arc::new(PlanCore {
                 session,
-                statement,
                 inputs,
+                source_kinds: OnceLock::new(),
                 spill,
                 workflow: None,
                 relation: Some(declaration),
@@ -86,33 +85,14 @@ impl NativePlan {
         Self {
             core: Arc::new(PlanCore {
                 session,
-                statement: String::new(),
                 inputs: Arc::default(),
+                source_kinds: OnceLock::new(),
                 spill: None,
                 workflow: Some(declaration),
                 relation: None,
                 prepared: Mutex::new(None),
             }),
         }
-    }
-
-    pub(super) fn relation(
-        session: Arc<SessionOwner>,
-        declaration: Arc<native::NativeRelationDeclaration>,
-        bindings: Vec<SqlSourceBinding>,
-        batches: Vec<BatchDeclaration>,
-        parents: Vec<&NativePlan>,
-        spill: Option<String>,
-    ) -> PyResult<Self> {
-        Self::sql(
-            session,
-            String::new(),
-            declaration,
-            bindings,
-            batches,
-            parents,
-            spill,
-        )
     }
 
     pub(super) fn declaration(
@@ -177,13 +157,13 @@ impl PlanCore {
                 if !reused {
                     *prepared = None;
                 }
-                let admission = if !reused && self.statement.is_empty() {
+                let admission = if reused {
+                    None
+                } else {
                     self.relation
                         .as_ref()
                         .map(|declaration| declaration.admit(session, cancellation))
                         .transpose()?
-                } else {
-                    None
                 };
                 let mut bindings = if reused {
                     Vec::new()
@@ -209,19 +189,7 @@ impl PlanCore {
                     });
                 }
                 if !reused {
-                    let (operation, reusable) = if !self.statement.is_empty() {
-                        (
-                            native::prepare_sql_operation(
-                                &self.statement,
-                                resources,
-                                session,
-                                &bindings,
-                                self.spill.as_deref(),
-                                cancellation,
-                            )?,
-                            true,
-                        )
-                    } else if let Some(declaration) = &self.relation {
+                    let (operation, reusable) = if let Some(declaration) = &self.relation {
                         let (operation, reusable) = declaration.prepare_admitted(
                             resources,
                             session,
@@ -287,6 +255,82 @@ impl PlanCore {
 
 #[pymethods]
 impl NativePlan {
+    /// Inspect the immutable binding only. Do not enter preparation, resolve
+    /// schemas, acquire readers or invoke a batch producer.
+    fn declaration_fields(&self) -> PyResult<std::collections::BTreeMap<&'static str, String>> {
+        let mut fields = self.declaration(&self.session)?.declaration_fields();
+        fields.insert("has_batch_input", self.inputs.has_batches.to_string());
+        Ok(fields)
+    }
+
+    /// Inspect and execute against the same bound inputs and action policy.
+    /// Never instantiate a controller or convert an input during inspection.
+    #[pyo3(signature = (surface, output, *, target=None, execution_policy="vortex_middle", materialization_policy="bounded", evidence_level="runtime_smoke", bounded=true, resources=None, inspect=false))]
+    #[allow(clippy::too_many_arguments)] // Named arguments mirror the public action.
+    fn check_action(
+        &self,
+        py: Python<'_>,
+        surface: &str,
+        output: &str,
+        target: Option<&str>,
+        execution_policy: &str,
+        materialization_policy: &str,
+        evidence_level: &str,
+        bounded: bool,
+        resources: Option<&NativeResources>,
+        inspect: bool,
+    ) -> PyResult<Option<Py<PyDict>>> {
+        let policy = native::BoundActionPolicy::parse(execution_policy, materialization_policy)
+            .map_err(|error| {
+                pyo3::exceptions::PyValueError::new_err(format!(
+                    "connected plans require the native bounded execution policy ({error})"
+                ))
+            })?;
+        let relation = self.declaration(&self.session)?;
+        let sources = if let Some(kinds) = self.source_kinds.get() {
+            *kinds
+        } else {
+            let cancellation = self.session.begin().map_err(native_error)?;
+            let inputs = self.inputs.inputs(&cancellation).map_err(native_error)?;
+            let kinds = native::BoundSourceKinds::bind(
+                &relation,
+                inputs.bindings,
+                inputs.batches.iter().map(|input| input.reference.as_str()),
+            )
+            .map_err(native_error)?;
+            if !inspect {
+                let _ = self.source_kinds.set(kinds);
+            }
+            kinds
+        };
+        let resources = resources
+            .map(|r| self.session.resources(Some(r)))
+            .transpose()
+            .map_err(native_error)?;
+        let action = native::BoundAction {
+            surface,
+            output,
+            target,
+            policy,
+            evidence_level,
+            bounded,
+            resources,
+            spill: self.spill.as_deref(),
+        };
+        let fields = action
+            .check(&relation, sources, inspect)
+            .map_err(native_error)?;
+        fields
+            .map(|mut fields| {
+                fields.push((
+                    "has_batch_input".into(),
+                    self.inputs.has_batches.to_string(),
+                ));
+                super::result::fields_dict(py, fields)
+            })
+            .transpose()
+    }
+
     /// Direct input positions retained by native binding, before source flattening.
     /// These are indices in the supplied relation list, including source-free plans.
     #[getter]

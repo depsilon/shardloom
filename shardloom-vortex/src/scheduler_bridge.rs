@@ -1372,22 +1372,13 @@ where
 {
     cancellation.check()?;
     let runnable = plan.runnable_work_units();
-    let pool_ceiling = pulseweave.map_or_else(
-        || pool.worker_count(),
-        |report| report.batch_window_size(pool.worker_count()),
-    );
-    let throttled_workers = pool_ceiling.clamp(1, pool.worker_count().max(1));
-    let applied_workers = plan
-        .policy
-        .applied_workers(runnable.len())
-        .min(throttled_workers)
-        .max(1);
+    let requested = plan.policy.applied_workers(runnable.len());
     if !plan.memory_envelope_admitted() {
         return Ok(VortexMorselSchedulerRun {
             report: blocked_morsel_scheduler_report(
                 &plan,
                 VortexMorselSchedulerStatus::BlockedByMemoryPolicy,
-                applied_workers,
+                requested.min(pool.active_worker_limit()),
                 "morsel estimated bytes exceed per-worker memory budget",
             ),
             merged_state: S::new(usize::MAX),
@@ -1395,17 +1386,18 @@ where
     }
     if runnable.is_empty() {
         return Ok(VortexMorselSchedulerRun {
-            report: metadata_only_morsel_scheduler_report(&plan, applied_workers),
+            report: metadata_only_morsel_scheduler_report(&plan, requested),
             merged_state: S::new(usize::MAX),
         });
     }
 
+    let limit = pool.scope_work(requested, pulseweave);
+    let applied_workers = limit.admitted_workers();
     let mut assignments = vec![Vec::<VortexMorselWorkUnit>::new(); applied_workers];
     for (index, work) in runnable.into_iter().enumerate() {
         assignments[index % applied_workers].push(work);
     }
 
-    let _limit_guard = pool.scope_active_worker_limit(applied_workers);
     let observer = Arc::new(observer);
     let execution_start = Instant::now();
     let mut handles = Vec::with_capacity(assignments.len());
@@ -2153,6 +2145,28 @@ mod tests {
         assert_eq!(run.merged_state.weighted_rows, expected);
         assert_eq!(run.merged_state.observed_work_ids.len(), 9);
         assert!(!run.report.has_errors());
+    }
+
+    #[test]
+    fn morsel_scheduler_cannot_widen_a_shared_worker_grant() {
+        let memory = shardloom_exec::live_memory::LiveMemoryPool::new(1 << 20).unwrap();
+        let pool =
+            shardloom_exec::compute_pool::ComputePool::new(4, 16, 1 << 20, memory.clone()).unwrap();
+        let guard = pool.scope_active_worker_limit(1);
+        let token = shardloom_exec::compute_pool::CancellationToken::default();
+        let run = execute_vortex_morsel_scheduler_with_state_in_pool::<VortexMorselRowCountState>(
+            test_scheduler_plan(4, scheduler_work_units()),
+            &pool,
+            None,
+            &token,
+        )
+        .unwrap();
+        assert_eq!(run.report.applied_workers, 1);
+        assert_eq!(pool.snapshot().peak_active_workers, 1);
+        assert_eq!(pool.active_worker_limit(), 1);
+        drop(guard);
+        assert_eq!(pool.active_worker_limit(), 4);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]

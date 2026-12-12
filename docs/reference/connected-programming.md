@@ -100,6 +100,51 @@ and Arrow IPC footer schemas. Schemaless text and the currently unadmitted
 Avro/ORC metadata readers require an explicit action or complete declared schema.
 Type hints alone do not declare every file column.
 
+### Inspect the bound inputs in a source build
+
+With a matching native extension built from this checkout, use
+`frame.explain(check=True)` to inspect the declaration without opening files,
+pulling batches, running callbacks or evicting prepared work. This change
+postdates the published 1.3.0 package. For example, inspect a self-join with
+one registered input.
+
+```python
+import shardloom as sl
+
+with sl.context(transport="native", memory_bytes=128 << 20,
+                max_parallelism=1) as ctx:
+    ctx.register("items", ctx.from_rows([{"id": 1}, {"id": 2}]))
+    query = ctx.sql("SELECT a.id FROM items a JOIN items b ON a.id = b.id")
+    report = query.explain(check=True)
+    assert report.field("explain_scope") == "native_declaration"
+    assert report.field("source_count") == "1"
+    assert report.field("repeated_source_count") == "1"
+    action = query.route(check=True)
+    assert action.envelope.field("route_scope") == "bound_action"
+    assert action.envelope.field("physical_plan_status") == "pending"
+    assert action.envelope.field("resource_admission_status") == "pending"
+```
+
+`source_count` counts distinct source declarations. A repeated reference
+does not predict physical reads. `bound_relation_count` counts direct relation
+bindings after unused names are removed. The report also exposes declaration
+depth, batch input, observation count and data-dependent schema status.
+Physical choices, resource admission and execution remain unverified at this
+point. `estimate()` and generic CLI summary inspection still report unsupported.
+
+Use `route()` on a native frame to check the requested action, output target
+and policy against its bound inputs. This works with registered relations,
+parameters and live batch producers. It leaves the producer untouched.
+Inspection can succeed for a missing file because opening it and checking its
+schema belong to execution. `bounded=False` explicitly rejects collection.
+Execution still requires a memory and parallelism grant. The default considers
+every source in a join, so either side can supply the Vortex file.
+
+Aggregate output names reported by `schema()` can be selected on the same
+frame. For example, `SELECT SUM(value)` over a simple integer Vortex file
+publishes `sum_value_0`. Use an explicit alias such as `AS total` for a name
+independent of physical type and projection position.
+
 ### Retain a CTE within an action
 
 `WITH kept AS MATERIALIZED (<query>)` completes and validates the CTE once per

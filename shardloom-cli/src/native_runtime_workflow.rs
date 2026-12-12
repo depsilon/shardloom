@@ -11,7 +11,6 @@ use shardloom_vortex::{
 pub struct NativeWorkflowDeclaration {
     request: workflow::PublicWorkflowRouteRequest,
     control_bytes: u64,
-    sql_preserves_operation: bool,
 }
 
 impl NativeWorkflowDeclaration {
@@ -20,9 +19,6 @@ impl NativeWorkflowDeclaration {
     /// # Errors
     /// Returns the same declaration/route errors as the command interface.
     pub fn new(arguments: Vec<String>) -> Result<Self> {
-        let has_primitive_payload = arguments.iter().any(|argument| {
-            argument.starts_with("--vortex-") || argument == "--native-vortex-right-input"
-        });
         let bytes = arguments.iter().try_fold(0_u64, |sum, argument| {
             let bytes = u64::try_from(argument.capacity() + std::mem::size_of::<String>())
                 .map_err(|_| failed("declaration size overflow"))?;
@@ -35,7 +31,9 @@ impl NativeWorkflowDeclaration {
             .ok_or_else(|| failed("declaration metadata estimate overflow"))?;
         let request = workflow::PublicWorkflowRouteRequest::parse(arguments.into_iter())?;
         let request = workflow::effective_public_workflow_request(&request);
-        if has_primitive_payload && workflow::normalized_vortex_primitive(&request).is_none() {
+        if request.native_operator_options == workflow::NativeOperatorOptions::Explicit
+            && workflow::normalized_vortex_primitive(&request).is_none()
+        {
             return Err(failed(
                 "native operation options require a matching complete primitive declaration",
             ));
@@ -44,7 +42,6 @@ impl NativeWorkflowDeclaration {
         Ok(Self {
             request,
             control_bytes,
-            sql_preserves_operation: !has_primitive_payload,
         })
     }
 
@@ -67,34 +64,20 @@ impl NativeWorkflowDeclaration {
             crate::execution_resources::ResourceArguments::from_resources(resources);
         validate_route(&request)?;
         if session.float_policy() == shardloom_core::FloatPolicy::Extended
-            && !self.sql_preserves_operation
+            && request.native_operator_options == workflow::NativeOperatorOptions::Explicit
         {
             return Err(failed(
                 "extended float_policy requires a complete shared SQL or typed relational declaration; explicit legacy primitive options are not admitted",
             ));
         }
-        let (operation, reusable) =
-            if !self.sql_preserves_operation || request.sql_statement.is_none() {
-                let (operation, reusable, _) =
-                    workflow::resident_relational::prepare_primitive_in_session(
-                        &request,
-                        session,
-                        cancellation,
-                    )?;
-                (operation, reusable)
-            } else {
-                let statement = request
-                    .sql_statement
-                    .as_deref()
-                    .ok_or_else(|| failed("complete SQL declaration is absent"))?;
-                workflow::resident_relational::prepare_in_session_with_reuse(
-                    statement,
-                    &request,
-                    session,
-                    |_| Ok(()),
-                    cancellation,
-                )?
-            };
+        let (operation, reusable, _) = workflow::resident_relational::prepare_workflow_in_session(
+            &request,
+            None,
+            workflow::PublicSourcePreparations::default(),
+            session,
+            cancellation,
+            None,
+        )?;
         cancellation.check()?;
         Ok(PreparedNativeOperation::relational(operation, resources).with_reuse(reusable))
     }
