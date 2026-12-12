@@ -12,8 +12,14 @@ use shardloom_exec::{
     live_memory::{LiveMemoryPool, MemoryLease},
 };
 use std::sync::Arc;
+use vortex::{
+    buffer::BitBufferMut,
+    mask::{AllOr, Mask},
+};
 
 pub(crate) struct FileMapping {
+    // Validated once from the ordered inventory, even when groups are skipped.
+    first_source_row: u64,
     outputs: Vec<Column>,
     equalities: Vec<(usize, Vec<Column>)>,
     positions: Vec<usize>,
@@ -97,6 +103,7 @@ impl FileMapping {
         index: usize,
         physical: &SchemaRef,
         rows: u64,
+        first_source_row: u64,
     ) -> Result<Self> {
         let file = &snapshot.files[index];
         let observed = std::fs::metadata(&file.path).map_err(failed)?;
@@ -177,11 +184,49 @@ impl FileMapping {
             }
         }
         Ok(Self {
+            first_source_row,
             outputs,
             equalities,
             positions,
             _credit: credit,
         })
+    }
+
+    /// Only elide a batch whose entire demanded mapping is infallible. A
+    /// required logical field backed by optional data still needs validation.
+    pub(crate) fn permits_exclusion(
+        &self,
+        logical: &SchemaRef,
+        physical: &SchemaRef,
+        projection: &[usize],
+    ) -> bool {
+        projection.iter().all(|&index| {
+            let field = logical.field(index);
+            if !matches!(
+                field.data_type(),
+                DataType::Boolean
+                    | DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+                    | DataType::Utf8
+            ) {
+                return false;
+            }
+            match &self.outputs[index] {
+                Column::Constant(value) => field.is_nullable() || !value.is_null(),
+                Column::Physical(name) => physical
+                    .field_with_name(name)
+                    .is_ok_and(|stored| field.is_nullable() || !stored.is_nullable()),
+            }
+        })
+    }
+
+    pub(crate) fn constant(&self, index: usize) -> Option<&ScalarValue> {
+        match self.outputs.get(index)? {
+            Column::Constant(value) => Some(value),
+            Column::Physical(_) => None,
+        }
     }
 
     pub(crate) fn projection(
@@ -244,7 +289,59 @@ impl FileMapping {
         Ok(cost)
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn visibility(
+        &self,
+        deletes: &[deletes::DeleteFile],
+        file: &DataFile,
+        input: &OwnedBatch,
+        first_physical_row: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<Mask> {
+        cancellation.check()?;
+        let rows = input.num_rows();
+        if self.positions.is_empty() && self.equalities.is_empty() {
+            if let Some(last) = rows.checked_sub(1) {
+                first_physical_row
+                    .checked_add(last as u64)
+                    .ok_or_else(|| failed("physical table row position overflow"))?;
+            }
+            return Ok(Mask::new_true(rows));
+        }
+        // Most batches have no actual deletions, even with delete files.
+        let mut bits = None;
+        let mut key = Vec::new();
+        for row in 0..rows {
+            if row.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+            let position = first_physical_row
+                .checked_add(row as u64)
+                .ok_or_else(|| failed("physical table row position overflow"))?;
+            let mut deleted = self
+                .positions
+                .iter()
+                .any(|&index| deletes[index].position_deleted(file, position));
+            if !deleted {
+                for (index, columns) in &self.equalities {
+                    deletes::key_batch(input, columns, row, &mut key)?;
+                    let deletes::Content::Equality { keys, .. } = &deletes[*index].content else {
+                        unreachable!("equality mapping")
+                    };
+                    if keys.contains(&key) {
+                        deleted = true;
+                        break;
+                    }
+                }
+            }
+            if deleted {
+                bits.get_or_insert_with(|| BitBufferMut::new_set(rows))
+                    .unset(row);
+            }
+        }
+        Ok(bits.map_or_else(|| Mask::new_true(rows), |bits| Mask::from(bits.freeze())))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply(
         &self,
         snapshot: &Snapshot,
@@ -252,11 +349,14 @@ impl FileMapping {
         input: OwnedBatch,
         target: SchemaRef,
         requested: &[usize],
-        first_physical_row: u64,
+        source_row: u64,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<OwnedBatch> {
         let file = &snapshot.files[file_index];
+        let first_physical_row = source_row
+            .checked_sub(self.first_source_row)
+            .ok_or_else(|| failed("physical table row precedes its file"))?;
         let rows = input.num_rows();
         let extra = self
             .outputs
@@ -278,54 +378,27 @@ impl FileMapping {
             .and_then(|n| n.checked_add(8192 + requested.len() as u64 * 4096))
             .ok_or_else(|| failed("table batch capacity overflow"))?;
         let mut credit = memory.reserve(capacity)?;
-        let mut selected = Vec::new();
-        selected.try_reserve_exact(rows).map_err(failed)?;
-        let mut key = Vec::new();
-        for row in 0..rows {
-            if row % 1024 == 0 {
-                cancellation.check()?;
-            }
-            let position = first_physical_row
-                .checked_add(row as u64)
-                .ok_or_else(|| failed("physical table row position overflow"))?;
-            let mut deleted = self
-                .positions
-                .iter()
-                .any(|&index| snapshot.deletes[index].position_deleted(file, position));
-            if !deleted {
-                for (index, columns) in &self.equalities {
-                    deletes::key_batch(&input, columns, row, &mut key)?;
-                    let deletes::Content::Equality { keys, .. } = &snapshot.deletes[*index].content
-                    else {
-                        unreachable!("equality mapping")
-                    };
-                    if keys.contains(&key) {
-                        deleted = true;
-                        break;
-                    }
-                }
-            }
-            if !deleted {
-                selected.push(row);
-            }
-        }
+        let visible = self.visibility(
+            &snapshot.deletes,
+            file,
+            &input,
+            first_physical_row,
+            cancellation,
+        )?;
         let mut columns = Vec::new();
         columns.try_reserve_exact(requested.len()).map_err(failed)?;
         for &index in requested {
             let field = &snapshot.fields[index].field;
             let column = match &self.outputs[index] {
-                Column::Constant(value) => constant(field.data_type(), value, rows)?,
+                Column::Constant(value) => {
+                    constant(field.data_type(), value, visible.true_count())?
+                }
                 Column::Physical(name) => {
                     let column = input
                         .column_by_name(name)
                         .ok_or_else(|| failed("projected table field was not decoded"))?;
-                    widen(column, field.data_type())?
+                    take(widen(column, field.data_type())?, &visible, cancellation)?
                 }
-            };
-            let column = if selected.len() == rows {
-                column
-            } else {
-                take(&column, &selected)?
             };
             if !field.is_nullable() && column.null_count() != 0 {
                 return Err(failed("table field violates its required/non-null schema"));
@@ -335,9 +408,10 @@ impl FileMapping {
         let batch = RecordBatch::try_new_with_options(
             target,
             columns,
-            &arrow_array::RecordBatchOptions::new().with_row_count(Some(selected.len())),
+            &arrow_array::RecordBatchOptions::new().with_row_count(Some(visible.true_count())),
         )
         .map_err(failed)?;
+        drop(visible);
         credit.resize(batch.get_array_memory_size() as u64)?;
         let (_, owner) = input.into_parts();
         let output = OwnedBatch::with_owner(batch, Arc::new(credit));
@@ -385,20 +459,31 @@ fn widen(column: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
     }
 }
 
-fn take(column: &ArrayRef, indices: &[usize]) -> Result<ArrayRef> {
+fn take(column: ArrayRef, visible: &Mask, cancellation: &CancellationToken) -> Result<ArrayRef> {
+    cancellation.check()?;
+    if visible.len() != column.len() {
+        return Err(failed(
+            "table visibility differs from physical column extent",
+        ));
+    }
+    let bits = match visible.bit_buffer() {
+        AllOr::All => return Ok(column),
+        AllOr::None => return Ok(arrow_array::new_empty_array(column.data_type())),
+        AllOr::Some(bits) => bits,
+    };
+    let count = visible.true_count();
+    if let (Some(first), Some(last)) = (visible.first(), visible.last())
+        && last - first + 1 == count
+    {
+        return Ok(column.slice(first, count));
+    }
     let data = column.to_data();
-    let mut target =
-        arrow_data::transform::MutableArrayData::new(vec![&data], false, indices.len());
-    let mut offset = 0;
-    while offset < indices.len() {
-        let begin = indices[offset];
-        let mut end = begin + 1;
-        offset += 1;
-        while offset < indices.len() && indices[offset] == end {
-            end += 1;
-            offset += 1;
+    let mut target = arrow_data::transform::MutableArrayData::new(vec![&data], false, count);
+    for (index, (start, stop)) in bits.set_slices().enumerate() {
+        if index.is_multiple_of(1024) {
+            cancellation.check()?;
         }
-        target.try_extend(0, begin, end).map_err(failed)?;
+        target.try_extend(0, start, stop).map_err(failed)?;
     }
     Ok(arrow_array::make_array(target.freeze()))
 }
@@ -463,4 +548,121 @@ fn constant(dtype: &DataType, value: &ScalarValue, rows: usize) -> Result<ArrayR
         )?;
     }
     Ok(builder.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arrow_array::{Int64Array, RecordBatchOptions};
+
+    #[test]
+    fn table_exclusion_cannot_bypass_validation_of_demanded_fields() {
+        use arrow_schema::{Field, Schema};
+        let pool = LiveMemoryPool::new(8192).unwrap();
+        let mapping = FileMapping {
+            first_source_row: 0,
+            outputs: vec![
+                Column::Constant(ScalarValue::Int64(4)),
+                Column::Physical("renamed".into()),
+                Column::Constant(ScalarValue::Float64(f64::NAN)),
+                Column::Constant(ScalarValue::Null),
+            ],
+            equalities: vec![],
+            positions: vec![],
+            _credit: pool.reserve(1024).unwrap(),
+        };
+        let logical = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Int64, false),
+            Field::new("required", DataType::Int64, false),
+            Field::new("float", DataType::Float64, true),
+            Field::new("missing", DataType::Utf8, false),
+        ]));
+        let schema = |nullable| {
+            Arc::new(Schema::new(vec![Field::new(
+                "renamed",
+                DataType::Int32,
+                nullable,
+            )]))
+        };
+        assert!(mapping.permits_exclusion(&logical, &schema(true), &[0]));
+        assert!(mapping.permits_exclusion(&logical, &schema(false), &[0, 1]));
+        assert!(mapping.constant(1).is_none());
+        for blocked in [1, 2, 3] {
+            assert!(!mapping.permits_exclusion(&logical, &schema(true), &[0, blocked]));
+        }
+    }
+
+    #[test]
+    fn no_deletes_require_only_the_physical_extent() {
+        let pool = LiveMemoryPool::new(8192).unwrap();
+        let mapping = FileMapping {
+            first_source_row: 0,
+            outputs: vec![],
+            equalities: vec![],
+            positions: vec![],
+            _credit: pool.reserve(1024).unwrap(),
+        };
+        let file = DataFile::plain("data.parquet".into(), "table/data".into());
+        let token = CancellationToken::default();
+        let rows = 65_537;
+        let input = OwnedBatch::from(
+            RecordBatch::try_new_with_options(
+                Arc::new(arrow_schema::Schema::empty()),
+                vec![],
+                &RecordBatchOptions::new().with_row_count(Some(rows)),
+            )
+            .unwrap(),
+        );
+        let start = u64::MAX - (rows as u64 - 1);
+        let mask = mapping
+            .visibility(&[], &file, &input, start, &token)
+            .unwrap();
+        assert_eq!(mask.true_count(), rows);
+        assert!(matches!(mask.bit_buffer(), AllOr::All));
+        assert!(
+            mapping
+                .visibility(&[], &file, &input, start + 1, &token)
+                .is_err()
+        );
+        token.cancel();
+        assert!(mapping.visibility(&[], &file, &input, 0, &token).is_err());
+        drop(mapping);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn visibility_preserves_slices_nulls_and_disjoint_runs() {
+        let token = CancellationToken::default();
+        let source = Int64Array::from(vec![
+            Some(99),
+            Some(0),
+            None,
+            Some(2),
+            Some(3),
+            None,
+            Some(5),
+            Some(99),
+        ]);
+        let input: ArrayRef = Arc::new(source.slice(1, 6));
+        let select = |mask: Mask| take(Arc::clone(&input), &mask, &token).unwrap();
+        assert!(Arc::ptr_eq(&input, &select(Mask::new_true(6))));
+        assert!(select(Mask::new_false(6)).is_empty());
+        let single = select(Mask::from_indices(6, 1..4));
+        let single = single.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(single.values().as_ptr(), source.values()[2..].as_ptr());
+        assert_eq!(single.iter().collect::<Vec<_>>(), [None, Some(2), Some(3)]);
+        let sparse = select(Mask::from_indices(6, [0, 1, 3, 5]));
+        assert_eq!(
+            sparse
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            [Some(0), None, Some(3), Some(5)]
+        );
+        assert!(take(Arc::clone(&input), &Mask::new_true(5), &token).is_err());
+        token.cancel();
+        assert!(take(input, &Mask::new_true(6), &token).is_err());
+    }
 }

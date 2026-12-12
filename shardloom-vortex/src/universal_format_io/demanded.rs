@@ -110,8 +110,12 @@ impl LocalColumnarSource {
         if projection.is_empty() {
             return Err(failed("native input requires a row-bearing source column"));
         }
-        let row_groups =
-            self.prepare_row_groups(demand.max_rows, &demand.predicates, cancellation)?;
+        let row_groups = self.prepare_row_groups(
+            demand.max_rows,
+            &demand.predicates,
+            &projection,
+            cancellation,
+        )?;
         let region_selection = decisions::RegionSelection::demand(self, demand, row_groups.len())?;
         cancellation.check()?;
         Ok(Arc::new(PreparedColumnarSource {
@@ -130,6 +134,7 @@ impl LocalColumnarSource {
         &self,
         max_rows: Option<u64>,
         predicates: &[Option<PredicateExpr>],
+        projection: &[usize],
         cancellation: &CancellationToken,
     ) -> Result<Vec<SourceGroup>> {
         if let Some(source) = &self.other
@@ -138,18 +143,24 @@ impl LocalColumnarSource {
             return orc::prepare_groups(self, max_rows, predicates, cancellation);
         }
         let mut row_groups = Vec::new();
-        let table = self
-            .other
-            .as_ref()
-            .is_some_and(|source| source.table.is_some());
+        let table = self.other.as_ref().filter(|source| source.table.is_some());
+        let filtered = !predicates.is_empty() && predicates.iter().all(Option::is_some);
         let mut source_rows = 0_u64;
         let schema = self.schema();
         'files: for (file_index, metadata) in self.parquet_metadata().enumerate() {
             cancellation.check()?;
-            let partitions = &self.collection.files[file_index].partitions;
+            let mapping = match table {
+                _ if !filtered => None,
+                Some(source) => source
+                    .table_mapping(file_index, projection)
+                    .map(statistics::Mapping::Table),
+                None => Some(statistics::Mapping::File(
+                    &self.collection.files[file_index].partitions,
+                )),
+            };
             for index in 0..metadata.metadata().num_row_groups() {
                 cancellation.check()?;
-                if !table && max_rows.is_some_and(|limit| source_rows >= limit) {
+                if table.is_none() && max_rows.is_some_and(|limit| source_rows >= limit) {
                     break 'files;
                 }
                 let first_row = source_rows;
@@ -158,22 +169,20 @@ impl LocalColumnarSource {
                 source_rows = source_rows
                     .checked_add(rows)
                     .ok_or_else(|| failed("source row count overflow"))?;
-                if table
-                    || predicates.is_empty()
-                    || predicates.iter().any(|predicate| {
-                        predicate.as_ref().is_none_or(|predicate| {
-                            !statistics::excluded(metadata, index, predicate, &schema, partitions)
-                        })
+                if let Some(mapping) = mapping
+                    && predicates.iter().flatten().all(|predicate| {
+                        statistics::excluded(metadata, index, predicate, &schema, mapping)
                     })
                 {
-                    row_groups.try_reserve(1).map_err(failed)?;
-                    row_groups.push(SourceGroup {
-                        file: file_index,
-                        index,
-                        first_row,
-                        rows,
-                    });
+                    continue;
                 }
+                row_groups.try_reserve(1).map_err(failed)?;
+                row_groups.push(SourceGroup {
+                    file: file_index,
+                    index,
+                    first_row,
+                    rows,
+                });
             }
         }
         cancellation.check()?;
@@ -613,9 +622,13 @@ struct WrappedAlignment {
     partitions: Vec<(String, Option<String>)>,
 }
 
+// One owner follows the original group coordinates from key filtering to
+// the last decoded payload batch. Never duplicate the backing vector.
+type GroupRanges = shardloom_exec::live_memory::Budgeted<Vec<std::ops::Range<usize>>>;
+
 struct SparseRangeCursor {
     group_first_row: u64,
-    ranges: Arc<[std::ops::Range<usize>]>,
+    ranges: GroupRanges,
     range_idx: usize,
     range_offset: usize,
 }
@@ -627,6 +640,7 @@ impl SparseRangeCursor {
         while remaining > 0 {
             let range = self
                 .ranges
+                .value()
                 .get(self.range_idx)
                 .ok_or_else(|| failed("sparse decoder range cursor exhausted"))?;
             let start = range.start + self.range_offset;
@@ -638,8 +652,14 @@ impl SparseRangeCursor {
                 continue;
             }
             let end = start + take;
-            let abs_start = self.group_first_row + start as u64;
-            let abs_end = self.group_first_row + end as u64;
+            let abs_start = self
+                .group_first_row
+                .checked_add(start as u64)
+                .ok_or_else(|| failed("source position overflow"))?;
+            let abs_end = self
+                .group_first_row
+                .checked_add(end as u64)
+                .ok_or_else(|| failed("source position overflow"))?;
             if let Some(last) = out.last_mut()
                 && last.end == abs_start
             {
@@ -873,7 +893,7 @@ impl ColumnarReader {
         source_group: SourceGroup,
         physical_payload_projection: &[usize],
         selection: Option<(parquet::arrow::arrow_reader::RowSelection, u64)>,
-        sparse_ranges: Option<Arc<[std::ops::Range<usize>]>>,
+        sparse_ranges: Option<GroupRanges>,
         staged: Option<early_filter::StagedKeyStream>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
@@ -893,7 +913,7 @@ impl ColumnarReader {
         source_group: SourceGroup,
         projection: &[usize],
         selection: Option<(parquet::arrow::arrow_reader::RowSelection, u64)>,
-        sparse_ranges: Option<Arc<[std::ops::Range<usize>]>>,
+        sparse_ranges: Option<GroupRanges>,
         #[cfg(all(feature = "vortex-local-primitives", unix))] staged: Option<
             early_filter::StagedKeyStream,
         >,

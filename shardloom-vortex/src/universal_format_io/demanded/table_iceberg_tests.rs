@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "table_iceberg_manifest_tests.rs"]
+mod manifests;
+
 fn fields() -> Value {
     json!([{"id":1,"name":"id","required":false,"type":"long"}])
 }
@@ -62,7 +65,8 @@ fn iceberg_identity_partitions_use_field_ids_and_physical_precedence() {
         &json!([{"spec-id":1,"fields":spec}]),
         &list,
     );
-    let memory = pool();
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
     let source = admit(&path, "iceberg", &LocalTableSelection::default(), &memory);
     assert_eq!(
         scan(&source, &memory, &["id", "label", "legacy_label"], None).0,
@@ -81,8 +85,61 @@ fn iceberg_identity_partitions_use_field_ids_and_physical_precedence() {
     assert_eq!(report.physical_leaf_columns, 1);
     assert_eq!(report.rows_decoded, 1);
     assert!(report.data_read_bytes > 0);
+    check_table_exclusion(&source, &session);
     drop(source);
+    drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+fn check_table_exclusion(source: &Arc<LocalColumnarSource>, session: &ResidentVortexSession) {
+    use shardloom_core::{ColumnRef, ComparisonOp, StatValue};
+
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let not_equal = |value: &str| {
+        Some(PredicateExpr::Compare {
+            column: ColumnRef::new("label").unwrap(),
+            op: ComparisonOp::NotEq,
+            value: StatValue::Utf8(value.to_owned()),
+        })
+    };
+    // These are candidate groups. Residual row evaluation belongs to the operator.
+    for (predicates, expected) in [
+        (vec![not_equal("alpha")], vec![2, 3, 4]),
+        (vec![not_equal("metadata")], vec![0, 2, 3, 4]),
+        (vec![not_equal("alpha"), not_equal("")], vec![0, 2, 3, 4]),
+        (vec![not_equal("alpha"), None], vec![0, 1, 2, 3, 4]),
+    ] {
+        let demand = SourceDemand {
+            projection: ProjectionRequest::Columns(vec![ColumnRef::new("label").unwrap()]),
+            predicates,
+            max_rows: None,
+        };
+        let prepared = source.prepare(&demand, session, &token).unwrap();
+        let metrics = Arc::new(LocalReadMetrics::default());
+        let mut reader = generic::Reader::new();
+        let mut positions = Vec::new();
+        while let Some((batch, first)) = reader
+            .next_preparation(&prepared, &metrics, &memory, &token)
+            .unwrap()
+        {
+            assert_eq!(batch.num_rows(), 1);
+            if first == 3 {
+                let label = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap();
+                assert_eq!(label.value(0), "physical");
+            }
+            positions.push(first);
+        }
+        assert_eq!(positions, expected);
+        let report = reader.report(&prepared, &metrics).unwrap();
+        assert_eq!(report.row_groups_read, expected.len());
+        assert_eq!(report.rows_decoded, 1);
+        assert!(report.data_read_bytes > 0);
+    }
 }
 
 #[test]

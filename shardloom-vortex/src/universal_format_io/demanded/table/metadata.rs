@@ -22,6 +22,8 @@ pub(super) struct ControlRecords {
     _avro_schema_credit: Option<Arc<dyn arrow_avro::reader::DecoderMemoryReservation>>,
 }
 
+type AvroHeaderCheck<'a> = &'a mut dyn FnMut(&[u8]) -> Result<()>;
+
 pub(super) struct Metadata {
     pub(super) memory: LiveMemoryPool,
     pub(super) cancellation: CancellationToken,
@@ -51,7 +53,7 @@ impl Metadata {
         )
     }
 
-    fn identity(&mut self, path: &Path) -> Result<Arc<SourceIdentity>> {
+    pub(super) fn identity(&mut self, path: &Path) -> Result<Arc<SourceIdentity>> {
         self.cancellation.check()?;
         self.retain(1024 + path.as_os_str().len() as u64 * 4)?;
         let identity = Arc::new(SourceIdentity::capture(path)?);
@@ -109,15 +111,26 @@ impl Metadata {
     }
 
     /// Retain only control-plane records. Data rows never pass through JSON.
-    #[allow(clippy::too_many_lines)]
     pub(super) fn records(
         &mut self,
         path: &Path,
         format: &str,
     ) -> Result<Budgeted<ControlRecords>> {
         let identity = self.identity(path)?;
+        self.held_records(&identity, format, None)
+    }
+
+    /// Decode the generation already held for size, mutation and alias checks.
+    /// Avro field IDs are visible in the writer schema before Arrow conversion.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn held_records(
+        &mut self,
+        identity: &Arc<SourceIdentity>,
+        format: &str,
+        inspect: Option<AvroHeaderCheck<'_>>,
+    ) -> Result<Budgeted<ControlRecords>> {
         let input =
-            OwnedLocalRead::metadata(Arc::clone(&identity), &self.memory, &self.cancellation)?;
+            OwnedLocalRead::metadata(Arc::clone(identity), &self.memory, &self.cancellation)?;
         let metrics = Arc::clone(input.metrics());
         let mut parquet_workspace = None;
         let mut reader = match format {
@@ -178,6 +191,11 @@ impl Metadata {
             _ => unreachable!("control decoder construction is restricted above"),
         };
         if let super::super::decoder::Decoder::Avro(reader) = &reader {
+            if let Some(inspect) = inspect
+                && let Some(schema) = reader.avro_header().get("avro.schema")
+            {
+                inspect(schema)?;
+            }
             for (key, value) in reader.avro_header().metadata() {
                 let Ok(key) = std::str::from_utf8(key) else {
                     continue;
