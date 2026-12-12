@@ -17,10 +17,31 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
-- [x] **Shared execution from source to result, December 12 local acceptance**
+- [x] **Seven shared operator changes, December 12**
+  — The [operator checklist](phased-execution-plan.md#current-execution)
+  covers `523d35ec3` through `1ea443e06` on the #1733 merge. The common
+  reader, binder and execution operators now carry selections, resolved
+  partition values, credit for shared buffers, exact key membership and
+  group ordinals to their consumers. Strict integer widening and sparse
+  dictionaries keep their validation rules. The [design review](native-execution-design-review-2026-12-11.md#operator-follow-up)
+  includes reproduction commands. The [research record](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
+  distinguishes observed work from timing. Local checks passed 3,396
+  workspace tests, 4,661 Vortex library tests (42 ignored) and
+  62 instrumented Python cases. In the new
+  [five-interface test](../../python/tests/test_native_shared_provider_binding.py),
+  four of six operator counts failed on the previous binaries. The same
+  checks and both controls passed on this revision. The cancellation
+  test reopens a real Vortex file after teardown. No placeholder supplies
+  payload evidence. No new measurement, publication, external engine
+  execution or change to the scope of CG-1 through CG-23.
+
+- [x] **Shared execution from source to result, December 12 integration**
   — [PR #1732](https://github.com/depsilon/shardloom/pull/1732) merged at
   `f4af43f0c`. [PR #1733](https://github.com/depsilon/shardloom/pull/1733)
-  completes the 19 checks in the [item 20 engineering checklist](phased-execution-plan.md#current-execution).
+  merged at `c4a3ad108` after 47 passing checks. All 44 jobs on the
+  [merge commit](https://github.com/depsilon/shardloom/actions/runs/49022973783)
+  passed. The two changes complete the original 19 checks in the
+  [item 20 engineering checklist](phased-execution-plan.md#current-execution).
   Equivalent local actions use the same native binder, physical operators
   and result delivery. The [checks and commands](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
   cover required errors, cancellation, memory pressure and independent
@@ -29,9 +50,8 @@ phase plan first.
   42 ignored cases. The first Python 3.13 wheel passed 518 tests. After
   correcting joined names, all 521 installed tests passed without skips,
   including typed consumers of joins across unions and a pivot. These
-  suites overlap. Hosted integration is tracked on the
-  PR. The [research candidates](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
-  remain subject to feasibility and measurement. The comparison remains
+  suites overlap. The [research review](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
+  records the operator follow-up. The comparison remains
   paused with both failed observations preserved. Broader items 19 and
   20, deployment, release and competitive gates remain open.
 

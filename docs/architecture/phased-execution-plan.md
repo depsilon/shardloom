@@ -359,46 +359,41 @@ environments are available. Other item 20 obligations remain below.
     compiler, admission and result delivery, including previous validation
     and multiplicity controls.
   - The [December 12 ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-    records local acceptance of this checklist. [PR #1733](https://github.com/depsilon/shardloom/pull/1733)
-    tracks hosted integration. No new benchmark run, external effect or
-    distribution change is implied.
-  - Acceptance: follow the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
+    records the 19 engineering checks merged in
+    [PR #1733](https://github.com/depsilon/shardloom/pull/1733) at `c4a3ad108`.
+    [Seven follow-up changes](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
+    apply the same contract inside those owners.
+  - Operator follow-up checklist:
+    - [x] Carry full, empty and [single-run selections](native-execution-design-review-2026-12-11.md#selections-from-ranking-and-filtering)
+      through filters and ranked payloads without per-row indices.
+      Keep original positions across Parquet pruning. Avoid the identity
+      index when set alignment still needs a validated copy (CG-2, CG-7).
+    - [x] Share completed, whole session segments with the scan under both
+      memory limits. Keep the charge through the last slice and check
+      failed publication, eviction and replacement (CG-4, CG-14).
+    - [x] Probe the existing unique integer directory without build ordinals
+      when no build field is needed. Forward only complete, correctly ordered
+      and independently credited integer buffers (CG-2, CG-13).
+    - [x] Reduce lossless widening comparisons to direct column predicates
+      at binding. Retain mixed-sign, narrowing, NULL and first-error controls.
+    - [x] Limit sparse text dictionary remapping to selected positions while
+      preserving code width, first-use order and selected-value validation.
+    - [x] Skip the body of an Iceberg manifest only with explicit zero counts
+      and proven field identities. Carry [table visibility](native-execution-design-review-2026-12-11.md#table-visibility-and-predicate-evidence)
+      by Vortex mask. Prune on resolved constants only when every consumer
+      agrees. Keep snapshot, alias, required-field and delete checks.
+    - [x] Combine adjacent resolved counts while preserving overflow state,
+      source positions and repeated groups. Share ordered numeric updates
+      across direct and joined inputs. Keep group retirement behind the
+      existing global order proof.
+  - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
-    `fallback_attempted=false` and `external_engine_invoked=false`. A placeholder
-    path cannot satisfy CG-3. No gate or release closes here.
-  - Research follow-up in evaluation order. The [December 12 review](native-execution-structural-research-2026-12-12.md)
-    records dated sources, the dictionary and table repairs and the operator
-    checks. Evaluate candidates inside the owners below. Each needs identical
-    results, schema, first error, generation, cancellation and memory evidence.
-    Keep the existing input and output adapters. A smaller work counter admits
-    a later experiment only. Preserve the separate competitive gates and timing hold.
-    1. **Carry row selections without an index when possible** (CG-2, CG-7).
-       In `LocalSelection`, use the extent for a proven full or empty mask.
-       Follow the producer through its next consumer. Require zero ordinal
-       writes and capacity at both ends. Check 0, 65,536 and 65,537 rows,
-       NULLs, one missing position and the nonidentity gather `[1,1,0]`.
-       Check original positions when pruning removes a middle Parquet group.
-       In set alignment, test an identity range in place of the U64 index.
-       Keep the existing casts, hidden validation and ownership guarantees.
-    2. **Reuse a complete session buffer on a scan hit** (CG-4, CG-14).
-       On the [repeated-filter fixture](native-execution-structural-research-2026-12-12.md#when-a-cache-hit-still-copies-the-data)
-       two session hits supplied 240 bytes. The scan copied all 240 again.
-       Match generation, segment, byte range, alignment and allocation.
-       Require zero copies on those hits, one live charge, both capacity
-       limits and no extra reads. Check eviction, held slices, cancellation,
-       replacement and final release. Preserve first-call publication and
-       the bounded copy for a slice with unknown backing capacity.
-    3. **Avoid gathering unchanged join columns** (CG-2, CG-13).
-       Start inside the existing integer join after build completion. Exact
-       membership and uniqueness are enough for a probe-only decision when
-       residuals and build payloads are absent. Forward a probe column only
-       with a complete identity mapping. A duplicate and a miss can cancel
-       in the row count. Check order, NULLs, hidden errors and pinned bytes.
-    - Secondary candidates include exact inverse predicates for widening casts,
-      sparse dictionary gathers, skipping provably empty manifests and
-      retirement of ordered state. Keep the failure and uncertainty controls
-      in the review. New layouts, adaptive scheduling and atomic publication
-      across independent destinations still need their own evidence and authority.
+    `fallback_attempted=false` and `external_engine_invoked=false`.
+    A real Vortex payload must reopen independently. A placeholder path
+    cannot satisfy CG-3. Lower work counters establish no performance gain.
+    Keep new comparisons paused. Scheduling, new layouts and atomic
+    publication across independent destinations retain their evidence and
+    authority requirements. No competitive gate or release closes here.
 
 The direct Parquet aggregation concurrency, durable aggregate-state lifetime,
 and early key-first runtime-filter propagation follow-on
