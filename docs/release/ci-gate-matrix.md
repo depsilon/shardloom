@@ -168,6 +168,17 @@ and workflow markers verbatim for contract checking.
 
 ### python_tests — python-tests
 
+The [key](../../scripts/verify_shared_key_lookup_packet.py) and
+[numeric](../../scripts/verify_shared_numeric_values_packet.py) suites each
+run once. Both [check archive bounds and digests](../../scripts/shared_packet_evidence.py)
+before replay. A corrupt candidate can fail its own checks without expanding
+older archives. Every accepted candidate still requires the complete prior
+chain, linked inputs, saved results and distinct runtime products. Neither
+suite runs queries or shares a cached verdict.
+
+- `python -B -m unittest discover -s scripts -p test_shared_key_lookup_packet.py -v`
+- `python -B -m unittest discover -s scripts -p test_shared_numeric_values_packet.py -v`
+
 - Commands: `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`; `python -B -m unittest discover -s scripts -p test_native_saved_operations.py -v`; `python -B -m unittest discover -s scripts -p test_local_io_packet.py -v`; `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03`; `python scripts/merge_python_test_shard_evidence.py`
 - Artifacts: `python-test-shard-*`; `target/python-test-evidence.json`; `python-test-evidence`
 - Release blockers: `Python tests`; `Python compile check`

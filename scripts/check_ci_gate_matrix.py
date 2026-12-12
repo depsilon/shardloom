@@ -284,6 +284,8 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "python -B -m unittest discover -s scripts -p test_native_saved_operations.py -v",
             "python -B -m unittest discover -s scripts -p test_local_io_packet.py -v",
             "python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03",
+            "python -B -m unittest discover -s scripts -p test_shared_key_lookup_packet.py -v",
+            "python -B -m unittest discover -s scripts -p test_shared_numeric_values_packet.py -v",
             "python scripts/merge_python_test_shard_evidence.py",
         ),
         artifact_refs=(
@@ -832,10 +834,10 @@ def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
             )
         if not re.search(rf"(?m)^    if: {re.escape(condition)}$", job_section):
             blockers.append(f"workflow job {lane.job_id} must aggregate failures but honor cancellation")
-    # A longer cargo command (e.g. --all-features) must never stand in for
-    # a missing default build. Check each grouped command exactly once.
-    if lane.job_id in {"rust-baseline", "rust-feature-matrix"}:
-        commands = re.findall(r"(?m)^ +(?:run: )?(cargo [^\n]+)$", job_section)
+    # Require each grouped check exactly once. A comment or a different
+    # command with the same prefix cannot satisfy a missing check.
+    if lane.job_id in {"rust-baseline", "rust-feature-matrix", "python-tests"}:
+        commands = re.findall(r"(?m)^ +(?:run: )?((?:cargo|python) [^\n]+)$", job_section)
         if lane.job_id == "rust-feature-matrix" and not re.search(
             r"(?m)^        run: \$\{\{ matrix\.command \}\}$", job_section
         ):

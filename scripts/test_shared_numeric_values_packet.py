@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
+import verify_shared_numeric_values_packet as packet
 from verify_shared_numeric_values_packet import MAX_ARCHIVE, MAX_FILE, object_files, sha, strict_json, verify
 from query_surface.semantics import ResultMismatch
 
@@ -70,7 +72,10 @@ class SharedNumericValuesPacketTests(unittest.TestCase):
         return files
 
     def test_complete_packet_preserves_acceptance(self):
-        report = verify(self.files, self.manifest)
+        with patch.object(packet, 'verify_previous', wraps=packet.verify_previous) as history:
+            report = verify(self.files, self.manifest)
+        history.assert_called_once()
+        self.assertEqual(report, strict_json((PACKET / 'acceptance.json').read_bytes()))
         self.assertEqual(report['comparison']['complete_comparisons'], 347)
         self.assertEqual(report['heldout']['observations'], 80)
         self.assertEqual(report['heldout']['complete_rows'], 508176)
@@ -78,6 +83,14 @@ class SharedNumericValuesPacketTests(unittest.TestCase):
         self.assertEqual(report['public_interface_cases'], 15)
         self.assertEqual(report['failed_validation_attempts'], [
             'r01-native-typed-tests', 'r02-native-numeric-tests', 'r04-native-clippy'])
+
+    def test_changed_predecessor_manifest_fails_its_frozen_digest(self):
+        files = dict(self.files)
+        prior = strict_json(files['previous/manifest.json'])
+        prior['verification_kind'] = 'unrelated'
+        files['previous/manifest.json'] = json.dumps(prior, allow_nan=False).encode()
+        with self.assertRaisesRegex(ValueError, r'frozen source or evidence changed: .*manifest\.json'):
+            verify(files, self.manifest)
 
     def test_changed_archive_bytes(self):
         data = bytearray(self.archive)
@@ -228,8 +241,9 @@ class SharedNumericValuesPacketTests(unittest.TestCase):
         receipt = self.content(files, path)
         receipt['command'][-1] = 'unexpected-option'
         self.put(files, path, receipt)
-        with self.assertRaisesRegex(ValueError, 'wrong gate command'):
-            verify(files, self.manifest)
+        with patch.object(packet, 'verify_previous', side_effect=AssertionError('unexpected historical replay')):
+            with self.assertRaisesRegex(ValueError, 'wrong gate command'):
+                verify(files, self.manifest)
 
     def test_historical_failed_attempt_cannot_be_deleted_or_marked_passed(self):
         files = dict(self.files)

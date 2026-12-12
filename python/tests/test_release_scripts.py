@@ -6326,7 +6326,7 @@ jobs:
         self.assertIn("python_compatibility_matrix", lane_ids)
         self.assertIn("rust_msrv_validation", lane_ids)
 
-    def test_ci_gate_matrix_requires_local_io_replay_and_controls(self) -> None:
+    def test_ci_gate_matrix_requires_saved_replay_and_corruption_controls_once(self) -> None:
         module = self._load_script_module("check_ci_gate_matrix.py", "local_io_ci_contract_test")
         lane = next(lane for lane in module.REQUIRED_LANES if lane.lane_id == "python_tests")
         workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -6334,10 +6334,15 @@ jobs:
         self.assertEqual(module.lane_status(lane, workflow, doc)["status"], "passed")
         commands = [command for command in lane.commands if "local_io" in command]
         self.assertEqual(len(commands), 2)
+        for family in ("shared_key_lookup", "shared_numeric_values"):
+            command = f"python -B -m unittest discover -s scripts -p test_{family}_packet.py -v"
+            self.assertIn(command, lane.commands)
+            commands.append(command)
         for command in commands:
-            with self.subTest(command=command):
-                changed = workflow.replace(command, "echo omitted")
-                self.assertEqual(module.lane_status(lane, changed, doc)["status"], "failed")
+            for replacement in ("echo omitted", f"echo skipped  # {command}", f"{command}\n        run: {command}"):
+                with self.subTest(command=command, replacement=replacement):
+                    changed = workflow.replace(command, replacement)
+                    self.assertEqual(module.lane_status(lane, changed, doc)["status"], "failed")
 
     def test_ci_gate_matrix_requires_windows_native_release_build(self) -> None:
         module = self._load_script_module(
