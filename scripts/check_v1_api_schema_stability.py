@@ -249,9 +249,10 @@ def validate_diagnostic_code_policy(repo_root: Path) -> tuple[list[str], list[st
     ]:
         if required not in doc:
             blockers.append(f"diagnostic-code stability doc missing {required}")
-    for code in codes:
-        if code not in doc:
-            blockers.append(f"diagnostic-code stability doc missing {code}")
+    # Migration prose can still mention a code removed from the stable list.
+    documented = re.findall(r"^- `(SL_[A-Z0-9_]+)`$", doc, re.MULTILINE)
+    if documented != codes:
+        blockers.append("diagnostic-code stability list differs from the source in codes or order")
     return codes, blockers
 
 

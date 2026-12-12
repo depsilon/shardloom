@@ -19,7 +19,7 @@ invoke external engines, or authorize fallback execution.
 
 Stable surface count: 12.
 
-Diagnostic code count: 22.
+The [stable diagnostic list](diagnostic-code-stability.md) contains 24 codes.
 
 Stable surfaces:
 

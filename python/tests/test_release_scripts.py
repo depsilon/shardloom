@@ -4731,7 +4731,9 @@ class ReleaseScriptTests(unittest.TestCase):
 
         self.assertEqual(report["status"], "passed", report["blockers"])
         self.assertEqual(report["stable_surface_count"], 12)
-        self.assertEqual(report["diagnostic_code_count"], 22)
+        self.assertEqual(report["diagnostic_code_count"], 24)
+        self.assertIn("SL_TIMEOUT", report["diagnostic_code_order"])
+        self.assertIn("SL_CANCELLED", report["diagnostic_code_order"])
         self.assertEqual(
             report["diagnostic_code_doc_ref"],
             "docs/release/diagnostic-code-stability.md",
@@ -4779,6 +4781,41 @@ class ReleaseScriptTests(unittest.TestCase):
             ),
             report["blockers"],
         )
+
+    def test_observability_checks_the_entire_current_diagnostic_contract(self) -> None:
+        schema = self._load_script_module(
+            "check_v1_api_schema_stability.py", "observability_api_schema_for_test"
+        )
+        support = self._load_script_module(
+            "check_v1_observability_support.py", "observability_contract_for_test"
+        )
+        report = schema.build_report(
+            REPO_ROOT, REPO_ROOT / "docs/release/v1-api-schema-stability-matrix.json"
+        )
+        _, blockers = support.validate_api_schema_report(REPO_ROOT, report)
+        self.assertEqual(blockers, [])
+        codes = report["diagnostic_code_order"]
+        stale = [code for code in codes if code not in ("SL_TIMEOUT", "SL_CANCELLED")]
+        for change in (
+            {"diagnostic_code_count": len(stale), "diagnostic_code_order": stale},
+            {"diagnostic_code_count": len(stale)},
+            {"diagnostic_code_order": codes[::-1]},
+            {"diagnostic_code_order": [*codes[:-1], codes[0]]},
+            {"status": "blocked", "blockers": []},
+        ):
+            with self.subTest(change=change):
+                summary, blockers = support.validate_api_schema_report(REPO_ROOT, report | change)
+                self.assertTrue(blockers)
+                self.assertEqual(summary["status"], "failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in (schema.DIAGNOSTIC_CODE_DOC, schema.DIAGNOSTIC_SOURCE):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                text = (REPO_ROOT / path).read_text(encoding="utf-8")
+                (root / path).write_text(text.replace("- `SL_TIMEOUT`\n", ""), encoding="utf-8")
+            _, blockers = support.validate_api_schema_report(root, report)
+            self.assertTrue(any("stability list" in blocker for blocker in blockers))
 
     def test_v1_observability_support_validator_redacts_command_evidence(self) -> None:
         module = self._load_script_module(
