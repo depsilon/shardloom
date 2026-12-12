@@ -370,10 +370,15 @@ environments are available. Other item 20 obligations remain below.
       index when set alignment still needs a validated copy (CG-2, CG-7).
     - [x] Share completed, whole session segments with the scan under both
       memory limits. Keep the charge through the last slice and check
-      failed publication, eviction and replacement (CG-4, CG-14).
+      failed publication, eviction and replacement. Count each pending
+      schema once in the [shared output buffer](native-execution-design-review-2026-12-11.md#batching-completed-records-under-a-shared-grant)
+      and reserve the full cost of gathering while inputs stay live. Keep
+      resident, spill and retry controls at their original grants (CG-4, CG-14).
     - [x] Probe the existing unique integer directory without build ordinals
       when no build field is needed. Forward only complete, correctly ordered
-      and independently credited integer buffers (CG-2, CG-13).
+      and independently credited integer buffers. Resolve [declared join outputs](native-execution-design-review-2026-12-11.md#mixed-join-validation-contract)
+      before narrowing either ordinary or as-of joins. Test hidden invalid
+      fields, duplicate aliases and the 24-level boundary (CG-2, CG-5, CG-13).
     - [x] Reduce lossless widening comparisons to direct column predicates
       at binding. Retain mixed-sign, narrowing, NULL and first-error controls.
     - [x] Limit sparse text dictionary remapping to selected positions while

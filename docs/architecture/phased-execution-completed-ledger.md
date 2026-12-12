@@ -19,20 +19,24 @@ phase plan first.
 
 - [x] **Seven shared operator changes, December 12**
   — The [operator checklist](phased-execution-plan.md#current-execution)
-  covers `523d35ec3` through `1ea443e06` on the #1733 merge. The common
-  reader, binder and execution operators now carry selections, resolved
-  partition values, credit for shared buffers, exact key membership and
-  group ordinals to their consumers. Strict integer widening and sparse
-  dictionaries keep their validation rules. The [design review](native-execution-design-review-2026-12-11.md#operator-follow-up)
+  covers `523d35ec3` through `87f578925` in [PR #1734](https://github.com/depsilon/shardloom/pull/1734)
+  on the #1733 merge. The common reader, binder and execution operators
+  now carry selections, resolved partition values, credit for shared buffers,
+  exact key membership and group ordinals to their consumers. Strict integer
+  widening and sparse dictionaries keep their validation rules. Typed joins
+  preserve explicitly selected fields through later projections. The common
+  buffer counts each pending schema once and preserves the full gather
+  reservation. The
+  [design review](native-execution-design-review-2026-12-11.md#operator-follow-up)
   includes reproduction commands. The [research record](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
   distinguishes observed work from timing. Local checks passed 3,396
-  workspace tests, 4,661 Vortex library tests (42 ignored) and
-  62 instrumented Python cases. In the new
+  workspace tests, 4,662 Vortex library tests (42 ignored) and
+  67 instrumented Python cases. In the new
   [five-interface test](../../python/tests/test_native_shared_provider_binding.py),
   four of six operator counts failed on the previous binaries. The same
   checks and both controls passed on this revision. The cancellation
   test reopens a real Vortex file after teardown. No placeholder supplies
-  payload evidence. No new measurement, publication, external engine
+  payload evidence. No new benchmark, publication, external engine
   execution or change to the scope of CG-1 through CG-23.
 
 - [x] **Shared execution from source to result, December 12 integration**

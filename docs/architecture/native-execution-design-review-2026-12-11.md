@@ -5,6 +5,8 @@
 December 11, 2026 · Source review at `ae3fe3508`. December 12 follow-up on
 [PR #1732](https://github.com/depsilon/shardloom/pull/1732), merged at `f4af43f0c`,
 and [PR #1733](https://github.com/depsilon/shardloom/pull/1733), merged at `c4a3ad108`.
+[PR #1734](https://github.com/depsilon/shardloom/pull/1734) applies the same
+contract to the operators below.
 The [phase plan](phased-execution-plan.md#current-execution) owns item 20 status
 and sequencing. This document supplies the design, evidence and acceptance tests.
 
@@ -138,6 +140,31 @@ private pages can remain unread. Demanded corruption and invalid hidden Vortex
 payloads must still fail. Exercise both orientations and control for outer rows,
 duplicates, NULLs, repeated narrowing and masked fields. This is a source-scope
 and interface-equivalence correction. Engine-time benefit remains unmeasured.
+
+The join's declared output list also matters before native binding. Both
+ordinary and as-of joins use [one demand rule](../../shardloom-cli/src/sql_native_relational_pruning.rs).
+SQL first enumerates candidates for name resolution. A typed join already
+specifies which columns it selects. Preserve that list through a later
+projection, including a compacted chain of stages. Resolve its references
+before pivot discovery or freezing a retained definition. The native binder
+then checks source names, aliases and selected values. The declaration adds
+no physical operator and consumes no additional recursive level.
+
+On `91c94110f` a test selected a Vortex field containing infinity, then hid
+that field after the join. For a matching row the typed request returned a
+total while the other four interfaces rejected the invalid value. This
+affected both join kinds. The [regression cases](../../python/tests/test_native_shared_provider_binding.py)
+require the same first diagnostic on all five interfaces. With two prepared
+files an unmatched row stays outside selected-row validation. With a private
+Parquet probe the entire prepared build must validate before probing. A
+field excluded from the original selection is outside both checks.
+
+An independent Python check covered 96 join cases on 8,227 source rows,
+varying layout, key multiplicity, NULLs, missing matches and the requested
+fields. Across the five interfaces we compared results, bound plans, physical
+operators and five source demand counters. A separate check covered 24
+validation cases. Repeating those cases with 7, 8, 9 and 24 typed projections
+gave the same values or first error on either side of stage compaction.
 
 ## Where to remove parallel decisions
 
@@ -666,6 +693,31 @@ A filtered selection cannot certify a whole extent. Preserve the
 and [retired investigations](native-optimization-pruning-2026-11-16.md). Reopen
 a proposal only with new measured work and a materially different mechanism.
 
+### Batching completed records under a shared grant
+
+The [Linux pressure test](https://github.com/depsilon/shardloom/actions/runs/49035150550/job/150833601373)
+at `91c94110f` had just 34 bytes left when a 257-byte reservation failed.
+This happened in the 256 MiB resident control. The gap and fill spill cases
+had already passed. Composing gap filling with a window turns 24,013 inputs
+into 48,025 rows, alternating between supplied and generated records. Each
+tiny batch the window retains carries its own schema and key storage.
+
+The [common buffer](../../shardloom-vortex/src/local_primitives/native_relational_output_buffer.rs)
+charged the two schemas needed during construction to every pending fragment.
+Count each completed fragment's schema once against the 256 KiB batching
+limit, as the writer already did. When gathering, still reserve both schema
+allowances, chunk tables, indices, scratch space and the replacement payload
+while the original records are live. The [buffer regression](../../shardloom-vortex/src/local_primitives/native_relational_output_buffer_tests.rs)
+checks the boundary, order and release. The old code held 14 records on a
+fixture with room for 28.
+
+Temporary macOS counters on the same resident control showed 8,160 retained
+batches and 268,430,759 peak reserved bytes before the correction. Afterward
+the window held 3,695 batches and reservations peaked at 178,366,247 bytes.
+These observations describe this fixture only. The unchanged [pressure tests](../../shardloom-vortex/src/local_primitive_relational_temporal_grid_pressure_tests.rs)
+check every row, denial at 16 MiB without spill, success under the original
+spill quota, cancellation, cleanup and retry.
+
 ## Acceptance and retirement
 
 Use ordinary application journeys to drive the work. Add cases to existing
@@ -739,14 +791,15 @@ No external engine may execute unsupported work. Preserve
 
 ### Operator follow-up
 
-The operator changes through `c3223ba34` and the five-interface test at
-`1ea443e06` use the same macOS commands below. The
+The macOS checks cover the operator changes through `87f578925`, including
+the [join correction](#mixed-join-validation-contract) at `493a18c0e` and
+the [shared buffer](#batching-completed-records-under-a-shared-grant). The
 [comparisons and expected counts](native-execution-structural-research-2026-12-12.md#prove-that-a-read-can-be-omitted)
 identify the cases that failed against the binaries from #1733.
 The default workspace passed 3,396 tests. The release-feature Vortex
-library passed 4,661 with the same 42 manual cases ignored. The CLI passed
-1,316 release-feature tests and 1,214 with only `vortex-write`. The
-instrumented build passed 40 Rust and 62 Python checks. The optimized
+library passed 4,662 with the same 42 manual cases ignored. The CLI passed
+1,317 release-feature tests and 1,214 with only `vortex-write`. The
+instrumented build passed 40 Rust and 67 Python checks. The optimized
 CLI passed three golden workflows, 153 semantics cases including the
 expected denials, and eight diagnostic commands. The suites overlap.
 
@@ -775,7 +828,8 @@ evidence directory and the [local storage policy](local-development-storage.md).
 cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces -- \
   compact_local_selection ranked_demand widening_ count_runs_ \
   sparse_dictionary_gather integer_tests::identity_tests source_segment_cache_ \
-  iceberg_ table_exclusion fanout_cancellation_between_commits
+  iceberg_ table_exclusion fanout_cancellation_between_commits \
+  native_relational_output_buffer::tests:: grid_pressure_tests::
 cargo fmt --manifest-path vendor/vortex-buffer/Cargo.toml -- --check
 cargo test --locked -p shardloom-vortex --features vortex-staged-output-fs --test staged_write_readiness
 cargo test --locked -p shardloom-exec --lib --features spill-payload-fs \
@@ -855,6 +909,10 @@ python3 examples/source-interfaces/run.py --binary "$SHARDLOOM_SURFACE_TEST_BINA
   cd python/tests
   python3 -m unittest test_native_analytical_workflows_binding test_native_application_batch_binding test_connected_programming test_native_binding
   python3 -m unittest test_native_expression_binding
+  python3 -m unittest -k test_time_grid_ test_native_shared_provider_binding.NativeSharedProviderBindingTests
+  python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_hidden_join_columns_preserve_selected_and_complete_build_validation
+  python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_typed_join_outputs_bind_before_narrowing_without_consuming_recursive_depth
+  python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_typed_dynamic_pivot_keeps_downstream_binding_and_reuse
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_file_join_window_prunes_the_private_side_on_every_surface
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_daily_report_ranking_replay_and_reopen
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_projection_errors_match_before_scan_demand_across_all_surfaces
