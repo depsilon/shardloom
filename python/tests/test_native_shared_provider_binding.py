@@ -2656,6 +2656,113 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 self.assertEqual(saved_frame.filter("position = 1").select("region").collect().to_rows(),
                                  ({"region": "east"},))
 
+    def test_typed_join_outputs_bind_before_narrowing_without_consuming_recursive_depth(self):
+        import pyarrow.parquet as parquet
+
+        native, pa = self.native, self.pa
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "keys.parquet"
+            parquet.write_table(pa.table({"k": [1, 2], "v": [3, 4]}), path)
+            source = native.Relation.scan(str(path))
+
+            def join(left, outputs, asof):
+                if asof:
+                    return left.join_asof(source, ("k", "k"), outputs)
+                return left.join(source, [("k", "k")], outputs, kind="inner")
+
+            for asof in (False, True):
+                for extra, message in (
+                    ([("right", "missing", "d.v")], "missing"),
+                    ([("left", "v", "d.v"), ("right", "v", "d.v")], "must be unique"),
+                ):
+                    for count in (1, 12):
+                        with self.subTest(asof=asof, extra=extra, projections=count):
+                            plan = join(source, [("left", "k", "f.k"), *extra], asof)
+                            for _ in range(count):
+                                plan = plan.project([("k", native.Expression.column("k"))])
+                            with self.assertRaisesRegex(RuntimeError, message) as caught:
+                                self.session.plan(plan).collect()
+                            self.assertFalse(caught.exception.diagnostic["fallback"]["attempted"])
+
+                with self.subTest(asof=asof):
+                    # This is the existing native recursion limit. Declaring
+                    # a join's output list must not spend a second level.
+                    plan = source
+                    output = [("left", "k", "k")]
+                    for _ in range(24):
+                        plan = join(plan, output, asof)
+                    self.assertTrue(self.table(self.session.plan(plan).collect()).equals(
+                        pa.table({"k": [1, 2]})))
+                    with self.assertRaisesRegex(RuntimeError, "exceeds 24 levels") as caught:
+                        self.session.plan(join(plan, output, asof)).collect()
+                    self.assertFalse(caught.exception.diagnostic["fallback"]["attempted"])
+
+    def test_hidden_join_columns_preserve_selected_and_complete_build_validation(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        native, pa = self.native, self.pa
+        writer = native.Session(native.ExecutionResources(128 << 20, 2), float_policy="extended")
+        self.addCleanup(writer.close)
+
+        def write_vortex(path, table):
+            source = writer.from_arrow(table)
+            writer.plan(native.Relation.scan("memory://t"), sources=[("memory://t", source)]).write(
+                path, "write_vortex")
+
+        def project(path, names):
+            return native.Relation.scan(str(path)).project([
+                (name, native.Expression.column(name)) for name in names])
+
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            facts = pa.table({"k": [1, 2], "amount": [3, 6]})
+            for suffix in ("vortex", "parquet"):
+                left = Path(directory) / f"facts.{suffix}"
+                if suffix == "vortex":
+                    write_vortex(left, facts)
+                else:
+                    parquet.write_table(facts, left, row_group_size=1)
+                for invalid in ("matched", "unmatched", "neither"):
+                    right = Path(directory) / f"{suffix}-{invalid}.vortex"
+                    write_vortex(right, pa.table({
+                        "k": [1, 91], "v": [float("inf") if row == invalid else 6.0
+                                             for row in ("matched", "unmatched")],
+                    }))
+                    for selected, asof in ((True, False), (False, False), (True, True), (False, True)):
+                        with self.subTest(facts=suffix, invalid=invalid, selected=selected, asof=asof):
+                            columns = ["k", "v"] if selected else ["k"]
+                            outputs = [("left", "k", "fk"), ("left", "amount", "amount"),
+                                       ("right", "k", "dk")]
+                            if selected:
+                                outputs.append(("right", "v", "v"))
+                            fact, dim = ctx.read(left), ctx.read(right).select(*columns)
+                            lhs, rhs = project(left, ["k", "amount"]), project(right, columns)
+                            if asof:
+                                joined = fact.join_asof(dim, on="k")
+                                typed = lhs.join_asof(rhs, ("k", "k"), outputs)
+                                kind, condition = "ASOF LEFT JOIN", "MATCH_CONDITION (f.k >= d.k)"
+                            else:
+                                joined = fact.join(dim, on="k")
+                                typed = lhs.join(rhs, [("k", "k")], outputs, kind="inner")
+                                kind, condition = "JOIN", "ON f.k=d.k"
+                            frame = joined.select("amount").agg("SUM(amount) AS total")
+                            typed = (typed.project([("amount", native.Expression.column("amount"))])
+                                     .aggregate([], [("sum", "amount", "total")]))
+                            sql = (f"SELECT SUM(amount) AS total FROM (SELECT amount FROM "
+                                   f"(SELECT * FROM (SELECT k,amount FROM '{left}') AS f {kind} "
+                                   f"(SELECT {','.join(columns)} FROM '{right}') AS d "
+                                   f"{condition}) AS joined) AS chosen")
+                            # File pairs validate selected rows. A mixed join detaches
+                            # the entire prepared build before probing the private input.
+                            if selected and (invalid == "matched" or (
+                                    suffix == "parquet" and invalid == "unmatched")):
+                                self.refuse_all_surfaces(frame, typed, sql, "finite", compare_first=True)
+                            else:
+                                expected = pa.table({"total": [9.0 if asof else 3.0]})
+                                for table in self.all_surfaces(frame, typed, sql):
+                                    self.assertTrue(table.equals(expected), table)
+
     def test_mixed_file_join_window_prunes_the_private_side_on_every_surface(self):
         import pyarrow.parquet as parquet
         import shardloom as sl
@@ -3395,6 +3502,18 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         plan = session.plan(relation, sources=[("memory://pivot", source)])
         for _ in range(2):
             self.assertEqual(self.table(plan.collect()).to_pylist(), [{"entity": 2, "amount": 7.0}])
+        # The pivot binds its input before the outer projection has a schema.
+        # Its join must resolve each declared slot at that same boundary.
+        joined = native.Relation.scan("memory://pivot").join(
+            native.Relation.scan("memory://keys"), [("entity", "key")],
+            [("left", name, name) for name in ("entity", "category", "amount")]
+            + [("right", "key", "hidden")], kind="inner")
+        keys = session.from_rows([{"key": 1}])
+        pivot = session.plan(joined.unary("pivot", options).project([
+            ("entity", expr.column("entity")), ("amount", expr.column("pivot_b"))]),
+            sources=[("memory://pivot", source), ("memory://keys", keys)])
+        for _ in range(2):
+            self.assertEqual(self.table(pivot.collect()).to_pylist(), [{"entity": 1, "amount": 5.0}])
         ranged = (native.Relation.scan("memory://pivot").unary("pivot", options)
                   .sort([("entity", False, "first")]).limit(1, offset=1)
                   .project([("entity", expr.column("entity")), ("amount", expr.column("pivot_a"))]))

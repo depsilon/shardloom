@@ -57,6 +57,7 @@ mod projection;
 pub(crate) use projection::validate_aliases;
 #[path = "sql_native_relational_pruning.rs"]
 mod pruning;
+pub(crate) use pruning::{declared_join_outputs, project_join_outputs};
 #[path = "sql_native_relational_scalar.rs"]
 mod scalar;
 #[cfg(test)]

@@ -2,13 +2,62 @@
 //! Explicit expressions, grouping keys and set identity keep their full semantics.
 
 use super::{
-    AsOfJoin, BTreeSet, ColumnRef, Expression, Join, Lowerer, NativeResult, NativeWindowFunction,
-    Plan, ProjectionRequest, Side, Subquery, SubqueryKind, Window, expression_source_columns,
-    unsupported_sql_error,
+    AsOfJoin, BTreeSet, ColumnRef, ExprId, Expression, ExpressionKind, Join, JoinColumn, JoinKey,
+    Lowerer, NativeResult, NativeWindowFunction, Plan, Project, ProjectionRequest, Side, Subquery,
+    SubqueryKind, Window, expression_source_columns, unsupported_sql_error,
 };
 use shardloom_vortex::relational_query::VortexRelationalStage as Stage;
 
 type Columns = BTreeSet<String>;
+
+/// SQL supplies a namespace of possible join outputs. A typed join supplies
+/// its SELECT list. Carry the latter as relational references to the join's
+/// own output slots until backward demand reaches that declaration. This
+/// keeps validation in the native join binder even after a later projection.
+pub(crate) fn project_join_outputs(plan: &mut Plan) -> NativeResult<&mut Plan> {
+    let Some(columns) = join_columns(plan) else {
+        return Ok(plan);
+    };
+    let expressions = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let binding = ExprId::new(format!("join.output.{index}"))?;
+            Ok((
+                column.output_column.clone(),
+                Expression::new(binding.clone(), ExpressionKind::RelationalValue { binding }),
+            ))
+        })
+        .collect::<NativeResult<_>>()?;
+    let input = std::mem::replace(plan, Plan::Input(usize::MAX));
+    *plan = Plan::Project(Box::new(Project { input, expressions }));
+    let Plan::Project(node) = plan else {
+        unreachable!("explicit join projection")
+    };
+    Ok(&mut node.input)
+}
+
+fn join_columns(plan: &Plan) -> Option<&[JoinColumn]> {
+    match plan {
+        Plan::Join(join) => Some(&join.columns),
+        Plan::AsOfJoin(join) => Some(&join.columns),
+        _ => None,
+    }
+}
+
+/// Authored typed expressions cannot contain unresolved relational values.
+/// SQL resolves its scalar bindings before pruning. Only these direct slots
+/// with the complete declared names and order denote the join's own list.
+pub(crate) fn declared_join_outputs(input: &Plan, items: &[(String, Expression)]) -> bool {
+    let Some(columns) = join_columns(input) else {
+        return false;
+    };
+    items.len() == columns.len()
+        && items.iter().zip(columns).all(|((name, expr), column)| {
+            name == &column.output_column
+                && matches!(&expr.kind, ExpressionKind::RelationalValue { binding } if binding == &expr.id)
+        })
+}
 
 impl Lowerer<'_, '_> {
     pub(super) fn prune(
@@ -32,6 +81,15 @@ impl Lowerer<'_, '_> {
             return Err(unsupported_sql_error(
                 "native relational plan exceeds 24 levels",
             ));
+        }
+        // Consume the selection here. A join already publishes these fields
+        // in order, so the scope must cost neither a physical projection nor
+        // an extra recursive level. Real projects keep ordinary validation.
+        if let Plan::Project(node) = plan
+            && declared_join_outputs(&node.input, &node.expressions)
+        {
+            *plan = std::mem::replace(&mut node.input, Plan::Input(usize::MAX));
+            required = None;
         }
         match plan {
             Plan::Input(_) => Err(unsupported_sql_error(
@@ -98,9 +156,19 @@ impl Lowerer<'_, '_> {
             }
             Plan::Limit(limit) => self.prune_at(&mut limit.input, required, outer, depth + 1),
             Plan::Pipeline(pipeline) => {
-                for stage in pipeline.stages.iter().rev() {
+                if let Some(Stage::Project(items)) = pipeline.stages.first()
+                    && declared_join_outputs(&pipeline.input, items)
+                {
+                    // Compaction may put the same declaration at the start
+                    // of a flat chain. Its output list fixes input demand.
                     self.cancellation.check()?;
-                    pipeline_columns(stage, &mut required);
+                    pipeline.stages.remove(0);
+                    required = None;
+                } else {
+                    for stage in pipeline.stages.iter().rev() {
+                        self.cancellation.check()?;
+                        pipeline_columns(stage, &mut required);
+                    }
                 }
                 self.prune_at(&mut pipeline.input, required, outer, depth + 1)
             }
@@ -204,28 +272,8 @@ impl Lowerer<'_, '_> {
         outer: &mut Columns,
         depth: usize,
     ) -> NativeResult<()> {
-        if let Some(required) = required {
-            let row_field = join.columns.first().cloned();
-            join.columns
-                .retain(|column| required.contains(&column.output_column));
-            if join.columns.is_empty() {
-                join.columns.extend(row_field);
-            }
-        }
-        let mut left = Columns::new();
-        let mut right = Columns::new();
-        for key in join.by.iter().chain(std::iter::once(&join.on)) {
-            left.insert(key.left.as_str().to_owned());
-            right.insert(key.right.as_str().to_owned());
-        }
-        for column in &join.columns {
-            let needed = if column.side == Side::Left {
-                &mut left
-            } else {
-                &mut right
-            };
-            needed.insert(column.column.as_str().to_owned());
-        }
+        let keys = join.by.iter().chain(std::iter::once(&join.on));
+        let (left, right) = join_demand(&mut join.columns, required, keys);
         self.prune_at(&mut join.left, Some(left), outer, depth + 1)?;
         self.prune_at(&mut join.right, Some(right), outer, depth + 1)
     }
@@ -237,28 +285,7 @@ impl Lowerer<'_, '_> {
         outer: &mut Columns,
         depth: usize,
     ) -> NativeResult<()> {
-        if let Some(required) = required {
-            let row_field = join.columns.first().cloned();
-            join.columns
-                .retain(|column| required.contains(&column.output_column));
-            if join.columns.is_empty() {
-                join.columns.extend(row_field);
-            }
-        }
-        let mut left = Columns::new();
-        let mut right = Columns::new();
-        for key in &join.keys {
-            left.insert(key.left.as_str().to_owned());
-            right.insert(key.right.as_str().to_owned());
-        }
-        for column in &join.columns {
-            let needed = if column.side == Side::Left {
-                &mut left
-            } else {
-                &mut right
-            };
-            needed.insert(column.column.as_str().to_owned());
-        }
+        let (mut left, mut right) = join_demand(&mut join.columns, required, join.keys.iter());
         if let Some(condition) = &join.condition {
             for name in expression_source_columns(condition) {
                 if let Some(name) = name.strip_prefix("left.") {
@@ -326,6 +353,36 @@ impl Lowerer<'_, '_> {
         }
         self.prune_at(&mut query.input, required, outer, depth + 1)
     }
+}
+
+/// Transfer both kinds of join through the same field and row-carrier rules.
+/// Keys stay mandatory even if the output list contains neither input key.
+fn join_demand<'a>(
+    columns: &mut Vec<JoinColumn>,
+    required: Option<&Columns>,
+    keys: impl Iterator<Item = &'a JoinKey>,
+) -> (Columns, Columns) {
+    if let Some(required) = required {
+        let row_field = columns.first().cloned();
+        columns.retain(|column| required.contains(&column.output_column));
+        if columns.is_empty() {
+            columns.extend(row_field);
+        }
+    }
+    let mut left = Columns::new();
+    let mut right = Columns::new();
+    for key in keys {
+        left.insert(key.left.as_str().to_owned());
+        right.insert(key.right.as_str().to_owned());
+    }
+    for column in columns {
+        let needed = match column.side {
+            Side::Left => &mut left,
+            Side::Right => &mut right,
+        };
+        needed.insert(column.column.as_str().to_owned());
+    }
+    (left, right)
 }
 
 fn pipeline_columns(stage: &Stage, required: &mut Option<Columns>) {

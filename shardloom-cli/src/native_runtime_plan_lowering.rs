@@ -4,10 +4,13 @@
 use super::{
     CancellationToken, DatasetUri, ParsedRelationLeaf, Plan, ResolvedSources, Result, failed,
 };
-use crate::sql_local_source_runtime::native_relational::{native_source_plan, validate_aliases};
+use crate::sql_local_source_runtime::native_relational::{
+    declared_join_outputs, native_source_plan, prune_bound_plan, validate_aliases,
+};
 use shardloom_plan::ProjectionRequest;
 use shardloom_vortex::{
     VortexQueryPrimitiveKind, local_primitives::prepared_relational::VortexRelationalPreparation,
+    relational_query::VortexRelationalStage as Stage,
 };
 
 pub(super) fn leaf(uri: &DatasetUri) -> ParsedRelationLeaf {
@@ -49,17 +52,19 @@ pub(super) fn rebind(
                 }
             }
             Plan::Project(node) => {
-                validate_aliases(node.expressions.iter().map(|(name, _)| name.as_str()))?;
+                // The join binder owns its output names and their error order.
+                if !declared_join_outputs(&node.input, &node.expressions) {
+                    validate_aliases(node.expressions.iter().map(|(name, _)| name.as_str()))?;
+                }
                 pending.push(&mut node.input);
             }
             Plan::Filter(node) => pending.push(&mut node.input),
             Plan::Sort(node) => pending.push(&mut node.input),
             Plan::Limit(node) => pending.push(&mut node.input),
             Plan::Pipeline(node) => {
-                for stage in &node.stages {
-                    if let shardloom_vortex::relational_query::VortexRelationalStage::Project(
-                        items,
-                    ) = stage
+                for (index, stage) in node.stages.iter().enumerate() {
+                    if let Stage::Project(items) = stage
+                        && (index != 0 || !declared_join_outputs(&node.input, items))
                     {
                         validate_aliases(items.iter().map(|(name, _)| name.as_str()))?;
                     }
@@ -129,7 +134,6 @@ pub(super) fn columns(
             Plan::Limit(node) => plan = &mut node.input,
             Plan::Pipeline(node) => {
                 for stage in node.stages.iter().rev() {
-                    use shardloom_vortex::relational_query::VortexRelationalStage as Stage;
                     match stage {
                         Stage::Project(expressions) => {
                             return Ok(expressions.iter().map(|(name, _)| name.clone()).collect());
@@ -215,6 +219,10 @@ pub(super) fn columns(
                 });
             }
             Plan::Unary(_) | Plan::ExecutionResult(_) => {
+                // Pivot discovery binds this subtree before final action pruning.
+                if matches!(plan, Plan::Unary(_)) {
+                    prune_bound_plan(plan, schemas, cancellation)?;
+                }
                 let (resolved, columns) = schemas.resolve_output(plan)?;
                 *plan = resolved;
                 return Ok(columns);

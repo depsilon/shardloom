@@ -9,7 +9,7 @@ use super::{
 };
 use crate::sql_local_source_runtime::native_relational::{
     BoundRelations, Lowered, LoweringMemo, NativeSqlDeclaration, NativeSqlLowering,
-    ParsedRelationLeaf, ResolvedSources,
+    ParsedRelationLeaf, ResolvedSources, project_join_outputs, prune_bound_plan,
 };
 use shardloom_vortex::relational_query::{
     NATIVE_RECURSION_LIMIT, VortexRelationalPlan as Plan, VortexRelationalScan,
@@ -433,6 +433,7 @@ impl NativeRelationDeclaration {
         let mut pending = vec![(&mut plan, self)];
         while let Some((node, declaration)) = pending.pop() {
             cancellation.check()?;
+            let node = project_join_outputs(node)?;
             match node {
                 Plan::Input(index) => {
                     if let Some((slot, lowered)) = lowered_input
@@ -628,6 +629,11 @@ impl NativeRelationDeclaration {
         };
         let mut plan = self.instantiate(&mut lower_sql, cancellation, lowered_input, template)?;
         lowering::rebind(&mut plan, sources, schemas, cancellation)?;
+        if template.is_some() {
+            // Retained and recursive definitions are immutable once published.
+            // Resolve their own output scopes before sealing them, as in SQL.
+            prune_bound_plan(&mut plan, schemas, cancellation)?;
+        }
         let columns = lowering::columns(&mut plan, schemas, cancellation)?;
         Ok(Lowered {
             plan,
