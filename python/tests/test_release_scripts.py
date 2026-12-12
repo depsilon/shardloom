@@ -5261,6 +5261,7 @@ class ReleaseScriptTests(unittest.TestCase):
         current = module.cargo_lock_versions(REPO_ROOT)
         for dependency, previous, expected_prs, patch_pr in (
             ("serde_json", "1.0.151", (1151, 1570), 1570),
+            ("serde_json", "1.0.154", (1151, 1570), 1570),
             ("sha2", "0.11.0", (1152, 1569), 1569),
             ("rusqlite", "0.41.1", (1153, 1636, 1705), 1705),
             ("libsqlite3-sys", "0.39.1", (1153, 1636, 1705), 1705),

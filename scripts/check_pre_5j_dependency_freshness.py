@@ -90,12 +90,12 @@ ADMITTED_DEPENDABOT_PRS: dict[int, dict[str, Any]] = {
     1151: {
         "dependency": "serde_json",
         "expected_manifest": "shardloom-vortex/Cargo.toml",
-        "expected_manifest_version": "1.0",
-        "expected_lock_versions": {"serde_json": "1.0.154"},
+        "expected_manifest_version": "1.0.157",
+        "expected_lock_versions": {"serde_json": "1.0.157"},
         "review_doc": "docs/dependencies/json-digest-dependency-review.md",
         "review_markers": [
             "https://github.com/depsilon/shardloom/pull/1151",
-            "serde_json = 1.0.154",
+            "serde_json = 1.0.157",
             "MIT OR Apache-2.0",
             "fallback execution",
         ],

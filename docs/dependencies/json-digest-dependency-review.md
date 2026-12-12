@@ -6,7 +6,28 @@ This document records ShardLoom's current JSON and digest dependency posture for
 `shardloom-vortex` features. It is a dependency-review ledger only; it does not authorize new
 runtime behavior, package publication, performance claims, or fallback execution.
 
-## October 24, 2026 current candidate
+## December 11, 2026 CI dependency review
+
+The application lock now records `serde_json = 1.0.157`. The CLI and
+`shardloom-vortex` inherit the same minimum from the workspace. Only the
+Vortex adapter requests the existing `raw_value` feature directly. The version
+covers the fixes in [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html),
+[RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
+and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
+The dependency check identified affected versions. It did not establish
+exploitability in a particular ShardLoom deployment.
+
+The same audit flagged four yanked archives. The root lock moves `serde`,
+`serde_core` and `serde_derive` from 1.0.229 to 1.0.230 and `pin-project-lite`
+from 0.2.17 to 0.2.19. All five archive checksums match the registry lock.
+All ten license files match the existing MIT and Apache-2.0 notice texts
+byte for byte. Only versions and checksums change in the wheel notice
+manifest. Dependency edges, digest versions and execution policy are unchanged.
+The separate frozen provider test configurations and historical evidence
+retain their original locks. Historical intake references below describe
+the versions in use on their respective dates.
+
+## October 24, 2026 candidate
 
 The current candidate pins PyO3 runtime to 0.29.3 and uses the independent
 `pyo3-build-config` 0.30.1 build helper only from `shardloom-python/build.rs` to call
