@@ -200,15 +200,28 @@ impl<T> Staged<T> {
             validate(&plan.target_path)?;
         }
         for (index, (output, _directory)) in self.outputs.iter_mut().enumerate() {
-            if let Err(error) = output.commit() {
+            // The preceding publication may have raced cancellation or a
+            // generation change. Recheck before exposing another target and
+            // preserve the same partial-publication evidence on either error.
+            let ready = if index == 0 {
+                Ok(())
+            } else {
+                validate(&self.plans[index].target_path)
+            };
+            if let Err(error) = ready.and_then(|()| output.commit()) {
                 let published = self.plans[..index]
                     .iter()
                     .map(|plan| plan.target_path.display().to_string())
                     .collect::<Vec<_>>();
-                return Err(failed(&format!(
+                let message = format!(
                     "fanout publication failed at {}: {error}; previously published complete outputs are preserved: {published:?}; inspect the failing target before retrying",
                     self.plans[index].target_path.display()
-                )));
+                );
+                return Err(match error {
+                    ShardLoomError::Timeout(_) => ShardLoomError::Timeout(message),
+                    ShardLoomError::Cancelled(_) => ShardLoomError::Cancelled(message),
+                    _ => failed(&message),
+                });
             }
         }
         Ok(self.results)

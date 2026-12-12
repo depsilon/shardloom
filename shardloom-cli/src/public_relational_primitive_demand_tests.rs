@@ -102,6 +102,18 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
     assert_eq!(
         collect_primitive(
             &fixture,
+            "filter_project",
+            &[
+                ("--vortex-predicate", "gte:id:2"),
+                ("--vortex-columns", "value"),
+                ("--sql", "SELECT id FROM source.parquet WHERE id < 2"),
+            ]
+        ),
+        serde_json::json!([{"value":102},{"value":103}])
+    );
+    assert_eq!(
+        collect_primitive(
+            &fixture,
             "tail",
             &[
                 ("--vortex-columns", "id"),
@@ -114,10 +126,13 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
         collect_primitive(
             &fixture,
             "aggregate",
-            &[(
-                "--vortex-aggregate",
-                r#"{"measures":[{"function":"sum","column":"value","alias":"total"}]}"#
-            ),]
+            &[
+                (
+                    "--vortex-aggregate",
+                    r#"{"measures":[{"function":"sum","column":"value","alias":"total"}]}"#
+                ),
+                ("--sql", "SELECT COUNT(*) AS n FROM source.parquet"),
+            ]
         ),
         serde_json::json!([{"total":406.0}])
     );
@@ -127,6 +142,7 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
             "sort_rows",
             &[
                 ("--vortex-columns", "id,value"),
+                ("--sql", "SELECT id FROM source.parquet ORDER BY id LIMIT 1"),
                 (
                     "--vortex-sort-rows",
                     r#"{"order_by":[{"column":"id","descending":true}],"offset":1}"#

@@ -128,10 +128,14 @@ impl CancellationToken {
                 .deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
             {
-                return Err(pool_error("execution deadline exceeded"));
+                return Err(ShardLoomError::Timeout(
+                    "execution deadline exceeded; fallback execution was not attempted".into(),
+                ));
             }
             if current.flag.load(Ordering::Acquire) {
-                return Err(pool_error("execution cancelled"));
+                return Err(ShardLoomError::Cancelled(
+                    "execution cancelled; fallback execution was not attempted".into(),
+                ));
             }
             match &current.parent {
                 Some(parent) => current = parent,
@@ -787,6 +791,10 @@ mod tests {
         );
         for token in [expired.clone(), descendant] {
             assert!(token.is_cancelled());
+            let diagnostic = token.check().unwrap_err().to_diagnostic();
+            assert_eq!(diagnostic.code.as_str(), "SL_TIMEOUT");
+            assert_eq!(diagnostic.category.as_str(), "execution");
+            assert!(!diagnostic.fallback.attempted);
             assert!(
                 token
                     .check()
@@ -799,6 +807,10 @@ mod tests {
         let other = session.with_deadline(Instant::now() + Duration::from_secs(60));
         assert!(other.check().is_ok());
         other.cancel();
+        assert_eq!(
+            other.check().unwrap_err().to_diagnostic().code.as_str(),
+            "SL_CANCELLED"
+        );
         assert!(
             other
                 .check()

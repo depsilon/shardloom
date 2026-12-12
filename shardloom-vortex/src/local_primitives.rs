@@ -4089,7 +4089,7 @@ fn local_primitive_pushdown_proof_basis(
     report: &VortexLocalPrimitiveExecutionReport,
 ) -> &'static str {
     if report.mode == VortexLocalPrimitiveExecutionMode::MetadataPreservingAggregate {
-        return "ShardLoom completed all admitted identity integer extrema/count measures from the held Vortex file's exact footer statistics, row count and nonnullable Struct schema before constructing a scan; fresh scalar state reused ordinary HAVING and output aliases; source rows covered differ from zero source rows visited; file preparation reads are outside this query-work claim";
+        return "ShardLoom completed the admitted scalar measures from the held Vortex file's exact footer statistics, row count and nonnullable Struct schema before constructing a scan; fresh scalar state reused ordinary HAVING and output aliases; source rows covered differ from zero source rows visited; file preparation reads are outside this query-work claim";
     }
     if local_primitive_empty_aggregate_source_scan(report) {
         if report.embedded_layout.status == "owned_array_source_no_file_layout" {
@@ -49689,10 +49689,7 @@ fn projected_column_names(
             let mut out = Vec::new();
             for column in columns {
                 if !available_set.contains(column.as_str()) {
-                    return Err(ShardLoomError::InvalidOperation(format!(
-                        "projection column '{}' was not found in local Vortex target",
-                        column.as_str()
-                    )));
+                    return Err(ShardLoomError::missing_input_column(column.as_str()));
                 }
                 out.push(column.as_str().to_string());
             }

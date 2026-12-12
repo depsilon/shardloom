@@ -29,6 +29,7 @@ mod source_facts;
 #[path = "local_primitive_relational_provider_view.rs"]
 mod view;
 pub(super) use plan::{conjoin, predicate_preserves_typed_semantics, scan_predicate};
+pub(super) use source_facts::finite_payload;
 
 pub(super) fn single_file(node: &Node) -> Option<usize> {
     view::View::Node(node).single_file()
@@ -79,6 +80,17 @@ pub(super) struct Executed {
     pub(super) certificate: Option<NativeIoCertificate>,
 }
 
+// The uncredited general file map cannot own grouped column counts. Preserve
+// groups with only NULL values in the bound operator's credited count pages.
+fn needs_group_state(request: &Request) -> bool {
+    request.simple_aggregate.as_ref().is_some_and(|aggregate| {
+        !(aggregate.group_by.is_empty() && aggregate.group_expressions.is_empty())
+            && aggregate.measures.iter().all(|measure| {
+                measure.function.eq_ignore_ascii_case("count") && measure.column.is_some()
+            })
+    })
+}
+
 pub(super) fn prepare(
     root: &Node,
     source: &PreparedVortexSource,
@@ -117,6 +129,11 @@ pub(super) fn prepare(
     if lowered.request.kind == Kind::SortRows && plan::sort_requires_payload_validation(root) {
         return Ok(Selection::declined(
             "sort_payload_validation_requires_shared_relational_execution",
+        ));
+    }
+    if needs_group_state(&lowered.request) {
+        return Ok(Selection::declined(
+            "grouped_column_counts_require_shared_relational_state",
         ));
     }
     let bytes = memory::retained(&lowered.request, &lowered.output, &names)?;

@@ -78,6 +78,9 @@ mod correlated;
 mod cyclic_exists;
 #[path = "local_primitive_native_pipeline.rs"]
 mod native_pipeline;
+#[cfg(feature = "native-plan-observation")]
+#[path = "local_primitive_native_plan_observation.rs"]
+mod plan_observation;
 #[path = "local_primitive_relational_provider.rs"]
 mod provider;
 #[path = "local_primitive_relational_report.rs"]
@@ -1568,6 +1571,8 @@ impl PreparedVortexRelational {
             .ok_or_else(|| failed("spill report metadata capacity overflow"))?;
         let metadata = context.memory().reserve(metadata_bytes)?;
         metrics.pipeline.begin_root(root);
+        #[cfg(feature = "native-plan-observation")]
+        let observed_shape = plan_observation::observe(root);
         let mut rows = 0u64;
         let mut batches = 0u64;
         let mut bytes = 0u64;
@@ -1702,6 +1707,12 @@ impl PreparedVortexRelational {
         context.append_dictionary_expression_certificate(&mut certificate)?;
         application::append_certificate(&mut certificate, metrics)?;
         let pipeline_metadata = metrics.pipeline.append_certificate(&mut certificate);
+        #[cfg(feature = "native-plan-observation")]
+        if let Some(shape) = observed_shape {
+            let proof = &mut certificate.source_pushdown_report.proof_basis;
+            proof.push_str(" native_bound_shape_v1=");
+            proof.push_str(&shape);
+        }
         let (observations, observation_metadata) =
             metrics.observations.borrow_mut().take().map_or_else(
                 || (vec![], None),
@@ -2537,13 +2548,11 @@ impl PreparedVortexRelational {
         {
             for filter in probe_filters {
                 if let Some(remapped) = filter.remap(|name| {
-                    spec.fields
-                        .iter()
-                        .zip(&spec.columns)
-                        .find_map(|(field, (side, input_col))| {
-                            (*side == crate::relational_query::VortexRelationalSide::Left
-                                && field.0 == name)
-                                .then(|| input_col.clone())
+                    spec.visible_columns()
+                        .find_map(|(output, side, input_col)| {
+                            (side == crate::relational_query::VortexRelationalSide::Left
+                                && output == name)
+                                .then(|| input_col.to_owned())
                         })
                 }) {
                     left_filters.push(remapped);

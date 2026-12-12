@@ -4,10 +4,8 @@
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext, ROUND_HALF_EVEN, ROUND_HALF_UP, ROUND_DOWN, ROUND_FLOOR, ROUND_CEILING
 from fractions import Fraction
-import os
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 
@@ -264,28 +262,6 @@ def check_windows(case):
                 equal(case,case.all_surfaces(query,relation,sql),expected)
 
 
-def refuse(case, frame, relation, statement, message):
-    import shardloom as sl
-    from shardloom.errors import ShardLoomCommandError
-    arguments=["sql","--sql",statement,"--request","collect","--bounded","true",
-               "--memory-bytes",str(128<<20),"--max-parallelism","2"]
-    for surface,error,run in [("dataframe",ShardLoomCommandError,lambda:frame.collect(check=True)),
-        ("typed",RuntimeError,lambda:case.session.plan(relation).collect()),
-        ("sql",RuntimeError,lambda:case.session.sql(statement).collect()),
-        ("workflow",RuntimeError,lambda:case.session.workflow(arguments).collect())]:
-        with case.subTest(surface=surface),case.assertRaisesRegex(error,message):
-            run()
-    with patch("subprocess.Popen",case.real_popen):
-        cli=sl.ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),transport="subprocess",
-            use_persistent_worker=False,memory_bytes=128<<20,max_parallelism=2,timeout=30)
-        try:
-            with case.assertRaisesRegex(ShardLoomCommandError,message) as caught:
-                sl.sql(statement,client=cli).collect(check=True)
-            case.assertFalse(caught.exception.envelope.fallback.attempted)
-        finally:
-            cli.close()
-
-
 def check_exact_integer_sum(case):
     import shardloom as sl
     from shardloom import functions as f
@@ -345,7 +321,7 @@ def check_refusals(case):
             expression=getattr(f,function)("amount",precision=p,scale=s,rounding=mode).alias("value")
             frame=read(path,owner).select(expression)
             relation=native.Relation.scan(str(path)).aggregate([], [native.AggregateMeasure(function,"amount","value",decimal_output=(p,s,mode))])
-            refuse(case,frame,relation,f"SELECT {expression} FROM '{path}'",message)
+            case.refuse_all_surfaces(frame, relation, f"SELECT {expression} FROM '{path}'", message)
         for descriptor in (
             lambda **kw:native.AggregateMeasure("avg","amount","value",**kw),
             lambda **kw:native.WindowExpression("avg","value",source_column="amount",**kw),

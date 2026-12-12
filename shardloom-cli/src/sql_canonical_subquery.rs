@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Walks `expr` so subqueries register all bound sources, inputs, and nesting depths.
 pub(super) fn inspect_expr_sources(
     expr: &LogicalExpr,
-    ctes: &BTreeSet<String>,
+    ctes: &BTreeMap<String, usize>,
     depth: usize,
     state: &mut InspectState,
 ) -> NativeResult<()> {
@@ -51,8 +51,12 @@ pub(super) fn inspect_expr_sources(
             inspect_expr_sources(expr, ctes, depth, state)?;
             inspect_relation(subquery, ctes, depth + 1, state)
         }
-        LogicalExpr::Exists { subquery, .. } | LogicalExpr::ScalarSubquery(subquery) => {
-            inspect_relation(subquery, ctes, depth + 1, state)
+        LogicalExpr::Exists { subquery, .. } => inspect_relation(subquery, ctes, depth + 1, state),
+        LogicalExpr::ScalarSubquery(subquery) => {
+            let parent = std::mem::replace(&mut state.scalar, true);
+            let result = inspect_relation(subquery, ctes, depth + 1, state);
+            state.scalar = parent;
+            result
         }
         LogicalExpr::Case {
             operand,

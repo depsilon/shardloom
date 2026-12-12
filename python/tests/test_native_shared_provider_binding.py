@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from fractions import Fraction
 import json
 import os
@@ -236,6 +237,18 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         self.assertEqual(result.report["external_engine_invoked"], "false")
         return self.pa.RecordBatchReader.from_stream(result).read_all()
 
+    @contextmanager
+    def fresh_cli(self, memory=128 << 20, lanes=2):
+        import shardloom as sl
+        with patch("subprocess.Popen", self.real_popen):
+            cli = sl.ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
+                                    transport="subprocess", use_persistent_worker=False,
+                                    memory_bytes=memory, max_parallelism=lanes, timeout=30)
+            try:
+                yield cli
+            finally:
+                cli.close()
+
     def all_surfaces(self, frame, relation, statement, report_checks=None, *, file_binding=None,
                      execution_session=None, resources=(128 << 20, 2), report_check=None):
         """Execute complete declarations through five real public entry points."""
@@ -271,19 +284,62 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         # Native front doors above must not launch a process. The fifth entry
         # point explicitly exercises the CLI bundled in the installed wheel,
         # or an exact local test binary selected by the caller.
-        with patch("subprocess.Popen", self.real_popen):
-            cli = sl.ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
-                                    transport="subprocess", use_persistent_worker=False,
-                                    memory_bytes=memory, max_parallelism=lanes, timeout=30)
-            try:
-                result = sl.sql(statement, client=cli, **query_input).collect(check=True)
-                self.assertFalse(result.envelope.fallback.attempted)
-                self.assertEqual(result.envelope.field("external_engine_invoked"), "false")
-                check(result.envelope.field)
-                tables.append(result.to_arrow())
-            finally:
-                cli.close()
+        with self.fresh_cli(memory, lanes) as cli:
+            result = sl.sql(statement, client=cli, **query_input).collect(check=True)
+            self.assertFalse(result.envelope.fallback.attempted)
+            self.assertEqual(result.envelope.field("external_engine_invoked"), "false")
+            check(result.envelope.field)
+            tables.append(result.to_arrow())
         return tables
+
+    def refuse_all_surfaces(self, frame, relation, statement, message, *, compare_first=False):
+        import shardloom as sl
+        arguments = ["sql", "--sql", statement, "--request", "collect", "--bounded", "true",
+                     "--memory-bytes", str(128 << 20), "--max-parallelism", "2"]
+        first = []
+
+        def check(surface, error, run):
+            with self.subTest(surface=surface):
+                with self.assertRaisesRegex(error, message) as caught:
+                    run()
+                exc = caught.exception
+                if isinstance(exc, sl.ShardLoomCommandError):
+                    self.assertFalse(exc.envelope.fallback.attempted)
+                    diagnostic = exc.diagnostics[0]
+                    first.append((diagnostic.code, diagnostic.category, diagnostic.reason))
+                elif compare_first:
+                    diagnostic = exc.diagnostic
+                    self.assertFalse(diagnostic["fallback"]["attempted"])
+                    first.append(tuple(diagnostic[key] for key in ("code", "category", "reason")))
+
+
+        check("dataframe", sl.ShardLoomCommandError, lambda: frame.collect(check=True))
+        check("typed", RuntimeError, lambda: self.session.plan(relation).collect())
+        check("sql", RuntimeError, lambda: self.session.sql(statement).collect())
+        check("workflow", RuntimeError, lambda: self.session.workflow(arguments).collect())
+        with self.fresh_cli() as cli:
+            check("cli", sl.ShardLoomCommandError, lambda: sl.sql(statement, client=cli).collect(check=True))
+        if compare_first:
+            self.assertEqual(len(first), 5)
+            self.assertEqual(first[0][:2], ("SL_INVALID_INPUT", "invalid_input"))
+            self.assertEqual(first, [first[0]] * 5)
+
+    def test_projection_errors_match_before_scan_demand_across_all_surfaces(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            path = Path(directory) / "orders.parquet"
+            parquet.write_table(self.pa.table({"id": [1, 2], "amount": [4, 5]}), path)
+            for columns in (("absent",), ("id", "amount"), ("id", "absent"), ("absent", "id")):
+                with self.subTest(columns=columns):
+                    items = [f"{column} AS total" for column in columns]
+                    typed = self.native.Relation.scan(str(path)).project([
+                        ("total", self.native.Expression.column(column)) for column in columns])
+                    self.refuse_all_surfaces(
+                        ctx.read_parquet(path).select(*items), typed, f"SELECT {', '.join(items)} FROM '{path}'",
+                        'column "absent" is not present' if len(items) == 1 else 'duplicate projected column name "total"',
+                        compare_first=True)
 
     def test_expression_reuse_and_single_evaluation_match_all_five_surfaces(self):
         import datetime as dt
@@ -2341,10 +2397,11 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="shardloom-mixed-daily-") as directory:
             root = Path(directory)
             orders, customers = root / "orders.parquet", root / "customers.vortex"
-            parquet.write_table(pa.table({
+            original = pa.table({
                 "k": [7, 7, 8, 8, 7, 9, None, 111], "day": [1, 1, 1, 2, 2, 3, 4, 5],
                 "amount": [1, 5, 3, None, 4, 999, 111, 555], "unused": ["s" * 4096] * 8,
-            }), orders, row_group_size=2)
+            })
+            parquet.write_table(original, orders, row_group_size=2)
             expected = [
                 dict(region="east", day=2, daily=4.0, rolling=10.0, position=1),
                 dict(region="east", day=1, daily=6.0, rolling=6.0, position=2),
@@ -2366,7 +2423,6 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                          .select("region", "day", "daily", "rolling", f.row_number().over(ranked).alias("position"))
                          .sort("position").limit(3))
                 self.assertEqual(frame.route(check=True).route_id, "native_vortex_relational_collect")
-                self.assertEqual(frame.run().envelope.field("output_row_count"), "3")
                 bound = native.WindowFrame("rows", ("preceding", native.FrameOffset.number(
                     native.Expression.literal(1))), ("current_row", None))
                 typed = native.Relation.scan(str(customers)).filter(
@@ -2388,14 +2444,54 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     "FROM grouped) SELECT region, day, daily, rolling, ROW_NUMBER() OVER "
                     "(ORDER BY rolling DESC, region DESC, day DESC) AS position FROM totals ORDER BY position LIMIT 3"
                 )
-                tables = self.all_surfaces(frame, typed, statement, {
-                    "native_source_demand_available_columns": "4",
-                    "native_source_demand_projected_columns": "3",
-                    "native_source_demand_prepared_input_bytes_written": "0",
-                })
-                for table in tables:
-                    self.assertEqual(table.schema, tables[0].schema)
-                    self.assertEqual(table.to_pylist(), expected)
+                def check_report(wanted, width):
+                    reads = []
+                    def record(get):
+                        proof = get("local_primitive_native_io_pushdown_proof_basis").split()
+                        self.assertIn("native_pipeline_operator_invocations=7", proof)
+                        shapes = [field for field in proof if field.startswith("native_bound_shape_v1=")]
+                        if shapes or os.environ.get("SHARDLOOM_REQUIRE_PLAN_OBSERVATION") == "1":
+                            self.assertEqual(shapes, [
+                                "native_bound_shape_v1=limit0+3/sorta_Some(3)/row_number0.d_d_d_/"
+                                "framed.Sum1.a_/group2.Sum/Inner1.3(filter/file3,batch3)"
+                            ])
+                        # SQL and workflow reuse the typed caller's session.
+                        # The frame, typed caller and CLI each open a fresh generation.
+                        reused = len(reads) in (2, 3)
+                        self.assertEqual(int(get("native_source_coverage_field_rows")), 24 if reused else 0)
+                        self.assertEqual(int(get("native_source_coverage_regions")), 4 if reused else 0)
+                        self.assertEqual(int(get("native_source_demand_row_groups_read")), 0 if reused else 4)
+                        self.assertEqual(int(get("native_source_demand_rows_decoded")), 0 if reused else 8)
+                        reads.append(int(get("native_source_demand_data_read_bytes")))
+
+                    tables = self.all_surfaces(frame, typed, statement, {
+                        "relational_provider_selection_reason": "native_operator_pipeline",
+                        "relational_schema_binding": "during_preparation",
+                        "execution_resource_admitted_memory_bytes": str(128 << 20),
+                        "execution_resource_admitted_max_parallelism": "2",
+                        "native_source_demand_available_columns": str(width),
+                        "native_source_demand_projected_columns": "3",
+                        "native_source_demand_physical_leaf_columns": "3",
+                        "native_source_demand_row_groups_total": "4",
+                        "native_source_demand_prepared_input_bytes_written": "0",
+                    }, report_check=record)
+                    self.assertGreater(reads[0], 0)
+                    self.assertEqual(reads, [reads[0], reads[0], 0, 0, reads[0]])
+                    for table in tables:
+                        self.assertEqual(table.schema, tables[0].schema)
+                        self.assertEqual(table.to_pylist(), wanted)
+                    return reads[0]
+
+                wide_bytes = check_report(expected, 4)
+                repeated = frame.run().envelope
+                self.assertEqual(repeated.field("output_row_count"), "3")
+                self.assertEqual(repeated.field("native_source_coverage_field_rows"), "24")
+                self.assertEqual(repeated.field("native_source_demand_data_read_bytes"), "0")
+                # Restore the dependency. It must actually be read when requested.
+                with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as other:
+                    control = other.read_parquet(orders).collect(check=True)
+                self.assertEqual(control.to_arrow().to_pylist(), original.to_pylist())
+                self.assertGreater(int(control.envelope.field("native_source_demand_data_read_bytes")), wide_bytes)
                 retained = frame.collect()
                 with frame.iter_batches(batch_rows=1) as stream:
                     held = next(stream)
@@ -2408,12 +2504,46 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 report = frame.fanout({"vortex": saved, "arrow_ipc": ipc}, check=True).envelope
                 self.assertEqual(report.field("native_vortex_result_export_replay_count"), "2")
                 self.assertEqual(report.field("native_vortex_result_export_fanout_count"), "1")
+                pinned = self.session.plan(typed)
+                pinned.prepare()
+                replacement = root / "replacement.parquet"
+                parquet.write_table(original.drop(["unused"]), replacement, row_group_size=2)
+                replacement.replace(orders)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "changed|identity|generation"):
+                        pinned.collect()
+                finally:
+                    pinned.release_prepared()
+                with self.assertRaisesRegex(sl.ShardLoomCommandError, "prepared source changed"):
+                    frame.collect(check=True)
+                ctx.client.release_prepared()
+                self.assertEqual(check_report(expected, 3), wide_bytes)
+                # Concentrate the matching keys on the other side of the join.
+                # Equal totals must respect the explicit descending day tie key.
+                shifted = original.set_column(0, "k", pa.array([8, 8, 8, 8, 7, 9, None, 111]))
+                parquet.write_table(shifted, replacement, row_group_size=2)
+                replacement.replace(orders)
+                ctx.client.release_prepared()
+                check_report([
+                    dict(region="west", day=2, daily=None, rolling=9.0, position=1),
+                    dict(region="west", day=1, daily=9.0, rolling=9.0, position=2),
+                    dict(region="east", day=2, daily=4.0, rolling=4.0, position=3),
+                ], 4)
             orders.unlink()
             customers.unlink()
             self.assertEqual(retained.to_arrow().to_pylist(), expected)
             self.assertEqual(held.to_arrow().to_pylist(), expected[:1])
             with pa.ipc.open_file(ipc) as independent:
-                self.assertEqual(independent.read_all().to_pylist(), expected)
+                translated = independent.read_all()
+                self.assertEqual(translated.to_pylist(), expected)
+            # Neither the in-process prepared source nor its coverage cache
+            # can satisfy a new process after both input files are gone.
+            with self.fresh_cli(lanes=1) as cli:
+                reopened = sl.read_vortex(saved, client=cli).collect(check=True)
+                self.assertFalse(reopened.envelope.fallback.attempted)
+                self.assertEqual(reopened.envelope.field("external_engine_invoked"), "false")
+                self.assertEqual(reopened.to_arrow().schema, retained.to_arrow().schema)
+                self.assertEqual(reopened.to_arrow().to_pylist(), expected)
             with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=1) as reader:
                 saved_frame = reader.read_vortex(saved)
                 self.assertEqual(saved_frame.collect().to_arrow().to_pylist(), expected)
@@ -2466,6 +2596,71 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     }):
                         self.assertEqual(table.schema, expected.schema)
                         self.assertEqual(table.to_pylist(), expected.to_pylist())
+
+    def test_native_wide_prefix_and_sparse_nullable_counts_across_all_surfaces(self):
+        from decimal import Decimal
+        import shardloom as sl
+        from shardloom import functions as f
+
+        pa, native = self.pa, self.native
+        count = 16_397
+        schema = pa.schema([
+            pa.field("row_id", pa.int64(), nullable=False),
+            pa.field("score", pa.int64(), nullable=False),
+            pa.field("bucket", pa.int64(), nullable=False),
+            pa.field("amount", pa.decimal128(18, 2)),
+            pa.field("label", pa.string()),
+            pa.field("items", pa.list_(pa.int64())),
+            pa.field("instant", pa.timestamp("us")),
+        ])
+        rows = [dict(row_id=i, score=(i * 43) % 137,
+                     bucket=17 if i % 11 == 0 else (1 << 48) + i % 8193,
+                     amount=None if i % 7 == 0 else Decimal(i).scaleb(-2),
+                     label=None if i % 5 == 0 else f"group-{i % 13}-東京",
+                     items=[i, None, -i] if i % 4 else None,
+                     instant=i * 1_000_003 - 100_000) for i in range(count)]
+        original = pa.Table.from_pylist(rows, schema=schema)
+        with tempfile.TemporaryDirectory(prefix="shardloom-ranked-") as directory, (
+            sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+        ) as ctx:
+            path = Path(directory) / "input.vortex"
+            source = self.session.from_arrow(original)
+            self.session.plan(native.Relation.scan("memory://input"),
+                              sources=[("memory://input", source)]).write(path, "write_vortex")
+            frame, typed = ctx.read_vortex(path), native.Relation.scan(str(path))
+            fields = ["row_id", "amount", "label", "items", "instant"]
+            winners = sorted(range(count), key=lambda i: (rows[i]["score"], i), reverse=True)[7:38]
+            expected = original.select(fields).take(winners)
+
+            def check_owner(get):
+                proof = get("local_primitive_native_io_pushdown_proof_basis")
+                self.assertIn(f"streaming_ordering_prefix_rows_validated={count}", proof.split())
+
+            tables = self.all_surfaces(
+                frame.sort("score", "row_id", descending=True).limit(31, offset=7).select(*fields),
+                typed.sort([("score", True, None), ("row_id", True, None)]).limit(31, offset=7)
+                    .project([(name, native.Expression.column(name)) for name in fields]),
+                f"SELECT {','.join(fields)} FROM '{path}' ORDER BY score DESC, row_id DESC LIMIT 31 OFFSET 7",
+                report_check=check_owner)
+            for table in tables:
+                self.assertEqual(table.schema, expected.schema)
+                self.assertEqual(table.to_pylist(), expected.to_pylist())
+
+            groups = {}
+            for row in rows:
+                key = row["bucket"]
+                groups[key] = groups.get(key, 0) + int(row["amount"] is not None)
+            ranked = sorted(groups, key=lambda key: (groups[key], key), reverse=True)[:31]
+            tables = self.all_surfaces(
+                frame.group_by("bucket").agg(n=f.count("amount")).sort("n", "bucket", descending=True).limit(31),
+                typed.aggregate(["bucket"], [("count", "amount", "n")])
+                    .sort([("n", True, None), ("bucket", True, None)]).limit(31),
+                f"SELECT bucket, COUNT(amount) AS n FROM '{path}' GROUP BY bucket "
+                "ORDER BY n DESC, bucket DESC LIMIT 31",
+                {"relational_scan_rows_delivered": str(count)})
+            for table in tables:
+                self.assertEqual(table.schema, tables[0].schema)
+                self.assertEqual(table.to_pylist(), [dict(bucket=k, n=groups[k]) for k in ranked])
 
     def test_renamed_grouped_count_filter_selects_shared_provider_on_every_surface(self):
         import shardloom as sl

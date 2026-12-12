@@ -54,6 +54,7 @@ mod parameters;
 mod predicate;
 #[path = "sql_native_relational_projection.rs"]
 mod projection;
+pub(crate) use projection::validate_aliases;
 #[path = "sql_native_relational_pruning.rs"]
 mod pruning;
 #[path = "sql_native_relational_scalar.rs"]
@@ -172,32 +173,9 @@ fn prepare_with_owner(
             .map_err(|_| unsupported_sql_error("SQL parser metadata size overflow"))?,
     )?;
     parameters::validate(raw, &BTreeMap::<String, Expression>::new())?;
-    let canonical_candidate = match canonical::classify_canonical_sql(raw) {
-        canonical::CanonicalSqlRoute::Admitted(bound) => Some(bound),
-        canonical::CanonicalSqlRoute::LegacyNative => None,
-        canonical::CanonicalSqlRoute::Rejected(err) => return Err(err),
-    };
-    if let Some(bound) = canonical_candidate
-        .as_ref()
-        .filter(|bound| canonical::prefers_canonical_lowering(bound, &[]))
-    {
-        return prepare_canonical_with_owner(
-            bound,
-            policy,
-            session,
-            parser_bytes,
-            &mut metadata,
-            inputs,
-            &mut resolve_source,
-            cancellation,
-        );
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            let Some(bound) = canonical_candidate else {
-                return Err(legacy_err);
-            };
+    let parsed = match native_syntax(raw)? {
+        NativeSyntax::Legacy(query) => query,
+        NativeSyntax::Canonical(bound) => {
             return prepare_canonical_with_owner(
                 &bound,
                 policy,
@@ -326,21 +304,35 @@ fn prepare_canonical_with_owner(
     )
 }
 
+enum NativeSyntax {
+    Canonical(Box<shardloom_plan::sql_binder::BoundSqlPlan>),
+    Legacy(ParsedRelationQuery),
+}
+
+/// One syntax decision for discovery, source inspection and preparation.
+/// The specialized grammar still owns some syntax. An authoritative denial
+/// is final, as is every error after this syntax-only boundary.
+fn native_syntax(raw: &str) -> NativeResult<NativeSyntax> {
+    match canonical::classify_canonical_sql(raw) {
+        canonical::CanonicalSqlRoute::Rejected(err) => Err(err),
+        canonical::CanonicalSqlRoute::LegacyNative => {
+            parsed_native_query(raw).map(NativeSyntax::Legacy)
+        }
+        canonical::CanonicalSqlRoute::Admitted(bound) => {
+            if !canonical::prefers_canonical_lowering(&bound)
+                && let Ok(parsed) = parsed_native_query(raw)
+            {
+                return Ok(NativeSyntax::Legacy(parsed));
+            }
+            Ok(NativeSyntax::Canonical(bound))
+        }
+    }
+}
+
 /// Shape discovery is syntax-only. File/type/resource admission happens at prepare.
 pub(crate) fn is_relational(raw: &str) -> NativeResult<bool> {
-    let route = canonical::classify_canonical_sql(raw);
-    if let canonical::CanonicalSqlRoute::Rejected(err) = route {
-        return Err(err);
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            return if matches!(route, canonical::CanonicalSqlRoute::Admitted(_)) {
-                Ok(true)
-            } else {
-                Err(legacy_err)
-            };
-        }
+    let NativeSyntax::Legacy(parsed) = native_syntax(raw)? else {
+        return Ok(true);
     };
     let ParsedRelationQuery::Select(parsed) = parsed else {
         return Ok(true);
@@ -365,22 +357,9 @@ pub(crate) fn is_relational(raw: &str) -> NativeResult<bool> {
 
 /// Ordinary local SELECT discovery is inert, including on absent source paths.
 pub(crate) fn is_plain_select(raw: &str) -> NativeResult<bool> {
-    let route = canonical::classify_canonical_sql(raw);
-    if let canonical::CanonicalSqlRoute::Rejected(err) = route {
-        return Err(err);
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            return if matches!(route, canonical::CanonicalSqlRoute::Admitted(_)) {
-                Ok(false)
-            } else {
-                Err(legacy_err)
-            };
-        }
-    };
-    Ok(matches!(parsed,
-        ParsedRelationQuery::Select(parsed) if matches!(parsed.source, ParsedRelationSource::Local(_))))
+    Ok(matches!(native_syntax(raw)?,
+        NativeSyntax::Legacy(ParsedRelationQuery::Select(parsed))
+            if matches!(parsed.source, ParsedRelationSource::Local(_))))
 }
 
 /// Count unique declared paths without opening inputs or preparing subqueries.
@@ -393,18 +372,9 @@ pub(crate) fn source_count(raw: &str) -> NativeResult<usize> {
 }
 
 pub(crate) fn source_leaves(raw: &str) -> NativeResult<BTreeSet<ParsedRelationLeaf>> {
-    let route = canonical::classify_canonical_sql(raw);
-    if let canonical::CanonicalSqlRoute::Rejected(err) = route {
-        return Err(err);
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            if let canonical::CanonicalSqlRoute::Admitted(bound) = route {
-                return canonical::extract_source_leaves(&bound);
-            }
-            return Err(legacy_err);
-        }
+    let parsed = match native_syntax(raw)? {
+        NativeSyntax::Canonical(bound) => return canonical::extract_source_leaves(&bound),
+        NativeSyntax::Legacy(query) => query,
     };
     let mut paths = BTreeSet::new();
     declared_query_sources(&parsed, &mut paths);
@@ -533,9 +503,7 @@ impl Lowered {
                 return Ok(column.clone());
             }
         }
-        Err(unsupported_sql_error(&format!(
-            "column {name:?} is not present in the native input schema"
-        )))
+        Err(ShardLoomError::missing_input_column(name))
     }
 
     fn project(self, expressions: Vec<(String, Expression)>) -> Self {

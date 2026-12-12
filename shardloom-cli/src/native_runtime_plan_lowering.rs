@@ -4,6 +4,7 @@
 use super::{
     CancellationToken, DatasetUri, ParsedRelationLeaf, Plan, ResolvedSources, Result, failed,
 };
+use crate::sql_local_source_runtime::native_relational::validate_aliases;
 use shardloom_plan::ProjectionRequest;
 use shardloom_vortex::{
     VortexQueryPrimitiveKind,
@@ -74,11 +75,24 @@ pub(super) fn rebind(
                         .ok_or_else(|| failed("native source collection is empty"))?;
                 }
             }
-            Plan::Project(node) => pending.push(&mut node.input),
+            Plan::Project(node) => {
+                validate_aliases(node.expressions.iter().map(|(name, _)| name.as_str()))?;
+                pending.push(&mut node.input);
+            }
             Plan::Filter(node) => pending.push(&mut node.input),
             Plan::Sort(node) => pending.push(&mut node.input),
             Plan::Limit(node) => pending.push(&mut node.input),
-            Plan::Pipeline(node) => pending.push(&mut node.input),
+            Plan::Pipeline(node) => {
+                for stage in &node.stages {
+                    if let shardloom_vortex::relational_query::VortexRelationalStage::Project(
+                        items,
+                    ) = stage
+                    {
+                        validate_aliases(items.iter().map(|(name, _)| name.as_str()))?;
+                    }
+                }
+                pending.push(&mut node.input);
+            }
             Plan::Aggregate(node) => pending.push(&mut node.input),
             Plan::Window(node) => pending.push(&mut node.input),
             Plan::GapFill(node) => pending.push(&mut node.input),

@@ -196,13 +196,11 @@ fn shape(node: &Node) -> Option<Shape<'_>> {
                 columns: [None; WIDTH],
                 keys: [None; WIDTH],
             };
-            for (index, ((output, _), (side, source))) in
-                node.fields.iter().zip(&spec.columns).enumerate()
-            {
+            for (index, (output, side, source)) in spec.visible_columns().enumerate() {
                 shape.columns[index] = Some(Origin {
                     output,
                     source,
-                    side: *side,
+                    side,
                 });
             }
             for (left, right) in spec.left_keys.iter().zip(&spec.right_keys) {

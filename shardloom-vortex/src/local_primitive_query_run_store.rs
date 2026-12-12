@@ -138,6 +138,8 @@ impl RunNamespace {
                 ShardLoomError::NotImplemented(prefix(message))
             }
             ShardLoomError::Message(message) => ShardLoomError::Message(prefix(message)),
+            ShardLoomError::Timeout(message) => ShardLoomError::Timeout(prefix(message)),
+            ShardLoomError::Cancelled(message) => ShardLoomError::Cancelled(prefix(message)),
             // The application boundary already names the function. Preserve
             // its concrete language exception and identity through spill work.
             error @ ShardLoomError::ApplicationFunction(_) => error,

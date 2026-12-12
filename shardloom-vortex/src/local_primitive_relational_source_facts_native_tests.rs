@@ -78,6 +78,82 @@ fn observed(result: &CollectedVortexRelational, name: &str) -> u64 {
 }
 
 #[test]
+fn source_facts_join_pruning_requires_exact_finite_earlier_payload() {
+    let dimension =
+        |ids: Vec<i64>| Fixture::new(single("id", PrimitiveArray::from_iter(ids).into_array()), 2);
+    let broad = dimension((0..8).collect());
+    let selective = dimension(vec![3]);
+    let attach = |input, dimension: &Fixture| {
+        VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: input,
+            right: dimension.scan(),
+            kind: JoinKind::Inner,
+            condition: None,
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("row_id").unwrap(),
+                right: ColumnRef::new("id").unwrap(),
+            }],
+            columns: ["row_id", "value"]
+                .into_iter()
+                .map(|name| VortexRelationalJoinColumn {
+                    side: Side::Left,
+                    column: ColumnRef::new(name).unwrap(),
+                    output_column: name.into(),
+                })
+                .collect(),
+        }))
+    };
+    for ptype in [PType::F32, PType::F64] {
+        for (stats, invalid) in [
+            (true, None),
+            (false, None),
+            (true, Some(f64::NAN)),
+            (true, Some(f64::INFINITY)),
+            (true, Some(f64::NEG_INFINITY)),
+        ] {
+            let fact = float_fixture(ptype, stats, invalid);
+            let joined = attach(attach(fact.scan(), &broad), &selective);
+            let plan = aggregate(joined, &[], vec![measure("sum", Some("value"), "total")]);
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let actual = prepared.collect_jsonl(&CancellationToken::default());
+            if invalid.is_some() {
+                // Row 5 fails at the first join, even though only row 3
+                // survives the second one.
+                assert!(actual.is_err(), "hidden nonfinite value was skipped");
+                assert_eq!(prepared.snapshot().completed_executions, 0);
+            } else {
+                let result = actual.unwrap();
+                assert_eq!(json_rows(&result), [serde_json::json!({"total":0.5})]);
+                let cert = &result.execution.native_io_certificate;
+                assert_eq!(
+                    cert.join_work.direct_aggregate.probe_filters_pushed,
+                    if stats { 2 } else { 1 }
+                );
+                assert_eq!(
+                    cert.source_pushdown_report
+                        .accepted_operations
+                        .iter()
+                        .any(|op| op == "source_footer_finite_float_join_probe"),
+                    stats
+                );
+                drop(result);
+                fact.replace();
+                assert!(
+                    prepared
+                        .collect_jsonl(&CancellationToken::default())
+                        .is_err()
+                );
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn source_facts_native_alp_float_filters_preserve_signed_zero_nulls_and_aliases() {
     for ptype in [PType::F32, PType::F64] {
         let fixture = float_fixture(ptype, true, None);

@@ -2,7 +2,8 @@
 
 # ShardLoom from declaration to durable result
 
-December 11, 2026 · Source review at `ae3fe3508` and local changes in this worktree.
+December 11, 2026 · Source review at `ae3fe3508`. December 12 follow-up on
+[PR #1732](https://github.com/depsilon/shardloom/pull/1732), merged at `f4af43f0c`.
 The [phase plan](phased-execution-plan.md#current-execution) owns item 20 status
 and sequencing. This document supplies the design, evidence and acceptance tests.
 
@@ -150,7 +151,7 @@ operators on the common path. Preserve compatible public spellings at the edges.
 | [Python session](../../shardloom-python/src/session.rs) and [plan](../../shardloom-python/src/plan.rs) formerly reselected text preparation at depth 12 and 256 KiB. | [NativeRelationDeclaration](../../shardloom-cli/src/native_runtime_plan.rs) and [native preparation](../../shardloom-cli/src/public_relational_native_declaration.rs) | **Removed for Python relations.** Admit the declaration before any producer. Bind aggregate names to their output positions using retained file metadata. The alias pass no longer builds a second SQL statement, reader or relation. |
 | [Route and run](../../shardloom-cli/src/public_workflow_route.rs), [embedded workflows](../../shardloom-cli/src/native_runtime_workflow.rs) and [connected actions](../../python/src/shardloom/_native_backend.py) formerly made independent choices. | Bound relation and action, one source resolver and one native operator pipeline | **Consolidated for connected actions and command preparation.** Python passes the live relation and action. Command transports use the parser's explicit-option decision and share registration of portable memory, file and table bindings. Continue removing legacy dispatch where the remaining primitive options have equivalent names, error order, cancellation and delivery. |
 | [DataFrame stages](../../python/src/shardloom/_relational_sql.py) and [connected binding](../../python/src/shardloom/_connected.py) previously selected a complete SQL statement for short chains. | Native relation composition and typed expressions | **Removed the eight-operation cutoff.** All native chains now use bound inputs. A group, measures and optional HAVING form one stage. SQL expression lowering still uses per-stage syntax. Migrate those producers to existing typed constructors where complete expression, name and denial parity can be shown. The process boundary still needs portable spelling. |
-| [Canonical SQL classification](../../shardloom-cli/src/sql_canonical_plan_lowering.rs) and [native SQL declarations](../../shardloom-cli/src/sql_native_relation_declaration.rs) have two representations. Named relations change precedence. | One binding contract for syntax, scopes and types, then the existing Vortex relational plan | Port remaining specialized syntax into the authoritative binder by semantic family. Begin with named scans, joins, group, window, CTE and set operations. Test shadowed names, duplicate columns, correlations, invalid syntax and authoritative denials. Remove each duplicate parser/lowerer after identical complete results and first errors. |
+| [SQL classification](../../shardloom-cli/src/sql_native_relational.rs) and [native declarations](../../shardloom-cli/src/sql_native_relation_declaration.rs) previously chose grammar by the presence of names. | One syntax choice before source admission, then the existing typed native plan | **Unified for discovery, inspection and preparation.** Named windows, CTEs and set operations use the same syntax decision as file queries. The [dependency graph](../../shardloom-cli/src/sql_canonical_dependencies.rs) tracks actual lexical references. A referenced input that captures an outer row requires the deferred parameter operator. An unused registration cannot change this decision. Authoritative denials are terminal. |
 | [File provider](../../shardloom-vortex/src/local_primitive_relational_provider.rs) and [relational execution](../../shardloom-vortex/src/local_primitive_prepared_relational.rs) can express the same operation. | One operator contract with Vortex implementations | Keep per-kernel alternatives where encoding, exactness or memory requires them. Remove whole-query special cases once the common operator can invoke the same provider and prove equivalent NULLs, precision, validation and output. Keep explicit decline reasons. Never retry a failed action via another evaluator. |
 | [Primitive producer](../../shardloom-vortex/src/local_primitive_output_fanout_producer.rs) and [relational fanout](../../shardloom-vortex/src/local_primitive_relational_writer_fanout.rs) already share replay infrastructure. | One producer, credited replay and staged publication | Make every writer consume the common result owner. Preserve destination validation, target ordering and truthful partial publication. Delete row-export execution branches once each target proves identical results, failure semantics and fidelity. Keep row conversion only at an explicit consumer boundary. |
 
@@ -184,12 +185,144 @@ exercise both former failures with real bindings and files.
    outputs reopen without the original files and a fresh query consumes
    the Vortex result with a different worker count.
 
-**Next deletion boundary.** Capture an equivalent normalized bound operator
-tree, including hidden demand and policy, at preparation for the daily report.
-Compare it across all five interfaces under one grant. Add invalid aliases,
-columns, source changes and an inadmissible write. Compare the first diagnostic
-before retiring any remaining SQL classification or primitive dispatch.
-A consumer cannot identify a plan from the final row count or a route label.
+### What still prevents deletion
+
+1. **Keep typed DataFrame operations intact from construction.** The
+   [Python builder](../../python/src/shardloom/query.py) stores normalized
+   strings in `WorkflowOperation.values`. By the time
+   [connected binding](../../python/src/shardloom/_connected.py) sees a
+   select or filter, a raw fragment and a typed expression can have the
+   same spelling. Preserve the original typed declaration at construction.
+   Lower raw SQL through the existing binder. Do not parse strings a second
+   time in Python or select an evaluator by chain length.
+2. **Keep ownership when composing a stage.** The
+   [typed relation](../../shardloom-python/src/relation.rs) can compose a
+   project or filter on a retained child. The [bound plan](../../shardloom-python/src/plan.rs)
+   also retains the parent's source owners, session and spill permission.
+   Preserve those through composition as it already does for observations.
+   Use a one-shot batch source, a registered parameterized input, a missing
+   column, duplicate names, replaced bindings and a failing hidden field.
+   Delete the select and filter calls to the stage renderer together when
+   values, first errors, bound inputs and actual reader work agree. Keep the
+   renderer at the process boundary for portable statements.
+3. **Bind the producer once for collection and writing.** The
+   [primitive producer](../../shardloom-vortex/src/local_primitive_output_fanout_producer.rs)
+   already calls shared projection replay. Other cases construct count,
+   filtered count, aggregate, sort or unary producers at delivery. Move that
+   selection to preparation. Use the same admitted producer for a single
+   sink, three outputs, retained rows and a slow batch consumer. Start with
+   the count and projection families. Check zero payload reads for footer
+   count, validation of filtered rows, one producer on fanout, first-error
+   parity, replacement of a prepared file, terminal cancellation, quota
+   refund and a successful fresh retry. Keep provider-specific evidence on
+   the result when deleting the old dispatch.
+
+### December 12 shared execution checks
+
+The [mixed daily report](../../python/tests/test_native_shared_provider_binding.py)
+exposed a difference even with equal results and read counts. The typed plan
+invoked seven operators. The DataFrame invoked nine and the three SQL entry
+points invoked ten. The extra projections named the same columns in the same
+positions. The [native operator compiler](../../shardloom-vortex/src/local_primitive_native_pipeline.rs)
+now assigns those names when the join, eligible group or window constructs its
+output. It does so after binding, source demand and file-kernel admission.
+It preserves computed expressions, changed positions, repeated columns, type
+changes and validation-only fields. A hidden join slot cannot intercept a
+later filter under a reused name. The [join mapping](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+identifies visible outputs and keeps their source columns separate.
+
+With a 128 MiB grant and two workers, all five interfaces now invoke seven
+operators on the original, narrow and shifted distributions. The
+[opt-in observation](../../shardloom-vortex/src/local_primitive_native_plan_observation.rs)
+records the bound tree before consumption. It covers two scans with a pushed
+filter, an inner join, a grouped sum, an ordered framed sum, a row number,
+prefix ordering and the limit. Operator invocations count runtime calls.
+A pushed filter can be part of a scan. The observation keeps direct
+projections visible, omits identifiers and expression values and declines
+unsupported or oversized trees. It cannot establish arbitrary expression
+equivalence. The tests independently check typed results, order, admission,
+source work and failures.
+
+The [command parser](../../shardloom-cli/src/public_workflow_route.rs)
+also owns the choice between SQL and an explicit primitive. Supplying
+`--vortex-predicate gte:value:4` without declaring a primitive used to
+replace `WHERE value < 2` on one flat query and disappear under a CTE.
+For the five-row fixture the flat count returned two instead of one.
+The parser now rejects this ambiguity before choosing a provider. When the
+caller names a primitive, the parser resolves sources and retains any
+advisory SQL for the request report. Its `LIMIT` cannot authorize an
+unbounded collection. An explicit projection cannot discard a predicate
+and a filter cannot discard a projection.
+
+The existing [sort](../../shardloom-cli/tests/public_workflow_route.rs)
+and [aggregate](../../shardloom-cli/tests/support/public_aggregate_spill.rs)
+interfaces also accept SQL with a matching structured payload to set spill
+permission. Without a primitive name the SQL owns the operation. Compare
+the two typed declarations, allow the SQL limit to fill an omitted sort
+bound and reject disagreement before intake. The payload retains its
+explicit spill workspace and quota. The [weighted count case](../../shardloom-cli/tests/support/public_weighted_count_spill.rs)
+checks values, cleanup and side-effect-free route inspection.
+
+[Collection and row export](../../shardloom-cli/src/routing/public_workflow_route_tests.rs)
+now use one primitive payload validator. Among other differences, the old
+writer admitted an unsupported source-order limit for a count. A second
+regression involved an explicit sort with permission to spill. Adding
+advisory SQL changed the writer choice and lost the replay grant. The
+[three-output test](../../shardloom-cli/tests/support/public_primitive_fanout.rs)
+checks one execution, the original quota, committed values in JSON Lines,
+Vortex and Parquet, and cleanup. The [direct Parquet checks](../../shardloom-cli/src/public_relational_primitive_demand_tests.rs)
+also cover predicate, projection, sum, order, offset and limit with
+conflicting SQL. No alternate evaluator is tried on failure.
+
+| Boundary | What the checks establish |
+| --- | --- |
+| Declaration and binding | [Named inputs](../../shardloom-cli/src/sql_native_relation_declaration.rs) preserve lexical shadowing, checked transitive uses, replay and static schema requirements. [Captured catalog entries](../../python/tests/test_native_analytical_workflows_binding.py) keep the original relation after replacement. Missing columns and repeated explicit aliases yield the same first code, category and reason across all five interfaces, including both orders of a conflicting pair. |
+| Demand and reuse | Each fresh Parquet reader requests three physical leaves across four groups and eight rows. Dropping the unused fourth field leaves the data byte count unchanged. Restoring full demand reads more. Compatible reuse covers 24 field rows and four regions with zero fresh data bytes. A pinned plan rejects a replaced source. The held result survives. Releasing preparation lets the next action bind the new generation. |
+| Bounded ordering | [The streaming prefix operator](../../shardloom-vortex/src/local_primitives/native_relational_sort_streaming.rs) admits eligible integer keys with rich payload. [The late-error control](../../shardloom-vortex/src/local_primitive_relational_provider_payload_tests.rs) keeps ties stable across batches and rejects an invalid losing row. This limits candidate state. The reader can still deliver losing payload for validation. |
+| Group ownership | Grouped nullable counts use the [shared compact state](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_compact.rs) under live credit. [Sparse keys, all-NULL groups and pressure](../../shardloom-vortex/src/local_primitive_relational_provider_tests.rs) cover denial, cancellation, refund and fresh use. Scalar footer answers and eligible row counts keep their existing provider. |
+| Delivery and recovery | [Staged publication](../../shardloom-vortex/src/local_primitive_output_fanout_tests.rs) rechecks cancellation between commits, identifies the complete first output, removes uncommitted stages and admits retry to the remaining destination. One real report delivery writes Vortex and Arrow IPC. After both inputs are removed a new CLI process verifies the Vortex result and schema, an independent Arrow reader checks the translation and a new native session filters the persisted result. A placeholder path cannot establish CG-3. |
+
+The resource audit follows the [reader and generation](../../shardloom-vortex/src/local_primitive_relational_source_demand_join_lifecycle_tests.rs),
+[join build and spill](../../shardloom-vortex/src/local_primitive_relational_batch_join_pressure_tests.rs),
+[window failure](../../shardloom-vortex/src/local_primitive_relational_batch_window_fault_tests.rs)
+and [destination replay](../../shardloom-vortex/src/local_primitive_relational_batch_destination_pressure_tests.rs)
+owners. Their pressure cases check deterministic refusal or admitted native
+spill, cleanup and recovery. A deadline now retains `SL_TIMEOUT` and explicit
+cancellation retains `SL_CANCELLED` through partial publication. These
+correctness fixtures leave the original high-cardinality and wide ordering
+failures in the frozen comparison unresolved at their original scale.
+
+### When a later join may filter an earlier one
+
+The [two-dimension control](../../python/tests/test_native_parquet_agg_and_join_filter.py)
+has 8,192 fact rows, four products and two active entities. With a float
+measure, the product-first order originally delivered 8,198 scan rows. The
+entity-first order delivered 70. The earlier join had to validate values
+even on rows eliminated by the later join. Skipping that check could hide a
+nonfinite value.
+
+The [join operator](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+now consults the [existing Vortex footer proof](../../shardloom-vortex/src/local_primitive_relational_source_facts.rs)
+for direct F32 and F64 fields of the held fact generation. It requires
+the same field and type, exact zero NaNs and finite ordered extrema, or a
+proven empty valid domain. Missing or contradictory evidence, derived values
+and unproved dimension payloads keep the validation barrier. Only an admitted
+later probe gets the certificate entry `source_footer_finite_float_join_probe`.
+The original join order, completed build indexes and exact match checks remain.
+
+Both orders deliver 64 matching fact rows plus six dimension rows. A duplicate
+product raises that total to 71 and doubles only its group's contribution.
+[Encoded input tests](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
+cover missing statistics, NULLs, a discarded row with NaN or infinity,
+generation replacement and credit release. This evidence concerns delivered
+rows on the fixture. It establishes neither storage byte savings nor a timing
+gain on the original workload.
+
+**Next deletion boundary.** Extend these checks to the remaining specialized
+SQL grammar and legacy primitive options. Remove an option-specific decision
+only when the same action has matching typed results, validation order,
+ownership and delivery. Do not generalize the daily report to every SQL
+expression, source type or remote deployment.
 
 Inspection without I/O can promise only declared facts. A route awaiting
 metadata should state what is unresolved. A cost estimate needs a known basis,
@@ -312,6 +445,25 @@ when no compatibility consumer depends on it.
 | Order 6, layout and encoding feedback | Across ordinary follow-up queries, establish that the same columns and regions are repeatedly read or decoded despite useful selectivity. Separate writer cost, first use and later reuse. | Feed proven access patterns to the existing Vortex writer policy only when writing or explicitly preparing. Compare default and proposed layouts on fresh queries, shifted distributions, a full scan and a write-once control. Require fidelity and complete-lifecycle gain. Keep the original layout when evidence is absent. |
 | Order 7, scheduling selective or skewed pipelines | Identify the constrained operator with admitted versus active workers, outstanding work, ordered handoff, blocked credit and consumer progress. Test whether skew persists after unnecessary work is removed. | Change one existing worker controller within the same grant. Compare uniform, skewed, highly selective, slow-consumer and cancellation cases. Preserve deterministic merges, backpressure and cleanup. Drop changes with no complete gain. Never introduce a pool per source or operator. |
 
+**December 12 decisions.** Defer changing the writer layout. The
+[preparation measurements](../benchmarks/native-expanded-query-2026-11-03.md#preparation)
+combine compression with writing. The [segment inventory](../benchmarks/native-expanded-work-investigations-2026-11-03.md#what-the-prepared-file-contains)
+describes storage, without attributing repeated reads to consumers.
+The new report already reuses complete matching regions. A fresh control
+reading a restored dependency establishes demand. It leaves repeated waste unproven.
+Require a repeated selective miss on compatible generations before changing
+encoding or placement.
+
+Retain the pool grant correction. Defer further scheduling changes. The
+[source checks](../benchmarks/native-source-demand-2026-10-26.md) establish
+pull, backpressure and release. Neither those checks nor the observed
+difference between join orders isolates a worker shortage under a fixed
+grant. Trace the first validation barrier and the exact probe key that
+reaches each reader before changing worker counts. The
+[direct join contract](native-join-aggregate-2026-11-16.md) preserves build
+order and earlier payload errors. A late selective join cannot suppress them.
+No new layout, worker pool or ingest policy is enabled by these decisions.
+
 [Chrysalis](native-chrysalis-resonance-cells-2026-11-16.md) can reuse covered
 native extents only with compatible generation, fields, row identity and
 ownership. Demonstrate overlap, disjoint, changed-source and pressure cases.
@@ -367,8 +519,12 @@ now broadcasts constant-only projections against the input before selecting
 the output fields. [Controls](../../python/tests/test_query_surface_polars.py)
 exercise zero, one and 257 rows, signed and unsigned types, duplicate and
 renamed fields, and grouped and scalar counts. The frozen observation remains
-unchanged. A fresh comparison needs separate authorization. Never compare successful
-subsets or mix unmatched clocks. No competitive claim before CG-5 and CG-6.
+unchanged. The December 12 maintainer direction holds all new measurements
+until the engineering plan is complete. Preserve the original failures.
+Any later authorized comparison must report engine execution separately
+from the explicit public collection clock. Missing engine timing remains
+unavailable. Never compare successful subsets or mix unmatched clocks.
+No competitive claim before CG-5 and CG-6.
 
 ### Remaining product boundaries
 
@@ -387,12 +543,26 @@ No external engine may execute unsupported work. Preserve
 
 ## Reproducing the local checks
 
-The initial local audit at this base included a full feature-enabled Vortex
-library run with 4,592 passes and 42 explicitly ignored manual, external and
-fixture-generation cases. Subsequent changes to declarations, the scheduler
-and command preparation require fresh checks. Keep the current PR's checks
-separate from that historical run. The macOS debug linker warned about
-compact unwind table size.
+The December 12 follow-up passed 3,394 default workspace tests and 1,305
+release-feature CLI tests. The focused Vortex run passed 193 provider,
+ordering, join, window, pressure and delivery cases. The seven opt-in
+Python checks also passed. The optimized CLI passed three golden workflows
+and all 153 rows in the admitted semantics matrix. The matrix includes
+explicit denials. These suites overlap and their counts are separate.
+
+On macOS with Python 3.13, the optimized wheel passed all 508 installed
+tests with no skips. The first optimized check caught lost guidance for
+an incomplete sampling request. Restoring the shared diagnostic made the
+unchanged test pass. A fresh install verified the packaged CLI and native
+library against their build hashes, ran the suite and verified removal.
+The release build omits the observation feature. The local release-wide
+conformance check still needs the Python user-surface and example-replay
+reports. The latter includes timing scenarios and remains on hold.
+
+For comparison, the earlier full feature-enabled Vortex library audit
+had 4,592 passes and 42 explicitly ignored manual, external and fixture
+generation cases. This is historical coverage. The macOS debug linker
+warned about compact unwind table size.
 
 Use the [local storage policy](local-development-storage.md) and the current
 checkout. The default workspace alone leaves native features disabled.
@@ -402,7 +572,9 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 cargo clippy --locked -p shardloom-cli -p shardloom-python -p shardloom-vortex --features release-user-surfaces --lib --tests -- -D warnings
-cargo test --locked -p shardloom-cli --features release-user-surfaces --lib
+cargo test --locked -p shardloom-cli --features release-user-surfaces --lib --bin shardloom \
+  --test vortex_prepare --test public_memory_inputs --test public_workflow_route \
+  --test resident_worker --test capability_runtime_discovery --test capability_discovery_snapshots
 cargo test --locked -p shardloom-vortex --features release-user-surfaces --lib -- --test-threads=3
 ```
 
@@ -419,6 +591,25 @@ python3 examples/source-interfaces/run.py --binary "$SHARDLOOM_SURFACE_TEST_BINA
   python3 -m unittest test_native_analytical_workflows_binding test_native_application_batch_binding test_connected_programming test_native_binding
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_file_join_window_prunes_the_private_side_on_every_surface
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_daily_report_ranking_replay_and_reopen
+  python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_projection_errors_match_before_scan_demand_across_all_surfaces
+  python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_native_wide_prefix_and_sparse_nullable_counts_across_all_surfaces
+  python3 -m unittest test_native_parquet_agg_and_join_filter.NativeParquetAggAndJoinFilterTests.test_star_join_orders_keep_validation_and_propagate_proven_filters
+)
+```
+
+The default report test checks observed invocations on the installed build.
+To require the bound tree as well, build the test extension and CLI together
+with the additional observation feature. Point the Python test package and
+`SHARDLOOM_SURFACE_TEST_BINARY` at this matching pair. Keep the feature out
+of the installed release proof.
+
+```sh
+cargo build --locked -p shardloom-cli -p shardloom-python \
+  --features shardloom-cli/release-user-surfaces,shardloom-python/python-native,shardloom-vortex/native-plan-observation
+(
+  cd python/tests
+  SHARDLOOM_REQUIRE_PLAN_OBSERVATION=1 python3 -m unittest \
+    test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_daily_report_ranking_replay_and_reopen
 )
 ```
 

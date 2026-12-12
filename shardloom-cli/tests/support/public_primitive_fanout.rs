@@ -92,6 +92,11 @@ impl Fixture {
         if !aggregate {
             args.extend(["--vortex-columns".into(), "value,metric".into()]);
         }
+        if surface == "dataframe" {
+            // The explicit declaration owns the operation and every target.
+            // Advisory SQL cannot replace it or open another source.
+            args.extend(["--sql".into(), "SELECT unused FROM 'absent.vortex'".into()]);
+        }
         let (ok, stdout) = run_facade(&args.iter().map(String::as_str).collect::<Vec<_>>());
         (
             ok,

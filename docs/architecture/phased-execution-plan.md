@@ -301,24 +301,52 @@ environments are available. Other item 20 obligations remain below.
       peak active workers. Preserve the prior advisory ingest decision.
     - [x] Correct constant-only projection cardinality in the benchmark-only
       Polars adapter. Keep the original observation and failed rows intact.
-    - [ ] Converge declaration, route, preparation and action for the same
-      request across the five interfaces. Retire duplicate decisions after
-      parity and denial tests (PERF-02, PERF-10, CG-11, CG-12, CG-21).
-    - [ ] Extend the mixed report with generation changes, matched wide
-      controls and shifted key distributions. Verify preserved validation
-      with the same physical requirements (CG-1, CG-2, CG-7, CG-13, CG-15).
-    - [ ] Complete the owner audit across operators and delivery under shared
-      pressure. Include reuse invalidation, explicit preparation and cancellation
-      after a partial commit (CG-3, CG-4, CG-8, CG-14, CG-16, CG-17, CG-19).
-    - [ ] Apply the Order 6 layout and Order 7 scheduling decision tests only
-      where the preceding evidence establishes removable work. Record each
-      retain, drop or deferral and remove losing runtime changes.
-    - [ ] Validate held-out complete workflows and installed interfaces, then
-      evaluate a separately authorized comparable baseline (PERF-12, CG-5, CG-6).
-  - Next outcome and implementation scope: follow the
+    - [x] Use one syntax decision for source discovery and declaration. Track
+      lexical dependencies, captured parameters, transitive replay and schema
+      admission. Compare first diagnostics across the five public interfaces
+      (PERF-02, PERF-10, CG-11, CG-12, CG-21).
+    - [x] Compare the mixed report's bound tree, grant and actual operators
+      on all five interfaces. Eliminate extra naming projections, preserve
+      masked validation and test both physical widths, changed generations,
+      shifted keys and restored demand (CG-1, CG-2, CG-7, CG-13, CG-15).
+    - [x] Trace [both dimension orders](native-execution-design-review-2026-12-11.md#when-a-later-join-may-filter-an-earlier-one).
+      Reuse the held Vortex file's exact finite-domain proof to admit safe
+      later probes. Preserve duplicate multiplicity and earlier errors under
+      missing facts, generation changes and nonfinite values.
+    - [x] Trace sparse count state, bounded ordering, join and window pressure,
+      explicit preparation, reuse invalidation, cancellation between commits
+      and real Vortex payload readback in a fresh process. See the
+      [owner checks](native-execution-design-review-2026-12-11.md#december-12-shared-execution-checks)
+      (CG-3, CG-4, CG-8, CG-14, CG-16, CG-17, CG-19).
+    - [x] Record the [Order 6 and 7 decisions](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
+      Retain the grant correction. Defer layout and scheduling changes until
+      attributable repeated reads or worker constraints justify them.
+    - [x] Remove separate writer validation for explicit primitive options.
+      Reject incomplete payloads alongside SQL before inference. Verify that
+      advisory text cannot change selection, bound a collect or drop the
+      replay grant for a three-output write (CG-11, CG-12, CG-21).
+    - [x] Verify installed interfaces and held-out complete workflows, including
+      unsupported inputs and release after failure. The [installed wheel checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
+      passed all 508 cases on macOS with Python 3.13.
+    - [x] Check structured SQL sort and aggregate payloads against the typed
+      declaration. Preserve the authorized spill policy and SQL limit. Deny
+      conflicting order, offset, limit, measure or alias before input.
+    - [ ] Replace per-stage DataFrame SQL construction where typed expressions
+      preserve naming and failure order. Start with selection and filtering.
+      Require matching bound trees, schemas and first errors on all interfaces.
+    - [ ] Move remaining explicit primitive producers onto the shared result
+      owner. Start with single-file collect and row export. Check zero-decode
+      counts, projection, filters, tie policy, pressure and partial publication
+      before removing a provider-specific entry point.
+    - [ ] Keep new comparisons on hold until engineering work is complete.
+      Preserve both failed observations and the separate clock definitions
+      for later evaluation (PERF-12, CG-5, CG-6).
+  - Next outcome and implementation scope: use the
     [deletion plan](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions)
-    through Python, typed native, embedded workflow and CLI callers. Remove
-    the duplicate decision for each proved family and update its public contract.
+    to identify remaining decisions by their semantic differences. Preserve
+    a single native execution owner and keep transport and format handling
+    at the edges. Preserve the earlier validation and multiplicity controls
+    when carrying the same demand to additional operators.
   - Verification: use the [local checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
     and owner-specific gates below. Link completed evidence in the ledger
     after integration. No new benchmark run, external effects or distribution

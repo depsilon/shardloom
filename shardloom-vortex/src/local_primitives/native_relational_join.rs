@@ -605,6 +605,17 @@ pub(super) fn push_pair_with(
 }
 
 impl Spec {
+    /// Validation-only slots have no downstream name. Use the same visible
+    /// mapping for binding, correlation and runtime filter propagation.
+    pub(super) fn visible_columns(&self) -> impl Iterator<Item = (&str, Side, &str)> {
+        self.fields
+            .iter()
+            .zip(&self.columns)
+            .enumerate()
+            .filter(|(index, _)| self.retains(*index))
+            .map(|(_, ((output, _), (side, source)))| (output.as_str(), *side, source.as_str()))
+    }
+
     pub(super) fn retains(&self, index: usize) -> bool {
         self.retained
             .as_ref()

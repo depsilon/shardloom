@@ -147,10 +147,13 @@ impl Compiler<'_> {
                 self.node(anchor)?;
                 self.node(step)
             }
-            NodeKind::Pipeline { input, .. }
-            | NodeKind::Unary { input, .. }
+            NodeKind::Pipeline { input, .. } | NodeKind::Project { input, .. } => {
+                self.node(input)?;
+                absorb_output_aliases(node);
+                Ok(())
+            }
+            NodeKind::Unary { input, .. }
             | NodeKind::Aggregate { input, .. }
-            | NodeKind::Project { input, .. }
             | NodeKind::Filter { input, .. }
             | NodeKind::Sort { input, .. }
             | NodeKind::Limit { input, .. }
@@ -171,6 +174,63 @@ impl Compiler<'_> {
             }
         }
     }
+}
+
+/// These operators already build a named result struct by position. Once
+/// binding, demand and kernel admission have finished, let that one struct
+/// carry the public names. Leave input keys, masks and expressions untouched.
+fn absorb_output_aliases(node: &mut Node) {
+    use super::{PipelineKind, PipelineStage, native_relational_expression::Kind};
+
+    let (input, expressions) = match &mut node.kind {
+        NodeKind::Project { input, expressions } => (input, expressions),
+        NodeKind::Pipeline { input, stages } => {
+            let [
+                PipelineStage {
+                    kind: PipelineKind::Project(expressions),
+                    ..
+                },
+            ] = stages.as_mut_slice()
+            else {
+                return;
+            };
+            (input, expressions)
+        }
+        _ => return,
+    };
+    if expressions.len() != input.fields.len()
+        || node.fields.len() != input.fields.len()
+        || !expressions
+            .iter()
+            .zip(&input.fields)
+            .all(|(expression, (source, dtype))| {
+                matches!(&expression.kind, Kind::Column(name) if name == source)
+                    && &expression.dtype == dtype
+            })
+    {
+        return;
+    }
+    let (output, retained) = match &mut input.kind {
+        NodeKind::Join { spec, .. } => (&mut spec.fields, spec.retained.as_deref()),
+        NodeKind::Window { spec, .. } => (&mut spec.fields, None),
+        NodeKind::Aggregate {
+            input,
+            spec,
+            expansion: None,
+            count_partial: false,
+        } if provider::single_file(input).is_none() => (&mut spec.fields, None),
+        _ => return,
+    };
+    // A masked join field still participates in payload validation. Only
+    // visible slots receive an alias. Source lookup uses spec.columns.
+    let visible = output
+        .iter_mut()
+        .enumerate()
+        .filter(|(index, _)| retained.is_none_or(|mask| mask[*index]));
+    for ((_, (name, _)), (alias, _)) in visible.zip(&node.fields) {
+        name.clone_from(alias);
+    }
+    node.kind = std::mem::replace(&mut input.kind, NodeKind::Unadmitted);
 }
 
 impl PreparedVortexRelational {
@@ -222,6 +282,7 @@ pub(super) struct Evidence {
     pub(super) operators: Cell<u64>,
     pub(super) file_kernels: Cell<u64>,
     pub(super) finite_float_scans: Cell<u64>,
+    pub(super) finite_join_filter: Cell<bool>,
     data_read: Cell<bool>,
     data_decoded: Cell<bool>,
     data_materialized: Cell<bool>,
@@ -390,6 +451,13 @@ impl Evidence {
             self.finite_float_scans.get(),
         )
         .expect("String writes cannot fail");
+        if self.finite_join_filter.get() {
+            certificate
+                .source_pushdown_report
+                .accepted_operations
+                .push("source_footer_finite_float_join_probe".into());
+            certificate.source_pushdown_report.proof_basis.push_str(" source_footer_join_validation=held_generation;direct_fact_field;exact_nan_count_and_finite_extrema_or_empty_valid_domain;probe_admission_only");
+        }
         if self.finite_float_scans.get() != 0 {
             certificate
                 .source_pushdown_report

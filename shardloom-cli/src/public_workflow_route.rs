@@ -52,6 +52,8 @@ struct PublicWorkflowRouteRequest {
     source_bindings: std::collections::BTreeMap<String, PublicSourceBinding>,
     raw_source_bindings: Option<String>,
     sql_statement: Option<String>,
+    // Kept for the request report only. No planner or sink reads this field.
+    advisory_sql: Option<String>,
     plan_summary: Option<String>,
     requested_output: String,
     output_ref: Option<String>,
@@ -6184,14 +6186,15 @@ impl PublicWorkflowRouteRequest {
         };
         let surface = normalize_surface(&surface)?;
         let mut request = Self::new(surface);
-        let mut native_operator_options = false;
+        let mut primitive_options = 0_usize;
 
         while let Some(flag) = args.next() {
-            native_operator_options |= flag.starts_with("--vortex-")
-                || flag.starts_with("--native-vortex-")
-                || matches!(flag.as_str(), "--operation-family" | "--right-input");
+            primitive_options += usize::from(flag.starts_with("--vortex-"));
             request.parse_flag(&flag, &mut args)?;
         }
+        let native_operator_options = primitive_options != 0
+            || request.native_vortex_operation_family.is_some()
+            || request.native_vortex_right_input.is_some();
         request.native_operator_options = if native_operator_options {
             NativeOperatorOptions::Explicit
         } else {
@@ -6245,7 +6248,85 @@ impl PublicWorkflowRouteRequest {
                 "--source-schema is supported only for compatibility input; native Vortex does not accept source schema hints; no fallback execution was attempted".into(),
             ));
         }
+        // Preserve source shorthand and explicit binding validation above.
+        // Once the source is bound, only the declared operation can authorize
+        // bounded collection, select providers or grant replay spill.
+        if primitive_options != 0 && request.sql_statement.is_some() {
+            if normalized_vortex_primitive(&request).is_none() {
+                request.bind_sql_operation_payload(primitive_options)?;
+            }
+            request.advisory_sql = request.sql_statement.take();
+        }
+        request.infer_bounded();
         Ok(request)
+    }
+
+    /// Older clients attach a sort or aggregate payload with spill permission
+    /// to the same SQL operation. Admit that spelling only when the typed
+    /// operations agree. Never merge arbitrary flags into an inferred query.
+    fn bind_sql_operation_payload(&mut self, option_count: usize) -> Result<(), ShardLoomError> {
+        let invalid = || {
+            ShardLoomError::InvalidOperation(
+                "explicit Vortex options conflict with --sql. Supply a matching complete primitive declaration \
+                 with --vortex-primitive or express the operation in SQL alone. No fallback execution was attempted."
+                    .into(),
+            )
+        };
+        if option_count != 1 || self.vortex_primitive.is_some() {
+            return Err(invalid());
+        }
+        let inferred = infer_native_vortex_sql_payload(self).ok_or_else(invalid)?;
+        let (prefix, expected, supplied) = match (
+            inferred
+                .aggregate
+                .as_ref()
+                .zip(self.vortex_aggregate.as_ref()),
+            inferred
+                .sort_rows
+                .as_ref()
+                .zip(self.vortex_sort_rows.as_ref()),
+        ) {
+            (Some((expected, supplied)), None) => ("aggregate", expected, supplied),
+            (None, Some((expected, supplied))) => ("sort-rows", expected, supplied),
+            _ => return Err(invalid()),
+        };
+        let uri = DatasetUri::new(self.input_uri.as_deref().ok_or_else(invalid)?)?;
+        let parse = |payload: &str| {
+            vortex_primitive_execution::parse_vortex_primitive_request(
+                uri.clone(),
+                &format!("{prefix}:{payload}"),
+            )
+            .map_err(|_| invalid())
+        };
+        let expected = parse(expected)?;
+        let mut actual = parse(supplied)?;
+        // SQL supplies the bound. The standalone sort parser defaults an
+        // omitted limit to one. Never let it mask a conflicting explicit limit.
+        let fields = serde_json::from_str::<serde_json::Value>(supplied).map_err(|_| invalid())?;
+        let bound = inferred
+            .source_order_limit
+            .as_deref()
+            .and_then(|n| n.parse::<u64>().ok());
+        for key in ["limit", "source_order_limit"] {
+            if let Some(value) = fields.get(key)
+                && Some(value.as_u64().ok_or_else(invalid)?) != bound
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(sort) = &mut actual.sort_rows {
+            actual.source_order_limit = expected.source_order_limit;
+            sort.spill = None;
+        }
+        if let Some(aggregate) = &mut actual.simple_aggregate {
+            aggregate.spill = None;
+        }
+        if actual != expected {
+            return Err(invalid());
+        }
+        self.bounded |= inferred.source_order_limit.is_some();
+        inferred.apply(self);
+        Ok(())
     }
 
     /// Reuse a single flat SQL declaration as the existing normalization input.
@@ -6299,6 +6380,7 @@ impl PublicWorkflowRouteRequest {
             source_bindings: std::collections::BTreeMap::new(),
             raw_source_bindings: None,
             sql_statement: None,
+            advisory_sql: None,
             plan_summary: None,
             requested_output: "collect".to_string(),
             output_ref: None,
@@ -6512,6 +6594,9 @@ impl PublicWorkflowRouteRequest {
             });
         }
         self.bind_single_source_alias();
+    }
+
+    fn infer_bounded(&mut self) {
         if !self.bounded {
             self.bounded = self
                 .sql_statement
@@ -7293,6 +7378,32 @@ fn native_vortex_primitive_payload_blocker(
             "pass --vortex-columns with comma-separated projected columns",
         ));
     }
+    if request.vortex_predicate.is_some()
+        && matches!(
+            primitive,
+            PublicVortexPrimitive::Count | PublicVortexPrimitive::Project
+        )
+    {
+        return Some(native_vortex_payload_blocked_route(
+            "public_workflow_route.vortex_predicate",
+            "the declared primitive does not consume a predicate",
+            "use count_where for a filtered count or filter_project for a filtered projection",
+        ));
+    }
+    if request.vortex_columns.is_some()
+        && matches!(
+            primitive,
+            PublicVortexPrimitive::Count
+                | PublicVortexPrimitive::CountWhere
+                | PublicVortexPrimitive::Filter
+        )
+    {
+        return Some(native_vortex_payload_blocked_route(
+            "public_workflow_route.vortex_columns",
+            "the declared primitive does not consume a projection",
+            "remove --vortex-columns for a count or use filter_project for a filtered projection",
+        ));
+    }
     if primitive.requires_deduplicate_key_columns()
         && request.vortex_deduplicate_key_columns.is_none()
     {
@@ -7610,7 +7721,7 @@ fn native_vortex_primitive_row_export_route(
     {
         return native_vortex_operation_blocked_route(operation_family);
     }
-    if let Some(plan) = native_vortex_primitive_row_export_payload_blocker(request, primitive) {
+    if let Some(plan) = native_vortex_primitive_payload_blocker(request, primitive) {
         return plan;
     }
     admitted_route(
@@ -7622,273 +7733,6 @@ fn native_vortex_primitive_row_export_route(
         false,
         true,
     )
-}
-
-#[allow(clippy::too_many_lines)]
-fn native_vortex_primitive_row_export_payload_blocker(
-    request: &PublicWorkflowRouteRequest,
-    primitive: PublicVortexPrimitive,
-) -> Option<PublicWorkflowRoutePlan> {
-    if primitive.requires_predicate() && request.vortex_predicate.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_predicate",
-            "native Vortex primitive row export requires a predicate payload",
-            "pass --vortex-predicate with the scoped tiny predicate expression",
-        ));
-    }
-    if primitive.requires_columns() && request.vortex_columns.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_columns",
-            "native Vortex primitive row export requires a projection payload",
-            "pass --vortex-columns with comma-separated projected columns",
-        ));
-    }
-    if primitive.requires_expression_projection() && request.vortex_expression_projection.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_expression_projection",
-            "native Vortex expression-project row export requires an expression projection payload",
-            "pass --vortex-expression-projection with the scoped typed rewrite JSON",
-        ));
-    }
-    if primitive.requires_melt_projection() && request.vortex_melt_projection.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_melt_projection",
-            "native Vortex melt row export requires a melt projection payload",
-            "pass --vortex-melt-projection with the scoped typed melt JSON",
-        ));
-    }
-    if primitive.requires_explode_projection() && request.vortex_explode_projection.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_explode_projection",
-            "native Vortex explode row export requires an explode projection payload",
-            "pass --vortex-explode-projection with the scoped list explode JSON",
-        ));
-    }
-    if primitive.requires_pivot_projection() && request.vortex_pivot_projection.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_pivot_projection",
-            "native Vortex pivot row export requires a pivot projection payload",
-            "pass --vortex-pivot-projection with the scoped wide-reshape JSON",
-        ));
-    }
-    if primitive.requires_rolling_window() && request.vortex_rolling_window.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_rolling_window",
-            "native Vortex rolling-window row export requires a rolling-window payload",
-            "pass --vortex-rolling-window with the scoped source-order rolling JSON",
-        ));
-    }
-    if primitive.requires_aggregate() && request.vortex_aggregate.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_aggregate",
-            "native Vortex aggregate row export requires an aggregate payload",
-            "pass --vortex-aggregate with the scoped scalar aggregate JSON",
-        ));
-    }
-    if primitive.requires_sort_rows() && request.vortex_sort_rows.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sort_rows",
-            "native Vortex sort-row export requires a sort payload",
-            "pass --vortex-sort-rows with the scoped order_by JSON",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::Tail)
-        && request.vortex_source_order_limit.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_source_order_limit",
-            "native Vortex primitive row export requires a bounded tail row count",
-            "pass --vortex-source-order-limit with the requested tail row count",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::Sample)
-        && request.vortex_source_order_limit.is_none()
-        && request.vortex_sample_fraction.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_shape",
-            "native Vortex sample row export requires a row count or fraction",
-            "pass --vortex-source-order-limit for sample(n=...) or --vortex-sample-fraction for sample(frac=...)",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::Sample)
-        && request.vortex_source_order_limit.is_some()
-        && request.vortex_sample_fraction.is_some()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_shape",
-            "native Vortex sample row export accepts either row count or fraction, not both",
-            "pass only one of --vortex-source-order-limit or --vortex-sample-fraction",
-        ));
-    }
-    if request.vortex_sample_seed.is_some() && !matches!(primitive, PublicVortexPrimitive::Sample) {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_seed",
-            "native Vortex sample seed is only valid for sample row export",
-            "use --vortex-sample-seed only with --vortex-primitive sample",
-        ));
-    }
-    if let Some(seed) = request.vortex_sample_seed.as_ref()
-        && non_negative_u64_arg("sample seed", seed).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_seed",
-            "native Vortex sample seed must be a non-negative integer",
-            "pass --vortex-sample-seed with an unsigned integer seed",
-        ));
-    }
-    if request.vortex_sample_fraction.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Sample)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_fraction",
-            "native Vortex sample fraction is only valid for sample row export",
-            "use --vortex-sample-fraction only with --vortex-primitive sample",
-        ));
-    }
-    if request.vortex_sample_replacement && !matches!(primitive, PublicVortexPrimitive::Sample) {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_replacement",
-            "native Vortex sample replacement is only valid for sample row export",
-            "use --vortex-sample-replacement only with --vortex-primitive sample",
-        ));
-    }
-    if request.vortex_sample_weight_column.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Sample)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_weight_column",
-            "native Vortex sample weights are only valid for sample row export",
-            "use --vortex-sample-weight-column only with --vortex-primitive sample",
-        ));
-    }
-    if let Some(column) = request.vortex_sample_weight_column.as_ref()
-        && shardloom_core::ColumnRef::new(column).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_weight_column",
-            "native Vortex sample weight column must be a valid column name",
-            "pass --vortex-sample-weight-column with one scoped numeric column name",
-        ));
-    }
-    if request.vortex_duplicate_keep.is_some()
-        && !matches!(
-            primitive,
-            PublicVortexPrimitive::DuplicateMask | PublicVortexPrimitive::DropDuplicates
-        )
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_duplicate_keep",
-            "native Vortex duplicate keep policy is only valid for duplicate-mask or drop-duplicates row export",
-            "use --vortex-duplicate-keep only with --vortex-primitive duplicate_mask or drop_duplicates",
-        ));
-    }
-    if request.vortex_deduplicate_key_columns.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::DropDuplicates)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_deduplicate_key_columns",
-            "native Vortex deduplicate key columns are only valid for drop-duplicates row export",
-            "use --vortex-deduplicate-key-columns only with --vortex-primitive drop_duplicates",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::DropDuplicates)
-        && request.vortex_deduplicate_key_columns.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_deduplicate_key_columns",
-            "native Vortex drop_duplicates row export requires explicit row-key columns",
-            "pass --vortex-deduplicate-key-columns with comma-separated key columns",
-        ));
-    }
-    if let Some(columns) = request.vortex_deduplicate_key_columns.as_ref()
-        && vortex_primitive_execution::parse_projection_columns(columns).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_deduplicate_key_columns",
-            "native Vortex drop_duplicates key columns must be a valid projection list",
-            "pass --vortex-deduplicate-key-columns with comma-separated scoped column names",
-        ));
-    }
-    if request.vortex_expression_projection.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::ExpressionProject)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_expression_projection",
-            "native Vortex expression projection is only valid for expression-project row export",
-            "use --vortex-expression-projection only with --vortex-primitive expression_project",
-        ));
-    }
-    if request.vortex_melt_projection.is_some() && !matches!(primitive, PublicVortexPrimitive::Melt)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_melt_projection",
-            "native Vortex melt projection is only valid for melt row export",
-            "use --vortex-melt-projection only with --vortex-primitive melt",
-        ));
-    }
-    if request.vortex_explode_projection.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Explode)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_explode_projection",
-            "native Vortex explode projection is only valid for explode row export",
-            "use --vortex-explode-projection only with --vortex-primitive explode",
-        ));
-    }
-    if request.vortex_pivot_projection.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Pivot)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_pivot_projection",
-            "native Vortex pivot projection is only valid for pivot row export",
-            "use --vortex-pivot-projection only with --vortex-primitive pivot",
-        ));
-    }
-    if request.vortex_rolling_window.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::RollingWindow)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_rolling_window",
-            "native Vortex rolling-window payload is only valid for rolling-window row export",
-            "use --vortex-rolling-window only with --vortex-primitive rolling_window",
-        ));
-    }
-    if request.vortex_aggregate.is_some() && !matches!(primitive, PublicVortexPrimitive::Aggregate)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_aggregate",
-            "native Vortex aggregate payload is only valid for aggregate primitives",
-            "use --vortex-aggregate only with --vortex-primitive aggregate",
-        ));
-    }
-    if request.vortex_sort_rows.is_some() && !matches!(primitive, PublicVortexPrimitive::SortRows) {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sort_rows",
-            "native Vortex sort-row payload is only valid for sort-row export",
-            "use --vortex-sort-rows only with --vortex-primitive sort_rows",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::SortRows)
-        && request.vortex_source_order_limit.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_source_order_limit",
-            "native Vortex sort-row export requires a bounded row count",
-            "pass --vortex-source-order-limit with the requested top row count",
-        ));
-    }
-    if let Some(fraction) = request.vortex_sample_fraction.as_ref()
-        && sample_fraction_arg("sample fraction", fraction).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_fraction",
-            "native Vortex sample fraction must be finite and in the range (0, 1]",
-            "pass --vortex-sample-fraction with a decimal value greater than 0 and no greater than 1",
-        ));
-    }
-    native_vortex_resource_hint_blocker(request)
 }
 
 fn native_vortex_primitive_row_export_feature_gated_route() -> PublicWorkflowRoutePlan {
@@ -11228,16 +11072,16 @@ fn add_route_request_fields(
             .clone()
             .unwrap_or_else(|| "not_declared".to_string()),
     );
+    let declared_sql = request
+        .sql_statement
+        .as_ref()
+        .or(request.advisory_sql.as_ref());
     push_field(
         fields,
         "sql_statement_present",
-        request.sql_statement.is_some().to_string(),
+        declared_sql.is_some().to_string(),
     );
-    push_field(
-        fields,
-        "sql_statement",
-        optional_or_none(request.sql_statement.as_ref()),
-    );
+    push_field(fields, "sql_statement", optional_or_none(declared_sql));
     push_field(
         fields,
         "plan_summary",

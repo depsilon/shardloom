@@ -166,11 +166,7 @@ impl NativeRelationDeclaration {
         }
         write!(&mut parameter_bytes, "{parameters:?}")
             .map_err(|_| failed("parameter metadata size overflow"))?;
-        let names = relations
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        let sql = NativeSqlDeclaration::new(raw, &names, parameters)?;
+        let sql = NativeSqlDeclaration::new(raw, &relations, parameters)?;
         // An unrelated catalog entry must not change output names or relax
         // the binding rules for a standalone statement.
         let standalone = sql.input_uses.is_empty() && !has_parameters;

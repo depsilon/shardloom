@@ -1,4 +1,4 @@
-//! Exact held-file facts used only by fully bound typed scan predicates.
+//! Exact held-file facts for bound scan predicates and join payload validation.
 
 use super::plan::predicate_preserves_typed_semantics;
 use shardloom_core::{ColumnRef, ComparisonOp, PredicateExpr, StatValue};
@@ -14,6 +14,21 @@ use vortex::{
 
 pub(super) fn admit(predicate: PredicateExpr, file: &VortexFile) -> Option<PredicateExpr> {
     normalize(predicate, file.dtype(), file.row_count(), file.file_stats())
+}
+
+/// Only a direct field of the held generation can discharge a strict float
+/// validation obligation. No inferred bounds, samples or additional reads.
+pub(in super::super) fn finite_payload(file: &VortexFile, name: &str, dtype: &DType) -> bool {
+    let Some(fields) = file.dtype().as_struct_fields_opt() else {
+        return false;
+    };
+    if fields.field(name).as_ref() != Some(dtype) {
+        return false;
+    }
+    let Ok(column) = ColumnRef::new(name) else {
+        return false;
+    };
+    finite_column(file.dtype(), file.row_count(), file.file_stats(), &column).is_some()
 }
 
 fn normalize(

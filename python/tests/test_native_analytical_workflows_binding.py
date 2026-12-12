@@ -115,6 +115,29 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
         with self.pa.ipc.open_file(compat) as independent:
             self.assertEqual(independent.read_all().to_pylist(), list(expected))
 
+    def test_named_windows_sets_and_ctes_preserve_scope_across_catalog_changes(self):
+        ctx = self.context
+        _, path = self.source(self.pa.table({"id": [2, 1, 3]}), "orders")
+        ctx.register("orders", ctx.read_parquet(path))
+        ctx.register("recent", ctx.read_parquet(self.root / "shadowed.parquet"))
+        template = (
+            "WITH recent AS MATERIALIZED (SELECT id FROM {source} WHERE id > :floor) "
+            "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM recent "
+            "UNION ALL SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM recent "
+            "ORDER BY id, pos"
+        )
+        frames = [ctx.sql(template.format(source=source), parameters={"floor": 1})
+                  for source in ("OrDeRs", f"'{path}'")]
+        for frame in frames:
+            self.assertEqual(frame.explain(check=True).field("source_count"), "1")
+            self.assertEqual(frame.route(check=True).envelope.field("source_count"), "1")
+        ctx.register("orders", ctx.from_rows([{"id": 9}]), replace=True)
+        expected = ({"id": 2, "pos": 1},) * 2 + ({"id": 3, "pos": 2},) * 2
+        for frame in frames:
+            self.assertEqual(frame.collect(check=True).to_rows(), expected)
+        fresh = ctx.sql(template.format(source="orders"), parameters={"floor": 1})
+        self.assertEqual(fresh.collect(check=True).to_rows(), ({"id": 9, "pos": 1},) * 2)
+
     def test_bound_route_and_execution_keep_registered_orders_and_parameters(self):
         ctx = self.context
         ctx.register("orders", ctx.from_rows([{"id": 1, "n": 7}, {"id": 3, "n": 10}]))

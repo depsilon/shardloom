@@ -132,6 +132,49 @@ fn fanout_preflight_does_not_create_output_parents_or_staging() {
 }
 
 #[test]
+fn fanout_cancellation_between_commits_preserves_only_completed_outputs() {
+    let fixture = Fixture::new();
+    let targets = fixture.targets();
+    let cancellation = CancellationToken::default();
+    let result = write(
+        &targets,
+        false,
+        |_| {
+            if targets[0].0.exists() {
+                cancellation.cancel();
+            }
+            cancellation.check()
+        },
+        |path, _| {
+            fs::write(path, "complete").unwrap();
+            Ok(())
+        },
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.to_diagnostic().code.as_str(), "SL_CANCELLED");
+    let error = failure.to_string();
+    assert!(error.contains("execution cancelled"), "{error}");
+    assert!(error.contains("previously published complete outputs are preserved"));
+    assert!(error.contains(targets[0].0.to_str().unwrap()));
+    assert!(error.contains(targets[1].0.to_str().unwrap()));
+    assert_eq!(fs::read_to_string(&targets[0].0).unwrap(), "complete");
+    assert!(!targets[1].0.exists());
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    write(
+        &targets[1..],
+        false,
+        |_| Ok(()),
+        |path, _| {
+            fs::write(path, "retry").unwrap();
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(&targets[1].0).unwrap(), "retry");
+    assert_eq!(fs::read_to_string(&targets[0].0).unwrap(), "complete");
+}
+
+#[test]
 fn fanout_late_publication_collision_preserves_complete_and_foreign_outputs() {
     let fixture = Fixture::new();
     let targets = fixture.targets();
