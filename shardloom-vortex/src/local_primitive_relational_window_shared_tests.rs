@@ -466,6 +466,49 @@ fn compatible_window_empty_and_all_null_outputs_keep_count_semantics() {
 }
 
 #[test]
+fn ordered_window_integer_totals_round_only_after_frame_membership() {
+    // The low bit is lost if either incoming or outgoing rows pass through f64.
+    let n = 1_i64 << 53;
+    let fixture = fixture(
+        PrimitiveArray::from_option_iter([
+            Some(n + 1),
+            Some(-n),
+            Some(n + 1),
+            Some(n + 1),
+            None,
+            None,
+            Some(i64::MIN),
+            Some(i64::MAX),
+        ])
+        .into_array(),
+    );
+    let plan = VortexRelationalPlan::Window(Box::new(Window {
+        input: fixture.scan(),
+        columns: vec![ColumnRef::new("id").unwrap()],
+        expressions: ["sum", "avg", "sum_distinct", "avg_distinct"]
+            .into_iter()
+            .map(|name| moving(measure(name, Some("value"), name)))
+            .collect(),
+    }));
+    let large = 9_007_199_254_740_992.0;
+    let minimum = -9_223_372_036_854_775_808.0;
+    let row = |id: usize, sum: f64, avg: f64, distinct: f64, mean: f64| json!({"id":id,"sum":sum,"avg":avg,"sum_distinct":distinct,"avg_distinct":mean});
+    let expected = vec![
+        row(0, large, large, large, large),
+        row(1, 1.0, 0.5, 1.0, 0.5),
+        row(2, 1.0, 0.5, 1.0, 0.5),
+        row(3, 2.0 * large, large, large, large),
+        row(4, large, large, large, large),
+        json!({"id":5,"sum":null,"avg":null,"sum_distinct":null,"avg_distinct":null}),
+        row(6, minimum, minimum, minimum, minimum),
+        row(7, -1.0, -0.5, -1.0, -0.5),
+    ];
+    assert_resident(&prepare_relational(&plan, policy()).unwrap(), &expected);
+    let stored = ordered(&fixture, &plan);
+    assert_eq!(complete(&stored, 1).0, expected);
+}
+
+#[test]
 fn compatible_window_families_refund_denial_cancellation_and_retry() {
     let fixture = fixture(PrimitiveArray::from_iter(0_i32..4097).into_array());
     for functions in [

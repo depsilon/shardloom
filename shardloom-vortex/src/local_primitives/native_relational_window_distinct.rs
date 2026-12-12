@@ -10,7 +10,7 @@ use super::{
 use crate::local_primitives::{
     native_capacity::ReservedVec,
     native_decimal_reduce, native_float_total, native_payload,
-    native_relational_aggregate::{Function as Aggregate, number},
+    native_relational_aggregate::Function as Aggregate,
     native_relational_keys::Cell,
     native_relational_records::{self as records, ORDINAL},
     native_relational_sort,
@@ -386,12 +386,7 @@ fn counts(
                         decimals.remove(value, dtype)?;
                     }
                 } else {
-                    let value = number(&value)?;
-                    if add {
-                        floats.add(value, context.float_policy())?;
-                    } else {
-                        floats.remove(value)?;
-                    }
+                    frame::observe_number(&mut floats, &value, add, context.float_policy())?;
                 }
             }
             next += 1;

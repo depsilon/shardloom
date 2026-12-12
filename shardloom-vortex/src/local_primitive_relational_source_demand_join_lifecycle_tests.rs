@@ -386,6 +386,52 @@ fn prepared_join_payload_fixture(keys: &[i64], values: &[f64]) -> Fixture {
 }
 
 #[test]
+fn mixed_file_join_narrows_only_the_private_input_and_preserves_hidden_keys() {
+    for private_left in [true, false] {
+        let private = ParquetFixture::new();
+        private.corrupt_chunk(0, 2);
+        let native = prepared_join_payload_fixture(&[0, 0, 99], &[1.0, 2.0, 3.0]);
+        let VortexRelationalPlan::Join(mut join) = joined(&private, &private, JoinKind::Full)
+        else {
+            unreachable!()
+        };
+        let (local, hidden, file) = if private_left {
+            join.right = native.scan();
+            ("left_other", "left_text", "right_other")
+        } else {
+            join.left = native.scan();
+            ("right_other", "right_text", "left_other")
+        };
+        let joined = VortexRelationalPlan::Join(join);
+        let plan = project(joined.clone(), &[(local, "value"), (file, "dimension")]);
+        let prepared = prepare(&[&private], &plan);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let input = result.execution.input.as_ref().unwrap();
+        assert_eq!(input.columnar_projected_columns, 2);
+        assert!(input.end_of_input_observed && input.output_ownership_detached);
+        let mut rows = json_rows(&result);
+        rows.sort_by_key(|row| row["value"].as_i64());
+        let mut expected = vec![
+            json!({"value": null, "dimension": 199}),
+            json!({"value": 100, "dimension": 100}),
+            json!({"value": 100, "dimension": 100}),
+        ];
+        expected.extend((101..116).map(|value| json!({"value": value, "dimension": null})));
+        assert_eq!(rows, expected);
+        // The very same page must fail as soon as a consumer requires it.
+        let demanded = prepare(&[&private], &project(joined, &[(hidden, "text")]));
+        assert!(
+            demanded
+                .collect_jsonl(&CancellationToken::default())
+                .is_err()
+        );
+        assert_eq!(demanded.snapshot().completed_executions, 0);
+    }
+}
+
+#[test]
 fn prepared_join_payload_mask_preserves_selected_and_build_validation_scopes() {
     for mixed_inputs in [false, true] {
         for kind in [

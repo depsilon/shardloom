@@ -8,7 +8,6 @@ use crate::{
         native_order_statistic::{Arena, Root},
         native_quantile::Position,
         native_relational_aggregate::Function as Aggregate,
-        native_relational_aggregate::number,
         native_relational_batch::failed,
         native_relational_index::RowIndex,
         native_relational_keys::Cell,
@@ -504,12 +503,12 @@ impl State {
                 self.decimals[interval].remove(value, dtype)?;
             }
         } else {
-            let value = number(&value)?;
-            if add {
-                self.floats[interval].add(value, context.float_policy())?;
-            } else {
-                self.floats[interval].remove(value)?;
-            }
+            super::observe_number(
+                &mut self.floats[interval],
+                &value,
+                add,
+                context.float_policy(),
+            )?;
         }
         Ok(())
     }

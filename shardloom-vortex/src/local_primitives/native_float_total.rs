@@ -1,5 +1,5 @@
-//! Reversible exact totals for moving F64 frames. Each finite IEEE value is an
-//! integer coefficient in units of 2^-1074; round only the completed result.
+//! Reversible exact totals for moving frames with F64 output. Keep integer
+//! and finite IEEE observations in units of 2^-1074 until final rounding.
 
 use shardloom_core::{FloatPolicy, Result, ShardLoomError, float_policy::CANONICAL_F64_NAN_BITS};
 use std::cmp::Ordering;
@@ -120,28 +120,45 @@ impl Total {
         if !policy.admits(value) {
             return Err(failed("requires finite observations"));
         }
-        let count = self
-            .count
-            .checked_add(1)
-            .ok_or_else(|| failed("count overflow"))?;
-        let mut next = *self;
-        if !next.specials.add(value)? {
-            next.adjust(value, false)?;
-        }
-        next.count = count;
-        *self = next;
-        Ok(())
+        self.update(true, |next| {
+            if !next.specials.add(value)? {
+                next.adjust(value, false)?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn remove(&mut self, value: f64) -> Result<()> {
-        let count = self
-            .count
-            .checked_sub(1)
-            .ok_or_else(|| failed("empty frame removal"))?;
+        self.update(false, |next| {
+            if !next.specials.remove(value)? {
+                next.adjust(value, true)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Both i64 and u64 observations fit a single unsigned magnitude limb.
+    /// A unit integer occupies bit 1074 in the same coefficient as an F64.
+    pub(super) fn observe_integer(&mut self, value: i128, add: bool) -> Result<()> {
+        let magnitude = u64::try_from(value.unsigned_abs())
+            .map_err(|_| failed("integer observation exceeds 64 bits"))?;
+        self.update(add, |next| {
+            next.add_coefficient(magnitude, 1074, value.is_negative() ^ !add)
+        })
+    }
+
+    fn update(&mut self, add: bool, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let count = if add {
+            self.count
+                .checked_add(1)
+                .ok_or_else(|| failed("count overflow"))?
+        } else {
+            self.count
+                .checked_sub(1)
+                .ok_or_else(|| failed("empty frame removal"))?
+        };
         let mut next = *self;
-        if !next.specials.remove(value)? {
-            next.adjust(value, true)?;
-        }
+        apply(&mut next)?;
         if count == 0
             && (next.magnitude.iter().any(|&limb| limb != 0)
                 || next.specials != Specials::default())
@@ -173,13 +190,20 @@ impl Total {
         let bits = value.to_bits();
         let exponent = ((bits >> 52) & 0x7ff) as usize;
         let mantissa = (bits & FRACTION_MASK) | if exponent == 0 { 0 } else { 1 << 52 };
-        let shift = exponent.saturating_sub(1);
+        self.add_coefficient(
+            mantissa,
+            exponent.saturating_sub(1),
+            (bits >> 63 != 0) ^ subtract,
+        )
+    }
+
+    fn add_coefficient(&mut self, mantissa: u64, shift: usize, negative: bool) -> Result<()> {
         let mut coefficient = [0; LIMBS];
         coefficient[shift / 64] = mantissa << (shift % 64);
         if !shift.is_multiple_of(64) {
             coefficient[shift / 64 + 1] = mantissa >> (64 - shift % 64);
         }
-        self.signed_add(&coefficient, (bits >> 63 != 0) ^ subtract)
+        self.signed_add(&coefficient, negative)
     }
 
     fn signed_add(&mut self, other: &[u64; LIMBS], negative: bool) -> Result<()> {
@@ -299,6 +323,30 @@ fn failed(message: &str) -> ShardLoomError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_float_total_retains_all_unsigned_bits_across_merge_and_removal() {
+        let mut total = Total::default();
+        let maximum = i128::from(u64::MAX);
+        total.observe_integer(maximum, true).unwrap();
+        let mut other = Total::default();
+        other.observe_integer(i128::from(i64::MIN), true).unwrap();
+        total.merge(&other).unwrap();
+        total.merge(&other).unwrap();
+        assert_eq!(total.finish(false).unwrap(), Some(-1.0));
+        assert_eq!(total.finish(true).unwrap(), Some(-1.0 / 3.0));
+        total.observe_integer(maximum, false).unwrap();
+        total.observe_integer(i128::from(i64::MIN), false).unwrap();
+        let before = total;
+        assert!(
+            total
+                .observe_integer(i128::from(i64::MIN) + 1, false)
+                .is_err()
+        );
+        assert_eq!(total, before);
+        total.observe_integer(i128::from(i64::MIN), false).unwrap();
+        assert_eq!(total.finish(false).unwrap(), None);
+    }
 
     #[test]
     fn native_float_total_extended_specials_are_reversible_and_mergeable() {
