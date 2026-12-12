@@ -676,26 +676,22 @@ impl Lowerer<'_, '_> {
         let source_uri = sources
             .first()
             .ok_or_else(|| unsupported_sql_error("native source has no files"))?;
-        let columns = if matches!(
+        let scan = Scan {
+            source_uri: source_uri.clone(),
+            projection: ProjectionRequest::All,
+            predicate: None,
+        };
+        if matches!(
             &leaf.memory_input,
             Some(crate::native_memory_input::MemoryInput::Unit)
         ) {
-            Vec::new()
-        } else {
-            self.schemas.source_columns(source_uri)?
-        };
-        for uri in sources.iter().skip(1) {
-            if self.schemas.source_columns(uri)? != columns {
-                return Err(unsupported_sql_error(
-                    "native source parts have different ordered columns",
-                ));
-            }
+            return Ok(Lowered {
+                plan: Plan::Scan(scan),
+                columns: Vec::new(),
+                qualifiers: BTreeMap::new(),
+            });
         }
-        Ok(Lowered {
-            plan: native_source_plan(&sources)?,
-            columns,
-            qualifiers: BTreeMap::new(),
-        })
+        native_source_plan(&scan, &sources, self.schemas)
     }
 
     fn relation(&mut self, source: &ParsedRelationSource) -> NativeResult<Lowered> {
@@ -1264,19 +1260,45 @@ fn aggregate_filter_column(
 
 /// A file collection is one relation. Shared set/scan nodes keep all downstream
 /// filtering, ordering, aggregation and writers independent of source shape.
-fn native_source_plan(sources: &[DatasetUri]) -> NativeResult<Plan> {
+pub(crate) fn native_source_plan(
+    scan: &Scan,
+    sources: &[DatasetUri],
+    schemas: &mut VortexRelationalPreparation<'_>,
+) -> NativeResult<Lowered> {
+    let (first, rest) = sources
+        .split_first()
+        .ok_or_else(|| unsupported_sql_error("native source has no files"))?;
+    // A file collection is one schema even when a typed projection would
+    // otherwise hide a missing or reordered field. An explicit SQL UNION ALL
+    // remains a combination of independent, positionally aligned relations.
+    let columns = schemas.source_columns(first)?;
+    for uri in rest {
+        if schemas.source_columns(uri)? != columns {
+            return Err(unsupported_sql_error(
+                "native source parts have different ordered columns",
+            ));
+        }
+    }
+    Ok(Lowered {
+        plan: balanced_scans(scan, sources)?,
+        columns,
+        qualifiers: BTreeMap::new(),
+    })
+}
+
+fn balanced_scans(scan: &Scan, sources: &[DatasetUri]) -> NativeResult<Plan> {
     match sources {
         [] => Err(unsupported_sql_error("native source has no files")),
         [source_uri] => Ok(Plan::Scan(Scan {
             source_uri: source_uri.clone(),
-            projection: ProjectionRequest::All,
-            predicate: None,
+            projection: scan.projection.clone(),
+            predicate: scan.predicate.clone(),
         })),
         _ => {
             let (left, right) = sources.split_at(sources.len() / 2);
             Ok(Plan::Set(Box::new(Set {
-                left: native_source_plan(left)?,
-                right: native_source_plan(right)?,
+                left: balanced_scans(scan, left)?,
+                right: balanced_scans(scan, right)?,
                 kind: SetKind::UnionAll,
             })))
         }

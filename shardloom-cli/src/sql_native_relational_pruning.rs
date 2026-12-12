@@ -48,9 +48,13 @@ impl Lowerer<'_, '_> {
                     // or literal-only EXISTS; no input row count is fabricated.
                     if required.is_empty() {
                         let columns = self.schemas.source_columns(&scan.source_uri)?;
-                        required.insert(columns.first().cloned().ok_or_else(|| {
-                            unsupported_sql_error("native SQL source has no row-bearing field")
-                        })?);
+                        let Some(first) = columns.first() else {
+                            // Leave the unprojected cardinality declaration
+                            // intact. The native binder admits only an exact
+                            // footer count for a scalar Vortex root.
+                            return Ok(());
+                        };
+                        required.insert(first.clone());
                     }
                     if matches!(&scan.projection, ProjectionRequest::All) {
                         let columns = self.schemas.source_columns(&scan.source_uri)?;

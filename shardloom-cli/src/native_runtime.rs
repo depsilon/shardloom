@@ -1,7 +1,10 @@
 //! Callable SQL preparation over the CLI's shared parser, source normalization
 //! and native executor. This module does not emit stdout or start a worker process.
 
-use super::{PublicSourceBinding, PublicWorkflowRouteRequest, resident_relational};
+use super::{
+    PublicSourceBinding, PublicWorkflowRouteRequest,
+    resident_relational::{self, HandleUse},
+};
 use shardloom_core::input::LocalTableSelection;
 use shardloom_core::{DatasetUri, ExecutionResources, Result, ShardLoomError};
 use shardloom_exec::compute_pool::CancellationToken;
@@ -152,8 +155,15 @@ pub fn execution_fields(
     execution: &shardloom_vortex::local_primitives::prepared_relational::ExecutedVortexRelational,
     reused: bool,
 ) -> Vec<(String, String)> {
+    execution_fields_for_handle(execution, HandleUse::new(reused, true))
+}
+
+fn execution_fields_for_handle(
+    execution: &shardloom_vortex::local_primitives::prepared_relational::ExecutedVortexRelational,
+    handle: HandleUse,
+) -> Vec<(String, String)> {
     let mut fields = Vec::new();
-    resident_relational::append_execution(&mut fields, execution, reused);
+    resident_relational::append_execution(&mut fields, execution, handle);
     fields
 }
 
@@ -193,9 +203,17 @@ pub fn written_fields(
     written: &shardloom_vortex::local_primitives::prepared_relational::WrittenVortexRelational,
     reused: bool,
 ) -> Vec<(String, String)> {
+    written_fields_for_handle(written, HandleUse::new(reused, true))
+}
+
+#[cfg(feature = "vortex-write")]
+fn written_fields_for_handle(
+    written: &shardloom_vortex::local_primitives::prepared_relational::WrittenVortexRelational,
+    handle: HandleUse,
+) -> Vec<(String, String)> {
     let mut fields = Vec::new();
     super::append_native_vortex_primitive_row_export_fields(&mut fields, &written.output);
-    resident_relational::append_execution(&mut fields, &written.execution, reused);
+    resident_relational::append_execution(&mut fields, &written.execution, handle);
     fields
 }
 
@@ -244,6 +262,18 @@ pub fn written_stream_fanout_fields(
     written: shardloom_vortex::local_primitives::prepared_relational::WrittenVortexRelationalFanout,
     reused: bool,
 ) -> Result<Vec<(String, String)>> {
+    written_stream_fanout_fields_for_handle(targets, written, HandleUse::new(reused, true))
+}
+
+#[cfg(feature = "vortex-write")]
+fn written_stream_fanout_fields_for_handle(
+    targets: &[(
+        std::path::PathBuf,
+        shardloom_vortex::VortexLocalPrimitiveRowExportFormat,
+    )],
+    written: shardloom_vortex::local_primitives::prepared_relational::WrittenVortexRelationalFanout,
+    handle: HandleUse,
+) -> Result<Vec<(String, String)>> {
     if targets.is_empty() || targets.len() != written.outputs.len() {
         return Err(failed(
             "fanout completion does not match its declared targets",
@@ -261,7 +291,7 @@ pub fn written_stream_fanout_fields(
         )
         .collect::<Vec<_>>();
     let mut fields = Vec::new();
-    resident_relational::append_written_fanout(&mut fields, &targets, written, reused);
+    resident_relational::append_written_fanout(&mut fields, &targets, written, handle);
     Ok(fields)
 }
 

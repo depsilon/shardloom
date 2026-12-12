@@ -255,28 +255,6 @@ pub(crate) fn with_declaration_fields(
     fields
 }
 
-pub(crate) fn command_args(resources: ExecutionResources) -> Vec<String> {
-    let mut args = vec![
-        "--memory-bytes".into(),
-        resources.memory_bytes().to_string(),
-        "--max-parallelism".into(),
-        resources.max_parallelism().to_string(),
-        "--memory-origin".into(),
-        resources.memory_origin().as_str().into(),
-        "--parallelism-origin".into(),
-        resources.parallelism_origin().as_str().into(),
-    ];
-    if let Some(limits) = resources.limits() {
-        if let Some(bytes) = limits.memory_bytes() {
-            args.extend(["--memory-limit-bytes".into(), bytes.to_string()]);
-        }
-        if let Some(lanes) = limits.max_parallelism() {
-            args.extend(["--parallelism-limit".into(), lanes.to_string()]);
-        }
-    }
-    args
-}
-
 /// Emit only measured per-call clocks. They never imply complete route timing,
 /// CPU time, source preparation timing or a sum of parallel worker durations.
 #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -628,6 +606,28 @@ mod tests {
                     .contains("missing required execution resources")
             );
         }
+    }
+
+    fn command_args(resources: ExecutionResources) -> Vec<String> {
+        let mut args = vec![
+            "--memory-bytes".into(),
+            resources.memory_bytes().to_string(),
+            "--max-parallelism".into(),
+            resources.max_parallelism().to_string(),
+            "--memory-origin".into(),
+            resources.memory_origin().as_str().into(),
+            "--parallelism-origin".into(),
+            resources.parallelism_origin().as_str().into(),
+        ];
+        if let Some(limits) = resources.limits() {
+            if let Some(bytes) = limits.memory_bytes() {
+                args.extend(["--memory-limit-bytes".into(), bytes.to_string()]);
+            }
+            if let Some(lanes) = limits.max_parallelism() {
+                args.extend(["--parallelism-limit".into(), lanes.to_string()]);
+            }
+        }
+        args
     }
 
     #[test]

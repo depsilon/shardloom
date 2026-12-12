@@ -17,6 +17,14 @@ mod payload_tests;
 #[path = "local_primitive_relational_source_facts_native_tests.rs"]
 mod source_facts_native_tests;
 
+fn union(left: VortexRelationalPlan, right: VortexRelationalPlan) -> VortexRelationalPlan {
+    VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left,
+        right,
+        kind: SetKind::UnionAll,
+    }))
+}
+
 fn column(name: &str) -> Expression {
     Expression::column(ExprId::new(name).unwrap(), ColumnRef::new(name).unwrap())
 }

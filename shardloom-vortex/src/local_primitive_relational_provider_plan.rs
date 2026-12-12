@@ -532,6 +532,9 @@ fn input(mut plan: View<'_>, source: &DType) -> Option<Input> {
     let mut steps = Vec::new();
     let mut input = loop {
         match plan.kind() {
+            // Use the left schema for name lowering only. Admission requires
+            // identical direct scans across every branch before execution.
+            Step::UnionAll { left, .. } => plan = left,
             Step::Scan {
                 source: ScanSource::File(_),
                 source_uri,

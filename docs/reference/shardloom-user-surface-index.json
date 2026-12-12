@@ -1467,7 +1467,7 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "5c738a25f7e7e9263851b4c70e131049e3cba49c8b3d6d34ec21c90481b4dd06",
+    "source_identity": "966f4ee8ce2aa3cabd76a2e34340a5f413475ded89e90146a5fb2858e94d5781",
     "source_inputs": {
       "Cargo.lock": "9dbded31fc197fc20cd51bf5ea2189b6b4d2501e68d54063bf19db28311fceca",
       "Cargo.toml": "f3f78b64da69f729223844a61880363cb35e4b01cee6eb0d6c2cbc650dd57bcb",
@@ -1488,7 +1488,7 @@
       "python/src/shardloom/functions.py": "8215cfd0c758b506e2de47b32d3c0bff38dad7185aa3d77662d1197f40e9e380",
       "python/src/shardloom/models.py": "1c6d78f296f9f44eb826bc281197a516985407070e4253254dec94d7931af4b4",
       "python/src/shardloom/notebook.py": "b6c29d9b6c49ae76333be3fffc214ed05721a158bd4356bafdc020fb951207ab",
-      "python/src/shardloom/query.py": "cf4f1fa517156147c95c5c814d8f419fc85a7a92e9a46f65dbdf1c2e7535d0ff",
+      "python/src/shardloom/query.py": "c0f94f2177132adcce98e3e323cc9a37444237cec4604917b1499960dd9c176e",
       "python/src/shardloom/quickstart.py": "5fa6e3d5b5fc8b136407d12a3698365c5d08fccb56474e50891950b4e34cc2b7",
       "python/src/shardloom/runtime_defaults.py": "eed9c30cbd7e76493105bf4ed8274bffa36dff43e3b286cd9d1867992839f45a",
       "python/src/shardloom/session.py": "599d83763d7e6c677e4372cb3c6e1432c518750f2b924549a145f994b400d454",

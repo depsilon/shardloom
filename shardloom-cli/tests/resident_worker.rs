@@ -370,7 +370,7 @@ fn worker_releases_retained_source_before_binding_error_or_directory_dispatch() 
     std::fs::copy(fixture(), &source).unwrap();
     let mut worker = Worker::new();
     for (with_part, before_opens, before_executions, after_opens, after_executions) in
-        [(false, "1", "1", "2", "2"), (true, "2", "3", "3", "5")]
+        [(false, "1", "1", "2", "2"), (true, "2", "3", "4", "5")]
     {
         assert_completed(
             &worker.collect(&source, "metric", "2"),
@@ -384,14 +384,18 @@ fn worker_releases_retained_source_before_binding_error_or_directory_dispatch() 
         }
         let nonresident = worker.collect(&source, "metric", "2");
         if with_part {
+            // The one member is now admitted with the same held source API
+            // as a single file. It produces rows and the handle is released.
             assert_eq!(nonresident["status"], "success", "{nonresident}");
+            assert_eq!(field(&nonresident, "resident_source_opens"), "3");
+            assert_eq!(field(&nonresident, "result_payload_complete"), "true");
+            assert_eq!(field(&nonresident, "output_row_count"), "5");
         } else {
             assert_eq!(nonresident["status"], "error");
         }
         std::fs::remove_dir_all(&source).unwrap();
         std::fs::copy(fixture(), &source).unwrap();
-        // Directory execution uses the shared synchronous reader, not another
-        // retained prepared source. It advances completion but not that cache counter.
+        // Restoring the original spelling must still open a new generation.
         assert_completed(
             &worker.collect(&source, "metric", "2"),
             after_opens,
@@ -544,6 +548,10 @@ fn worker_rebinds_file_collections_after_directory_and_manifest_changes() {
                 "2",
             ]);
             assert_eq!(complete_result::rows(&report), vec![json!({"n": count})]);
+            assert_eq!(
+                field(&report, "resident_relational_handle_retained"),
+                "false"
+            );
             assert_eq!(
                 field(&report, "resident_relational_declaration_reused"),
                 "false"

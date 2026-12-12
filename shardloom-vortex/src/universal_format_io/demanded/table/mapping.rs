@@ -201,9 +201,9 @@ impl FileMapping {
         {
             needed.insert(physical.index_of(name).map_err(failed)?);
         }
-        if needed.is_empty() && !physical.fields().is_empty() {
-            needed.insert(0);
-        }
+        // An empty Parquet projection preserves each row group's extent.
+        // The mapper still applies position deletes and materializes constants.
+        // Reading an arbitrary field here could fail on an undemanded page.
         Ok(needed.into_iter().collect())
     }
 

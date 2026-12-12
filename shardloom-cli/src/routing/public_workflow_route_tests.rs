@@ -3408,22 +3408,17 @@ fn native_source_expression_predicate_survives_export_and_collect_normalization(
         .map(str::to_owned),
     )
     .unwrap();
-    let binding = NativeVortexInputBinding::single(
-        "target/input.vortex",
-        &shardloom_exec::live_memory::LiveMemoryPool::new(1 << 20).unwrap(),
-    )
-    .unwrap();
+    let uri = DatasetUri::new("target/input.vortex").unwrap();
     let exported = native_vortex_primitive_row_export_execution(
         &request,
         "target/input.vortex".to_owned(),
         PublicVortexPrimitive::ExpressionProject,
     )
-    .unwrap()
-    .primitive_request;
-    let (collected, _, _) = native_vortex_bound_request_and_arg(
+    .unwrap();
+    let (collected, _) = native_vortex_request_and_arg(
         &request,
         PublicVortexPrimitive::ExpressionProject,
-        &binding,
+        uri.clone(),
     )
     .unwrap();
     for parsed in [exported, collected] {
@@ -3445,14 +3440,10 @@ fn native_source_expression_predicate_survives_export_and_collect_normalization(
         "target/input.vortex".to_owned(),
         PublicVortexPrimitive::ExpressionProject,
     )
-    .unwrap()
-    .primitive_request;
-    let (collected, _, _) = native_vortex_bound_request_and_arg(
-        &constructed,
-        PublicVortexPrimitive::ExpressionProject,
-        &binding,
-    )
     .unwrap();
+    let (collected, _) =
+        native_vortex_request_and_arg(&constructed, PublicVortexPrimitive::ExpressionProject, uri)
+            .unwrap();
     for parsed in [exported, collected] {
         assert_eq!(
             parsed.predicate,

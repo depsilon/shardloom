@@ -283,7 +283,7 @@ fn native_pipeline_rejects_foreign_context_before_kernel_admission() {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             provider::prepare(
                 root,
-                &prepared.sources[0],
+                &prepared.sources,
                 policy(),
                 prepared.session.memory(),
                 prepared.session.float_policy(),

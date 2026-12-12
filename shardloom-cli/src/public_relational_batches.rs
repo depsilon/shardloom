@@ -4,9 +4,9 @@
 #[cfg(feature = "vortex-write")]
 use super::execute_write_controlled;
 use super::{
-    CommandStatus, ExitCode, OutputFormat, PublicWorkflowRoutePlan, PublicWorkflowRouteRequest,
-    ShardLoomError, append_execution, emit, emit_error, execute_collect,
-    execution_attachment_fields, is_write_request, sources,
+    CommandStatus, ExitCode, HandleUse, OutputFormat, PublicWorkflowRoutePlan,
+    PublicWorkflowRouteRequest, ShardLoomError, append_execution, emit, emit_error,
+    execute_collect, execution_attachment_fields, is_write_request, sources,
 };
 use crate::python_batch_protocol::Transport;
 
@@ -86,7 +86,7 @@ fn execute(
             OutputFormat::Json,
             &operation,
             fields,
-            false,
+            HandleUse::ONCE,
             &cancellation,
         );
         #[cfg(not(feature = "vortex-write"))]
@@ -95,7 +95,13 @@ fn execute(
         ));
     }
     if !transport.stream_results {
-        return execute_collect(OutputFormat::Json, &operation, fields, false, &cancellation);
+        return execute_collect(
+            OutputFormat::Json,
+            &operation,
+            fields,
+            HandleUse::ONCE,
+            &cancellation,
+        );
     }
     let result = match transport.wire_format {
         crate::python_batch_protocol::WireFormat::Json => operation.for_each_json_batch(
@@ -245,7 +251,8 @@ fn finish_streaming_execution(
                 cancellation,
             )?;
             let mut fields = completed_fields();
-            let primary = super::append_written_fanout(&mut fields, &targets, result, false);
+            let primary =
+                super::append_written_fanout(&mut fields, &targets, result, HandleUse::ONCE);
             emit(
                 "run",
                 OutputFormat::Json,
@@ -267,7 +274,12 @@ fn finish_streaming_execution(
     }
     if !stream_results {
         let result = execution.collect_jsonl(cancellation)?;
-        super::emit_collected(OutputFormat::Json, result, completed_fields(), false);
+        super::emit_collected(
+            OutputFormat::Json,
+            result,
+            completed_fields(),
+            HandleUse::ONCE,
+        );
         return Ok(());
     }
     let result = match wire_format {
@@ -320,7 +332,7 @@ fn emit_batches(
             "bounded_native_batches_to_incremental_arrow_ipc"
         }
     };
-    append_execution(&mut fields, result, false);
+    append_execution(&mut fields, result, HandleUse::ONCE);
     fields.extend([
         ("result_payload_complete".into(), "true".into()),
         ("result_materialization_boundary".into(), boundary.into()),

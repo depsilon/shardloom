@@ -147,7 +147,7 @@ class NativeTableBindingTests(unittest.TestCase):
         return table
 
     def all_surfaces(self, frame, relation, sql, path, kind, selection, snapshot, session, memory,
-                     *, extra_bindings=None, files=()):
+                     *, extra_bindings=None, files=(), expected_fields=None):
         import shardloom as sl
         from shardloom.query import Result
         bindings = {str(path): {"input_format": kind, "table_snapshot": selection}}
@@ -157,15 +157,21 @@ class NativeTableBindingTests(unittest.TestCase):
                      "--request", "collect", "--bounded", "true",
                      "--memory-bytes", str(memory), "--max-parallelism", "2"]
         output = []
+
+        def record(table, fields):
+            output.append(self.checked(table, fields, kind, snapshot))
+            for name, expected in (expected_fields or {}).items():
+                self.assertEqual(fields[name], expected, name)
+
         with patch.object(subprocess, "Popen", side_effect=AssertionError("external process")):
             result = frame.collect(check=True)
-            output.append(self.checked(result.to_arrow(), result.envelope.field_map, kind, snapshot))
+            record(result.to_arrow(), result.envelope.field_map)
             for plan in (session.plan(relation, tables=tables, files=list(files)),
                          session.sql(sql, tables=tables, files=list(files)),
                          session.workflow(arguments)):
                 result = plan.collect()
                 table = self.pa.RecordBatchReader.from_stream(result).read_all()
-                output.append(self.checked(table, result.report, kind, snapshot))
+                record(table, result.report)
         cli = sl.ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
                                 transport="subprocess", use_persistent_worker=False,
                                 memory_bytes=memory, max_parallelism=2, timeout=30)
@@ -174,7 +180,7 @@ class NativeTableBindingTests(unittest.TestCase):
                 "sql", sql_statement=sql, source_bindings=bindings, bounded=True,
                 memory_bytes=memory, max_parallelism=2, check=True).envelope
             table = Result(workflow=frame, operation="collect", envelope=envelope).to_arrow()
-            output.append(self.checked(table, envelope.field_map, kind, snapshot))
+            record(table, envelope.field_map)
         finally:
             cli.close()
         self.assertEqual(len(output), 5)
@@ -375,6 +381,86 @@ class NativeTableBindingTests(unittest.TestCase):
                             memory,
                         ):
                             self.assertEqual(actual.to_pylist(), expected)
+
+    def test_iceberg_partition_values_require_only_demanded_physical_keys(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        def damage_id_page(root):
+            # Keep the footer, field IDs, statistics and manifest file size intact.
+            data = root / "a.parquet"
+            with parquet.ParquetFile(data) as reader:
+                chunk = reader.metadata.row_group(0).column(0)
+                start = chunk.dictionary_page_offset if chunk.has_dictionary_page else chunk.data_page_offset
+            with data.open("r+b") as stream:
+                stream.seek(start)
+                stream.write(bytes(4))
+
+        memory = 16 << 20
+        for needs_id in (False, True):
+            with self.subTest(equality_delete=needs_id), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                path, selection, snapshot = make_identity_partition_table(
+                    root, self.pa, equality_delete=needs_id
+                )
+                if not needs_id:
+                    damage_id_page(root)
+                expected = ["", "alpha", None] if needs_id else ["", "alpha", "alpha", None]
+                fields = {
+                    "native_source_demand_physical_leaf_columns": "1" if needs_id else "0",
+                    "native_source_demand_rows_decoded": "4" if needs_id else "0",
+                    # Even a projection of constants passes through the same
+                    # Arrow-to-Vortex input boundary as decoded table values.
+                    "local_primitive_native_io_arrow_converted": "true",
+                }
+                if not needs_id:
+                    fields.update(native_source_demand_data_read_bytes="0",
+                                  native_source_demand_data_read_requests="0")
+                with self.owners(memory) as (client, session):
+                    frame = sl.read(path, input_format="iceberg", client=client)
+                    scan = self.native.Relation.scan(str(path))
+                    labels = scan.project([("label", self.native.Expression.column("label"))])
+                    statement = f"SELECT label FROM '{path}' ORDER BY label NULLS LAST"
+                    for table in self.all_surfaces(
+                        frame.select("label").sort("label", nulls="last"),
+                        labels.sort([("label", False, "last")]), statement, path, "iceberg",
+                        selection, snapshot, session, memory, expected_fields=fields,
+                    ):
+                        self.assertEqual(table.column("label").to_pylist(), expected)
+                # A fresh binding must observe a bad page for explicit demand
+                # and also for the hidden equality key before emitting labels.
+                if needs_id:
+                    damage_id_page(root)
+                with self.owners(memory) as (client, _):
+                    frame = sl.read(path, input_format="iceberg", client=client)
+                    with self.assertRaisesRegex(Exception, "Parquet"):
+                        frame.select("label" if needs_id else "id").collect(check=True)
+
+    def test_empty_iceberg_snapshot_preserves_schema_without_arrow_intake(self):
+        import shardloom as sl
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            schema = iceberg_schema([{"id": 1, "name": "id", "type": "long", "required": False}], 0)
+            path = Fixture(root).json("metadata.json", {
+                "format-version": 2, "location": uri(root), "current-schema-id": 0,
+                "current-snapshot-id": -1, "schemas": [schema], "snapshots": [],
+                "partition-specs": [{"spec-id": 0, "fields": []}],
+            })
+            memory = 16 << 20
+            with self.owners(memory) as (client, session):
+                frame = sl.read(path, input_format="iceberg", client=client)
+                relation = self.native.Relation.scan(str(path))
+                for table in self.all_surfaces(
+                    frame, relation, f"SELECT * FROM '{path}'", path, "iceberg",
+                    {}, "empty", session, memory, expected_fields={
+                        "local_primitive_native_io_arrow_converted": "false",
+                        "native_source_demand_rows_decoded": "0",
+                        "native_source_demand_data_read_bytes": "0",
+                    },
+                ):
+                    self.assertEqual(table.num_rows, 0)
+                    self.assertEqual(table.schema, self.pa.schema([("id", self.pa.int64())]))
 
     def test_table_results_keep_native_ownership_and_persist_complete_values(self):
         import pyarrow.parquet as parquet

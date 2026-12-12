@@ -48,6 +48,7 @@ impl NativeVortexInputBinding {
         self.sources.len() > 1
     }
 
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(super) fn evidence_fields(&self) -> Vec<(String, String)> {
         vec![
             (

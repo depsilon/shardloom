@@ -129,16 +129,10 @@ impl Compiler<'_> {
             };
             node.kind = *kernel.declaration;
         }
-        if !matches!(admitted, FileKernels::Disabled)
-            && let Some(index) = provider::single_file(node)
-        {
-            let source = self
-                .sources
-                .get(index)
-                .ok_or_else(|| failed("native pipeline file source is not admitted"))?;
+        if !matches!(admitted, FileKernels::Disabled) {
             let selection = provider::prepare(
                 node,
-                source,
+                self.sources,
                 self.policy,
                 self.session.memory(),
                 self.session.float_policy(),

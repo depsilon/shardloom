@@ -858,8 +858,10 @@ impl VortexRelationalPreparation<'_> {
 
     /// Resolve public column names from the retained native source schema,
     /// excluding private derived metadata just as an all-column scan does.
+    /// A scalar Vortex file has no named columns. Its exact cardinality is still
+    /// available to a count without inventing a value column.
     /// # Errors
-    /// Rejects unavailable sources, nonstruct schemas and denied metadata capacity.
+    /// Rejects unavailable sources, unsupported schemas and denied metadata capacity.
     pub fn source_columns(&mut self, uri: &shardloom_core::DatasetUri) -> Result<Vec<String>> {
         self.binding.source_columns(uri)
     }
@@ -982,7 +984,14 @@ pub fn prepare_relational_from_source_controlled(
     )
 }
 
-pub(super) fn prepare_relational_with_owner(
+/// Bind a frontend declaration under its admitted session. An explicit primitive
+/// supplies the delivery contract and optional spill grant. The complete lowered
+/// plan determines operator eligibility, names, demand and result values.
+///
+/// # Errors
+/// Rejects invalid grants, cancellation, unsupported declarations, mismatched
+/// sources and unavailable required native metadata before returning a handle.
+pub fn prepare_relational_with_owner(
     policy: VortexLocalPrimitiveExecutionPolicy,
     session: ResidentVortexSession,
     primitive: Option<&VortexQueryPrimitiveRequest>,
@@ -1039,7 +1048,11 @@ pub(super) fn prepare_relational_with_owner(
         file_kernels,
         cancellation,
     )?;
-    if matches!(primitive_delivery, Some(PrimitiveDelivery::CountAll))
+    // Direct compatibility sources establish their exact-count capability at
+    // execution. Only an all-file native primitive promises a held footer.
+    if !sources.is_empty()
+        && batch_sources.is_empty()
+        && matches!(primitive_delivery, Some(PrimitiveDelivery::CountAll))
         && !matches!(&root.kind, NodeKind::FileKernel(kernel) if kernel.operation.is_metadata_count())
     {
         return Err(failed("count-all requires an admitted metadata provider"));
@@ -1168,6 +1181,7 @@ struct Metrics<'a> {
     scans_started: Cell<u64>,
     scans_pruned: Cell<u64>,
     data_scans: Cell<u64>,
+    table_batch_converted: Cell<bool>,
     file_scan_batching: Cell<FileScanBatching>,
     residual_batches: Cell<u64>,
     unary_stages: Cell<u64>,
@@ -2944,6 +2958,28 @@ impl PreparedVortexRelational {
             result_jsonl,
             result_schema_json,
         })
+    }
+
+    pub(super) fn primitive_writer_metadata(
+        &self,
+        request: &VortexQueryPrimitiveRequest,
+    ) -> Result<(u64, super::VortexLocalPrimitivePhysicalPolicyReport)> {
+        if self.sources.is_empty()
+            || !self.memory_sources.is_empty()
+            || !self.batch_sources.is_empty()
+        {
+            return Err(failed(
+                "native primitive output requires a bound file input",
+            ));
+        }
+        let rows = self.sources.iter().try_fold(0_u64, |n, source| {
+            n.checked_add(source.file().row_count())
+                .ok_or_else(|| failed("primitive input row count overflow"))
+        })?;
+        let (_, physical) = self
+            .policy
+            .with_writer_sink_physical_policy_for_request(request);
+        Ok((rows, physical))
     }
 
     /// Deliver the single native count scalar and its bounded public encoding.

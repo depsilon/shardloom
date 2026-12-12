@@ -2508,6 +2508,11 @@ class LazyFrame:
             payload.update(input_uri=embedded, input_format="vortex")
         return payload
 
+    def _can_pass_relation(self) -> bool:
+        # Native actions bind this frame directly. A declaration can also
+        # be rendered without an initialized client or execution transport.
+        return getattr(self.client, "transport", None) == "native" or self._relation_statement() is not None
+
     def _action_inputs(self, *, allow_summary: bool = False) -> dict[str, Any] | None:
         """Pass the live declaration in process. Only the CLI needs serialized inputs."""
         if getattr(self.client, "transport", "subprocess") == "native":
@@ -4253,7 +4258,7 @@ class LazyFrame:
         Result | UnsupportedWorkflowOperationReport
     ):
         """Declare COUNT over this complete input; native planning selects its strategy."""
-        if getattr(self.client, "transport", "subprocess") != "native" and self._relation_statement() is None:
+        if not self._can_pass_relation():
             return self._unsupported_operation("count", check=check)
         return self._append(WorkflowOperation("aggregate", ("COUNT(*) AS count",))).collect(
             check=check, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill)
@@ -5854,7 +5859,7 @@ class LazyFrame:
             return False
         if len(set(columns)) != len(columns):
             return False
-        if self.client.transport == "native" or self._relation_statement() is not None:
+        if self._can_pass_relation():
             return True
         if any(operation.kind == "limit" for operation in self.operations):
             return False
@@ -5880,7 +5885,7 @@ class LazyFrame:
         return True
 
     def _can_append_having(self) -> bool:
-        if self.client.transport == "native" or self._relation_statement() is not None:
+        if self._can_pass_relation():
             return bool(self.operations and self.operations[-1].kind == "aggregate")
         if not _is_declared_local_source(self.source) and self.source.source_format != "vortex":
             return False

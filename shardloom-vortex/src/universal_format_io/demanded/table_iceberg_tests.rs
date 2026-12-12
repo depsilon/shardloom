@@ -74,6 +74,100 @@ fn iceberg_identity_partitions_use_field_ids_and_physical_precedence() {
             json!({"id":5,"label":"renamed","legacy_label":"physical"}),
         ]
     );
+    // The fourth file has a real field with ID 2. The other files can use
+    // constants but must not make this one substitute its partition value.
+    let (labels, report) = scan(&source, &memory, &["label"], None);
+    assert_eq!(labels[3], json!({"label":"physical"}));
+    assert_eq!(report.physical_leaf_columns, 1);
+    assert_eq!(report.rows_decoded, 1);
+    assert!(report.data_read_bytes > 0);
+    drop(source);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn iceberg_constant_projection_preserves_positions_across_empty_and_partial_groups() {
+    let fixture = Fixture::new();
+    let logical = iceberg_schema(
+        &json!([
+            {"id":1,"name":"payload","required":true,"type":"string"},
+            {"id":2,"name":"label","required":true,"type":"string"}
+        ]),
+        0,
+    );
+    let data = fixture.parquet(
+        "data.parquet",
+        vec![id_field("payload", DataType::Utf8, false, 1)],
+        vec![Arc::new(StringArray::from_iter_values(
+            (0..5).map(|i| format!("{i}{}", "x".repeat(16_384))),
+        ))],
+    );
+    // Two rows per group. Delete the entire first group and one row of
+    // the next group. A group-relative position would delete too much.
+    let delete = fixture.parquet(
+        "delete.parquet",
+        vec![
+            id_field("file_path", DataType::Utf8, false, 2_147_483_546),
+            id_field("pos", DataType::Int64, false, 2_147_483_545),
+        ],
+        vec![
+            Arc::new(StringArray::from(vec![uri(&data); 3])),
+            Arc::new(Int64Array::from(vec![0, 1, 3])),
+        ],
+    );
+    let spec = json!([{"name":"part","transform":"identity","source-id":2,"field-id":1000}]);
+    let partition = json!({"type":"record","name":"r102","fields":[
+        {"name":"part","type":["null","string"],"field-id":1000,"default":null}
+    ]});
+    let manifest = |name: &str, kind: &str, mut entry: Value| {
+        entry["data_file"]["partition"] = json!({"part":"west"});
+        iceberg_manifest_partition(
+            &fixture,
+            name,
+            &logical,
+            kind,
+            &[entry],
+            1,
+            spec.as_array().unwrap(),
+            &partition,
+        )
+    };
+    let files = manifest(
+        "data.avro",
+        "data",
+        iceberg_entry(&data, 5, 0, Some(1), &Value::Null),
+    );
+    let deletes = manifest(
+        "deletes.avro",
+        "deletes",
+        iceberg_entry(&delete, 3, 1, Some(2), &Value::Null),
+    );
+    let list = iceberg_list_specs(
+        &fixture,
+        "list.avro",
+        &[(&files, 0, 1, 1), (&deletes, 1, 2, 1)],
+    );
+    let path = metadata(
+        &fixture,
+        &logical,
+        &json!([{"spec-id":1,"fields":spec}]),
+        &list,
+    );
+    let memory = pool();
+    let source = admit(&path, "iceberg", &LocalTableSelection::default(), &memory);
+    for (limit, count) in [(None, 2), (Some(1), 1)] {
+        let (rows, report) = scan(&source, &memory, &["label"], limit);
+        assert_eq!(rows, vec![json!({"label":"west"}); count]);
+        assert_no_payload_reads(&report);
+        assert_eq!(report.row_groups_total, 3);
+    }
+    let (rows, report) = scan(&source, &memory, &["payload"], Some(1));
+    assert_eq!(
+        rows,
+        vec![json!({"payload":format!("2{}", "x".repeat(16_384))})]
+    );
+    assert_eq!(report.physical_leaf_columns, 1);
+    assert!(report.data_read_bytes > 0);
     drop(source);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
@@ -149,6 +243,11 @@ fn iceberg_identity_partition_keys_apply_hidden_equality_deletes_before_limits()
         scan(&source, &memory, &["id"], Some(1)).0,
         vec![json!({"id":2})]
     );
+    let (rows, report) = scan(&source, &memory, &["label"], None);
+    assert_eq!(rows, vec![json!({"label":"alpha"}); 2]);
+    assert_eq!(report.physical_leaf_columns, 1);
+    assert_eq!(report.rows_decoded, 3);
+    assert!(report.data_read_bytes > 0);
     drop(source);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

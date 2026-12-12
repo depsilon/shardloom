@@ -147,6 +147,7 @@ impl Size {
                 view::Kind::Aggregate { input, .. }
                 | view::Kind::Sort { input, .. }
                 | view::Kind::Limit { input, .. } => input,
+                view::Kind::UnionAll { left, .. } => left,
                 view::Kind::Unsupported => return Ok(false),
             };
         }

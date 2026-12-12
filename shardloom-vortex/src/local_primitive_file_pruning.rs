@@ -308,12 +308,22 @@ fn exact_minmax(
     {
         return None;
     }
+    exact_ordered_bounds(stats, field_dtype)
+}
+
+/// Callers establish the valid population and check NaN counts separately.
+/// A single finite extremum cannot rule out infinity at the other end.
+pub(super) fn exact_ordered_bounds(
+    stats: Option<&StatsSet>,
+    field_dtype: &DType,
+) -> Option<(StatValue, StatValue)> {
     let min = parse_exact_bound(Stat::Min, field_dtype, stats)?;
     let max = parse_exact_bound(Stat::Max, field_dtype, stats)?;
-    if matches!(stat_value_cmp(&min, &max), None | Some(Ordering::Greater)) {
-        return None;
-    }
-    Some((min, max))
+    let order = match (&min, &max) {
+        (StatValue::Float64(left), StatValue::Float64(right)) => left.total_cmp(right),
+        _ => stat_value_cmp(&min, &max)?,
+    };
+    order.is_le().then_some((min, max))
 }
 
 #[allow(clippy::cast_possible_truncation)]

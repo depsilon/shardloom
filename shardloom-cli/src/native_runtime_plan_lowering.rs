@@ -4,12 +4,10 @@
 use super::{
     CancellationToken, DatasetUri, ParsedRelationLeaf, Plan, ResolvedSources, Result, failed,
 };
-use crate::sql_local_source_runtime::native_relational::validate_aliases;
+use crate::sql_local_source_runtime::native_relational::{native_source_plan, validate_aliases};
 use shardloom_plan::ProjectionRequest;
 use shardloom_vortex::{
-    VortexQueryPrimitiveKind,
-    local_primitives::prepared_relational::VortexRelationalPreparation,
-    relational_query::{VortexRelationalSet, VortexRelationalSetKind},
+    VortexQueryPrimitiveKind, local_primitives::prepared_relational::VortexRelationalPreparation,
 };
 
 pub(super) fn leaf(uri: &DatasetUri) -> ParsedRelationLeaf {
@@ -23,6 +21,7 @@ pub(super) fn leaf(uri: &DatasetUri) -> ParsedRelationLeaf {
 pub(super) fn rebind(
     plan: &mut Plan,
     sources: &ResolvedSources,
+    schemas: &mut VortexRelationalPreparation<'_>,
     cancellation: &CancellationToken,
 ) -> Result<()> {
     let mut pending = vec![plan];
@@ -46,33 +45,7 @@ pub(super) fn rebind(
                 if let [uri] = uris.as_slice() {
                     scan.source_uri = uri.clone();
                 } else {
-                    let mut parts = uris
-                        .iter()
-                        .map(|uri| {
-                            let mut part = scan.clone();
-                            part.source_uri = uri.clone();
-                            Plan::Scan(part)
-                        })
-                        .collect::<Vec<_>>();
-                    while parts.len() > 1 {
-                        let mut joined = Vec::with_capacity(parts.len().div_ceil(2));
-                        let mut iter = parts.into_iter();
-                        while let Some(left) = iter.next() {
-                            joined.push(if let Some(right) = iter.next() {
-                                Plan::Set(Box::new(VortexRelationalSet {
-                                    left,
-                                    right,
-                                    kind: VortexRelationalSetKind::UnionAll,
-                                }))
-                            } else {
-                                left
-                            });
-                        }
-                        parts = joined;
-                    }
-                    *plan = parts
-                        .pop()
-                        .ok_or_else(|| failed("native source collection is empty"))?;
+                    *plan = native_source_plan(scan, uris, schemas)?.plan;
                 }
             }
             Plan::Project(node) => {

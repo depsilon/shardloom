@@ -80,6 +80,7 @@ fn invalid(reason: &str) -> ShardLoomError {
     ))
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 pub(super) fn attach(
     request: &PublicWorkflowRouteRequest,
     primitive: &mut VortexQueryPrimitiveRequest,

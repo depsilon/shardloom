@@ -12,7 +12,7 @@ use crate::{
     },
     resident_session::{PreparedVortexProjection, PreparedVortexSource},
 };
-use shardloom_core::{NativeIoCertificate, NativeIoRepresentationTransition, RepresentationState};
+use shardloom_core::NativeIoCertificate;
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 use vortex::array::{
     ArrayRef, IntoArray as _,
@@ -23,6 +23,8 @@ use vortex::array::{
 
 #[path = "local_primitive_relational_provider_memory.rs"]
 mod memory;
+#[path = "local_primitive_relational_provider_partitions.rs"]
+mod partitions;
 #[path = "local_primitive_relational_provider_plan.rs"]
 mod plan;
 #[path = "local_primitive_relational_source_facts.rs"]
@@ -33,7 +35,10 @@ pub(super) use plan::{conjoin, predicate_preserves_typed_semantics, scan_predica
 pub(super) use source_facts::finite_payload;
 
 pub(super) fn single_file(node: &Node) -> Option<usize> {
-    view::View::Node(node).single_file()
+    view::View::Node(node)
+        .target()
+        .filter(|target| target.partitions.is_none())
+        .map(|target| target.index)
 }
 
 pub(super) struct Prepared {
@@ -58,9 +63,9 @@ impl Selection {
 }
 
 enum Strategy {
-    Count {
+    Footer {
         request: Request,
-        source: PreparedVortexSource,
+        sources: partitions::Files,
         policy: VortexLocalPrimitiveExecutionPolicy,
     },
     CountWhere(Box<native::prepared_count::PreparedVortexCountWhere>),
@@ -151,13 +156,21 @@ fn typed_execution_requirement(
 
 pub(super) fn prepare(
     root: &Node,
-    source: &PreparedVortexSource,
+    sources: &[PreparedVortexSource],
     policy: VortexLocalPrimitiveExecutionPolicy,
     memory: &LiveMemoryPool,
     float_policy: shardloom_core::FloatPolicy,
     context: Option<&NativeExecutionContext<'_>>,
     admitted: FileKernels<'_>,
 ) -> Result<Selection> {
+    let Some(target) = view::View::Node(root).target() else {
+        return Ok(Selection::declined(
+            "bound_operation_requires_relational_execution",
+        ));
+    };
+    let source = sources
+        .get(target.index)
+        .ok_or_else(|| failed("native pipeline file source is not admitted"))?;
     let Some(bytes) = memory::scratch(root)? else {
         return Ok(Selection::declined(
             "bound_operation_requires_relational_execution",
@@ -206,37 +219,29 @@ pub(super) fn prepare(
         Some(policy),
         context,
     )?;
-    if native::prepared_dispatch::request_requires_relational(source, &request)? {
-        return Ok(Selection::declined(
-            "source_types_require_relational_execution",
-        ));
+    if let Some(reason) = source_requirement(source, &request, &lowered.output, &root.fields)? {
+        return Ok(Selection::declined(reason));
     }
-    if matches!(request.kind, Kind::ProjectColumns | Kind::FilterAndProject)
-        && native::row_export_scan_plan(&request, source.dtype())?
-            .residual_predicate
-            .is_some()
-    {
-        return Ok(Selection::declined(
-            "projection_residual_requires_relational_execution",
-        ));
-    }
-    let fields = provider_fields(&request, source.dtype())?;
-    if having_requires_typed_filter(&request, source.dtype(), &fields)? {
-        return Ok(Selection::declined(
-            "having_requires_typed_null_or_exact_numeric_semantics",
-        ));
-    }
-    if ordering_requires_typed_execution(&request, source.dtype(), &fields)? {
-        return Ok(Selection::declined(
-            "ordering_requires_explicit_typed_null_semantics",
-        ));
-    }
-    if !provider_schema_matches(&lowered.output, &root.fields, &fields) {
-        return Ok(Selection::declined(
-            "provider_result_schema_is_not_equivalent",
-        ));
-    }
-    let strategy = prepare_strategy(request, source, policy, context)?;
+    let strategy = if let Some(parts) = target.partitions {
+        let Some(files) = partitions::admit(parts, &request, source.dtype(), sources, memory)?
+        else {
+            return Ok(Selection::declined(
+                "partitioned_inputs_require_shared_relational_execution",
+            ));
+        };
+        Strategy::Footer {
+            request,
+            sources: files,
+            policy,
+        }
+    } else {
+        if !source_facts::aggregate_inputs_are_safe(source.file(), &request) {
+            return Ok(Selection::declined(
+                "aggregate_requires_typed_float_validation",
+            ));
+        }
+        prepare_strategy(request, source, policy, context)?
+    };
     Ok(Selection {
         provider: Some(Prepared {
             strategy,
@@ -245,6 +250,43 @@ pub(super) fn prepare(
         }),
         reason: "equivalent_bound_native_file_provider_selected",
     })
+}
+
+fn source_requirement(
+    source: &PreparedVortexSource,
+    request: &Request,
+    output: &[String],
+    declared: &[(String, DType)],
+) -> Result<Option<&'static str>> {
+    // A scalar root has no named fields. A parent such as an offset, order
+    // or HAVING above COUNT(*) must let its child own the exact footer count
+    // before trying to read any source columns for a wider file operation.
+    if request.kind != Kind::CountAll && source.dtype().as_struct_fields_opt().is_none() {
+        return Ok(Some("scalar_source_only_supplies_cardinality"));
+    }
+    if native::prepared_dispatch::request_requires_relational(source, request)? {
+        return Ok(Some("source_types_require_relational_execution"));
+    }
+    if matches!(request.kind, Kind::ProjectColumns | Kind::FilterAndProject)
+        && native::row_export_scan_plan(request, source.dtype())?
+            .residual_predicate
+            .is_some()
+    {
+        return Ok(Some("projection_residual_requires_relational_execution"));
+    }
+    let fields = provider_fields(request, source.dtype())?;
+    if having_requires_typed_filter(request, source.dtype(), &fields)? {
+        return Ok(Some(
+            "having_requires_typed_null_or_exact_numeric_semantics",
+        ));
+    }
+    if ordering_requires_typed_execution(request, source.dtype(), &fields)? {
+        return Ok(Some("ordering_requires_explicit_typed_null_semantics"));
+    }
+    if !provider_schema_matches(output, declared, &fields) {
+        return Ok(Some("provider_result_schema_is_not_equivalent"));
+    }
+    Ok(None)
 }
 
 fn provider_schema_matches(
@@ -268,9 +310,9 @@ fn prepare_strategy(
     context: Option<&NativeExecutionContext<'_>>,
 ) -> Result<Strategy> {
     Ok(match request.kind {
-        Kind::CountAll => Strategy::Count {
+        Kind::CountAll => Strategy::Footer {
             request,
-            source: source.clone(),
+            sources: partitions::Files::One(source.clone()),
             policy,
         },
         Kind::CountWhere => Strategy::CountWhere(Box::new(match context {
@@ -471,7 +513,8 @@ impl Prepared {
     #[cfg(feature = "native-plan-observation")]
     pub(super) fn observed_kind(&self) -> &'static str {
         match self.strategy {
-            Strategy::Count { .. } => "file_count",
+            Strategy::Footer { ref request, .. } if request.kind == Kind::CountAll => "file_count",
+            Strategy::Footer { .. } => "file_footer_aggregate",
             Strategy::CountWhere(_) => "file_count_where",
             Strategy::Aggregate(_) => "file_aggregate",
             Strategy::Sort { .. } => "file_sort",
@@ -480,7 +523,7 @@ impl Prepared {
     }
 
     pub(super) fn is_metadata_count(&self) -> bool {
-        matches!(self.strategy, Strategy::Count { .. })
+        matches!(&self.strategy, Strategy::Footer { request, .. } if request.kind == Kind::CountAll)
     }
 
     pub(super) fn is_projection(&self) -> bool {
@@ -555,9 +598,9 @@ impl Prepared {
             });
         }
         let (report, mut certificate) = match &self.strategy {
-            Strategy::Count {
+            Strategy::Footer {
                 request,
-                source,
+                sources,
                 policy,
             } => {
                 metrics
@@ -566,7 +609,7 @@ impl Prepared {
                 metrics
                     .operator_workers
                     .set(metrics.operator_workers.get().max(1));
-                consume_count(request, source, *policy, context, &mut emit)?
+                sources.consume(request, *policy, context, batch_rows, &mut emit)?
             }
             Strategy::CountWhere(operation) => {
                 let execution = operation.execute_in_context(context)?;
@@ -652,50 +695,6 @@ impl Prepared {
             certificate: Some(certificate),
         })
     }
-}
-
-fn consume_count(
-    request: &Request,
-    source: &PreparedVortexSource,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    context: &NativeExecutionContext<'_>,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<(Report, NativeIoCertificate)> {
-    // Footer metadata is already held by this generation. It needs the caller's
-    // ownership and generation checks, but no scoped payload reader or I/O.
-    source
-        .retained_session()
-        .validate_execution_context(context)?;
-    context.check_cancelled()?;
-    source.validate_generation()?;
-    let file = source.file();
-    let count = file.row_count();
-    emit_count(count, context, consume)?;
-    source.validate_generation()?;
-    context.check_cancelled()?;
-    native::native_file_scan_evidence::Observation::metadata(source, context)?
-        .complete(source, context, 0, 0, 0, 0)?;
-    let (policy, physical) = policy.with_physical_policy_for_request(request);
-    let report =
-        native::count_all_held_metadata_report(file, count, policy).with_physical_policy(physical);
-    let mut certificate = native::local_primitive_native_io_certificate(request, &report)?;
-    if !certificate.is_certified() {
-        return Err(failed("retained footer count could not be certified"));
-    }
-    // Only this kernel holds the generation proof. Keep its scan evidence,
-    // side effects and decisions on the certificate used by every consumer.
-    certificate.source_pushdown_report.guarantee = "exact_retained_footer_row_count".into();
-    certificate.source_pushdown_report.proof_basis.push_str(
-        ";provider=VortexFile::row_count;source_generation_validation=before_and_after_native_footer_count;no_query_answer_cache=true;no_scan_decode_or_row_materialization"
-    );
-    certificate.representation_transitions = vec![NativeIoRepresentationTransition::new(
-        RepresentationState::MetadataOnly,
-        RepresentationState::MetadataOnly,
-        false,
-    )];
-    certificate.sink_requirement_report.backpressure_policy =
-        "single_exact_u64_footer_count_no_row_stream".into();
-    Ok((report, certificate))
 }
 
 fn emit_count(

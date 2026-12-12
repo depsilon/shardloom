@@ -1447,6 +1447,7 @@ impl VortexLocalPrimitiveEmbeddedLayoutReport {
         let metadata_row_count_consumed = self
             .planner_consumption_status
             .contains("metadata_row_count")
+            || child.planner_consumption_status == "exact_footer_row_count_consumed"
             || child
                 .planner_consumption_status
                 .contains("metadata_row_count");
@@ -12422,8 +12423,9 @@ struct LocalVortexScan {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum ResidualPredicateMaterialization {
+    #[default]
     None,
     PlannedNoMaterialization,
     Materialized,
@@ -14738,6 +14740,16 @@ fn count_all_held_metadata_report(
     policy: VortexLocalPrimitiveExecutionPolicy,
 ) -> VortexLocalPrimitiveExecutionReport {
     let embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::for_footer_count(file);
+    debug_assert_eq!(embedded_layout.footer_row_count, rows);
+    count_all_layout_metadata_report(embedded_layout, policy)
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+fn count_all_layout_metadata_report(
+    embedded_layout: VortexLocalPrimitiveEmbeddedLayoutReport,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+) -> VortexLocalPrimitiveExecutionReport {
+    let rows = embedded_layout.footer_row_count;
     VortexLocalPrimitiveExecutionReport {
         status: VortexLocalPrimitiveExecutionStatus::Executed,
         mode: VortexLocalPrimitiveExecutionMode::MetadataPreservingCount,
@@ -14800,7 +14812,6 @@ fn partitioned_count_all_metadata_report(
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
     let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
-    let mut rows = 0_u64;
     let mut embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::partitioned();
     for source in sources {
         check_local_vortex_context(context)?;
@@ -14811,66 +14822,11 @@ fn partitioned_count_all_metadata_report(
                     "failed to open partitioned local Vortex target for count_all metadata: {error}"
                 ))
             })?;
-        rows = rows.checked_add(file.row_count()).ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "partitioned local Vortex count_all metadata row count overflowed u64; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        let mut child_layout = VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
-            &file,
-            VortexQueryPrimitiveKind::CountAll,
-            false,
-            false,
-        );
-        child_layout.mark_footer_count();
-        embedded_layout.merge_partition(&child_layout)?;
+        embedded_layout.merge_partition(
+            &VortexLocalPrimitiveEmbeddedLayoutReport::for_footer_count(&file),
+        )?;
     }
-    Ok(VortexLocalPrimitiveExecutionReport {
-        status: VortexLocalPrimitiveExecutionStatus::Executed,
-        mode: VortexLocalPrimitiveExecutionMode::MetadataPreservingCount,
-        primitive_kind: VortexQueryPrimitiveKind::CountAll,
-        scan_columns: None,
-        result_summary: Some(rows.to_string()),
-        rows_scanned: rows,
-        rows_selected: Some(rows),
-        rows_projected: None,
-        projected_columns: Vec::new(),
-        arrays_read_count: 0,
-        reader_splits: Vec::new(),
-        reader_generated_prepared_batch_report: None,
-        max_chunk_rows: 0,
-        streaming_scan_used: false,
-        full_stream_collected: false,
-        resource_envelope: policy.resource_envelope(),
-        physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-        max_parallelism_requested: policy.max_parallelism,
-        scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-        filter_pushdown_applied: false,
-        projection_pushdown_applied: false,
-        upstream_filter_expression_used: false,
-        upstream_projection_expression_used: false,
-        source_order_limit_requested: None,
-        source_order_limit_applied: false,
-        source_order_limit_input_rows: None,
-        source_order_limit_rows_output: None,
-        state_budget: VortexLocalPrimitiveStateBudgetReport::not_required(),
-        embedded_layout,
-        evidence_collector: VortexLocalPrimitiveEvidenceCollectorReport::not_required(),
-        data_read: false,
-        data_decoded: false,
-        data_materialized: false,
-        upstream_scan_called: false,
-        row_read: false,
-        arrow_converted: false,
-        object_store_io: false,
-        write_io: false,
-        spill_io_performed: false,
-        external_effects_executed: false,
-        fallback_execution_allowed: false,
-        materialization_boundary_reported: false,
-        diagnostics: Vec::new(),
-    })
+    Ok(count_all_layout_metadata_report(embedded_layout, policy))
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -20640,7 +20596,8 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
                 ));
             }
         }
-        metadata_completion = footer_aggregate::complete_partitioned(&opened, request, states)?;
+        metadata_completion =
+            footer_aggregate::complete_partitioned(opened.iter(), request, states)?;
         if metadata_completion.is_some() {
             for (source, file) in sources.iter().zip(&opened) {
                 source_row_count = source_row_count
@@ -20986,6 +20943,73 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
             }
         }
     }
+    debug_assert_eq!(source_row_count, embedded_layout.footer_row_count);
+    finish_partitioned_aggregate(
+        request,
+        &sources[0].uri,
+        &aggregate_plan,
+        policy,
+        physical_policy,
+        embedded_layout,
+        PartitionedAggregateWork {
+            input_rows: pre_limit_result_row_count,
+            reader_splits,
+            arrays_read_count,
+            max_chunk_rows,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                residual_predicate_materialized,
+            ),
+            grouped_states,
+            scalar_states,
+            scalar_numeric_accessor_work,
+            metadata_completion,
+        },
+        output,
+    )
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+#[derive(Default)]
+struct PartitionedAggregateWork<'a> {
+    grouped_states: Option<GroupedAggregateStates<'a>>,
+    scalar_states: Option<SimpleAggregateStates>,
+    scalar_numeric_accessor_work: NativeNumericAccessorWork,
+    metadata_completion: Option<footer_aggregate::Completion>,
+    input_rows: usize,
+    reader_splits: Vec<VortexReaderBackedSplitEvidence>,
+    arrays_read_count: usize,
+    max_chunk_rows: usize,
+    filter_pushdown_applied: bool,
+    projection_pushdown_applied: bool,
+    residual: ResidualPredicateMaterialization,
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+#[allow(clippy::too_many_arguments)]
+fn finish_partitioned_aggregate(
+    request: &VortexQueryPrimitiveRequest,
+    source_uri: &DatasetUri,
+    aggregate_plan: &AggregateEmbeddedDerivedRewrite,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+    physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
+    embedded_layout: VortexLocalPrimitiveEmbeddedLayoutReport,
+    scan: PartitionedAggregateWork<'_>,
+    output: Option<&mut aggregate_owned::AggregateOutput<'_>>,
+) -> Result<LocalVortexAggregateScan> {
+    let aggregate = &aggregate_plan.aggregate;
+    let PartitionedAggregateWork {
+        reader_splits,
+        grouped_states,
+        scalar_states,
+        scalar_numeric_accessor_work,
+        metadata_completion,
+        ..
+    } = scan;
+    let source_row_count = embedded_layout.footer_row_count;
+    let pre_limit_result_row_count = scan.input_rows;
     let result_limit = request.source_order_limit;
     let numeric_accessor_work = grouped_states
         .as_ref()
@@ -21005,9 +21029,9 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
         completion.annotate(&mut result_summary)?;
     }
     numeric_accessor_work.annotate(&mut result_summary)?;
-    annotate_simple_aggregate_rewrite_summary(&mut result_summary, &aggregate_plan)?;
+    annotate_simple_aggregate_rewrite_summary(&mut result_summary, aggregate_plan)?;
     annotate_simple_aggregate_layout_correlation_summary(&mut result_summary, &embedded_layout)?;
-    let source = UniversalInputSource::from_dataset_uri(sources[0].uri.clone())?;
+    let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
     // Native operators consume the original provider arrays. Preserve reader/source
     // certificates without retaining a second, unused set of executable values.
     let reader_generated_prepared_batch_report =
@@ -21021,22 +21045,19 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
             source_row_count,
             result_row_count,
             pre_limit_result_row_count,
-            arrays_read_count,
+            arrays_read_count: scan.arrays_read_count,
             reader_splits,
             reader_generated_prepared_batch_report,
             control_plane_micros: 0,
             evidence_collection_micros: 0,
-            max_chunk_rows,
+            max_chunk_rows: scan.max_chunk_rows,
             resource_envelope: policy.resource_envelope(),
             max_parallelism_requested: policy.max_parallelism,
             scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
             projected_columns: aggregate.output_columns(),
-            filter_pushdown_applied,
-            projection_pushdown_applied,
-            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                residual_predicate.is_some(),
-                residual_predicate_materialized,
-            ),
+            filter_pushdown_applied: scan.filter_pushdown_applied,
+            projection_pushdown_applied: scan.projection_pushdown_applied,
+            residual_predicate_materialization: scan.residual,
             source_order_limit: result_limit,
             embedded_layout,
             embedded_derived_column_rewrites: aggregate_plan.rewritten_columns.clone(),

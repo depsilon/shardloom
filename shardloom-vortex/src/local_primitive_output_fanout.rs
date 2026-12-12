@@ -17,6 +17,7 @@ use std::{
 
 #[path = "local_primitive_output_fanout_producer.rs"]
 mod producer;
+pub use producer::write_prepared_primitive;
 
 /// Stable public projection of committed primitive outputs and replay evidence.
 /// Callers can continue to destructure the original result without a session lease.
@@ -118,7 +119,7 @@ pub fn write_primitive_with_replay_in_session(
 /// # Errors
 /// Rejects invalid destinations, a replaced source and all preparation,
 /// execution, cancellation or publication failures.
-pub fn write_primitive_with_source(
+pub(super) fn write_primitive_with_source(
     request: &super::VortexQueryPrimitiveRequest,
     targets: &[(PathBuf, Format)],
     overwrite: bool,
@@ -126,8 +127,6 @@ pub fn write_primitive_with_source(
     source: PreparedVortexSource,
     cancellation: &CancellationToken,
 ) -> Result<WrittenVortexRelationalFanout> {
-    #[cfg(not(feature = "vortex-write"))]
-    preflight_targets(targets, overwrite)?;
     producer::write(request, targets, overwrite, policy, source, cancellation)
 }
 

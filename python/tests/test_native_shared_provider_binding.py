@@ -2749,6 +2749,43 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 self.assertEqual(table.to_pylist(), [{"key": 1, "total": 2}, {"key": 2, "total": 2}])
                 self.assertEqual(table.schema, tables[0].schema)
 
+    def test_strict_float_footer_and_alignment_match_all_surfaces(self):
+        import shardloom as sl
+        native, pa = self.native, self.pa
+        writer = native.Session(native.ExecutionResources(128 << 20, 2), float_policy="extended")
+        self.addCleanup(writer.close)
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            parts = Path(directory) / "parts.vortex"
+            parts.mkdir()
+            for name, value in (("a", 2.0), ("b", float("inf"))):
+                table = pa.table({"id": [1, 2, 3], "v": [1.0, None, value]})
+                source = writer.from_arrow(table)
+                writer.plan(native.Relation.scan("memory://rows"), sources=[("memory://rows", source)]).write(
+                    parts / f"{name}.vortex", "write_vortex")
+
+            one = parts / "b.vortex"
+            # A direct column count observes validity only. The minimum
+            # observes every value, including the non-winning infinity.
+            tables = self.all_surfaces(
+                ctx.read_vortex(one).agg("COUNT(v) AS n"),
+                native.Relation.scan(str(one)).aggregate([], [("count", "v", "n")]),
+                f"SELECT COUNT(v) AS n FROM '{one}'")
+            for table in tables:
+                self.assertEqual(table.to_pylist(), [{"n": 2}])
+            for path, function, column in (
+                (one, "min", "v"), (parts, "min", "v"),
+                (parts, "count", "v"), (parts, "count", "id"), (parts, "count", None),
+            ):
+                # UNION ALL alignment validates all bound fields. A later
+                # count cannot erase its error, even on a different column.
+                expression = f"{function}({column or '*'}) AS n"
+                with self.subTest(source=path.name, expression=expression):
+                    self.refuse_all_surfaces(
+                        ctx.read_vortex(path).agg(expression),
+                        native.Relation.scan(str(path)).aggregate([], [(function, column, "n")]),
+                        f"SELECT {expression} FROM '{path}'", "finite", compare_first=True)
+
     def test_aliased_scalar_count_star_selects_shared_provider_on_every_surface(self):
         import shardloom as sl
         native, session, pa = self.native, self.session, self.pa
@@ -3334,6 +3371,49 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 scan.unary(operation, options, keep=keep)
             self.assertNotIn("No such file", str(caught.exception))
 
+    def test_collection_metadata_and_ordered_fields_match_every_surface(self):
+        import shardloom as sl
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            root = Path(directory)
+            parts = root / "parts.vortex"
+            parts.mkdir()
+            source = self.session.from_range("value", 1, 1, 3)
+            relation = self.native.Relation.scan("memory://part")
+            def write_part(name, first, second):
+                columns = [(key, self.native.Expression.column("value")) for key in (first, second)]
+                self.session.plan(relation.project(columns), sources=[("memory://part", source)]).write(
+                    parts / name, "write_vortex")
+
+            write_part("a.vortex", "x", "y")
+            write_part("b.vortex", "x", "y")
+            manifest = root / "collection.vortex-manifest"
+            manifest.write_text(json.dumps({"inputs": ["parts.vortex/b.vortex", "parts.vortex/a.vortex"]}),
+                                encoding="utf8")
+            for path in (parts, manifest):
+                frame = ctx.read_vortex(path).agg("COUNT(*) AS n")
+                typed = self.native.Relation.scan(str(path)).aggregate([], [("count", None, "n")])
+                sql = f"SELECT COUNT(*) AS n FROM '{path}'"
+                with self.subTest(source=path.name):
+                    results = self.all_surfaces(frame, typed, sql, {
+                        "local_primitive_arrays_read_count": "0", "data_read": "false",
+                        "resident_relational_handle_retained": "false",
+                        "resident_relational_declaration_reused": "false",
+                        "relational_scan_rows_delivered": "0",
+                    }, file_binding=(path, "vortex"),
+                        report_check=lambda get: self.assert_execution_shape(
+                            get, 1, "group0.Count/UnionAll(file2,file2)", "file_count",
+                        ))
+                    for table in results:
+                        self.assertEqual(table.schema, results[0].schema)
+                        self.assertEqual(table.to_pylist(), [{"n": 6}])
+
+            write_part("c.vortex", "y", "x")
+            self.refuse_all_surfaces(
+                ctx.read_vortex(parts).select("x"),
+                self.native.Relation.scan(str(parts)).project([("x", self.native.Expression.column("x"))]),
+                f"SELECT x FROM '{parts}'", "different ordered columns", compare_first=True)
+
     def test_sql_collection_membership_is_rebound_for_directory_and_manifest(self):
         session, native = self.session, self.native
         with tempfile.TemporaryDirectory(prefix="shardloom-sql-collection-") as directory:
@@ -3354,10 +3434,17 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 self.assertEqual(self.table(plan.collect()).to_pylist(), [{"total": 2}])
             write_part("b.vortex", 2, 3)
             manifest.write_text(json.dumps({"inputs": ["parts/b.vortex", "parts/a.vortex"]}), encoding="utf8")
-            for plan in plans:
+            for index, plan in enumerate(plans):
+                destination = root / f"current-{index}.vortex"
+                report = plan.write(destination, "write_vortex")
+                self.assertEqual(report["resident_relational_handle_retained"], "false")
+                self.assertEqual(report["resident_native_preparation_reused"], "false")
+                reopened = session.plan(native.Relation.scan(str(destination))).collect()
+                self.assertEqual(self.table(reopened).to_pylist(), [{"total": 5}])
                 result = plan.collect()
                 self.assertEqual(self.table(result).to_pylist(), [{"total": 5}])
                 self.assertEqual(result.report["resident_native_preparation_reused"], "false")
+                self.assertEqual(result.report["resident_relational_handle_retained"], "false")
 
     def test_dataframe_offsets_keep_operator_position_and_match_typed_sql(self):
         import shardloom as sl

@@ -1,6 +1,6 @@
 //! Every parsed source leaf normalizes once; strings in SQL values are untouched.
 
-use super::super::PublicSourcePreparations;
+use super::super::{NativeVortexInputBinding, PublicSourcePreparations};
 use super::super::{
     declared_sql_source_identifier_matches, infer_input_format_from_ref,
     native_vortex_input_binding_for_uri,
@@ -19,6 +19,7 @@ use std::{
 #[path = "public_relational_native_declaration.rs"]
 mod typed;
 pub(super) use typed::SourceCacheFn;
+pub(in crate::public_workflow_route) use typed::prepare_declared_primitive;
 pub(crate) use typed::prepare_native_in_session;
 
 pub(super) fn evict_statement_sources(
@@ -525,11 +526,10 @@ impl Sources {
         &mut self,
         leaf: &native_relational::ParsedRelationLeaf,
         request: &PublicWorkflowRouteRequest,
-        memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
+        memory: &shardloom_exec::live_memory::LiveMemoryPool,
+        binding: Option<&NativeVortexInputBinding>,
     ) -> Result<Vec<DatasetUri>, ShardLoomError> {
         self.cancellation.check()?;
-        let memory = memory
-            .ok_or_else(|| failed("source expansion requires the native preparation owner"))?;
         let path = declared_path(leaf, request)?;
         if let Some(uri) = self.bound.get(&path) {
             let bytes = source_metadata_bytes(&path, uri.iter().map(DatasetUri::as_str))?;
@@ -547,7 +547,18 @@ impl Sources {
             .ok_or_else(|| failed("source format is not declared or recognized"))?;
         super::super::validate_source_materialization(request, format)?;
         let uris = if format == "vortex" {
-            let binding = native_vortex_input_binding_for_uri(raw, memory, &self.cancellation)?;
+            // A facade may already own the listing used for its evidence.
+            // Consume that same snapshot exactly once, under the same grant.
+            let listing;
+            let binding = if let Some(binding) = binding {
+                if Some(raw) != request.input_uri.as_deref() {
+                    return Err(failed("primitive binding belongs to another source"));
+                }
+                binding
+            } else {
+                listing = native_vortex_input_binding_for_uri(raw, memory, &self.cancellation)?;
+                &listing
+            };
             self.has_collections |= binding.mode != "single_file";
             self.reserve_metadata(
                 memory,
@@ -555,7 +566,8 @@ impl Sources {
             )?;
             let parsed = binding
                 .sources
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(DatasetUri::new)
                 .collect::<Result<Vec<_>, _>>()?;
             if binding.mode == "single_file" {
@@ -574,9 +586,8 @@ impl Sources {
             vec![uri]
         };
         self.cancellation.check()?;
-        if self.bound.values().map(Vec::len).sum::<usize>() + uris.len() > 128 {
-            return Err(failed("SQL exceeds 128 source files"));
-        }
+        // The declaration limit above counts logical leaves. One native
+        // collection can own more files, each admitted under the same pool.
         self.bound.insert(path, uris.clone());
         Ok(uris)
     }
@@ -982,7 +993,11 @@ mod tests {
         );
         assert!(target.exists());
         let mut fields = Vec::new();
-        super::super::append_execution(&mut fields, &result.execution, false);
+        super::super::append_execution(
+            &mut fields,
+            &result.execution,
+            super::super::HandleUse::ONCE,
+        );
         let evidence = fields
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>();

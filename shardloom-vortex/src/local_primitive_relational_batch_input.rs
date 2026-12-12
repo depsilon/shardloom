@@ -816,10 +816,13 @@ impl<'p, 'i> Execution<'p, 'i> {
         declaration: &Source,
         state: &SourceState,
         context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
     ) -> Result<(
         Option<(ResidentMemorySource, SourceFilterSatisfaction)>,
         bool,
     )> {
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        let _ = metrics;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if let Some(source) = &declaration.local {
             #[cfg(test)]
@@ -840,6 +843,11 @@ impl<'p, 'i> Execution<'p, 'i> {
                 return Ok((Some((batch, satisfaction.into())), false));
             }
             let observed = reader.report()?;
+            // A visible table batch crosses the Arrow boundary even if every
+            // value came from a partition. An empty snapshot emits no batch.
+            if observed.table_snapshot.is_some() && state.next_batch.get() > 0 {
+                metrics.table_batch_converted.set(true);
+            }
             // Drop every provider cursor before the operation's final I/O drain.
             owner.take();
             self.record_columnar_input(observed)?;
@@ -1189,7 +1197,7 @@ impl Execution<'_, '_> {
             let owner = self.original_owner.try_borrow_mut().map_err(|_| {
                 failed("nested input demand requires releasing the original source batch first")
             })?;
-            let (next, transport_bounds) = self.next_input(declaration, state, context)?;
+            let (next, transport_bounds) = self.next_input(declaration, state, context, metrics)?;
             context.check_cancelled()?;
             let Some((source, filter_status)) = next else {
                 let replay = recorder

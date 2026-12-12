@@ -28,7 +28,9 @@ else:
     )
 
 
-def make_identity_partition_table(root: Path, pa: Any) -> tuple[Path, dict[str, int], str]:
+def make_identity_partition_table(
+    root: Path, pa: Any, *, equality_delete: bool = True
+) -> tuple[Path, dict[str, int], str]:
     """Build a v2 table whose label column is reconstructed from identity partitions."""
     fixture = Fixture(root)
     logical = iceberg_schema(
@@ -54,11 +56,6 @@ def make_identity_partition_table(root: Path, pa: Any) -> tuple[Path, dict[str, 
     a = fixture.parquet("a.parquet", [id_field("id", pa.int64(), False, 1)], [pa.array([1, 2])])
     b = fixture.parquet("b.parquet", [id_field("id", pa.int64(), False, 1)], [pa.array([3])])
     c = fixture.parquet("c.parquet", [id_field("id", pa.int64(), False, 1)], [pa.array([4])])
-    delete = fixture.parquet(
-        "delete.parquet",
-        [id_field("id", pa.int64(), False, 1), id_field("old_label", pa.string(), True, 2)],
-        [pa.array([1]), pa.array(["alpha"], type=pa.string())],
-    )
 
     def data_manifest(name: str, path: Path, value: str | None) -> Path:
         entry = iceberg_entry(path, 1 if path != a else 2, 0, 1, None)
@@ -70,27 +67,25 @@ def make_identity_partition_table(root: Path, pa: Any) -> tuple[Path, dict[str, 
     a_manifest = data_manifest("a.avro", a, "alpha")
     b_manifest = data_manifest("b.avro", b, None)
     c_manifest = data_manifest("c.avro", c, "")
-    spec0_partition = {"type": "record", "name": "r102", "fields": []}
-    delete_manifest = iceberg_manifest_partition(
-        fixture,
-        "delete.avro",
-        logical,
-        "deletes",
-        [iceberg_entry(delete, 1, 2, 2, [1, 2])],
-        0,
-        [],
-        spec0_partition,
-    )
-    manifest_list = iceberg_list_specs(
-        fixture,
-        "snapshot-2.avro",
-        [
-            (a_manifest, 0, 1, 1),
-            (b_manifest, 0, 1, 1),
-            (c_manifest, 0, 1, 1),
-            (delete_manifest, 1, 2, 0),
-        ],
-    )
+    manifests = [(a_manifest, 0, 1, 1), (b_manifest, 0, 1, 1), (c_manifest, 0, 1, 1)]
+    if equality_delete:
+        delete = fixture.parquet(
+            "delete.parquet",
+            [id_field("id", pa.int64(), False, 1), id_field("old_label", pa.string(), True, 2)],
+            [pa.array([1]), pa.array(["alpha"], type=pa.string())],
+        )
+        delete_manifest = iceberg_manifest_partition(
+            fixture,
+            "delete.avro",
+            logical,
+            "deletes",
+            [iceberg_entry(delete, 1, 2, 2, [1, 2])],
+            0,
+            [],
+            {"type": "record", "name": "r102", "fields": []},
+        )
+        manifests.append((delete_manifest, 1, 2, 0))
+    manifest_list = iceberg_list_specs(fixture, "snapshot-2.avro", manifests)
     metadata = fixture.json(
         "metadata.json",
         {

@@ -78,6 +78,130 @@ fn observed(result: &CollectedVortexRelational, name: &str) -> u64 {
 }
 
 #[test]
+fn source_facts_footer_aggregate_preserves_strict_float_validation() {
+    for ptype in [PType::F32, PType::F64] {
+        let finite = float_fixture(ptype, true, None);
+        for (function, value) in [
+            ("min", f64::INFINITY),
+            ("max", f64::NEG_INFINITY),
+            ("min", f64::NAN),
+            ("max", f64::NAN),
+            ("count", f64::NAN),
+            ("count", f64::INFINITY),
+            ("count", f64::NEG_INFINITY),
+        ] {
+            for stats in [false, true] {
+                let invalid = float_fixture(ptype, stats, Some(value));
+                for (input, validity_only) in [
+                    (invalid.scan(), function == "count"),
+                    (union(finite.scan(), invalid.scan()), false),
+                ] {
+                    let plan =
+                        aggregate(input, &[], vec![measure(function, Some("value"), "result")]);
+                    let actual = aggregate_result(&plan, true);
+                    let reference = aggregate_result(&plan, false);
+                    assert_eq!(
+                        actual, reference,
+                        "{ptype:?} {function} {value} stats={stats}"
+                    );
+                    if validity_only {
+                        assert_eq!(actual.unwrap(), [serde_json::json!({"result":7})]);
+                    } else {
+                        assert!(actual.unwrap_err().contains("finite"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn aggregate_result(
+    plan: &VortexRelationalPlan,
+    kernels: bool,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    let mut prepared = prepare_relational(plan, policy()).unwrap();
+    if !kernels {
+        prepared.remove_file_kernels_for_reference().unwrap();
+    }
+    prepared
+        .collect_jsonl(&CancellationToken::default())
+        .as_ref()
+        .map(json_rows)
+        .map_err(ToString::to_string)
+}
+
+#[test]
+fn source_facts_partitioned_alignment_retains_hidden_float_validation() {
+    let finite = float_fixture(PType::F64, true, None);
+    for stats in [false, true] {
+        let invalid = float_fixture(PType::F64, stats, Some(f64::INFINITY));
+        for (function, column) in [
+            ("count", None),
+            ("count", Some("row_id")),
+            ("min", Some("row_id")),
+        ] {
+            let plan = aggregate(
+                union(finite.scan(), invalid.scan()),
+                &[],
+                vec![measure(function, column, "n")],
+            );
+            let actual = aggregate_result(&plan, true);
+            let expected = aggregate_result(&plan, false);
+            assert_eq!(actual, expected, "{function} {column:?} stats={stats}");
+            assert!(actual.unwrap_err().contains("finite"));
+        }
+    }
+}
+
+#[test]
+fn source_facts_count_star_needs_no_float_values_and_exact_bounds_keep_footer_aggregates() {
+    for ptype in [PType::F32, PType::F64] {
+        let finite = float_fixture(ptype, true, None);
+        let invalid = float_fixture(ptype, true, Some(f64::INFINITY));
+        for (plan, expected) in [
+            (
+                aggregate(invalid.scan(), &[], vec![measure("count", None, "n")]),
+                serde_json::json!({"n":8}),
+            ),
+            (
+                aggregate(
+                    invalid.scan(),
+                    &[],
+                    vec![measure("count", Some("value"), "n")],
+                ),
+                serde_json::json!({"n":7}),
+            ),
+            (
+                aggregate(
+                    union(finite.scan(), finite.scan()),
+                    &[],
+                    vec![
+                        measure("count", Some("value"), "n"),
+                        measure("min", Some("value"), "low"),
+                        measure("max", Some("value"), "high"),
+                    ],
+                ),
+                serde_json::json!({"n":14, "low":-1.5, "high":1.5}),
+            ),
+        ] {
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            assert!(prepared.root_has_file_kernel());
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), [expected]);
+            assert!(
+                !result
+                    .execution
+                    .native_io_certificate
+                    .side_effects
+                    .data_read
+            );
+        }
+    }
+}
+
+#[test]
 fn source_facts_join_pruning_requires_exact_finite_earlier_payload() {
     let dimension =
         |ids: Vec<i64>| Fixture::new(single("id", PrimitiveArray::from_iter(ids).into_array()), 2);

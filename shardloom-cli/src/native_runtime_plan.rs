@@ -608,7 +608,7 @@ impl NativeRelationDeclaration {
             .map(|result| result.plan)
         };
         let mut plan = self.instantiate(&mut lower_sql, cancellation, lowered_input, template)?;
-        lowering::rebind(&mut plan, sources, cancellation)?;
+        lowering::rebind(&mut plan, sources, schemas, cancellation)?;
         let columns = lowering::columns(&mut plan, schemas, cancellation)?;
         Ok(Lowered {
             plan,

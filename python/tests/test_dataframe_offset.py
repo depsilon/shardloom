@@ -82,6 +82,31 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
             "GROUP BY category ORDER BY total DESC LIMIT 4 OFFSET 7",
         )
 
+    def test_having_and_sort_preserve_the_range_without_a_transport(self) -> None:
+        frame = (
+            self.source.group_by("category")
+            .agg(total="sum(sample)")
+            .having(sl.col("total") > 1)
+            .sort("total")
+            .limit(2, offset=1)
+        )
+        self.assertEqual(
+            frame.statement,
+            "SELECT category,sum(sample) AS total FROM 'events.vortex' "
+            "GROUP BY category HAVING total > 1 ORDER BY total ASC LIMIT 2 OFFSET 1",
+        )
+
+    def test_native_having_and_sort_do_not_render_the_parent(self) -> None:
+        source = sl.read_vortex("events.vortex", client=SimpleNamespace(transport="native"))
+        grouped = source.group_by("category").agg(total="sum(sample)")
+        with patch.object(type(grouped), "_relation_statement", side_effect=AssertionError):
+            frame = grouped.having(sl.col("total") > 1).sort("total").limit(2, offset=1)
+            self.assertEqual(
+                [op.kind for op in frame.operations[-3:]], ["having", "sort", "limit"]
+            )
+            with self.assertRaisesRegex(ValueError, "HAVING must follow"):
+                frame.having(sl.col("total") > 1)
+
     def test_repeated_limits_keep_each_range_as_a_nested_stage(self) -> None:
         frame = self.source.limit(10, offset=3).limit(4, offset=2)
         self.assertEqual(

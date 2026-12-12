@@ -18,14 +18,34 @@ pub(super) fn write(
     source: PreparedVortexSource,
     cancellation: &CancellationToken,
 ) -> Result<WrittenVortexRelationalFanout> {
-    let (policy, physical) = policy.with_writer_sink_physical_policy_for_request(request);
-    let source_rows = source.file().row_count();
+    let (policy, _) = policy.with_writer_sink_physical_policy_for_request(request);
     let operation = native::prepared_dispatch::prepare_primitive_from_source(
         request,
         policy,
         source,
         cancellation,
     )?;
+    write_prepared_primitive(&operation, request, targets, overwrite, cancellation)
+}
+
+/// Deliver a previously bound file primitive through the native sink owner.
+/// The request describes the output evidence. Only the prepared operation
+/// supplies rows, ordering, effects, quotas and the cancellation owner.
+///
+/// # Errors
+/// Rejects missing file inputs, invalid targets, changed generations, resource
+/// pressure, cancellation and failures during execution or publication.
+pub fn write_prepared_primitive(
+    operation: &native::prepared_relational::PreparedVortexRelational,
+    request: &Request,
+    targets: &[(PathBuf, Format)],
+    overwrite: bool,
+    cancellation: &CancellationToken,
+) -> Result<WrittenVortexRelationalFanout> {
+    cancellation.check()?;
+    #[cfg(not(feature = "vortex-write"))]
+    super::preflight_targets(targets, overwrite)?;
+    let (source_rows, physical) = operation.primitive_writer_metadata(request)?;
     #[cfg(feature = "vortex-write")]
     let (execution, mut outputs, replay) = {
         let written = operation.write_many_shared_controlled(targets, overwrite, cancellation)?;

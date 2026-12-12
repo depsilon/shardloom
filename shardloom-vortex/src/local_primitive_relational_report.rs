@@ -79,9 +79,10 @@ pub(super) fn certificate(
     let parquet_sources = input.map_or(0, |input| input.columnar_parquet_sources);
     let parquet_only = columnar > 0 && columnar == parquet_sources;
     let metadata_counts = input.map_or(0, |input| input.metadata_count_sources);
-    let columnar_data = input.is_some_and(|input| {
-        input.columnar_rows_decoded > 0 || input.columnar_schema_discovery_read_bytes > 0
-    });
+    let columnar_data = metrics.table_batch_converted.get()
+        || input.is_some_and(|input| {
+            input.columnar_rows_decoded > 0 || input.columnar_schema_discovery_read_bytes > 0
+        });
     let data_work = metrics.data_scans.get() > 0 || columnar_data;
     let file_projection = metrics.pipeline.root_file_projection.get();
     let source_kind = if parquet_only {

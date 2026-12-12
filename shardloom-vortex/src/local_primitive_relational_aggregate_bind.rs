@@ -41,21 +41,58 @@ impl Binder<'_> {
         aggregate: &VortexRelationalAggregate,
         depth: usize,
     ) -> Result<Option<Node>> {
-        use super::super::{LocalVortexScanPlan, ScanSource};
-        use crate::relational_query::VortexRelationalPlan;
-        let VortexRelationalPlan::Scan(scan) = &aggregate.input else {
-            return Ok(None);
-        };
         let [measure] = aggregate.measures.as_slice() else {
             return Ok(None);
         };
-        if scan.predicate.is_some()
-            || !matches!(scan.projection, shardloom_plan::ProjectionRequest::All)
-            || aggregate.grouping_sets.is_some()
+        if aggregate.grouping_sets.is_some()
             || !aggregate.group_by.is_empty()
             || !measure.function.eq_ignore_ascii_case("count")
             || measure.input_columns().next().is_some()
             || depth >= crate::relational_query::NATIVE_RECURSION_LIMIT
+        {
+            return Ok(None);
+        }
+        self.cardinality_plan(&aggregate.input, depth + 1)
+    }
+
+    fn cardinality_plan(
+        &mut self,
+        plan: &crate::relational_query::VortexRelationalPlan,
+        depth: usize,
+    ) -> Result<Option<Node>> {
+        use super::super::{LocalVortexScanPlan, ScanSource};
+        use crate::relational_query::{
+            VortexRelationalPlan as Plan, VortexRelationalSetKind as SetKind,
+        };
+        self.cancellation.check()?;
+        if depth > crate::relational_query::NATIVE_RECURSION_LIMIT {
+            return Ok(None);
+        }
+        if let Plan::Set(set) = plan
+            && set.kind == SetKind::UnionAll
+        {
+            let Some(left) = self.cardinality_plan(&set.left, depth + 1)? else {
+                return Ok(None);
+            };
+            let Some(right) = self.cardinality_plan(&set.right, depth + 1)? else {
+                return Ok(None);
+            };
+            self.charge(4096)?;
+            return Ok(Some(Node {
+                fields: Vec::new(),
+                kind: NodeKind::Set {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    kind: SetKind::UnionAll,
+                    names: Vec::new(),
+                },
+            }));
+        }
+        let Plan::Scan(scan) = plan else {
+            return Ok(None);
+        };
+        if scan.predicate.is_some()
+            || !matches!(scan.projection, shardloom_plan::ProjectionRequest::All)
         {
             return Ok(None);
         }

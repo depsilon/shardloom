@@ -6,14 +6,11 @@ use super::{
     PublicExecutionSession, PublicSourcePreparations, PublicVortexPrimitive as Kind,
     PublicWorkflowRoutePlan, PublicWorkflowRouteRequest, ShardLoomError,
     append_native_result_schema_fields, append_native_vortex_materializing_primitive_fields, emit,
-    emit_owned_collect, execution_attachment_fields, native_vortex_bound_request_and_arg,
-    native_vortex_materializing_error, native_vortex_materializing_policy,
-    normalized_vortex_primitive, resident_count, resident_count_where, resident_relational,
+    emit_owned_collect, execution_attachment_fields, native_vortex_materializing_error,
+    native_vortex_materializing_policy, native_vortex_request_and_arg, normalized_vortex_primitive,
+    resident_count, resident_count_where, resident_relational,
 };
-use shardloom_vortex::local_primitives::{
-    prepared_dispatch,
-    prepared_relational::{self, CollectedVortexRelational},
-};
+use shardloom_vortex::local_primitives::prepared_relational::{self, CollectedVortexRelational};
 
 struct Delivery<'a> {
     request: &'a PublicWorkflowRouteRequest,
@@ -53,7 +50,12 @@ pub(super) fn run(
         fields,
     };
     match delivery.execute(session, preparations, admission) {
-        Ok(exit) if exit == ExitCode::SUCCESS => exit,
+        Ok(exit) if exit == ExitCode::SUCCESS => {
+            if binding.mode != "single_file" {
+                session.clear_operation_slots();
+            }
+            exit
+        }
         result => {
             // A failure is terminal. Never replace a source and retry mid-call.
             session.clear_operation_slots();
@@ -98,58 +100,61 @@ impl Delivery<'_> {
     ) -> Result<ExitCode, ShardLoomError> {
         admission.check()?;
         self.validate()?;
-        let (request, argument, _) =
-            native_vortex_bound_request_and_arg(self.request, self.kind, self.binding)?;
+        let uri = shardloom_core::DatasetUri::new(self.request.input_uri.as_deref().ok_or_else(
+            || ShardLoomError::InvalidOperation("primitive source is absent".into()),
+        )?)?;
+        let (request, argument) =
+            native_vortex_request_and_arg(self.request, self.kind, uri.clone())?;
         let policy = native_vortex_materializing_policy(self.request)?;
         let owner = admission.native_session()?;
-        prepared_relational::validate_session_policy(policy, owner)?;
         let cancellation = admission.cancellation();
-        let uri = request
-            .source_uri
-            .as_ref()
-            .ok_or_else(|| ShardLoomError::InvalidOperation("primitive source is absent".into()))?;
-        let reused = session.relational.as_ref().is_some_and(|entry| {
-            entry.matches(self.request, preparations)
-                && entry.primitive_source.as_ref() == Some(uri)
-        });
-        let mut opened = false;
+        let reused = self.binding.mode == "single_file"
+            && session.relational.as_ref().is_some_and(|entry| {
+                entry.matches(self.request, preparations)
+                    && entry.primitive_source.as_ref() == Some(&uri)
+            });
+        let opens_before = owner.snapshot().prepared_source_opens;
         if !reused {
             session.clear_operation_slots();
-            let (source, retained) = if preparations.is_empty()
-                && let Some(cached) =
-                    session.get_or_prepare_uri_source(uri, owner, &cancellation)?
-            {
-                cached
-            } else {
-                (
-                    prepared_dispatch::prepare_source_in_session(
-                        &request,
-                        policy,
-                        owner,
-                        &cancellation,
-                    )?,
-                    false,
-                )
+            if self.binding.mode != "single_file" {
+                session.evict_prepared_request_inputs(self.request);
+                session.evict_prepared_binding(self.binding);
+            }
+            let mut cache = |uri: &shardloom_core::DatasetUri| {
+                session
+                    .get_or_prepare_uri_source(uri, owner, &cancellation)
+                    .map(|entry| entry.map(|(source, _)| source))
             };
-            opened = !retained;
-            let operation = prepared_dispatch::prepare_primitive_from_source(
+            let (operation, _, _) = resident_relational::prepare_declared_primitive(
+                self.request,
                 &request,
-                policy,
-                preparations.attach(source)?,
+                Some(self.binding),
+                preparations.clone(),
+                owner,
                 &cancellation,
+                Some(&mut cache),
             )?;
             session.relational = Some(resident_relational::PreparedPublicRelational::primitive(
                 self.request,
-                uri.clone(),
+                uri,
                 operation,
                 preparations.clone(),
             ));
         }
+        let opened = !reused && owner.snapshot().prepared_source_opens > opens_before;
         let prepared = session.relational.as_ref().ok_or_else(|| {
             ShardLoomError::InvalidOperation("primitive preparation did not complete".into())
         })?;
         let operation = &prepared.operation;
         let collected = match self.kind {
+            Kind::Count if self.binding.mode != "single_file" => {
+                let (count, rows) = operation.collect_count_rows(&cancellation)?;
+                self.fields.extend([
+                    ("count".into(), count.to_string()),
+                    ("result_known".into(), "true".into()),
+                ]);
+                rows
+            }
             Kind::Count | Kind::CountWhere => {
                 let (count, rows) = operation.collect_count_rows(&cancellation)?;
                 if self.kind == Kind::Count {
@@ -212,8 +217,11 @@ impl Delivery<'_> {
             &mut fields,
             result,
             argument,
-            opened,
-            reused,
+            resident_relational::HandleUse {
+                reused,
+                retained: self.binding.mode == "single_file",
+                footer_opened_this_call: Some(opened),
+            },
             request,
             policy,
         );
@@ -237,7 +245,10 @@ impl Delivery<'_> {
         ]);
         match self.kind {
             Kind::Aggregate => fields.extend([
-                ("resident_aggregate_handle_retained".into(), "true".into()),
+                (
+                    "resident_aggregate_handle_retained".into(),
+                    (self.binding.mode == "single_file").to_string(),
+                ),
                 (
                     "resident_aggregate_lowering_reused".into(),
                     (reused
@@ -249,9 +260,12 @@ impl Delivery<'_> {
                     .to_string(),
                 ),
             ]),
-            Kind::SortRows | Kind::CountWhere => {}
+            Kind::SortRows | Kind::Count | Kind::CountWhere => {}
             _ => fields.extend([
-                ("resident_unary_handle_retained".into(), "true".into()),
+                (
+                    "resident_unary_handle_retained".into(),
+                    (self.binding.mode == "single_file").to_string(),
+                ),
                 // The primitive declaration, including pivot, is lowered once.
                 // The relational fields separately disclose any schema discovery.
                 ("resident_unary_lowering_reused".into(), reused.to_string()),
@@ -286,8 +300,7 @@ fn append_evidence(
     fields: &mut Vec<(String, String)>,
     result: &prepared_relational::ExecutedVortexRelational,
     argument: &str,
-    opened: bool,
-    reused: bool,
+    handle: resident_relational::HandleUse,
     request: &shardloom_vortex::VortexQueryPrimitiveRequest,
     policy: shardloom_vortex::VortexLocalPrimitiveExecutionPolicy,
 ) {
@@ -324,7 +337,7 @@ fn append_evidence(
             ),
             (
                 "resident_footer_open_performed_this_call".into(),
-                opened.to_string(),
+                handle.footer_opened_this_call.unwrap_or(false).to_string(),
             ),
             (
                 "resident_source_generation_validation".into(),
@@ -334,12 +347,7 @@ fn append_evidence(
     } else {
         let envelope = policy.resource_envelope();
         super::append_local_primitive_resource_envelope_fields(fields, &envelope);
-        resident_relational::append_execution_with_footer_open(
-            fields,
-            result,
-            reused,
-            Some(opened),
-        );
+        resident_relational::append_execution(fields, result, handle);
         // A typed pipeline completed the declared primitive. Keep its
         // actual operator evidence and the explicit absence of a separate
         // file-kernel report or independent correctness certificate.

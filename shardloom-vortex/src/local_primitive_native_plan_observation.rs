@@ -97,7 +97,20 @@ fn project(
     Ok(())
 }
 
-// Prefix order. A join has two children. A scan is a leaf. Unpack fused
+fn children<const PHYSICAL: bool>(
+    left: &Node,
+    right: &Node,
+    out: &mut String,
+    budget: &mut u8,
+) -> fmt::Result {
+    describe::<PHYSICAL>(left, out, budget)?;
+    out.push(',');
+    describe::<PHYSICAL>(right, out, budget)?;
+    out.push(')');
+    Ok(())
+}
+
+// Prefix order. A join or set has two children. A scan is a leaf. Unpack fused
 // stages and include even direct projections so extra invocations are visible.
 fn describe<const PHYSICAL: bool>(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
     *budget = budget.checked_sub(1).ok_or(fmt::Error)?;
@@ -184,16 +197,18 @@ fn describe<const PHYSICAL: bool>(node: &Node, out: &mut String, budget: &mut u8
             window(out, spec)?;
             input
         }
+        NodeKind::Set {
+            left, right, kind, ..
+        } => {
+            write!(out, "{kind:?}(")?;
+            return children::<PHYSICAL>(left, right, out, budget);
+        }
         NodeKind::Join { left, right, spec } if spec.asof.is_none() && spec.condition.is_none() => {
             let retained = (0..spec.columns.len())
                 .filter(|&index| spec.retains(index))
                 .count();
             write!(out, "{:?}{}.{retained}(", spec.kind, spec.left_keys.len())?;
-            describe::<PHYSICAL>(left, out, budget)?;
-            out.push(',');
-            describe::<PHYSICAL>(right, out, budget)?;
-            out.push(')');
-            return Ok(());
+            return children::<PHYSICAL>(left, right, out, budget);
         }
         _ => return Err(fmt::Error),
     };

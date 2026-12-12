@@ -8,7 +8,7 @@ use shardloom_vortex::{
     VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest,
     local_primitives::prepared_relational::{
         VortexRelationalPreparation, prepare_relational_with_dynamic_inputs_in_session_controlled,
-        prepare_relational_with_schema_in_session_controlled, validate_session_policy,
+        prepare_relational_with_owner, validate_session_policy,
     },
     resident_session::ResidentVortexSession,
 };
@@ -79,8 +79,6 @@ pub(super) fn prepare_primitive_in_session_with_cache(
     cancellation: &CancellationToken,
     cache: Option<SourceCacheFn<'_>>,
 ) -> Result<(PreparedVortexRelational, bool, usize)> {
-    use shardloom_vortex::local_primitives::prepared_dispatch::primitive_scan;
-    let workflow = request;
     let uri = DatasetUri::new(
         request
             .input_uri
@@ -89,8 +87,29 @@ pub(super) fn prepare_primitive_in_session_with_cache(
     )?;
     let primitive = super::super::super::normalized_vortex_primitive(request)
         .ok_or_else(|| failed("primitive declaration is absent"))?;
-    let (request, _) = super::super::super::native_vortex_request_and_arg(request, primitive, uri)?;
-    let declaration = crate::native::NativeRelationDeclaration::new(primitive_scan(&request)?)?;
+    let (payload, _) = super::super::super::native_vortex_request_and_arg(request, primitive, uri)?;
+    prepare_declared_primitive(
+        request,
+        &payload,
+        None,
+        preparations,
+        session,
+        cancellation,
+        cache,
+    )
+}
+
+pub(in crate::public_workflow_route) fn prepare_declared_primitive(
+    workflow: &PublicWorkflowRouteRequest,
+    request: &VortexQueryPrimitiveRequest,
+    binding: Option<&super::NativeVortexInputBinding>,
+    preparations: super::PublicSourcePreparations,
+    session: &ResidentVortexSession,
+    cancellation: &CancellationToken,
+    cache: Option<SourceCacheFn<'_>>,
+) -> Result<(PreparedVortexRelational, bool, usize)> {
+    use shardloom_vortex::local_primitives::prepared_dispatch::primitive_scan;
+    let declaration = crate::native::NativeRelationDeclaration::new(primitive_scan(request)?)?;
     let declaration_bytes = declaration
         .metadata_bytes
         .checked_add(
@@ -109,7 +128,8 @@ pub(super) fn prepare_primitive_in_session_with_cache(
         cancellation,
         metadata,
         BindingOptions {
-            primitive: Some(&request),
+            primitive: Some(request),
+            binding,
             preparations,
             cache,
             ..BindingOptions::default()
@@ -152,6 +172,7 @@ pub(super) struct BindingOptions<'a, 'cache> {
     pub(super) preparations: super::PublicSourcePreparations,
     pub(super) cache: Option<SourceCacheFn<'cache>>,
     pub(super) primitive: Option<&'a VortexQueryPrimitiveRequest>,
+    pub(super) binding: Option<&'a super::NativeVortexInputBinding>,
 }
 
 pub(super) fn prepare_native_with_sources_and_cache(
@@ -164,7 +185,14 @@ pub(super) fn prepare_native_with_sources_and_cache(
     mut options: BindingOptions<'_, '_>,
 ) -> Result<(PreparedVortexRelational, bool, usize)> {
     cancellation.check()?;
-    let policy = native_vortex_materializing_policy(request)?;
+    let mut policy = native_vortex_materializing_policy(request)?;
+    if let Some(primitive) = options.primitive
+        && super::super::super::is_write_request(request)
+    {
+        policy = policy
+            .with_writer_sink_physical_policy_for_request(primitive)
+            .0;
+    }
     validate_session_policy(policy, session)?;
     validate_admission(declaration, session, &metadata)?;
     let initialize_inputs = |schemas: &mut VortexRelationalPreparation<'_>| {
@@ -186,6 +214,7 @@ pub(super) fn prepare_native_with_sources_and_cache(
             cancellation,
             &mut metadata,
             options.schema_aliases,
+            options.binding,
         )?;
         sources = resolved.sources;
         let uses = resolved.uses;
@@ -240,7 +269,11 @@ pub(super) fn prepare_native_with_sources_and_cache(
     // its cancellation scope. Never mint a second quota from the flags.
     #[cfg(feature = "vortex-write")]
     let operation = if let Some(primitive) = options.primitive {
-        operation.with_primitive_spill(primitive)?
+        if dynamic {
+            operation.with_primitive_spill(primitive)?
+        } else {
+            operation
+        }
     } else if let Some(spill) = &request.spill {
         operation.with_spill(spill.relational()?)?
     } else {
@@ -281,9 +314,10 @@ fn prepare_static_native_operation(
     sources: &mut Sources,
     options: &mut BindingOptions<'_, '_>,
 ) -> Result<PreparedVortexRelational> {
-    prepare_relational_with_schema_in_session_controlled(
+    prepare_relational_with_owner(
         policy,
-        session,
+        session.clone(),
+        options.primitive,
         |schemas| {
             // Static callers historically establish their input ownership
             // and cancellation before file admission. Preserve that order
@@ -297,6 +331,7 @@ fn prepare_static_native_operation(
                 cancellation,
                 metadata,
                 options.schema_aliases,
+                options.binding,
             )?;
             *sources = resolved.sources;
             register_local_sources(sources, schemas)?;
@@ -417,6 +452,7 @@ fn resolve_sources(
     cancellation: &CancellationToken,
     metadata: &mut shardloom_exec::live_memory::MemoryLease,
     schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
+    binding: Option<&super::NativeVortexInputBinding>,
 ) -> Result<ResolvedDeclaration> {
     let declared = declaration
         .sources
@@ -447,7 +483,7 @@ fn resolve_sources(
         } else if leaf.memory_input.is_some() {
             vec![DatasetUri::new(leaf.path.to_string_lossy())?]
         } else {
-            sources.resolve(leaf, request, Some(&session.shared_memory_pool()))?
+            sources.resolve(leaf, request, &session.shared_memory_pool(), binding)?
         };
         let bytes = uris.iter().try_fold(0_u64, |sum, uri| {
             let bytes = u64::try_from(uri.as_str().len())

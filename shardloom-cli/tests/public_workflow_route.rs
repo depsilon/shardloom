@@ -4,6 +4,10 @@ use std::process::Command;
 #[path = "support/complete_result.rs"]
 mod complete_result;
 
+#[cfg(all(unix, feature = "vortex-local-primitives"))]
+#[path = "support/public_native_collections.rs"]
+mod native_collections;
+
 #[cfg(all(
     unix,
     feature = "vortex-local-primitives",
@@ -1171,6 +1175,13 @@ fn public_sql_file_collections_return_complete_typed_rows_and_shared_writers() {
                 complete_result::field_value(&report, "result_schema_format"),
                 "vortex.dtype.serde.v1"
             );
+            if !query.contains("WHERE") {
+                assert_eq!(complete_result::field_value(&report, "data_read"), "false");
+                assert_eq!(
+                    complete_result::field_value(&report, "relational_scan_rows_delivered"),
+                    "0"
+                );
+            }
             assert_eq!(
                 complete_result::field_value(&report, "public_workflow_fallback_attempted"),
                 "false"
@@ -1459,6 +1470,77 @@ fn run_facade(args: &[&str]) -> (bool, String) {
     )
 }
 
+#[cfg(not(all(unix, feature = "vortex-local-primitives")))]
+#[test]
+fn disabled_build_cannot_collect_or_export_through_another_owner() {
+    let root =
+        std::env::temp_dir().join(format!("shardloom-disabled-owner-{}", std::process::id()));
+    let absent = root.join("absent.vortex");
+    let target = root.join("result.jsonl");
+    assert!(!root.exists());
+    for request in ["collect", "write_jsonl"] {
+        let mut args = vec![
+            "run",
+            "dataframe",
+            "--input",
+            absent.to_str().unwrap(),
+            "--input-format",
+            "vortex",
+            "--execution-policy",
+            "native_vortex",
+            "--vortex-primitive",
+            "count",
+            "--request",
+            request,
+            "--bounded",
+            "true",
+            "--memory-gb",
+            "1",
+            "--max-parallelism",
+            "1",
+            "--format",
+            "json",
+        ];
+        if request != "collect" {
+            args.extend(["--output", target.to_str().unwrap()]);
+        }
+        let (ok, stdout) = run_facade(&args);
+        assert!(!ok);
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["status"], "unsupported");
+        assert_eq!(
+            complete_result::field_value(&report, "runtime_execution"),
+            "false"
+        );
+        assert_eq!(
+            complete_result::field_value(&report, "execution"),
+            "blocked_before_execution"
+        );
+        assert_eq!(report["diagnostics"][0]["code"], "SL_NOT_IMPLEMENTED");
+        assert_eq!(
+            complete_result::field_value(&report, "source_io_performed"),
+            "false"
+        );
+        assert_eq!(
+            complete_result::field_value(&report, "output_io_performed"),
+            "false"
+        );
+        assert_eq!(
+            complete_result::field_value(&report, "execution_resource_declared_memory_bytes"),
+            "1073741824"
+        );
+        assert_eq!(
+            complete_result::field_value(&report, "execution_resource_admitted_memory_bytes"),
+            "unavailable"
+        );
+        assert_eq!(
+            complete_result::field_value(&report, "execution_resource_admission_status"),
+            "not_observed"
+        );
+        assert!(!root.exists());
+    }
+}
+
 #[test]
 fn public_route_preserves_deliberately_loaded_environment_cpu_and_memory_budgets() {
     for grant in [1, 3, 17, 64, 128] {
@@ -1714,6 +1796,16 @@ fn public_run_native_vortex_filtered_aggregate_emits_direct_scan_state_evidence(
     assert!(stdout.contains(&field("external_engine_invoked", "false")));
 }
 
+#[cfg(all(unix, feature = "vortex-local-primitives"))]
+fn assert_scalar_result(stdout: &str, expected: serde_json::Value) {
+    let collected = serde_json::from_str(stdout).unwrap();
+    assert_eq!(complete_result::rows(&collected), [expected]);
+    assert_eq!(
+        complete_result::field_value(&collected, "output_row_count"),
+        "1"
+    );
+}
+
 #[cfg(feature = "vortex-local-primitives")]
 #[test]
 fn public_run_native_vortex_directory_count_uses_partitioned_binding() {
@@ -1762,6 +1854,10 @@ fn public_run_native_vortex_directory_count_uses_partitioned_binding() {
         "sequential_capillary_parts"
     )));
     assert!(stdout.contains(&field("native_vortex_partitioned_input_binding", "true")));
+    #[cfg(unix)]
+    {
+        assert_scalar_result(&stdout, serde_json::json!({"count_all":10}));
+    }
     assert!(stdout.contains(&field("local_primitive_rows_scanned", "10")));
     assert!(stdout.contains(&field("local_primitive_rows_selected", "10")));
     assert!(stdout.contains(&field("local_primitive_mode", "metadata_preserving_count")));
@@ -1904,6 +2000,7 @@ fn public_run_native_vortex_manifest_aggregate_uses_partitioned_state() {
     assert!(stdout.contains(&field("local_primitive_rows_projected", "1")));
     #[cfg(unix)]
     {
+        assert_scalar_result(&stdout, serde_json::json!({"sum_metric":300.0,"rows":10}));
         assert!(stdout.contains(&field(
             "local_primitive_mode",
             "metadata_preserving_aggregate"
