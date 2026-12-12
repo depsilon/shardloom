@@ -26,8 +26,10 @@ phase plan first.
   cover required errors, cancellation, memory pressure and independent
   Vortex readback. On macOS, 3,396 workspace tests, 1,316 release-feature
   CLI tests and 4,617 Vortex library tests passed. The latter excluded
-  42 ignored cases. The installed Python 3.13 wheel passed 518 tests
-  without skips. These suites overlap. Hosted integration is tracked on the
+  42 ignored cases. The first Python 3.13 wheel passed 518 tests. After
+  correcting joined names, all 521 installed tests passed without skips,
+  including typed consumers of joins across unions and a pivot. These
+  suites overlap. Hosted integration is tracked on the
   PR. The [research candidates](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
   remain subject to feasibility and measurement. The comparison remains
   paused with both failed observations preserved. Broader items 19 and

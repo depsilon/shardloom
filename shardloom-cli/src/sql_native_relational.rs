@@ -506,6 +506,33 @@ impl Lowered {
         Err(ShardLoomError::missing_input_column(name))
     }
 
+    /// Resolve a typed consumer against the visible parent before the
+    /// declaration is spliced into the plan and demand pruning sees its keys.
+    /// A projection publishes its own names, so only the direct edge owns
+    /// these qualifiers. No source or schema lookup is needed here.
+    pub(crate) fn resolve_typed_stage(&self, stage: &mut Plan) -> NativeResult<()> {
+        if !self.columns.iter().any(|name| name.contains('.')) {
+            return Ok(());
+        }
+        match stage {
+            Plan::Project(node) => {
+                for (_, value) in &mut node.expressions {
+                    map_columns(value, &mut |name| self.resolve(name))?;
+                }
+            }
+            Plan::Filter(node) => {
+                map_columns(&mut node.predicate, &mut |name| self.resolve(name))?;
+            }
+            Plan::Sort(node) => {
+                for key in &mut node.keys {
+                    key.column = ColumnRef::new(self.resolve(key.column.as_str())?)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn project(self, expressions: Vec<(String, Expression)>) -> Self {
         Self {
             columns: expressions.iter().map(|(name, _)| name.clone()).collect(),

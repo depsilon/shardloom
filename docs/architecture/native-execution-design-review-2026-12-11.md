@@ -207,6 +207,17 @@ exercise both former failures with real bindings and files.
    boundary can still render a complete statement. The [declaration checks](../../python/tests/test_dataframe_offset.py)
    cover ordering and `HAVING` with an offset, both before configuring a
    transport and with SQL rendering disabled for a live native parent.
+
+   A join publishes qualified fields. With `f.id`, `f.amount`, `d.id` and
+   `d.label`, a typed projection can ask for `amount` but must qualify `id`.
+   The [bound parent](../../shardloom-cli/src/native_runtime_plan.rs)
+   now supplies its visible names to the [same resolver as SQL](../../shardloom-cli/src/sql_native_relational.rs)
+   before pruning. A sort on `label` therefore keeps `d.label` even if
+   only `amount` is returned. A rename ends the previous scope. The
+   [typed tests](../../python/tests/test_native_expression_binding.py)
+   exercise both short and compacted branches of a union and a join over a
+   pivot. The pivot's live result can supply names to a direct consumer
+   without making that result reusable.
 3. **Prepare once and deliver the same result.** A [primitive declaration](../../shardloom-vortex/src/local_primitive_relational_request_plan.rs)
    lowers to native operators. The [command adapter](../../shardloom-cli/src/public_resident_primitive.rs)
    selects count delivery, bounded rows or a JSON Lines result. The
@@ -674,21 +685,22 @@ ignored manual, external and fixture-generation cases remain separate.
 The patched layout provider passed 783 standalone tests. The suites
 overlap. Counts are separate and describe the inputs tested.
 
-On macOS with Python 3.13 the optimized wheel passed all 518 installed
+On macOS with Python 3.13 the optimized wheel passed all 521 installed
 tests with no skips. A fresh install verified the packaged CLI and native
 library against their build hashes, ran the suite and verified removal.
 The optimized CLI passed three golden workflows, all 153 rows of the
 admitted semantics matrix (including expected denials) and eight diagnostic
-commands. A separate build with the observation feature passed 56 focused
+commands. A separate build with the observation feature passed 60 focused
 Python cases, including the five-interface checks. The release build omits
 that feature. The [grouped CI job](../release/ci-gate-matrix.md) passed 26
 output and credit window tests and 14 provider tests locally with the same
 instrumented Rust binary.
 
-Two interface checks caught regressions during this work. The first optimized run
-lost the guidance for an incomplete sampling request. The Python core
-suite found that ordering a declaration tried to look up a transport before
-one existed. Both original tests now pass. Python's core unittest run
+The first optimized run lost the guidance for an incomplete sampling request.
+The Python core suite found that ordering a declaration tried to look up a
+transport before one existed. Review then identified the joined-name issue
+above. The old binding rejected a unique field and misreported an ambiguous
+key as missing. The regression tests now pass. Python's core unittest run
 reported 907 tests and 74 skips in the source-only environment. The
 release-script shard passed 175 tests. The reduced feature checks warned
 about unused helpers. The macOS debug linker warned about compact unwind
@@ -726,6 +738,7 @@ python3 examples/source-interfaces/run.py --binary "$SHARDLOOM_SURFACE_TEST_BINA
 (
   cd python/tests
   python3 -m unittest test_native_analytical_workflows_binding test_native_application_batch_binding test_connected_programming test_native_binding
+  python3 -m unittest test_native_expression_binding
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_file_join_window_prunes_the_private_side_on_every_surface
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_mixed_daily_report_ranking_replay_and_reopen
   python3 -m unittest test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_projection_errors_match_before_scan_demand_across_all_surfaces

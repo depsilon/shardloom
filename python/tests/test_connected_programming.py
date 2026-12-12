@@ -332,6 +332,48 @@ class ConnectedProgrammingTests(unittest.TestCase):
             {"value": 3, "amount": 13, "label": 103},
         ))
 
+    def test_joined_typed_stages_resolve_only_visible_names_before_pruning(self):
+        from shardloom._relational_sql import _render_stages
+
+        context = self.context()
+        key = self.sl.col("id")
+        left = context.range(0, 5, column="id").select("id", (key + 10).alias("amount"))
+        right = context.range(2, 4, column="id").select("id", (key + 100).alias("label"))
+        joined = left.join(right, on="id")
+        sql = context.sql(
+            "SELECT * FROM orders AS f JOIN labels AS d ON f.id=d.id",
+            relations={"orders": left, "labels": right},
+        )
+        amount, label = self.sl.col("amount"), self.sl.col("label")
+        for origin, source in (("DataFrame", joined), ("SQL", sql)):
+            with self.subTest(origin=origin):
+                # The join itself has SQL syntax. Its typed consumers do not
+                # need to render a second statement to resolve column names.
+                frame = source.filter(amount > 11).sort("label", descending=True).select(
+                    "amount", (amount + label).alias("total")
+                )
+                with patch("shardloom._relational_sql._render_stages", wraps=_render_stages) as render:
+                    self.assertEqual([name for name, _ in frame.schema()], ["amount", "total"])
+                    result = frame.collect(check=True)
+                    self.assertEqual(result.to_rows(), (
+                        {"amount": 13, "total": 116}, {"amount": 12, "total": 114},
+                    ))
+                    self.assertFalse(result.envelope.fallback.attempted)
+                    for call in render.call_args_list:
+                        self.assertEqual([op.kind for op in call.args[1]], ["join"])
+                # A sort or filter can need a field the final projection drops.
+                self.assertEqual(source.sort("label", descending=True).select("amount").collect().to_rows(),
+                                 ({"amount": 13}, {"amount": 12}))
+                self.assertEqual(source.filter(label == 103).select("amount").collect().to_rows(),
+                                 ({"amount": 13},))
+                for invalid in (source.select("id"), source.sort("id"), source.filter(self.sl.col("id") > 0)):
+                    with self.assertRaisesRegex(self.sl.ShardLoomCommandError, 'column "id" is ambiguous'):
+                        invalid.collect()
+                renamed = source.select("f.id AS id", "d.label AS amount")
+                self.assertEqual(renamed.filter(amount == 102).select("id").collect().to_rows(), ({"id": 2},))
+                with self.assertRaisesRegex(self.sl.ShardLoomCommandError, "label"):
+                    renamed.select("label").collect()
+
     def test_exact_scalar_values_and_parameter_errors(self):
         context = self.context()
         value = "x'); SELECT bad FROM secret; --"

@@ -391,6 +391,22 @@ impl NativeRelationDeclaration {
         Ok(declaration)
     }
 
+    /// These templates consume exactly one occurrence of their parent. A
+    /// dynamic result can flow into that occurrence without being replayed.
+    fn direct_stage(&self) -> bool {
+        let Body::Typed(template) = &self.body else {
+            return false;
+        };
+        let input = match template.as_ref() {
+            Plan::Project(node) => &node.input,
+            Plan::Filter(node) => &node.input,
+            Plan::Sort(node) => &node.input,
+            Plan::Limit(node) => &node.input,
+            _ => return false,
+        };
+        matches!(input, Plan::Input(_))
+    }
+
     /// Produce action-local operator descriptions only after the caller has
     /// reserved `metadata_bytes`. The explicit work stack also owns failure
     /// cleanup; composing a long declaration does not grow the call stack.
@@ -398,7 +414,7 @@ impl NativeRelationDeclaration {
         &self,
         lower_sql: &mut impl FnMut(&Self, Option<&Plan>) -> Result<Plan>,
         cancellation: &CancellationToken,
-        lowered_input: Option<(usize, &Plan)>,
+        lowered_input: Option<(usize, &Lowered)>,
         template: Option<&Plan>,
     ) -> Result<Plan> {
         let template = match template {
@@ -409,6 +425,11 @@ impl NativeRelationDeclaration {
             },
         };
         let mut plan = template.clone();
+        if let Some((_, input)) = lowered_input
+            && self.direct_stage()
+        {
+            input.resolve_typed_stage(&mut plan)?;
+        }
         let mut pending = vec![(&mut plan, self)];
         while let Some((node, declaration)) = pending.pop() {
             cancellation.check()?;
@@ -418,17 +439,16 @@ impl NativeRelationDeclaration {
                         && *index == slot
                         && std::ptr::eq(declaration, self)
                     {
-                        *node = lowered.clone();
+                        *node = lowered.plan.clone();
                         continue;
                     }
                     let input = declaration
                         .inputs
                         .get(index)
                         .ok_or_else(|| failed("native declaration input is not bound"))?;
-                    // Lower deep children as bounded pipelines before attaching
-                    // them to a multi-input tree. Cancellation or an error must
-                    // never drop a partially expanded recursive unary chain.
-                    if input.depth > 12 {
+                    // A composed stage needs the same parent namespace under a
+                    // branch as at the root. Keep deep children compact too.
+                    if input.depth > 12 || !input.outer && input.direct_stage() {
                         *node = lower_sql(input, None)?;
                         continue;
                     }
@@ -505,10 +525,9 @@ impl NativeRelationDeclaration {
                 break;
             }
             let (&index, child) = current.inputs.first_key_value().expect("one input");
-            // Correlated inputs acquire their scope at use, while dynamic
-            // inputs may own single-use execution references. Neither is an
-            // ordinary reusable static operator template.
-            if child.outer || child.dynamic {
+            // Correlated children must acquire scope at use. A dynamic child
+            // can pass its resolved columns only to a single consumer.
+            if child.outer || child.dynamic && !current.direct_stage() {
                 break;
             }
             pending.push((current, index));
@@ -576,7 +595,7 @@ impl NativeRelationDeclaration {
             outer,
             lowered_input
                 .as_ref()
-                .map(|(index, lowered)| (*index, &lowered.plan)),
+                .map(|(index, lowered)| (*index, lowered)),
             memo,
         )
     }
@@ -589,7 +608,7 @@ impl NativeRelationDeclaration {
         sources: &Arc<ResolvedSources>,
         cancellation: &CancellationToken,
         outer: Option<&[String]>,
-        lowered_input: Option<(usize, &Plan)>,
+        lowered_input: Option<(usize, &Lowered)>,
         memo: &mut LoweringMemo,
     ) -> Result<Lowered> {
         let mut lower_sql = |declaration: &Self, shared: Option<&Plan>| {
@@ -625,7 +644,7 @@ impl NativeRelationDeclaration {
         sources: &Arc<ResolvedSources>,
         cancellation: &CancellationToken,
         outer: Option<&[String]>,
-        lowered_input: Option<(usize, &Plan)>,
+        lowered_input: Option<(usize, &Lowered)>,
         memo: &mut LoweringMemo,
     ) -> Result<Lowered> {
         if outer.is_some() {

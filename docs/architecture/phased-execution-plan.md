@@ -327,7 +327,7 @@ environments are available. Other item 20 obligations remain below.
       replay grant for a three-output write (CG-11, CG-12, CG-21).
     - [x] Verify installed interfaces and held-out complete workflows, including
       unsupported inputs and release after failure. The [installed wheel checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
-      passed all 518 cases on macOS with Python 3.13.
+      passed all 521 cases on macOS with Python 3.13.
     - [x] Check structured SQL sort and aggregate payloads against the typed
       declaration. Preserve the authorized spill policy and SQL limit. Deny
       conflicting order, offset, limit, measure or alias before input.
@@ -335,6 +335,8 @@ environments are available. Other item 20 obligations remain below.
       their bound parent. Keep SQL syntax where name resolution requires
       the grammar. Compare complete schemas, first errors, physical plans
       and hidden-field demand on the [same actions](native-execution-design-review-2026-12-11.md#how-typed-stages-and-results-share-ownership).
+      Resolve joined fields before pruning. Preserve unique suffixes,
+      ambiguous-key errors and renamed fields across branches and pivots.
     - [x] Use one prepared result for primitive collection, export and replay.
       Check metadata counts, filters, projections, tie order, state pressure,
       delivery failure and real Vortex readback.
