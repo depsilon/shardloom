@@ -1,7 +1,7 @@
 //! Caller-owned persistent workers with bounded input queues and retained-result credits.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex,
@@ -173,6 +173,10 @@ struct Queue {
     peak_jobs: usize,
     active: usize,
     peak_active: usize,
+    configured_worker_limit: usize,
+    // Scopes overlap across callers and can be released in any order.
+    // Each distinct requested ceiling owns a count, bounded by pool size.
+    scoped_worker_limits: BTreeMap<usize, usize>,
     active_worker_limit: usize,
     idle_workers: usize,
     waiting_producers: usize,
@@ -344,6 +348,7 @@ impl ComputePool {
         let mut pool = Self {
             shared: Arc::new(Shared {
                 queue: Mutex::new(Queue {
+                    configured_worker_limit: workers,
                     active_worker_limit: workers,
                     ..Queue::default()
                 }),
@@ -391,26 +396,39 @@ impl ComputePool {
             .active_worker_limit
     }
 
-    /// Adjust the active concurrency ceiling (`1..=worker_count`) without
-    /// spawning or destroying worker threads. Returns the previous ceiling.
+    /// Adjust the persistent concurrency ceiling within the worker count.
+    /// Live scopes can further restrict it. Returns the previous active limit.
+    #[must_use]
     pub fn set_active_worker_limit(&self, limit: usize) -> usize {
         let clamped = limit.clamp(1, self.shared.worker_count);
-        let (previous, should_wake) = {
+        self.update_worker_limits(|queue| queue.configured_worker_limit = clamped)
+            .0
+    }
+
+    fn update_worker_limits(&self, update: impl FnOnce(&mut Queue)) -> (usize, usize) {
+        let (previous, current, should_wake) = {
             let mut queue = self
                 .shared
                 .queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let previous = queue.active_worker_limit;
-            queue.active_worker_limit = clamped;
+            update(&mut queue);
+            let current = queue
+                .scoped_worker_limits
+                .first_key_value()
+                .map_or(queue.configured_worker_limit, |(&limit, _)| {
+                    limit.min(queue.configured_worker_limit)
+                });
+            queue.active_worker_limit = current;
             let should_wake =
-                clamped > previous && !queue.jobs.is_empty() && queue.idle_workers > 0;
-            (previous, should_wake)
+                current > previous && !queue.jobs.is_empty() && queue.idle_workers > 0;
+            (previous, current, should_wake)
         };
         if should_wake {
             self.shared.worker_ready.notify_all();
         }
-        previous
+        (previous, current)
     }
 
     /// Apply a `PulseWeave` report's admitted WIP ceiling to this pool and
@@ -420,14 +438,32 @@ impl ComputePool {
         self.set_active_worker_limit(report.batch_window_size(self.shared.worker_count))
     }
 
-    /// Temporarily scope the active worker ceiling and restore the prior limit on drop.
+    /// Narrow the active ceiling until this specific caller releases its scope.
     #[must_use]
     pub fn scope_active_worker_limit(&self, limit: usize) -> ComputePoolWorkerLimitGuard<'_> {
-        let previous = self.set_active_worker_limit(limit);
+        let limit = limit.clamp(1, self.shared.worker_count);
+        let (_, admitted) = self.update_worker_limits(|queue| {
+            *queue.scoped_worker_limits.entry(limit).or_default() += 1;
+        });
         ComputePoolWorkerLimitGuard {
             pool: self,
-            previous,
+            limit,
+            admitted,
         }
+    }
+
+    /// Bound a request by an applied `PulseWeave` decision and all live grants.
+    /// An advisory report leaves the requested ceiling unchanged.
+    #[must_use]
+    pub fn scope_work(
+        &self,
+        requested: usize,
+        report: Option<&crate::pulseweave::PulseWeaveReport>,
+    ) -> ComputePoolWorkerLimitGuard<'_> {
+        let limit = report.map_or(requested, |report| {
+            requested.min(report.batch_window_size(requested))
+        });
+        self.scope_active_worker_limit(limit)
     }
 
     #[must_use]
@@ -596,15 +632,32 @@ impl ComputePool {
     }
 }
 
-/// Restores the previous [`ComputePool`] active worker limit when dropped.
+/// Releases only this caller's limit when dropped.
 pub struct ComputePoolWorkerLimitGuard<'a> {
     pool: &'a ComputePool,
-    previous: usize,
+    limit: usize,
+    admitted: usize,
+}
+
+impl ComputePoolWorkerLimitGuard<'_> {
+    /// Number of workers admitted when the assignments were made. Other
+    /// requests may temporarily restrict active workers further.
+    #[must_use]
+    pub fn admitted_workers(&self) -> usize {
+        self.admitted
+    }
 }
 
 impl Drop for ComputePoolWorkerLimitGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.pool.set_active_worker_limit(self.previous);
+        self.pool.update_worker_limits(|queue| {
+            if let Some(count) = queue.scoped_worker_limits.get_mut(&self.limit) {
+                *count -= 1;
+                if *count == 0 {
+                    queue.scoped_worker_limits.remove(&self.limit);
+                }
+            }
+        });
     }
 }
 
@@ -966,6 +1019,23 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_worker_scopes_only_narrow_the_live_grant() {
+        let memory = LiveMemoryPool::new(1024).unwrap();
+        let pool = ComputePool::new(4, 8, 512, memory).unwrap();
+        let first = pool.scope_active_worker_limit(2);
+        let second = pool.scope_active_worker_limit(3);
+        assert_eq!(pool.active_worker_limit(), 2);
+        let third = pool.scope_active_worker_limit(2);
+        drop(first);
+        assert_eq!(pool.active_worker_limit(), 2);
+        drop(third);
+        assert_eq!(pool.active_worker_limit(), 3);
+        assert_eq!(pool.set_active_worker_limit(1), 3);
+        drop(second);
+        assert_eq!(pool.active_worker_limit(), 1);
+    }
+
+    #[test]
     fn active_worker_limit_throttles_and_wakes_on_pulseweave_increase() {
         let memory = LiveMemoryPool::new(1024).unwrap();
         let pool = ComputePool::new(4, 8, 512, memory.clone()).unwrap();
@@ -1039,9 +1109,9 @@ mod tests {
             assert_eq!(pool.active_worker_limit(), 1);
             let prev = pool.apply_pulseweave_report(&report);
             assert_eq!(prev, 1);
-            assert_eq!(pool.active_worker_limit(), expected_limit.clamp(1, 4));
+            assert_eq!(pool.active_worker_limit(), 1);
         }
-        assert_eq!(pool.active_worker_limit(), 4);
+        assert_eq!(pool.active_worker_limit(), expected_limit.clamp(1, 4));
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }
