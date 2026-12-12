@@ -248,6 +248,129 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
 }
 
 #[test]
+fn compact_local_selection_sliced_masks_predicates_and_ranked_rows_agree_exhaustively() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let input = source(8);
+    let schema = fields(&input);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut exec = context.native_session().create_execution_ctx();
+            for pattern in 0..=u8::MAX {
+                let selected = |index: usize| pattern & (1 << index) != 0;
+                let rows = (0..8).filter(|&i| selected(i)).collect::<Vec<_>>();
+                let positions = rows.iter().map(|&i| 97 + i as u64).collect::<Vec<_>>();
+                // Place non-selected neighbors and set bits outside the slice, so
+                // the Vortex mask has a non-byte-aligned origin.
+                let outer = Mask::from_indices(
+                    14,
+                    [0].into_iter()
+                        .chain(rows.iter().map(|i| i + 3))
+                        .chain([13]),
+                );
+                let mask = outer.slice(3..11);
+                let contiguous = rows.windows(2).all(|pair| pair[1] == pair[0] + 1);
+                let expected_run = rows
+                    .first()
+                    .and_then(|&first| contiguous.then_some(first..first + rows.len()));
+                assert_eq!(mask_run(&mask), expected_run);
+                for selection in [
+                    LocalSelection::from_mask(&mask, context)?,
+                    LocalSelection::from_predicate(8, context, |row| Ok(selected(row)))?,
+                    LocalSelection::from_source_positions(8, 97, &positions, context)?,
+                ] {
+                    assert_eq!(
+                        matches!(
+                            selection.rows,
+                            AllOr::None | AllOr::All | AllOr::Some(Indices::Run(_))
+                        ),
+                        contiguous
+                    );
+                    let mut cursor = 0;
+                    selection.for_each_batch(&input, &schema, 3, context, &mut |batch| {
+                        assert!((1..=3).contains(&batch.len()));
+                        for index in 0..batch.len() {
+                            assert_eq!(
+                                batch.execute_scalar(index, &mut exec).unwrap(),
+                                input.execute_scalar(rows[cursor], &mut exec).unwrap()
+                            );
+                            cursor += 1;
+                        }
+                        Ok(())
+                    })?;
+                    assert_eq!(cursor, rows.len());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn ranked_positions_use_the_batch_origin_and_require_strict_order() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let extent = 65_537;
+            let input = source(extent);
+            let schema = fields(&input);
+            let base = u64::MAX - extent as u64;
+            let before = context.memory().snapshot().reserved_bytes;
+            for invalid in [
+                vec![base - 1],
+                vec![base + 1, base + 1],
+                vec![base + 6, base + 3],
+                vec![base, base + 2, base + 1],
+                vec![u64::MAX],
+            ] {
+                assert!(
+                    LocalSelection::from_source_positions(extent, base, &invalid, context).is_err()
+                );
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            }
+            let rows = [3, 14, extent - 1];
+            let winners = rows.map(|row| base + row as u64);
+            let selected = LocalSelection::from_source_positions(extent, base, &winners, context)?;
+            // The original extent still requires wide indices. Only three positions
+            // are needed, so the owner fits in the allocator's minimum eight slots.
+            assert_eq!(
+                context.memory().snapshot().reserved_bytes - before,
+                (8 * std::mem::size_of::<usize>()) as u64
+            );
+            let mut received = 0;
+            let mut exec = context.native_session().create_execution_ctx();
+            selected.for_each_batch(&input, &schema, 2, context, &mut |batch| {
+                for row in 0..batch.len() {
+                    assert_eq!(
+                        batch.execute_scalar(row, &mut exec).unwrap(),
+                        input.execute_scalar(rows[received], &mut exec).unwrap()
+                    );
+                    received += 1;
+                }
+                Ok(())
+            })?;
+            assert_eq!(received, rows.len());
+            drop(selected);
+            let mut visits = 0;
+            let err = LocalSelection::from_predicate(extent, context, |row| {
+                visits += 1;
+                if row == extent - 1 {
+                    return Err(failed("late predicate failure"));
+                }
+                Ok((3..7).contains(&row))
+            })
+            .err()
+            .unwrap();
+            assert_eq!(visits, extent);
+            assert!(err.to_string().contains("late predicate failure"));
+            assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 #[cfg(debug_assertions)]
 fn compact_local_selection_typed_filter_uses_no_ordinal_storage_for_uniform_masks() {
     use crate::local_primitives::{
@@ -304,7 +427,9 @@ fn compact_local_selection_typed_filter_uses_no_ordinal_storage_for_uniform_mask
                     // The alternating control needs both the local owner and a U16 take.
                     let bytes = if step == 2 { (2 * expected) as u64 } else { 0 };
                     let capacity = if step == 2 && !invert {
-                        2 * extent as u64
+                        // By the first gap, the rejected row at index 1 can
+                        // no longer require an ordinal.
+                        2 * (extent - 1) as u64
                     } else {
                         bytes
                     };
@@ -685,4 +810,54 @@ fn compact_local_selection_predicate_failure_drops_scan_scratch_and_allows_new_w
     }
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn compact_local_selection_single_run_needs_no_ordinals_under_pressure() {
+    for extent in [8192, 65_536, 65_537] {
+        let input = source(extent);
+        let schema = fields(&input);
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let baseline = context.memory().snapshot();
+                let held = context
+                    .memory()
+                    .reserve(baseline.limit_bytes - baseline.reserved_bytes - 1024)?;
+                let mut exec = context.native_session().create_execution_ctx();
+                for run in [0..17, 13..extent - 1, extent - 1..extent] {
+                    let before = context.memory().snapshot().reserved_bytes;
+                    let mask = Mask::from_indices(extent, run.clone());
+                    let mut calls = 0;
+                    for selection in [
+                        LocalSelection::from_mask(&mask, context)?,
+                        LocalSelection::from_predicate(extent, context, |row| {
+                            assert_eq!(calls, row);
+                            calls += 1;
+                            Ok(run.contains(&row))
+                        })?,
+                    ] {
+                        assert_eq!(before, context.memory().snapshot().reserved_bytes);
+                        let mut cursor = run.start;
+                        selection.for_each_batch(&input, &schema, 8191, context, &mut |batch| {
+                            assert_eq!(batch.len(), 8191.min(run.end - cursor));
+                            for row in [0, batch.len() / 2, batch.len() - 1] {
+                                assert_eq!(
+                                    batch.execute_scalar(row, &mut exec).unwrap(),
+                                    input.execute_scalar(row + cursor, &mut exec).unwrap()
+                                );
+                            }
+                            cursor += batch.len();
+                            Ok(())
+                        })?;
+                        assert_eq!(cursor, run.end);
+                    }
+                    assert_eq!(calls, extent);
+                }
+                drop(held);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+    }
 }

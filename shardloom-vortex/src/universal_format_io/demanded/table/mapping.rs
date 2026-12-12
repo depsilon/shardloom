@@ -3,7 +3,10 @@
 use super::{
     ColumnMapping, DataFile, Result, ScalarValue, Snapshot, TableField, deletes, failed, schema,
 };
-use crate::universal_format_io::owned_batch::OwnedBatch;
+use crate::{
+    local_primitives::native_relational_batch::mask_run,
+    universal_format_io::owned_batch::OwnedBatch,
+};
 use arrow_array::{Array, ArrayRef, RecordBatch};
 use arrow_schema::{DataType, SchemaRef};
 use shardloom_exec::{
@@ -472,10 +475,8 @@ fn take(column: ArrayRef, visible: &Mask, cancellation: &CancellationToken) -> R
         AllOr::Some(bits) => bits,
     };
     let count = visible.true_count();
-    if let (Some(first), Some(last)) = (visible.first(), visible.last())
-        && last - first + 1 == count
-    {
-        return Ok(column.slice(first, count));
+    if let Some(range) = mask_run(visible) {
+        return Ok(column.slice(range.start, range.len()));
     }
     let data = column.to_data();
     let mut target = arrow_data::transform::MutableArrayData::new(vec![&data], false, count);

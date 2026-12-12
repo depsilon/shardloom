@@ -944,6 +944,15 @@ pub(super) fn promote_float16(
     Ok(output)
 }
 
+/// Masks select unique rows in source order. Only matching endpoints and
+/// cardinality prove a single nonempty run. Neither a bare count nor an
+/// arbitrary gather has this property.
+pub(crate) fn mask_run(mask: &vortex::mask::Mask) -> Option<std::ops::Range<usize>> {
+    let start = mask.first()?;
+    let end = mask.last()?.checked_add(1)?;
+    (end.checked_sub(start)? == mask.true_count()).then_some(start..end)
+}
+
 fn select_rows(array: &ArrayRef, indices: Option<&ArrayRef>) -> Result<ArrayRef> {
     match indices {
         Some(indices) => array.take(indices.clone()).map_err(vortex_error),

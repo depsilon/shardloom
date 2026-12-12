@@ -735,9 +735,14 @@ fn ranked_demand_source_positions_cross_decoder_batch_boundaries_exactly() {
         0,
         1,
     ));
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
+    // Only one winner occupies the first 8,192-row decoder batch.
+    #[cfg(debug_assertions)]
+    assert_eq!(observation.finish().local_selection_capacity_bytes, 0);
     assert_eq!(json_rows(&result), vec![expected(0)]);
     let input = result.execution.input.as_ref().unwrap();
     assert_eq!(

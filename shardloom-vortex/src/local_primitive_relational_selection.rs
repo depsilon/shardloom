@@ -1,10 +1,11 @@
-//! Preserve native mask identity. Only mixed selections and gathers need ordinals.
+//! Preserve native slices, allocating ordinals only for gaps and explicit gathers.
 
 use super::{
     ArrayRef, DType, NativeExecutionContext, ReservedVec, Result, failed, project_selected_batch,
     select_batch, vortex_error,
 };
-use crate::local_primitives::result_batch;
+use crate::local_primitives::{native_relational_batch::mask_run, result_batch};
+use std::ops::Range;
 use vortex::array::{
     dtype::{Nullability, PType},
     memory::HostMemorySessionExt as _,
@@ -12,6 +13,7 @@ use vortex::array::{
 use vortex::mask::{AllOr, Mask};
 
 enum Indices {
+    Run(Range<usize>),
     Compact(ReservedVec<u16>),
     Wide(ReservedVec<usize>),
 }
@@ -24,7 +26,8 @@ pub(super) struct LocalSelection {
 }
 
 impl LocalSelection {
-    pub(super) fn new(source_rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
+    #[cfg(all(test, feature = "vortex-write"))]
+    fn new(source_rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
         Self::with_capacity(source_rows, source_rows, context)
     }
 
@@ -51,6 +54,7 @@ impl LocalSelection {
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.local_selection_capacity_bytes += match &rows {
+                Indices::Run(_) => 0,
                 Indices::Compact(v) => v.values.capacity() * std::mem::size_of::<u16>(),
                 Indices::Wide(v) => v.values.capacity() * std::mem::size_of::<usize>(),
             } as u64;
@@ -61,71 +65,115 @@ impl LocalSelection {
         })
     }
 
+    fn run(source_rows: usize, range: Range<usize>) -> Self {
+        debug_assert!(range.end <= source_rows);
+        let rows = if range.is_empty() {
+            AllOr::None
+        } else if range.len() == source_rows {
+            AllOr::All
+        } else {
+            AllOr::Some(Indices::Run(range))
+        };
+        Self { rows, source_rows }
+    }
+
     pub(super) fn from_mask(mask: &Mask, context: &NativeExecutionContext<'_>) -> Result<Self> {
         context.check_cancelled()?;
         let source_rows = mask.len();
-        let rows = match mask.bit_buffer() {
-            AllOr::All => AllOr::All,
-            AllOr::None => AllOr::None,
+        match mask.bit_buffer() {
+            AllOr::All => Ok(Self::run(source_rows, 0..source_rows)),
+            AllOr::None => Ok(Self::run(source_rows, 0..0)),
             AllOr::Some(bits) => {
-                let mut selection = Self::with_capacity(source_rows, mask.true_count(), context)?;
-                for (index, row) in bits.set_indices().enumerate() {
-                    if index.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    selection.push(row)?;
+                if let Some(range) = mask_run(mask) {
+                    return Ok(Self::run(source_rows, range));
                 }
-                context.check_cancelled()?;
-                return Ok(selection);
+                let mut positions = bits.set_indices();
+                Self::from_ordered(source_rows, mask.true_count(), context, |_| {
+                    positions
+                        .next()
+                        .map(Some)
+                        .ok_or_else(|| failed("mask has fewer positions than declared"))
+                })
             }
-        };
-        Ok(Self { rows, source_rows })
+        }
     }
 
-    /// Residual predicates must run exactly once in source order. Until
-    /// the first change of truth value, the prefix needs no storage.
+    /// Evaluate even rejected rows once, in order. A late error must reach the caller.
     pub(super) fn from_predicate(
         source_rows: usize,
         context: &NativeExecutionContext<'_>,
         mut keep: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Self> {
+        Self::from_ordered(source_rows, source_rows, context, |row| {
+            Ok(keep(row)?.then_some(row))
+        })
+    }
+
+    pub(super) fn from_source_positions(
+        source_rows: usize,
+        first_row: u64,
+        positions: &[u64],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        Self::from_ordered(source_rows, positions.len(), context, |index| {
+            let position = positions[index]
+                .checked_sub(first_row)
+                .ok_or_else(|| failed("selected position precedes its source batch"))?;
+            Ok(Some(usize::try_from(position).map_err(vortex_error)?))
+        })
+    }
+
+    /// A single run needs only its endpoints. The first gap establishes
+    /// an upper bound from the kept prefix and the unvisited candidates.
+    fn from_ordered(
+        source_rows: usize,
+        candidates: usize,
+        context: &NativeExecutionContext<'_>,
+        mut position: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<Self> {
         context.check_cancelled()?;
+        if candidates > source_rows {
+            return Err(failed("selection exceeds its source extent"));
+        }
+        let mut start = 0;
+        let mut next = 0;
         let mut mixed = None;
-        let mut prefix = None;
-        for row in 0..source_rows {
-            if row.is_multiple_of(1024) {
+        for index in 0..candidates {
+            if index.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let selected = keep(row)?;
-            let first = *prefix.get_or_insert(selected);
-            if mixed.is_none() && first != selected {
-                let mut positions = Self::new(source_rows, context)?;
-                if first {
-                    for prior in 0..row {
-                        if prior.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
-                        positions.push(prior)?;
+            let Some(row) = position(index)? else {
+                continue;
+            };
+            if row < next || row >= source_rows {
+                return Err(failed(
+                    "selection positions must increase within the source batch",
+                ));
+            }
+            if next == 0 {
+                start = row;
+            } else if row != next && mixed.is_none() {
+                // Every previous kept row came from one earlier candidate.
+                let capacity = (next - start) + (candidates - index);
+                let mut positions = Self::with_capacity(source_rows, capacity, context)?;
+                for prior in start..next {
+                    if prior.is_multiple_of(1024) {
+                        context.check_cancelled()?;
                     }
+                    positions.push(prior)?;
                 }
                 mixed = Some(positions);
             }
-            if selected && let Some(positions) = mixed.as_mut() {
+            if let Some(positions) = &mut mixed {
                 positions.push(row)?;
             }
+            next = row + 1;
         }
         context.check_cancelled()?;
-        Ok(mixed.unwrap_or(Self {
-            rows: if prefix == Some(true) {
-                AllOr::All
-            } else {
-                AllOr::None
-            },
-            source_rows,
-        }))
+        Ok(mixed.unwrap_or_else(|| Self::run(source_rows, start..next)))
     }
 
-    pub(super) fn push(&mut self, row: usize) -> Result<()> {
+    fn push(&mut self, row: usize) -> Result<()> {
         if row >= self.source_rows {
             return Err(failed("selection ordinal exceeds its local source extent"));
         }
@@ -134,7 +182,9 @@ impl LocalSelection {
                 rows.push(u16::try_from(row).map_err(vortex_error)?)
             }
             AllOr::Some(Indices::Wide(rows)) => rows.push(row),
-            AllOr::All | AllOr::None => Err(failed("cannot append to a complete mask selection")),
+            AllOr::All | AllOr::None | AllOr::Some(Indices::Run(_)) => {
+                Err(failed("cannot append to a selection extent"))
+            }
         }
     }
 
@@ -152,20 +202,24 @@ impl LocalSelection {
                 "selection source extent or output batch size changed",
             ));
         }
+        let mut deliver = |range: Range<usize>| -> Result<()> {
+            let stop = range.end;
+            for start in range.step_by(batch_rows) {
+                context.check_cancelled()?;
+                let end = start.saturating_add(batch_rows).min(stop);
+                let selected = if start == 0 && end == self.source_rows {
+                    array.clone()
+                } else {
+                    array.slice(start..end).map_err(vortex_error)?
+                };
+                consume(project_selected_batch(&selected, fields, context)?)?;
+            }
+            Ok(())
+        };
         match &self.rows {
             AllOr::None => {}
-            AllOr::All => {
-                for start in (0..self.source_rows).step_by(batch_rows) {
-                    context.check_cancelled()?;
-                    let end = start.saturating_add(batch_rows).min(self.source_rows);
-                    let selected = if start == 0 && end == self.source_rows {
-                        array.clone()
-                    } else {
-                        array.slice(start..end).map_err(vortex_error)?
-                    };
-                    consume(project_selected_batch(&selected, fields, context)?)?;
-                }
-            }
+            AllOr::All => deliver(0..self.source_rows)?,
+            AllOr::Some(Indices::Run(range)) => deliver(range.clone())?,
             AllOr::Some(Indices::Compact(rows)) => {
                 for chunk in rows.values.chunks(batch_rows) {
                     consume(select_compact_batch(array, fields, chunk, context)?)?;
