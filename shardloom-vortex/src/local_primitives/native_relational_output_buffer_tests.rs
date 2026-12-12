@@ -39,6 +39,54 @@ fn values(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<Vec<
 }
 
 #[test]
+fn output_compaction_counts_each_pending_schema_once_and_reserves_the_full_gather() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let first = record(0, context)?;
+            let dtype = first.dtype().clone();
+            let schema = crate::native_payload_schema::schema_bytes(&dtype, context)?;
+            let footprint = schema + first.nbytes();
+            let capacity = usize::try_from(PENDING_BYTES / footprint).unwrap();
+            assert!((2..PENDING_CHUNKS).contains(&capacity));
+            let mut output = OutputBuffer::new(
+                dtype,
+                PENDING_CHUNKS,
+                native_payload::CopyPolicy::ValidateValues,
+                context,
+            )?;
+            let mut sizes = Vec::new();
+            let mut rows = Vec::new();
+            let mut collect = |batch: ArrayRef| {
+                sizes.push(batch.len());
+                rows.extend(values(&batch, context)?);
+                Ok(())
+            };
+            output.push(first, context, &mut collect)?;
+            for n in 1..capacity {
+                output.push(record(n as u64, context)?, context, &mut collect)?;
+            }
+            // The pending records own their storage. Chunk construction and
+            // replacement storage still have to fit at the same time.
+            assert_eq!(output.pending_rows, capacity);
+            assert_eq!(output.pending_bytes, footprint * capacity as u64);
+            let structure = output.structure_bytes(capacity)?;
+            assert_eq!(structure, 2 * schema + (capacity as u64 + 1) * 128);
+            let cost = output.cost(capacity, output.pending_payload_bytes, capacity, true)?;
+            assert_eq!(cost.fixed_bytes, structure + schema + 4096);
+            output.push(record(capacity as u64, context)?, context, &mut collect)?;
+            output.flush(context, &mut collect)?;
+            assert_eq!(sizes, [capacity, 1]);
+            assert_eq!(rows, (0..=capacity as u64).collect::<Vec<_>>());
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn output_compaction_applies_pressure_and_bounded_regrowth_with_retained_output() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

@@ -27,8 +27,7 @@ pub(super) struct OutputBuffer {
     pending_payload_bytes: u64,
     pending_rows: usize,
     batch_rows: usize,
-    chunk_metadata_bytes: u64,
-    pending_metadata_bytes: u64,
+    schema_bytes: u64,
     gather_scratch_per_row: u64,
     copy_policy: native_payload::CopyPolicy,
     sizing: AdaptiveWorkSizer,
@@ -47,9 +46,7 @@ impl OutputBuffer {
                 "native output compaction requires positive batch capacity",
             ));
         }
-        let chunk_metadata_bytes = crate::native_payload_schema::schema_bytes(&dtype, context)?
-            .checked_mul(2)
-            .ok_or_else(|| failed("completed record metadata capacity overflow"))?;
+        let schema_bytes = crate::native_payload_schema::schema_bytes(&dtype, context)?;
         let gather_scratch_per_row =
             native_payload::gather_scratch_per_row(&dtype, context.memory())?;
         Ok(Self {
@@ -59,8 +56,7 @@ impl OutputBuffer {
             pending_payload_bytes: 0,
             pending_rows: 0,
             batch_rows,
-            chunk_metadata_bytes,
-            pending_metadata_bytes: chunk_metadata_bytes,
+            schema_bytes,
             gather_scratch_per_row,
             copy_policy,
             sizing: AdaptiveWorkSizer::default(),
@@ -80,10 +76,6 @@ impl OutputBuffer {
             native_payload::CopyPolicy::PreserveUnobserved,
             context,
         )?;
-        // Preserve the sink's established one-schema-per-fragment byte ceiling.
-        // Construction still admits the full shared structure/gather overlap;
-        // this batching estimate grants no credit for replacement storage.
-        output.pending_metadata_bytes = output.chunk_metadata_bytes / 2;
         output.copy_counts = Some((0, 0));
         Ok(output)
     }
@@ -106,9 +98,12 @@ impl OutputBuffer {
         if array.is_empty() {
             return Ok(());
         }
+        // Count each completed fragment's schema once. Charging construction
+        // overlap here as well fragments small records and makes downstream
+        // windows retain many more independent schema and key owners.
         let bytes = array
             .nbytes()
-            .checked_add(self.pending_metadata_bytes)
+            .checked_add(self.schema_bytes)
             .ok_or_else(|| failed("completed record capacity overflow"))?;
         if bytes > PENDING_BYTES.saturating_sub(self.pending_bytes)
             || self.pending.values.len() >= PENDING_CHUNKS
@@ -302,10 +297,15 @@ impl OutputBuffer {
     fn structure_bytes(&self, chunks: usize) -> Result<u64> {
         // Pinned ChunkedArray builds slot tables, usize offsets and a native
         // u64 offsets buffer while the input reference table remains live.
+        // Keep both schema allowances here, separate from pending capacity.
+        let overlap = self
+            .schema_bytes
+            .checked_mul(2)
+            .ok_or_else(capacity_error)?;
         (chunks as u64)
             .checked_add(1)
             .and_then(|count| count.checked_mul(128))
-            .and_then(|bytes| bytes.checked_add(self.chunk_metadata_bytes))
+            .and_then(|bytes| bytes.checked_add(overlap))
             .ok_or_else(capacity_error)
     }
 
@@ -322,7 +322,8 @@ impl OutputBuffer {
             0
         };
         Ok(WorkCost {
-            fixed_bytes: (self.chunk_metadata_bytes / 2)
+            fixed_bytes: self
+                .schema_bytes
                 .checked_add(extra)
                 .and_then(|bytes| bytes.checked_add(4096))
                 .ok_or_else(capacity_error)?,
