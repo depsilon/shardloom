@@ -204,11 +204,46 @@ class NativeBackend:
     def command(self, args):
         return _checked_native_call(self.session.command, args, timeout=self.timeout)
 
-    def declaration(self, frame, spill=None):
+    def declaration(self, frame, spill=None, *, inspect_only=False):
         from ._connected import native_declaration
         if isinstance(spill, Mapping):
             spill = json.dumps(dict(spill), sort_keys=True)
-        return native_declaration(self, frame, spill)
+        return native_declaration(self, frame, spill, inspect_only=inspect_only)
+
+    def explain(self, frame, *, check):
+        """Inspect exactly the native binding used by this frame's actions."""
+        from .errors import ShardLoomCommandError
+
+        try:
+            plan = self.declaration(frame, inspect_only=True)
+            fields = _checked_native_call(plan.declaration_fields)
+        except ShardLoomCommandError as error:
+            # Binding normally runs inside an action. Preserve its diagnostic
+            # and identify this call as inspection even when binding fails.
+            report = OutputEnvelope.from_json({**error.envelope.raw, "command": "explain"})
+            if check:
+                raise ShardLoomCommandError(("shardloom._native", "explain"),
+                    error.returncode, report, error.stderr) from error
+            return report
+        def describe_count(field, noun):
+            count = fields[field]
+            return f"{count} {noun}" if count == "1" else f"{count} {noun}s"
+
+        sources = describe_count("source_count", "distinct source")
+        relations = describe_count("bound_relation_count", "direct relation binding")
+        repeated = describe_count("repeated_source_count", "source")
+        summary = f"Native declaration with {sources} and {relations}"
+        return OutputEnvelope.from_field_mapping(
+            {**fields, "explain_scope": "native_declaration", "python_execution_transport": "native",
+             "runtime_execution": False, "data_read": False, "write_io": False,
+             "fallback_attempted": False, "external_engine_invoked": False},
+            command="explain", summary=summary,
+            human_text=(
+                f"{summary}. The declaration references {repeated} more than once. "
+                "No inputs were opened. Physical planning and resource admission "
+                "are deferred to the action."
+            ),
+        )
 
     def schema(self, frame, allocation):
         from ._result_schema import schema_fields
@@ -264,11 +299,31 @@ class NativeBackend:
             resources=native_resources(self.module, allocation), timeout=self.timeout,
         )
 
-    def _plan(self, request, allocation, deadline=None):
+    def route(self, request, allocation, *, check):
+        """Inspect a bound action without turning live owners into CLI source paths."""
+        from .client import PublicWorkflowRoute
+        from .errors import ShardLoomCommandError
+
+        try:
+            resources = None if allocation is None else native_resources(self.module, allocation)
+            fields = self._plan(request, allocation, resources=resources, inspect_only=True)
+        except Exception as error:
+            envelope = error.envelope if isinstance(error, ShardLoomCommandError) else _failure(error, check=False)
+            report = OutputEnvelope.from_json({**envelope.raw, "command": "route"})
+        else:
+            blocked = fields["route_status"] == "blocked"
+            summary = fields.get("action_diagnostic", "Bound native action. Physical planning and memory admission are pending.")
+            report = OutputEnvelope.from_field_mapping(
+                {**fields, "python_execution_transport": "native"}, command="route",
+                status="unsupported" if blocked else "success", summary=summary, human_text=summary,
+            )
+        if report.is_error and check:
+            raise ShardLoomCommandError(("shardloom._native", "route"), 2, report, "")
+        return PublicWorkflowRoute(report)
+
+    def _plan(self, request, allocation, deadline=None, *, resources=None, inspect_only=False):
         if request.get("fanout_outputs") and request.get("requested_output", "collect") == "collect":
             raise ValueError("native fanout requires an explicit primary output")
-        if request.get("bounded") is False:
-            raise ValueError("native execution requires bounded resource admission")
         operation_options = any(
             name.startswith(("native_vortex_", "vortex_"))
             and value is not None and value is not False
@@ -276,14 +331,23 @@ class NativeBackend:
         )
         if request.get("_native_frame") is not None:
             frame = request["_native_frame"]
-            policy = request.get("execution_policy", "vortex_middle")
-            admitted_policy = policy == "vortex_middle" or (
-                policy == "native_vortex" and frame.source.source_format == "vortex"
+            if operation_options:
+                raise ValueError("operation-specific overrides cannot replace the relation")
+            plan = self.declaration(frame, request.get("spill"), inspect_only=inspect_only)
+            target = request.get("output_ref")
+            fields = plan.check_action(
+                request.get("surface", frame._surface), request.get("requested_output", "collect"),
+                target=None if target is None else os.fsdecode(target),
+                execution_policy=request.get("execution_policy", "vortex_middle"),
+                materialization_policy=request.get("materialization_policy", "bounded"),
+                evidence_level=request.get("evidence_level", "runtime_smoke"),
+                bounded=request.get("bounded") is not False,
+                resources=resources,
+                inspect=inspect_only,
             )
-            if (operation_options or not admitted_policy
-                    or request.get("materialization_policy", "bounded") != "bounded"):
-                raise ValueError("connected plans require the native bounded execution policy; operation-specific overrides cannot replace the relation")
-            return self.declaration(frame, request.get("spill"))
+            return fields if inspect_only else plan
+        if request.get("bounded") is False:
+            raise ValueError("native execution requires bounded resource admission")
         statement = request.get("sql_statement")
         if (operation_options or not statement
                 or request.get("execution_policy", "vortex_middle") != "vortex_middle"
@@ -460,9 +524,9 @@ class NativeBackend:
 
         deadline = None if self.timeout is None else time.monotonic() + self.timeout
         try:
-            plan = self._plan(request, allocation, deadline)
             resources = native_resources(self.module, allocation)
-            output = request.get("requested_output", "collect")
+            output = request.get("requested_output", "collect").strip().lower().replace("-", "_")
+            plan = self._plan(dict(request, requested_output=output), allocation, deadline, resources=resources)
             if output == "collect":
                 result = plan.collect(resources=resources, timeout=_remaining(deadline))
                 envelope = execution_envelope(result.report, result=result)
@@ -653,9 +717,10 @@ class NativeBatchIterator:
             if self._stream is None:
                 if self._backend.timeout is not None:
                     self._deadline = time.monotonic() + self._backend.timeout
-                plan = self._backend._plan(self._request, self._allocation, self._deadline)
+                resources = native_resources(self._backend.module, self._allocation)
+                plan = self._backend._plan(self._request, self._allocation, self._deadline, resources=resources)
                 stream_options = dict(
-                    resources=native_resources(self._backend.module, self._allocation),
+                    resources=resources,
                     timeout=_remaining(self._deadline),
                 )
                 output_window_bytes = self._request.get("output_window_bytes", 0)

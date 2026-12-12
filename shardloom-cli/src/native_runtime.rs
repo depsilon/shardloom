@@ -432,6 +432,14 @@ fn sql_request(
     request.sql_statement = Some(statement.into());
     request.bounded = true;
     request.spill = spill.map(super::spill::Options::parse).transpose()?;
+    add_source_bindings(&mut request, bindings)?;
+    Ok(request)
+}
+
+fn add_source_bindings<'a>(
+    request: &mut PublicWorkflowRouteRequest,
+    bindings: impl IntoIterator<Item = &'a SqlSourceBinding>,
+) -> Result<()> {
     for binding in bindings {
         let (format, schema, table_snapshot) = match &binding.source {
             SqlSource::File { format, schema } => {
@@ -488,7 +496,135 @@ fn sql_request(
             return Err(failed("source reference is declared more than once"));
         }
     }
-    Ok(request)
+    Ok(())
+}
+
+/// Immutable source facts for static admission. Contains no handles, paths,
+/// source metadata or grants. A plan can retain this across actions.
+#[derive(Clone, Copy, Default)]
+pub struct BoundSourceKinds {
+    pub(super) vortex: bool,
+    pub(super) memory: bool,
+    pub(super) compatibility: bool,
+}
+
+impl BoundSourceKinds {
+    /// Classify the declared source leaves without opening them.
+    /// # Errors
+    /// Rejects conflicting declarations and unknown formats.
+    pub fn bind<'a>(
+        relation: &NativeRelationDeclaration,
+        bindings: impl IntoIterator<Item = &'a SqlSourceBinding>,
+        batches: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self> {
+        let mut request = PublicWorkflowRouteRequest::new(String::new());
+        add_source_bindings(&mut request, bindings)?;
+        for name in batches {
+            if request
+                .source_bindings
+                .insert(
+                    name.into(),
+                    PublicSourceBinding {
+                        input_format: "memory".into(),
+                        source_schema: None,
+                        memory_input: None,
+                        table_snapshot: None,
+                    },
+                )
+                .is_some()
+            {
+                return Err(failed("source reference is declared more than once"));
+            }
+        }
+        resident_relational::source_kinds(relation.sources.keys(), &request)
+    }
+}
+
+/// Normalized policy options for a connected action.
+pub struct BoundActionPolicy {
+    execution: String,
+    materialization: String,
+}
+
+impl BoundActionPolicy {
+    /// Parse the same option spellings as the command surface.
+    /// # Errors
+    /// Rejects malformed policies before admission.
+    pub fn parse(execution: &str, materialization: &str) -> Result<Self> {
+        Ok(Self {
+            execution: super::normalize_execution_policy(execution)?,
+            materialization: super::normalize_materialization_policy(materialization)?,
+        })
+    }
+}
+
+/// The requested action on an already bound native relation. Inspection and
+/// execution use the same policy, target and resource declaration. No input or
+/// output is opened here. Live owners remain in the caller's session.
+pub struct BoundAction<'a> {
+    pub surface: &'a str,
+    pub output: &'a str,
+    pub target: Option<&'a str>,
+    pub policy: BoundActionPolicy,
+    pub evidence_level: &'a str,
+    pub bounded: bool,
+    pub resources: Option<ExecutionResources>,
+    pub spill: Option<&'a str>,
+}
+
+impl BoundAction<'_> {
+    /// Decide static action eligibility. Grant availability and data-dependent
+    /// checks are authoritative only when the admitted action actually runs.
+    /// # Errors
+    /// Rejects malformed options and unsupported output or resource policies.
+    pub fn check(
+        self,
+        relation: &NativeRelationDeclaration,
+        sources: BoundSourceKinds,
+        inspect: bool,
+    ) -> Result<Option<Vec<(String, String)>>> {
+        let mut request = PublicWorkflowRouteRequest::new(self.surface.to_owned());
+        request.bounded = self.bounded;
+        request.requested_output = super::normalize_requested_output(self.output)?;
+        request.output_ref = self.target.map(str::to_owned);
+        request.execution_policy = self.policy.execution;
+        request.materialization_policy = self.policy.materialization;
+        request.evidence_level = super::normalize_evidence_level(self.evidence_level)?;
+        if let Some(resources) = self.resources {
+            request.resources =
+                crate::execution_resources::ResourceArguments::from_resources(resources);
+            validate_sql_spill(self.spill, resources)?;
+        }
+        request.spill = self.spill.map(super::spill::Options::parse).transpose()?;
+        let plan = resident_relational::bound_route(sources, &request);
+        if !inspect {
+            if plan.status != super::CommandStatus::Success {
+                return Err(failed(
+                    plan.diagnostics
+                        .first()
+                        .map_or(plan.blocker_reason, |d| &d.message),
+                ));
+            }
+            return Ok(None);
+        }
+        // Omit paths, SQL, values, and producer identifiers from the report.
+        request.output_ref = None;
+        let mut fields = super::route_fields(&request, &plan);
+        fields.retain(|(name, _)| name != "public_workflow_spill_workspace");
+        fields.extend(
+            relation
+                .declaration_fields()
+                .into_iter()
+                .map(|(k, v)| (k.into(), v)),
+        );
+        fields.push(("route_scope".into(), "bound_action".into()));
+        fields.push(("physical_plan_status".into(), "pending".into()));
+        fields.push(("resource_admission_status".into(), "pending".into()));
+        if let Some(diagnostic) = plan.diagnostics.first() {
+            fields.push(("action_diagnostic".into(), diagnostic.message.clone()));
+        }
+        Ok(Some(fields))
+    }
 }
 
 fn failed(message: &str) -> ShardLoomError {

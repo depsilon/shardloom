@@ -25,6 +25,14 @@ impl InputOwners {
         batches: Vec<BatchDeclaration>,
         parents: Vec<Arc<Self>>,
     ) -> Result<Arc<Self>> {
+        // A unary stage adds no input ownership or ambiguity. Share the
+        // validated snapshot without another parent link or traversal.
+        if bindings.is_empty()
+            && batches.is_empty()
+            && let [parent] = parents.as_slice()
+        {
+            return Ok(Arc::clone(parent));
+        }
         let has_batches = !batches.is_empty() || parents.iter().any(|parent| parent.has_batches);
         let owners = Arc::new(Self {
             bindings,

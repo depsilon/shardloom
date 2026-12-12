@@ -279,7 +279,7 @@ impl ExplainReport {
             DiagnosticCode::UnsupportedSql,
             feature,
             reason,
-            Some("Planning and execution are not implemented yet; use status/capabilities/doctor for current support.".to_string()),
+            Some("Use native LazyFrame.explain() for bound input details or capabilities for supported operations.".to_string()),
         ));
         report
     }

@@ -441,7 +441,6 @@ impl NativeSession {
         spill: Option<String>,
     ) -> PyResult<NativePlan> {
         self.owner.begin().map_err(native_error)?;
-        let ordinary = relations.is_empty() && parameters.is_empty();
         let declarations = relations
             .iter()
             .map(|(name, plan)| Ok((name.clone(), plan.declaration(&self.owner)?)))
@@ -475,13 +474,8 @@ impl NativeSession {
                     .chain(batches.iter().map(|batch| batch.0.as_str())),
             )
             .map_err(native_error)?;
-        NativePlan::sql(
+        NativePlan::relation(
             Arc::clone(&self.owner),
-            if ordinary && declaration.depth() <= 12 && statement.len() <= 256 * 1024 {
-                statement
-            } else {
-                String::new()
-            },
             declaration,
             bindings,
             batches.into_iter().map(Into::into).collect(),

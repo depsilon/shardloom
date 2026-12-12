@@ -46,8 +46,14 @@ fn try_collect_primitive(
         policy.max_parallelism,
     )
     .unwrap();
-    let (operation, reusable, normalized) =
-        prepare_primitive_in_session(&request, &session, &CancellationToken::default())?;
+    let (operation, reusable, normalized) = prepare_workflow_in_session(
+        &request,
+        None,
+        PublicSourcePreparations::default(),
+        &session,
+        &CancellationToken::default(),
+        None,
+    )?;
     assert!(reusable);
     assert_eq!(normalized, 1);
     let mut observations = Vec::new();

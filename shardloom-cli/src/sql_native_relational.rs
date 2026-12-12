@@ -464,6 +464,39 @@ pub(crate) struct Lowered {
 }
 
 impl Lowered {
+    /// A projection of existing file fields keeps their public naming rules.
+    /// Computed fields and renames belong to the derived relation. Inspect the
+    /// lowered operators so compaction and the number of stages cannot affect
+    /// this decision.
+    pub(crate) fn preserves_file_fields(&self) -> bool {
+        use shardloom_vortex::relational_query::VortexRelationalStage as Stage;
+        let unchanged = |expressions: &[(String, Expression)]| {
+            expressions.iter().all(|(name, expr)| {
+            matches!(&expr.kind, ExpressionKind::Column(column) if column.as_str() == name)
+        })
+        };
+        let mut plan = &self.plan;
+        loop {
+            plan = match plan {
+                Plan::Scan(_) => return true,
+                Plan::Filter(filter) => &filter.input,
+                Plan::Limit(limit) => &limit.input,
+                Plan::Sort(sort) => &sort.input,
+                Plan::Project(project) if unchanged(&project.expressions) => &project.input,
+                Plan::Pipeline(pipeline)
+                    if pipeline.stages.iter().all(|stage| match stage {
+                        Stage::Project(expressions) => unchanged(expressions),
+                        Stage::Filter(_) | Stage::Limit { .. } | Stage::Observe(_) => true,
+                        Stage::ApplicationBatch(_) => false,
+                    }) =>
+                {
+                    &pipeline.input
+                }
+                _ => return false,
+            };
+        }
+    }
+
     fn offset(mut self, offset: usize) -> NativeResult<Self> {
         if offset != 0 {
             let Plan::Limit(limit) = &mut self.plan else {
@@ -1098,12 +1131,7 @@ impl Lowerer<'_, '_> {
         parsed: &ParsedSqlLocalSource,
     ) -> NativeResult<(Lowered, Vec<String>)> {
         let (mut input, aliases) = self.group_aliases(input, parsed)?;
-        let mut aggregates = parsed
-            .aggregates
-            .iter()
-            .chain(&parsed.having_aggregates)
-            .cloned()
-            .collect::<Vec<_>>();
+        let (mut aggregates, measure_names) = bound_aggregates(parsed);
         for aggregate in &mut aggregates {
             input = self.aggregate_scalars(input, aggregate)?;
         }
@@ -1198,6 +1226,7 @@ impl Lowerer<'_, '_> {
             measures,
         };
         input.columns = aggregate.output_columns().map(str::to_owned).collect();
+        input.qualifiers.extend(measure_names);
         input.plan = Plan::Aggregate(Box::new(aggregate));
         Ok((input, aliases))
     }
@@ -1211,6 +1240,42 @@ impl Lowerer<'_, '_> {
             }
         }
     }
+}
+
+fn bound_aggregates(
+    parsed: &ParsedSqlLocalSource,
+) -> (Vec<ParsedAggregate>, Vec<(String, String)>) {
+    let mut aggregates = parsed
+        .aggregates
+        .iter()
+        .chain(&parsed.having_aggregates)
+        .cloned()
+        .collect::<Vec<_>>();
+    // The parser has already bound aggregate references in HAVING and
+    // ORDER BY to the measure's internal name. Keep that reference in
+    // this scope when the file contract supplies a public output name.
+    let mut measure_names = Vec::new();
+    let projected = parsed.projection_order.iter().filter_map(|output| {
+        if let ParsedProjectionOutput::Aggregate(name) = output {
+            Some(name)
+        } else {
+            None
+        }
+    });
+    for (measure, name) in aggregates
+        .iter_mut()
+        .take(parsed.aggregates.len())
+        .zip(projected)
+    {
+        if measure.alias.is_none() {
+            let internal = measure.output_name();
+            if internal != *name {
+                measure_names.push((internal, name.clone()));
+                measure.alias = Some(name.clone());
+            }
+        }
+    }
+    (aggregates, measure_names)
 }
 
 fn aggregate_filter_column(

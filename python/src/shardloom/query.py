@@ -2449,11 +2449,31 @@ class LazyFrame:
             payload.update(input_uri=embedded, input_format="vortex")
         return payload
 
-    def _has_declared_limit(self) -> bool:
-        if self.source.relation is None:
-            return _workflow_has_limit(self.operations)
+    def _action_inputs(self, *, allow_summary: bool = False) -> dict[str, Any] | None:
+        """Pass the live declaration in process. Only the CLI needs serialized inputs."""
+        if getattr(self.client, "transport", "subprocess") == "native":
+            return {"_native_frame": self}
         statement = self._relation_statement()
-        return statement is not None and _find_top_level_sql_keyword_outside_quotes(statement, "limit") is not None
+        if statement is None and not allow_summary:
+            return None
+        inputs = self._declared_input_kwargs()
+        inputs.update(sql_statement=statement, plan_summary=self.operation_summary)
+        if not allow_summary:
+            inputs["input_batches"] = _workflow_batch_inputs(self._declared_sources())
+        return inputs
+
+    def _action_policy(self, output: str, policy: str | None, bounded: bool | None):
+        # Native admission uses all bound leaves and the resource grant.
+        # Inferring a policy from just the first file breaks reversed joins.
+        if getattr(self.client, "transport", "subprocess") == "native":
+            return ("vortex_middle" if policy is None else policy, bounded is not False)
+        if output == "collect" and bounded is None:
+            if self.source.relation is None:
+                bounded = _workflow_has_limit(self.operations)
+            else:
+                statement = self._relation_statement()
+                bounded = statement is not None and _find_top_level_sql_keyword_outside_quotes(statement, "limit") is not None
+        return (_public_workflow_default_execution_policy(self.source) if policy is None else policy, bounded)
 
     @property
     def _surface(self) -> str:
@@ -3892,8 +3912,15 @@ class LazyFrame:
         )
 
     def explain(self, *, check: bool = False) -> OutputEnvelope:
-        """Return the CLI explain envelope for this logical workflow summary."""
+        """Inspect native relation bindings without reading inputs or preparing a query.
 
+        A successful declaration report describes logical inputs only. Physical
+        planning and resource admission remain part of the requested action.
+        The subprocess transport retains the CLI operation-summary contract.
+        """
+
+        if self.client.transport == "native":
+            return self.client._native_backend_for().explain(self, check=check)
         return self.client.explain(self.operation_summary, check=check)
 
     def estimate(self, *, check: bool = False) -> OutputEnvelope:
@@ -3919,22 +3946,27 @@ class LazyFrame:
     ) -> PublicWorkflowRoute:
         """Return the shared public route envelope for this lazy workflow."""
 
-        normalized_bounded = (
-            self._has_declared_limit()
-            if bounded is None and requested_output == "collect"
-            else bounded
-        )
+        effective_execution_policy, normalized_bounded = self._action_policy(
+            requested_output, execution_policy, bounded)
         effective_evidence_level = evidence_level
         if (
             evidence_level == "runtime_smoke"
             and _is_declared_local_source(self.source)
         ):
             effective_evidence_level = "production_admitted_local_workflow"
-        effective_execution_policy = (
-            _public_workflow_default_execution_policy(self.source)
-            if execution_policy is None
-            else execution_policy
+        resource_options = _terminal_resource_kwargs(
+            memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits,
+            memory_bytes=memory_bytes, resources=resources, required=False,
         )
+        if getattr(self.client, "transport", "subprocess") == "native":
+            allocation = resource_options["resources"]
+            return self.client._native_backend_for(allocation).route(
+                dict(_native_frame=self, surface=self._surface, requested_output=requested_output,
+                     output_ref=output_ref, execution_policy=effective_execution_policy,
+                     materialization_policy=materialization_policy, evidence_level=effective_evidence_level,
+                     bounded=normalized_bounded, spill=spill),
+                allocation, check=check,
+            )
         relational_statement = self._native_relational_statement()
         return self.client.public_workflow_route(
             self._surface,
@@ -3948,7 +3980,7 @@ class LazyFrame:
             evidence_level=effective_evidence_level,
             bounded=normalized_bounded,
             check=check,
-            **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources, required=False),
+            **resource_options,
         )
 
     def run(
@@ -3969,29 +4001,19 @@ class LazyFrame:
     ) -> PublicWorkflowExecution:
         """Execute this lazy workflow with the ShardLoom engine."""
 
-        normalized_bounded = (
-            self._has_declared_limit()
-            if bounded is None and requested_output == "collect"
-            else bounded
-        )
-        effective_execution_policy = (
-            _public_workflow_default_execution_policy(self.source)
-            if execution_policy is None
-            else execution_policy
-        )
-        relational_statement = self._native_relational_statement()
+        effective_execution_policy, normalized_bounded = self._action_policy(
+            requested_output, execution_policy, bounded)
+        inputs = self._action_inputs(allow_summary=True)
+        assert inputs is not None
         return self.client.public_workflow_run(
             self._surface,
-            **self._declared_input_kwargs(),
-            sql_statement=relational_statement,
-            plan_summary=self.operation_summary,
+            **inputs,
             requested_output=requested_output,
             output_ref=output_ref,
             execution_policy=effective_execution_policy,
             materialization_policy=materialization_policy,
             evidence_level=evidence_level,
             bounded=normalized_bounded,
-            **_native_plan_kwargs(self),
             **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources),
             check=check,
         )
@@ -4087,24 +4109,23 @@ class LazyFrame:
         if limit is not None:
             return self.limit(limit).collect(check=check, reuse=reuse, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
                                             max_parallelism=max_parallelism, spill=spill)
-        statement = self._relation_statement()
-        if statement is None:
+        inputs = self._action_inputs()
+        if inputs is None:
             resolve_resources(memory_gb=memory_gb, memory_bytes=memory_bytes,
                               max_parallelism=max_parallelism, resources=resources,
                               inherited=self.resources, limits=self.resource_limits)
             report = self._unsupported_operation("collect", check=check)
             return Result(self, "collect", report.envelope)
         def execute():
-            envelope = _collect_native_relational(
-                self.client, statement, surface=self._surface, plan_summary=self.operation_summary,
-                input_kwargs=self._declared_input_kwargs(),
-                check=check, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill,
-                input_batches=_workflow_batch_inputs(self._declared_sources()),
-                inherited=self.resources, limits=self.resource_limits,
-                native_plan=self._native_plan,
-                native_frame=self,
+            execution = self.client.public_workflow_run(
+                self._surface, **inputs, requested_output="collect",
+                execution_policy="vortex_middle", materialization_policy="bounded",
+                evidence_level="production_admitted_local_workflow", bounded=True, check=check,
+                **_terminal_resource_kwargs(memory_gb, max_parallelism, spill,
+                    memory_bytes=memory_bytes, resources=resources,
+                    inherited=self.resources, limits=self.resource_limits),
             )
-            return Result(self, "collect", envelope)
+            return Result(self, "collect", execution.envelope)
         return _frame_action(self, "collect", execute, reuse=reuse)
 
     def iter_batches(
@@ -4127,16 +4148,13 @@ class LazyFrame:
         released; separate Python and consumer allocations use caller memory.
         Supported local files use the shared direct readers for batch consumption.
         """
-        statement = self._relation_statement()
-        if statement is None:
+        inputs = self._action_inputs()
+        if inputs is None:
             raise ValueError("batch consumption requires an admitted native SQL declaration")
         return self.client.public_workflow_batches(
-            self._surface, batch_rows=batch_rows, sql_statement=statement,
+            self._surface, batch_rows=batch_rows, **inputs,
             output_window_bytes=output_window_bytes,
-            **_native_plan_kwargs(self),
-            **self._declared_input_kwargs(),
-            input_batches=_workflow_batch_inputs(self._declared_sources()),
-            plan_summary=self.operation_summary, evidence_level="production_admitted_local_workflow",
+            evidence_level="production_admitted_local_workflow",
             **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources),
         )
 
@@ -4153,7 +4171,7 @@ class LazyFrame:
         Result | UnsupportedWorkflowOperationReport
     ):
         """Declare COUNT over this complete input; native planning selects its strategy."""
-        if self._relation_statement() is None:
+        if getattr(self.client, "transport", "subprocess") != "native" and self._relation_statement() is None:
             return self._unsupported_operation("count", check=check)
         return self._append(WorkflowOperation("aggregate", ("COUNT(*) AS count",))).collect(
             check=check, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill)
@@ -4177,8 +4195,6 @@ class LazyFrame:
         """Write this complete native declaration through the requested output adapter."""
         normalized_output_format = _normalize_local_output_format(output_format)
         requested_output = _public_write_request_for_format(normalized_output_format)
-        if self._relation_statement() is None:
-            return self._unsupported_operation(requested_output, str(target_uri), check=check)
         return self._public_workflow_write_report(
             target_uri, requested_output=requested_output, allow_overwrite=allow_overwrite, reuse=reuse,
             memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill, check=check,
@@ -4400,8 +4416,6 @@ class LazyFrame:
         """Write one declared workflow through the common multi-output owner."""
         normalized_outputs = _normalize_fanout_outputs(outputs)
         output_format, output_path = normalized_outputs[0]
-        if self._relation_statement() is None:
-            return self._unsupported_operation("fanout", str(output_path), check=check)
         return self._public_workflow_write_report(
             output_path, requested_output=_public_write_request_for_format(output_format),
             allow_overwrite=allow_overwrite, fanout_outputs=normalized_outputs[1:],
@@ -4679,21 +4693,18 @@ class LazyFrame:
         spill: Mapping[str, object] | str | None = None,
         fanout_outputs: Sequence[tuple[str, CommandPart]] | None = None,
         reuse: bool = True,
-    ) -> Result:
-        statement = self._relation_statement()
-        if statement is None:
-            raise ValueError(
-                "public workflow write facade requires an admitted local-source statement"
-            )
+    ) -> Result | UnsupportedWorkflowOperationReport:
+        inputs = self._action_inputs()
+        if inputs is None:
+            operation = "fanout" if fanout_outputs is not None else requested_output
+            return self._unsupported_operation(operation, str(target_uri), check=check)
+        if "sql_statement" in inputs:
+            inputs["source_schema"] = _prepare_vortex_schema_hints(self.source)
+
         def execute():
             execution = self.client.public_workflow_run(
                 self._surface,
-                **_native_plan_kwargs(self),
-                input_batches=_workflow_batch_inputs(self._declared_sources()),
-                **self._declared_input_kwargs(),
-                source_schema=_prepare_vortex_schema_hints(self.source),
-                sql_statement=statement,
-                plan_summary=self.operation_summary,
+                **inputs,
                 requested_output=requested_output,
                 output_ref=target_uri,
                 fanout_outputs=fanout_outputs,
@@ -12353,38 +12364,6 @@ def _frame_action(frame, operation, execute, *, reuse=True):
     if not reuse:
         frame.client.release_prepared()
     return execute()
-
-
-def _native_plan_kwargs(workflow) -> dict[str, object]:
-    if getattr(workflow.client, "transport", "subprocess") == "native":
-        return {"_native_plan": workflow._native_plan, "_native_frame": workflow}
-    return {}
-
-
-def _collect_native_relational(
-    client: ShardLoomClient, statement: str, *, surface: str,
-    plan_summary: str, input_kwargs: Mapping[str, Any], check: bool,
-    memory_gb: int | None, max_parallelism: int | None,
-    memory_bytes: int | None = None, resources: ExecutionResources | None = None,
-    inherited: ExecutionResources | None = None,
-    limits: ExecutionResourceLimits | None = None,
-    spill: Mapping[str, object] | str | None = None,
-    input_batches: Mapping[str, object] | None = None,
-    native_plan: NativePlanState | None = None,
-    native_frame: LazyFrame | None = None,
-) -> OutputEnvelope:
-    return client.public_workflow_run(
-        surface, sql_statement=statement, plan_summary=plan_summary,
-        requested_output="collect", execution_policy="vortex_middle",
-        materialization_policy="bounded", evidence_level="production_admitted_local_workflow",
-        bounded=True,
-        **_terminal_resource_kwargs(memory_gb, max_parallelism, spill,
-                                    memory_bytes=memory_bytes, resources=resources,
-                                    inherited=inherited, limits=limits),
-        check=check, **input_kwargs,
-        input_batches=input_batches,
-        **({"_native_plan": native_plan, "_native_frame": native_frame} if getattr(client, "transport", "subprocess") == "native" else {}),
-    ).envelope
 
 
 def _sql_source_refs(statement: str) -> tuple[str, ...]:

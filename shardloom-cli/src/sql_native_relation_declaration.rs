@@ -10,9 +10,13 @@ use super::{
 use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::Arc;
 
-pub(crate) type ResolvedSources = BTreeMap<ParsedRelationLeaf, Vec<DatasetUri>>;
+pub(crate) struct ResolvedSources {
+    pub(crate) uris: BTreeMap<ParsedRelationLeaf, Vec<DatasetUri>>,
+    pub(crate) native_files: Vec<DatasetUri>,
+}
 
 pub(crate) struct NativeSqlLowering {
+    pub(crate) aliases: Vec<(usize, String)>,
     pub(crate) sources: Arc<ResolvedSources>,
     pub(crate) inputs: BoundRelations,
     pub(crate) declaration_bytes: usize,
@@ -42,6 +46,11 @@ pub(crate) struct NativeSqlDeclaration {
 }
 
 impl NativeSqlDeclaration {
+    pub(crate) fn has_unnamed_aggregate(&self) -> bool {
+        matches!(&self.query, SqlDeclarationBody::Legacy(ParsedRelationQuery::Select(select))
+            if select.aggregates.iter().any(|measure| measure.alias.is_none()))
+    }
+
     pub(crate) fn parameter_names(raw: &str) -> NativeResult<Vec<String>> {
         relation_sources::validate_query_structure(raw)?;
         Ok(super::parameters::names(raw)?.into_iter().collect())
@@ -183,6 +192,7 @@ impl NativeSqlDeclaration {
             |leaf: &ParsedRelationLeaf, _: Option<&shardloom_exec::live_memory::LiveMemoryPool>| {
                 state
                     .sources
+                    .uris
                     .get(leaf)
                     .cloned()
                     .ok_or_else(|| unsupported_sql_error("bound SQL source was not declared"))
@@ -203,6 +213,28 @@ impl NativeSqlDeclaration {
             cancellation: cancellation.clone(),
             parameters: self.parameters.clone(),
         };
+        // Names belong to the bound output. Assign them before ORDER BY,
+        // HAVING or a consumer can resolve them, without reparsing SQL.
+        if !state.aliases.is_empty()
+            && let SqlDeclarationBody::Legacy(ParsedRelationQuery::Select(select)) = &self.query
+        {
+            let mut select = select.clone();
+            for (index, alias) in state.aliases {
+                let Some(super::ParsedProjectionOutput::Aggregate(name)) =
+                    select.projection_order.get_mut(index)
+                else {
+                    return Err(unsupported_sql_error(
+                        "bound aggregate projection has no matching measure",
+                    ));
+                };
+                *name = alias;
+            }
+            let query = ParsedRelationQuery::Select(select);
+            return match &self.observation {
+                Some(name) => lowerer.observation(&query, name),
+                None => lowerer.query(&query),
+            };
+        }
         match (&self.query, &self.observation) {
             (SqlDeclarationBody::Legacy(query), Some(name)) => lowerer.observation(query, name),
             (SqlDeclarationBody::Legacy(query), None) => lowerer.query(query),

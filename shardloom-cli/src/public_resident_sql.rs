@@ -56,78 +56,72 @@ pub(super) fn request_requires_relational(
     Ok(extended || typed_binding)
 }
 
-/// Retain names already assigned by the primitive SQL declaration when its
-/// operations move to the typed binder. Only aliases are made explicit;
-/// the complete expressions, clauses and source spelling are preserved.
-pub(super) fn typed_statement<'a>(
-    statement: &'a str,
-    request: &PublicWorkflowRouteRequest,
-    preserve_primitive_names: bool,
-) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
-    if request.vortex_aggregate.is_none() {
-        return Cow::Borrowed(statement);
-    }
-    let Some(shape) = super::parse_native_vortex_sql_single_source_shape(statement) else {
-        return Cow::Borrowed(statement);
-    };
-    let mut typed_semantics = preserve_primitive_names;
-    let mut changed = false;
-    let projections = super::split_sql_projection_list(&shape.projection)
-        .into_iter()
-        .enumerate()
-        .map(|(index, item)| {
-            if let Some(measure) = super::scalar_aggregate_measure_from_sql(index, item) {
-                typed_semantics |= measure.payload.get("argument_offset").is_some();
-                if super::sql_explicit_alias(item).is_none() {
-                    changed = true;
-                    return format!("{item} AS {}", measure.alias);
-                }
-            } else if let Some(expression) = super::parse_sql_group_expression(item) {
-                typed_semantics |= expression.payload["function"] == "add_offset";
-            }
-            item.to_owned()
-        })
-        .collect::<Vec<_>>();
-    if !typed_semantics || !changed {
-        return Cow::Borrowed(statement);
-    }
-    let body = statement.trim()["SELECT".len()..].trim_start();
-    Cow::Owned(format!(
-        "SELECT {}{}",
-        projections.join(", "),
-        &body[shape.projection.len()..]
-    ))
+/// Compatibility names travel with the output declaration. An unaliased
+/// measure used to expose its projection position on primitive file types.
+/// Determine that once from the original projection, then use the actual
+/// admitted fields to decide which names apply. Never construct a second SQL
+/// statement or prepare a second file provider for naming.
+pub(super) struct FileAggregateNames {
+    aliases: Vec<(usize, String)>,
+    aggregate: String,
+    predicate: Option<String>,
+    signed_offset: bool,
 }
 
-/// Only newly redirected primitive HAVING statements inherit primitive aliases.
-/// Extended fields and file collections already used the typed binder's names.
-pub(super) fn typed_statement_for_source<'a>(
-    statement: &'a str,
-    request: &PublicWorkflowRouteRequest,
-    source: Option<&shardloom_vortex::resident_session::PreparedVortexSource>,
-) -> Result<std::borrow::Cow<'a, str>, ShardLoomError> {
-    let preserve_having_names = if let Some(source) = source
-        && request.vortex_aggregate.is_some()
-        && super::parse_native_vortex_sql_single_source_shape(statement)
-            .is_some_and(|shape| shape.having.is_some())
-    {
-        let argument = super::native_vortex_primitive_arg_for_request(
-            request,
+impl FileAggregateNames {
+    pub(super) fn from_sql(statement: &str) -> Option<Self> {
+        if !statement.contains('(') {
+            return None;
+        }
+        let shape = super::parse_native_vortex_sql_single_source_shape(statement)?;
+        let mut aliases = Vec::new();
+        let mut signed_offset = false;
+        for (index, item) in super::split_sql_projection_list(&shape.projection)
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(measure) = super::scalar_aggregate_measure_from_sql(index, item) {
+                signed_offset |= measure.payload.get("argument_offset").is_some();
+                if super::sql_explicit_alias(item).is_none() {
+                    aliases.push((index, measure.alias));
+                }
+            } else if let Some(expression) = super::parse_sql_group_expression(item) {
+                signed_offset |= expression.payload["function"] == "add_offset";
+            }
+        }
+        if aliases.is_empty() {
+            return None;
+        }
+        let mut request = PublicWorkflowRouteRequest::new(String::new());
+        request.input_uri = Some(shape.source_ref.clone());
+        request.input_format = Some("vortex".into());
+        let payload = super::infer_native_vortex_sql_primitive_payload(shape, &request)?;
+        Some(Self {
+            aliases,
+            signed_offset,
+            aggregate: payload.aggregate?,
+            predicate: payload.predicate,
+        })
+    }
+
+    pub(super) fn bind(
+        &self,
+        uri: &shardloom_core::DatasetUri,
+        schemas: &mut prepared_relational::VortexRelationalPreparation<'_>,
+    ) -> Result<Vec<(usize, String)>, ShardLoomError> {
+        let mut request = PublicWorkflowRouteRequest::new(String::new());
+        request.vortex_aggregate = Some(self.aggregate.clone());
+        request.vortex_predicate.clone_from(&self.predicate);
+        let (primitive, _) = super::native_vortex_request_and_arg(
+            &request,
             PublicVortexPrimitive::Aggregate,
+            uri.clone(),
         )?;
-        let uri = request.input_uri.as_ref().ok_or_else(|| {
-            ShardLoomError::InvalidOperation("native SQL source URI is absent".into())
-        })?;
-        let primitive = super::vortex_primitive_execution::parse_vortex_primitive_request(
-            shardloom_core::DatasetUri::new(uri)?,
-            &argument,
-        )?;
-        !prepared_dispatch::request_requires_relational(source, &primitive)?
-    } else {
-        false
-    };
-    Ok(typed_statement(statement, request, preserve_having_names))
+        if schemas.file_requires_relational(&primitive)? && !self.signed_offset {
+            return Ok(Vec::new());
+        }
+        Ok(self.aliases.clone())
+    }
 }
 
 pub(super) fn route(request: &PublicWorkflowRouteRequest) -> Option<PublicWorkflowRoutePlan> {

@@ -689,6 +689,23 @@ impl<'a> Binder<'a> {
         super::request_plan::lower(request, input, self.source_dtype(source))
     }
 
+    pub(super) fn file_requires_relational(
+        &mut self,
+        request: &VortexQueryPrimitiveRequest,
+    ) -> Result<bool> {
+        let uri = request
+            .source_uri
+            .as_ref()
+            .ok_or_else(|| failed("primitive source is absent"))?;
+        let SourceIndex::File(index) = self.input(uri)? else {
+            return Err(failed("source is not a native file"));
+        };
+        super::super::prepared_dispatch::request_requires_relational(
+            &self.sources.values[index],
+            request,
+        )
+    }
+
     pub(super) fn source_columns(
         &mut self,
         uri: &shardloom_core::DatasetUri,

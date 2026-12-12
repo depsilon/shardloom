@@ -163,13 +163,11 @@ class Catalog:
             self._views.clear()
 
 
-def _input_arguments(backend, sources, *, relations=()):
+def _input_arguments(sources, state_for, *, relations=()):
     from ._native_backend import _native_fields
     from .client import _schema_command_arg
-    from .query import _workflow_source_bindings, _public_workflow_input_format
+    from .query import _public_workflow_input_format
 
-    # Validate conflicting declarations before constructing native handles.
-    _workflow_source_bindings(sources)
     files, tables, owners, batches, ranges = [], [], [], [], []
     relations = list(relations)
     seen = set()
@@ -178,7 +176,7 @@ def _input_arguments(backend, sources, *, relations=()):
             continue
         seen.add(source.uri)
         if source._bound_frame is not None:
-            relations.append((source.uri, source._bound_frame._native_plan.plan))
+            relations.append((source.uri, state_for(source._bound_frame).plan))
         elif source.native_input is not None:
             owners.append((source.uri, source.native_input))
         elif source.memory_input:
@@ -212,20 +210,42 @@ def _dependencies(frame):
     yield from (source._bound_frame for source in frame._declared_sources() if source._bound_frame is not None)
 
 
-def native_declaration(backend, frame, spill=None):
+def native_declaration(backend, frame, spill=None, *, inspect_only=False):
     """Bind a DAG iteratively, without rendering child plans into parent SQL."""
-    from ._native_backend import _checked_native_call
+    from ._native_backend import NativePlanState, _checked_native_call
     from ._relational_sql import _render_stages
-    from .query import _quote_sql_local_source_path
+    from .query import _quote_sql_local_source_path, _workflow_batch_inputs, _workflow_source_bindings
+
+    # Inspection may reuse an existing binding. On a cache miss, keep every
+    # intermediate local so even a failed explain cannot evict a prepared
+    # child with different spill settings or register new session owners.
+    snapshots = {} if inspect_only else None
+
+    def state_for(owner):
+        state = owner._native_plan
+        if snapshots is None:
+            return state
+        if state not in snapshots:
+            local = NativePlanState()
+            with state.lock:
+                local.key, local.plan, local.references = state.key, state.plan, state.references
+            snapshots[state] = local
+        return snapshots[state]
+
+    def remember(state):
+        if not inspect_only:
+            with backend._plans_lock:
+                backend._plans.add(state)
 
     pending = [(frame, False)]
     active = set()
     while pending:
         current, ready = pending.pop()
-        state = current._native_plan
+        state = state_for(current)
+        declared = current._declared_sources()
         key = (id(backend), spill, tuple(
             (source.uri, source.source_format, source.table_snapshot)
-            for source in current._declared_sources()
+            for source in declared
         ))
         with state.lock:
             cached = state.key == key and state.plan is not None
@@ -234,6 +254,10 @@ def native_declaration(backend, frame, spill=None):
         if not ready:
             if id(current) in active:
                 raise ValueError("cyclic relation declaration is not supported")
+            # Check conflicts over the whole declaration before visiting children.
+            # A repeated source can appear in more than one expression or stage.
+            _workflow_source_bindings(declared)
+            _workflow_batch_inputs(declared)
             active.add(id(current))
             pending.append((current, True))
             for dependency in reversed(tuple(_dependencies(current))):
@@ -244,40 +268,22 @@ def native_declaration(backend, frame, spill=None):
         active.remove(id(current))
         source = current.source
         root = source.relation
-        # Preserve the existing complete-statement provider for ordinary local
-        # plans. Only actual bound children/values require declaration composition;
-        # this never expands a child relation or executes an intermediate.
-        if len(current.operations) <= 8 and (root is None or not root.relations and not root.parameters) and all(
-            operation.right_frame is None and operation.kind not in {"observe", "application_batch"} for operation in current.operations
-        ):
-            statement = current._relation_statement()
-            if statement is None:
-                raise ValueError("DataFrame stage has no admitted native relational lowering")
-            sources = current._declared_sources()
-            plan = _checked_native_call(backend.session.sql, statement,
-                **_input_arguments(backend, sources), spill=spill)
-            with state.lock:
-                state.key, state.plan = key, plan
-                state.references = frozenset(plan.source_references)
-            with backend._plans_lock:
-                backend._plans.add(state)
-            continue
-        with source._native_plan.lock:
-            if source._native_plan.key == key:
-                plan = source._native_plan.plan
-                references = set(source._native_plan.references)
+        source_state = state_for(source)
+        with source_state.lock:
+            if source_state.key == key:
+                plan = source_state.plan
+                references = set(source_state.references)
             else:
                 sources = root.source_bindings if root is not None else (source,)
-                relations = [] if root is None else [(name, value._native_plan.plan) for name, value in root.relations]
+                relations = [] if root is None else [(name, state_for(value).plan) for name, value in root.relations]
                 statement = root.statement if root is not None else f"SELECT * FROM {_quote_sql_local_source_path(source.uri)}"
                 parameters = [] if root is None else [(name, native_parameter(backend.module, value)) for name, value in root.parameters]
                 plan = _checked_native_call(backend.session.sql, statement,
-                    **_input_arguments(backend, sources, relations=relations), parameters=parameters, spill=spill)
+                    **_input_arguments(sources, state_for, relations=relations), parameters=parameters, spill=spill)
                 references = set(plan.source_references)
-                source._native_plan.key, source._native_plan.plan = key, plan
-                source._native_plan.references = frozenset(references)
-        with backend._plans_lock:
-            backend._plans.add(source._native_plan)
+                source_state.key, source_state.plan = key, plan
+                source_state.references = frozenset(references)
+        remember(source_state)
         columns = tuple(name for name, _ in source.schema) or None
         operations = iter(current.operations)
         queued = None
@@ -307,20 +313,20 @@ def native_declaration(backend, frame, spill=None):
                     queued = None
             relations = [("__sl_input", plan)]
             if operation.right_frame is not None:
-                child = operation.right_frame
-                relations.append(("__sl_right", child._native_plan.plan))
-                references.update(child._native_plan.references)
+                child = state_for(operation.right_frame)
+                relations.append(("__sl_right", child.plan))
+                references.update(child.references)
                 group[0] = replace(operation, right_statement="SELECT * FROM __sl_right")
-            rendered = _render_stages("SELECT * FROM __sl_input", tuple(group), columns)
+            rendered = _render_stages("SELECT * FROM __sl_input", tuple(group), columns,
+                                      bound_source="__sl_input")
             if rendered is None:
                 raise ValueError("DataFrame stage has no admitted native relational lowering")
             extra = tuple(item for op in group for item in op.source_bindings if item.uri not in references)
             plan = _checked_native_call(backend.session.sql, rendered.statement,
-                **_input_arguments(backend, extra, relations=relations), spill=spill)
+                **_input_arguments(extra, state_for, relations=relations), spill=spill)
             references = set(plan.source_references)
             columns = rendered.columns
         with state.lock:
             state.key, state.plan, state.references = key, plan, frozenset(references)
-        with backend._plans_lock:
-            backend._plans.add(state)
-    return frame._native_plan.plan
+        remember(state)
+    return state_for(frame).plan

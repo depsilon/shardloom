@@ -26,7 +26,7 @@ mod sources;
 pub(super) use batches::run as run_batches;
 pub(super) use sources::{
     has_file_collection, prepare_in_session, prepare_in_session_with_reuse,
-    prepare_native_in_session, prepare_primitive_in_session,
+    prepare_native_in_session, prepare_workflow_in_session, source_kinds,
 };
 
 pub(super) struct PreparedPublicRelational {
@@ -63,56 +63,77 @@ pub(super) fn route_admitted_statement(
         Err(error) => return Some(denied(&error.to_string())),
     };
     let statement = statement.as_ref();
-    if let Err(error) = sources::validate_bindings(statement, request) {
-        return Some(denied(&error.to_string()));
-    }
     let normalization_required = match sources::normalization_required(statement, request) {
         Ok(required) => required,
         Err(error) => return Some(denied(&error.to_string())),
     };
+    Some(route_for_sources(request, normalization_required))
+}
+
+// A bound relation already owns its source identities. Inspect those same leaves
+// without reconstructing SQL, resolving schema, or advancing a producer.
+pub(super) fn bound_route(
+    sources: super::native::BoundSourceKinds,
+    request: &PublicWorkflowRouteRequest,
+) -> PublicWorkflowRoutePlan {
+    if request.requested_output == "collect" && !request.bounded {
+        return super::unbounded_collect_blocked_route();
+    }
+    if request.materialization_policy != "bounded"
+        || !(request.execution_policy == "vortex_middle"
+            || request.execution_policy == "native_vortex"
+                && sources.vortex
+                && !sources.memory
+                && !sources.compatibility)
+    {
+        return denied("connected plans require the native bounded execution policy");
+    }
+    route_for_sources(request, sources.compatibility)
+}
+
+fn route_for_sources(
+    request: &PublicWorkflowRouteRequest,
+    normalization_required: bool,
+) -> PublicWorkflowRoutePlan {
     if normalization_required
         && !cfg!(all(
             feature = "vortex-write",
             feature = "universal-format-io"
         ))
     {
-        return Some(denied(
+        return denied(
             "relational compatibility normalization requires vortex-write and universal-format-io",
-        ));
+        );
     }
     if request.execution_policy == "direct" {
-        return Some(denied(
-            "relational execution requires native Vortex normalization",
-        ));
+        return denied("relational execution requires native Vortex normalization");
     }
     if request.materialization_policy == "zero_decode"
         && super::normalized_vortex_primitive(request) != Some(super::PublicVortexPrimitive::Count)
     {
-        return Some(denied(
+        return denied(
             "relational keys, computed columns and result delivery require explicit materialization; choose bounded materialization",
-        ));
+        );
     }
     let write = is_write_request(request);
     if write {
         if !cfg!(feature = "vortex-write") {
-            return Some(denied("native relational writers require vortex-write"));
+            return denied("native relational writers require vortex-write");
         }
         if let Err(blocked) = native_vortex_row_export_format_for_output_request(request) {
-            return Some(*blocked);
+            return *blocked;
         }
         if request
             .output_ref
             .as_deref()
             .is_none_or(|path| path.trim().is_empty())
         {
-            return Some(output_required_route("route", "native relational write"));
+            return output_required_route("route", "native relational write");
         }
     } else if request.requested_output != "collect" || request.output_ref.is_some() {
-        return Some(denied(
-            "native relational execution requires collect or an explicit write request",
-        ));
+        return denied("native relational execution requires collect or an explicit write request");
     }
-    Some(admitted_route(
+    admitted_route(
         if write {
             "native_vortex_relational_write"
         } else {
@@ -124,7 +145,7 @@ pub(super) fn route_admitted_statement(
         "native_vortex",
         normalization_required,
         true,
-    ))
+    )
 }
 
 fn denied(reason: &str) -> PublicWorkflowRoutePlan {
@@ -201,13 +222,10 @@ fn execute(
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> Result<(), ShardLoomError> {
     admission.check()?;
-    let primitive = super::uses_primitive_source_demand(request);
-    let statement = sources::source_statement(request)?;
-    let statement = statement.as_ref();
     let reused = session.relational.as_ref().is_some_and(|entry| {
         entry.request == *request && entry.preparations.same_generations(&preparations)
     }) && !sources::has_file_collection(
-        statement,
+        &sources::source_statement(request)?,
         request,
         admission,
         &admission.cancellation(),
@@ -227,25 +245,14 @@ fn execute(
                 .get_or_prepare_uri_source(uri, &native_session, &cancellation)
                 .map(|opt| opt.map(|(cached, _)| cached))
         };
-        let (operation, prepared_sources) = if primitive {
-            let (operation, _, normalized) = sources::prepare_primitive_in_session_with_cache(
-                request,
-                &native_session,
-                &cancellation,
-                Some(&mut cache_lookup),
-            )?;
-            (operation, normalized)
-        } else {
-            sources::prepare_with_source_in_session_and_cache(
-                statement,
-                request,
-                source,
-                preparations.clone(),
-                &native_session,
-                &cancellation,
-                Some(&mut cache_lookup),
-            )?
-        };
+        let (operation, _, prepared_sources) = sources::prepare_workflow_in_session(
+            request,
+            source,
+            preparations.clone(),
+            &native_session,
+            &cancellation,
+            Some(&mut cache_lookup),
+        )?;
         session.relational = Some(PreparedPublicRelational {
             request: request.clone(),
             operation,

@@ -96,6 +96,7 @@ def render_stages(
 def _render_stages(
     statement: str, operations: tuple[WorkflowOperation, ...],
     columns: tuple[str, ...] | None = None,
+    *, bound_source: str | None = None,
 ) -> RenderedStages | None:
     from . import query as q
 
@@ -136,7 +137,11 @@ def _render_stages(
             continue
         if group_by is not None and kind != "aggregate":
             return None
-        source = f"({statement}) AS _sl_stage_{index}"
+        # A bound relation already marks this stage's input. Keep the named
+        # slot visible to the SQL binder without a synthetic subquery.
+        source = (bound_source if bound_source and kind in {"aggregate", "select", "expression_project"}
+                  else f"({statement}) AS _sl_stage_{index}")
+        bound_source = None
         if kind == "filter":
             statement = f"SELECT * FROM {source} WHERE {values[0]}"
         elif kind == "having":

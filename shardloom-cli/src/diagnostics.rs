@@ -189,7 +189,7 @@ pub(crate) fn handle_explain(
     let report = ExplainReport::unsupported(
         operation,
         "planning",
-        "Real planning is not implemented yet.",
+        "An operation summary alone cannot describe a bound execution plan.",
     );
     emit_unsupported_plan_report(
         "explain",
@@ -211,7 +211,7 @@ pub(crate) fn handle_estimate(
     let report = EstimateReport::unsupported(
         operation,
         "estimation",
-        "Real estimation is not implemented yet.",
+        "An operation summary alone cannot establish row counts or execution costs.",
     );
     emit_unsupported_plan_report(
         "estimate",

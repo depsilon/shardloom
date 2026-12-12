@@ -768,6 +768,17 @@ impl VortexRelationalPreparation<'_> {
         self.binding.source_columns(uri)
     }
 
+    /// Inspect the referenced fields of an admitted file through this binder's
+    /// retained source. No payload or separate reader is needed.
+    /// # Errors
+    /// Rejects non-file inputs, unavailable fields and changed generations.
+    pub fn file_requires_relational(
+        &mut self,
+        request: &VortexQueryPrimitiveRequest,
+    ) -> Result<bool> {
+        self.binding.file_requires_relational(request)
+    }
+
     /// Lower a primitive declaration over its admitted source into shared native
     /// operators. This reads schema only and never persists compatibility input.
     /// # Errors

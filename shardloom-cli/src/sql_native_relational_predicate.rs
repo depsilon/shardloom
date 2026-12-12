@@ -226,7 +226,7 @@ impl Inner<'_> {
         }
         let mut sources = std::collections::BTreeMap::new();
         for leaf in leaves {
-            for uri in declaration.sources.get(&leaf).ok_or_else(|| {
+            for uri in declaration.sources.uris.get(&leaf).ok_or_else(|| {
                 unsupported_sql_error("dynamic subquery referenced an undeclared source")
             })? {
                 sources.insert(uri.as_str().to_owned(), uri.clone());
@@ -480,7 +480,7 @@ impl Lowerer<'_, '_> {
                 .defer_subquery_with_sources(&sources, declaration.bytes, move |schemas| {
                     let cancellation = schemas.cancellation_token();
                     let mut resolver = |leaf: &super::ParsedRelationLeaf, _: Option<&shardloom_exec::live_memory::LiveMemoryPool>| {
-                        declaration.sources.get(leaf).cloned().ok_or_else(|| {
+                        declaration.sources.uris.get(leaf).cloned().ok_or_else(|| {
                             unsupported_sql_error(
                                 "dynamic subquery referenced an undeclared source",
                             )
