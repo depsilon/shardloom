@@ -79,18 +79,8 @@ jobs:
           retention-days: 14
 
   rust-baseline:
-    name: Rust baseline (${{ matrix.lane }})
+    name: Rust workspace
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - lane: fmt
-            command: cargo fmt --all -- --check
-          - lane: clippy
-            command: cargo clippy --workspace --all-targets -- -D warnings
-          - lane: test
-            command: cargo test --workspace --all-targets
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
@@ -99,9 +89,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # Swatinem/rust-cache@v2
         with:
-          key: rust-baseline-${{ matrix.lane }}
-      - name: Run Rust baseline lane
-        run: ${{ matrix.command }}
+          key: rust-baseline
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Workspace Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        run: cargo test --workspace --all-targets
 
   rust-feature-matrix:
     name: Rust feature matrix (${{ matrix.lane }})
@@ -111,22 +105,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lane: default_features
-            command: cargo check --workspace
-          - lane: all_features
-            command: cargo check --workspace --all-features
-          - lane: no_default_features
-            command: cargo check --workspace --no-default-features
-          - lane: upstream_vortex
-            command: cargo check -p shardloom-vortex --features upstream-vortex
-          - lane: vortex_file_io
-            command: cargo check -p shardloom-vortex --features vortex-file-io
-          - lane: vortex_local_primitives
-            command: cargo check -p shardloom-vortex --features vortex-local-primitives
-          - lane: vortex_encoded_read_spike
-            command: cargo check -p shardloom-vortex --features vortex-encoded-read-spike
-          - lane: release_user_surfaces
-            command: cargo check -p shardloom-vortex --features release-user-surfaces
+          - lane: workspace_features
+            command: |
+              cargo check --workspace
+              cargo check --workspace --no-default-features
+              cargo check --workspace --all-features
+              cargo test -p shardloom-contract-tests --test conda_packaging_recipes
+          - lane: vortex_features
+            command: |
+              cargo check -p shardloom-vortex --features upstream-vortex
+              cargo check -p shardloom-vortex --features vortex-file-io
+              cargo check -p shardloom-vortex --features vortex-local-primitives
+              cargo check -p shardloom-vortex --features vortex-encoded-read-spike
+              cargo check -p shardloom-vortex --features release-user-surfaces
+              cargo clippy -p shardloom-cli -p shardloom-vortex --all-targets --features release-user-surfaces -- -D warnings
           - lane: native_vortex_observation
             command: |
               cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation output_window_observation::tests
@@ -137,11 +129,8 @@ jobs:
               cargo test -p shardloom-vortex --lib --features shardloom-exec/spill-payload-fs bounded_execution::tests -- --test-threads=1
               cargo test -p shardloom-cli --test required_execution_resources --features shardloom-exec/spill-payload-fs -- --test-threads=1
           - lane: preparation_resource_profile
-            command: cargo test -p shardloom-cli --all-targets --no-default-features --features vortex-write
-          - lane: native_release_clippy
-            command: cargo clippy -p shardloom-cli -p shardloom-vortex --all-targets --features release-user-surfaces -- -D warnings
-          - lane: packaging_deployment
-            command: cargo test -p shardloom-contract-tests --test conda_packaging_recipes
+            command: |
+              cargo test -p shardloom-cli --all-targets --no-default-features --features vortex-write
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -153,6 +142,7 @@ jobs:
         with:
           key: feature-${{ matrix.lane }}
       - name: Run feature lane
+        shell: bash
         run: ${{ matrix.command }}
 
   native-test-build:

@@ -6199,6 +6199,21 @@ jobs:
             status["blockers"],
         )
 
+    def test_ci_gate_matrix_grouped_rust_commands_are_complete_and_unique(self) -> None:
+        module = self._load_script_module("check_ci_gate_matrix.py", "grouped_rust_ci_test")
+        workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        doc = (REPO_ROOT / "docs/release/ci-gate-matrix.md").read_text(encoding="utf-8")
+        for job_id in ("rust-baseline", "rust-feature-matrix"):
+            lane = next(lane for lane in module.REQUIRED_LANES if lane.job_id == job_id)
+            self.assertEqual(module.lane_status(lane, workflow, doc)["status"], "passed")
+            section = module.workflow_job_section(workflow, job_id)
+            for command in lane.commands:
+                with self.subTest(job=job_id, command=command):
+                    line, = [line for line in section.splitlines() if line.endswith(command)]
+                    for replacement in ("", line + "\n" + line, "      # " + command):
+                        broken = workflow.replace(section, section.replace(line + "\n", replacement + "\n"))
+                        self.assertTrue(module.lane_status(lane, broken, doc)["blockers"])
+
     def test_ci_gate_matrix_requires_cancellable_aggregation_jobs(self) -> None:
         module = self._load_script_module(
             "check_ci_gate_matrix.py", "check_ci_gate_matrix_cancellation_for_test"

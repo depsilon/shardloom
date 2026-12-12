@@ -37,11 +37,15 @@ boundary; a step or comment cannot satisfy it. See GitHub's
 
 ## Execution topology
 
-- `rust-baseline` runs formatting, workspace Clippy, and all-target workspace tests as three
-  matrix lanes.
-- `rust-feature-matrix` retains default/all/no-default checks, upstream Vortex and Vortex IO/local/
-  encoded-read features, release user surfaces, observation, spill/resource, CLI, lint, and
-  Conda-recipe checks.
+- `rust-baseline` runs formatting, workspace Clippy and all-target tests as named steps
+  on one runner. A failure stops that job.
+- `rust-feature-matrix` groups commands that can share a Cargo target and cache.
+  `workspace_features` covers default, no-default, all-feature and Conda checks.
+  `vortex_features` checks upstream, file I/O, local primitives, encoded reads,
+  release surfaces and release Clippy. Observation, synthetic spill and preparation
+  resource tests keep separate runners. Each group stops on its first error and
+  the others keep running. The six Rust checks replace sixteen while preserving
+  all nineteen commands, scheduling rules and release dependencies.
 - Native tests use one checked optimized build with the `ci-native` profile inheriting dev
   opt-level 2, debug level 1, assertions and overflow checks enabled, and LTO disabled. The exact
   test inventory is split into four duration-balanced partitions, each run serially per runner;
