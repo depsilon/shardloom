@@ -632,18 +632,11 @@ pub(crate) fn fixture_primitive_execution_evidence(
 }
 
 fn admit_primitive_if_needed<'a>(
-    existing: Option<&CommandAdmission<'_>>,
     request: Option<&VortexLocalPrimitiveCliExecutionRequest>,
     context: &CommandContext<'a>,
     command: &'static str,
     format: OutputFormat,
 ) -> std::result::Result<Option<CommandAdmission<'a>>, ExitCode> {
-    if let Some(admission) = existing {
-        admission
-            .check()
-            .map_err(|error| emit_error(command, format, "primitive cancelled", &error))?;
-        return Ok(None);
-    }
     request
         .map(|request| context.admit_for_command(request.resources, command, format))
         .transpose()
@@ -6860,54 +6853,19 @@ pub(crate) fn handle_vortex_query_trace(
     }
 }
 
+#[allow(clippy::too_many_lines)] // Preserve the complete standalone primitive report.
 pub(crate) fn handle_vortex_count_where(
     args: std::vec::IntoIter<String>,
     format: OutputFormat,
     context: &CommandContext<'_>,
 ) -> ExitCode {
-    handle_vortex_count_where_dispatch(
-        args,
-        format,
-        "vortex-count-where",
-        Vec::new(),
-        None,
-        context,
-    )
-}
-
-pub(crate) fn handle_vortex_count_where_with_facade(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    handle_vortex_count_where_dispatch(
-        args,
-        format,
-        emit_command,
-        extra_fields,
-        Some(admission),
-        &CommandContext::default(),
-    )
-}
-
-#[allow(clippy::too_many_lines)] // Preserve the complete primitive report while forwarding admission.
-fn handle_vortex_count_where_dispatch(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: Option<&CommandAdmission<'_>>,
-    context: &CommandContext<'_>,
-) -> ExitCode {
+    let emit_command = "vortex-count-where";
     let (uri, predicate_arg, predicate, local_execution_request) =
         match parse_vortex_count_where_args(args, format, context) {
             Ok(parsed) => parsed,
             Err(code) => return code,
         };
     let owned_admission = match admit_primitive_if_needed(
-        admission,
         local_execution_request.as_ref(),
         context,
         emit_command,
@@ -6916,7 +6874,7 @@ fn handle_vortex_count_where_dispatch(
         Ok(admission) => admission,
         Err(code) => return code,
     };
-    let admission = admission.or(owned_admission.as_ref());
+    let admission = owned_admission.as_ref();
     let request = VortexQueryPrimitiveRequest::count_where(uri.clone(), predicate.clone());
     let open = open_vortex_metadata_only(primitive_metadata_request(
         uri,
@@ -6984,14 +6942,13 @@ fn handle_vortex_count_where_dispatch(
         .and_then(VortexCountWhereLocalExecutionEvidence::count)
         .or(metadata_count);
     let diagnostics = primitive_facade_diagnostics(&result, local_execution.as_ref());
-    let mut fields = vortex_count_where_fields(
+    let fields = vortex_count_where_fields(
         &result,
         count,
         predicate_arg,
         &evidence,
         local_execution.as_ref(),
     );
-    fields.extend(extra_fields);
     emit(
         emit_command,
         format,
@@ -7029,40 +6986,13 @@ fn primitive_facade_diagnostics(
     diagnostics
 }
 
+#[allow(clippy::too_many_lines)] // Preserve the complete standalone primitive report.
 pub(crate) fn handle_vortex_project(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    context: &CommandContext<'_>,
-) -> ExitCode {
-    handle_vortex_project_dispatch(args, format, "vortex-project", Vec::new(), None, context)
-}
-
-pub(crate) fn handle_vortex_project_with_facade(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    handle_vortex_project_dispatch(
-        args,
-        format,
-        emit_command,
-        extra_fields,
-        Some(admission),
-        &CommandContext::default(),
-    )
-}
-
-#[allow(clippy::too_many_lines)] // Preserve the complete primitive report while forwarding admission.
-fn handle_vortex_project_dispatch(
     mut args: std::vec::IntoIter<String>,
     format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: Option<&CommandAdmission<'_>>,
     context: &CommandContext<'_>,
 ) -> ExitCode {
+    let emit_command = "vortex-project";
     let Some(uri_arg) = args.next() else {
         eprintln!(
             "usage: shardloom vortex-project <dataset_uri> <columns> [--limit <rows>] [--execute-local-primitive <memory_gb> <max_parallelism>]"
@@ -7094,7 +7024,6 @@ fn handle_vortex_project_dispatch(
         }
     };
     let owned_admission = match admit_primitive_if_needed(
-        admission,
         options.local_execution_request.as_ref(),
         context,
         emit_command,
@@ -7103,7 +7032,7 @@ fn handle_vortex_project_dispatch(
         Ok(admission) => admission,
         Err(code) => return code,
     };
-    let admission = admission.or(owned_admission.as_ref());
+    let admission = owned_admission.as_ref();
     let mut request = VortexQueryPrimitiveRequest::project(uri.clone(), projection);
     if let Some(limit) = options.source_order_limit {
         request = request.with_source_order_limit(limit);
@@ -7148,8 +7077,7 @@ fn handle_vortex_project_dispatch(
         VortexLocalPrimitiveCliExecutionEvidence::runtime_has_errors,
     );
     let diagnostics = primitive_facade_diagnostics(&result, local_execution.as_ref());
-    let mut fields = vortex_project_fields(&result, columns_arg, local_execution.as_ref());
-    fields.extend(extra_fields);
+    let fields = vortex_project_fields(&result, columns_arg, local_execution.as_ref());
     emit(
         emit_command,
         format,
@@ -7200,41 +7128,7 @@ pub(crate) fn handle_vortex_filter_project(
     format: OutputFormat,
     context: &CommandContext<'_>,
 ) -> ExitCode {
-    handle_vortex_filter_project_dispatch(
-        args,
-        format,
-        "vortex-filter-project",
-        Vec::new(),
-        None,
-        context,
-    )
-}
-
-pub(crate) fn handle_vortex_filter_project_with_facade(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    handle_vortex_filter_project_dispatch(
-        args,
-        format,
-        emit_command,
-        extra_fields,
-        Some(admission),
-        &CommandContext::default(),
-    )
-}
-
-fn handle_vortex_filter_project_dispatch(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: Option<&CommandAdmission<'_>>,
-    context: &CommandContext<'_>,
-) -> ExitCode {
+    let emit_command = "vortex-filter-project";
     let parsed = match parse_vortex_filter_project_args(args, format, context) {
         Ok(parsed) => parsed,
         Err(code) => return code,
@@ -7249,7 +7143,6 @@ fn handle_vortex_filter_project_dispatch(
         local_execution_request,
     } = parsed;
     let owned_admission = match admit_primitive_if_needed(
-        admission,
         local_execution_request.as_ref(),
         context,
         emit_command,
@@ -7258,7 +7151,7 @@ fn handle_vortex_filter_project_dispatch(
         Ok(admission) => admission,
         Err(code) => return code,
     };
-    let admission = admission.or(owned_admission.as_ref());
+    let admission = owned_admission.as_ref();
     let mut request =
         VortexQueryPrimitiveRequest::filter_and_project(uri.clone(), predicate, projection);
     if let Some(limit) = source_order_limit {
@@ -7310,13 +7203,12 @@ fn handle_vortex_filter_project_dispatch(
             diagnostics.extend(certificate.diagnostics.clone());
         }
     }
-    let mut fields = vortex_filter_project_fields(
+    let fields = vortex_filter_project_fields(
         &result,
         predicate_arg,
         columns_arg,
         local_execution.as_ref(),
     );
-    fields.extend(extra_fields);
     emit(
         emit_command,
         format,
@@ -7342,34 +7234,7 @@ pub(crate) fn handle_vortex_filter(
     format: OutputFormat,
     context: &CommandContext<'_>,
 ) -> ExitCode {
-    handle_vortex_filter_dispatch(args, format, "vortex-filter", Vec::new(), None, context)
-}
-
-pub(crate) fn handle_vortex_filter_with_facade(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    handle_vortex_filter_dispatch(
-        args,
-        format,
-        emit_command,
-        extra_fields,
-        Some(admission),
-        &CommandContext::default(),
-    )
-}
-
-fn handle_vortex_filter_dispatch(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: Option<&CommandAdmission<'_>>,
-    context: &CommandContext<'_>,
-) -> ExitCode {
+    let emit_command = "vortex-filter";
     let parsed = match parse_vortex_filter_args(args, format, context) {
         Ok(parsed) => parsed,
         Err(code) => return code,
@@ -7382,7 +7247,6 @@ fn handle_vortex_filter_dispatch(
         local_execution_request,
     } = parsed;
     let owned_admission = match admit_primitive_if_needed(
-        admission,
         local_execution_request.as_ref(),
         context,
         emit_command,
@@ -7391,7 +7255,7 @@ fn handle_vortex_filter_dispatch(
         Ok(admission) => admission,
         Err(code) => return code,
     };
-    let admission = admission.or(owned_admission.as_ref());
+    let admission = owned_admission.as_ref();
     let mut request = VortexQueryPrimitiveRequest::filter(uri.clone(), predicate);
     if let Some(limit) = source_order_limit {
         request = request.with_source_order_limit(limit);
@@ -7442,8 +7306,7 @@ fn handle_vortex_filter_dispatch(
             diagnostics.extend(certificate.diagnostics.clone());
         }
     }
-    let mut fields = vortex_filter_fields(&result, predicate_arg, local_execution.as_ref());
-    fields.extend(extra_fields);
+    let fields = vortex_filter_fields(&result, predicate_arg, local_execution.as_ref());
     emit(
         emit_command,
         format,
@@ -7631,34 +7494,7 @@ pub(crate) fn handle_vortex_run(
     format: OutputFormat,
     context: &CommandContext<'_>,
 ) -> ExitCode {
-    handle_vortex_run_dispatch(args, format, "vortex-run", Vec::new(), None, context)
-}
-
-pub(crate) fn handle_vortex_run_with_facade(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    handle_vortex_run_dispatch(
-        args,
-        format,
-        emit_command,
-        extra_fields,
-        Some(admission),
-        &CommandContext::default(),
-    )
-}
-
-fn handle_vortex_run_dispatch(
-    args: std::vec::IntoIter<String>,
-    format: OutputFormat,
-    emit_command: &'static str,
-    extra_fields: Vec<(String, String)>,
-    admission: Option<&CommandAdmission<'_>>,
-    context: &CommandContext<'_>,
-) -> ExitCode {
+    let emit_command = "vortex-run";
     let parsed = match parse_vortex_run_args(args, format, context) {
         Ok(parsed) => parsed,
         Err(code) => return code,
@@ -7668,17 +7504,10 @@ fn handle_vortex_run_dispatch(
         resources,
         request,
     } = parsed;
-    let owned_admission = if admission.is_none() {
-        match context.admit_for_command(resources, emit_command, format) {
-            Ok(admission) => Some(admission),
-            Err(code) => return code,
-        }
-    } else {
-        None
+    let admission = match context.admit_for_command(resources, emit_command, format) {
+        Ok(admission) => admission,
+        Err(code) => return code,
     };
-    let admission = admission
-        .or(owned_admission.as_ref())
-        .expect("run has admission");
     if let Err(error) = admission.check() {
         return emit_error(emit_command, format, "vortex run cancelled", &error);
     }
@@ -7707,7 +7536,7 @@ fn handle_vortex_run_dispatch(
         &mut why_report,
         certificates.execution.as_ref(),
     );
-    let mut fields = vortex_run_fields(
+    let fields = vortex_run_fields(
         &report,
         &VortexRunFieldContext {
             primitive_arg: &primitive_arg,
@@ -7717,7 +7546,6 @@ fn handle_vortex_run_dispatch(
             why_report: &why_report,
         },
     );
-    fields.extend(extra_fields);
     emit(
         emit_command,
         format,

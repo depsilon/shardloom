@@ -384,9 +384,17 @@ pub(super) fn enter<'a, const RETAIN: bool>(
                 },
             ));
         }
+        return result_batch::copy_variant_constant::<RETAIN>(
+            scalar,
+            &visit.dtype,
+            rows,
+            &visit.allocator,
+            context.memory(),
+        )
+        .map(Start::Complete);
     }
     Err(failed(
-        "Variant payload requires admitted Parquet Variant storage",
+        "Variant payload requires admitted Parquet Variant storage or a native scalar",
     ))
 }
 

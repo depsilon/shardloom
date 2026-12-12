@@ -51,7 +51,23 @@ Stable v1 diagnostic code set:
 - `SL_OBJECT_STORE_UNSUPPORTED`
 - `SL_COMMIT_NOT_ATOMIC`
 - `SL_RESOURCE_BUDGET_EXCEEDED`
+- `SL_TIMEOUT`
+- `SL_CANCELLED`
 - `SL_NO_FALLBACK_EXECUTION`
+
+### Migration for interrupted native actions
+
+An expired execution deadline now reports `SL_TIMEOUT`. A cancellation requested
+by the caller or a parent operation reports `SL_CANCELLED`. Both use the
+`execution` category and error severity. Previously the compute pool emitted
+`SL_INVALID_INPUT` in `invalid_input` for both conditions. Validation of malformed
+arguments, including invalid timeout values, keeps its existing behavior.
+
+Consumers can match the two codes in the existing v1 envelope. Keep the original
+diagnostic when reading historical records. Check `reason` for targets already
+published before starting a fresh action. Rust workspace consumers matching
+`ShardLoomError` or `DiagnosticCode` exhaustively need arms for `Timeout` and
+`Cancelled`. The CLI and Python contracts require no new arguments.
 
 Claim boundary: this policy stabilizes diagnostic identifiers and migration rules. It does not
 claim that every planned runtime feature is implemented, production-ready, or package-published.

@@ -1157,8 +1157,11 @@ assert later.row_count == 2
             yield [{"id": 1}]
 
         frame = sl.from_batches(producer, schema={"id": "int64"}, streaming=True, client=client)
-        with self.assertRaisesRegex(ShardLoomCommandError, "deadline exceeded"):
+        with self.assertRaisesRegex(ShardLoomCommandError, "deadline exceeded") as expired:
             frame.collect(check=True)
+        self.assertEqual(expired.exception.diagnostics[0].code, "SL_TIMEOUT")
+        self.assertEqual(expired.exception.diagnostics[0].category, "execution")
+        self.assertFalse(expired.exception.envelope.fallback.attempted)
         with frame.iter_batches() as stream:
             with self.assertRaisesRegex(TimeoutError, "deadline exceeded"):
                 next(stream)

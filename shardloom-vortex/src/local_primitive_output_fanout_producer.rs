@@ -1,13 +1,13 @@
 //! Existing primitive providers feed the common once-only native result replay.
 
-use super::{Format, PathBuf, Result, WrittenVortexPrimitiveFanout, failed};
+use super::{Format, PathBuf, Result, WrittenVortexRelationalFanout};
 use crate::local_primitives::{
     self as native, VortexLocalPrimitiveExecutionPolicy as Policy,
     VortexLocalPrimitiveExecutionReport as Execution,
     VortexLocalPrimitiveRowExportReport as Output, VortexQueryPrimitiveKind as Kind,
     VortexQueryPrimitiveRequest as Request,
 };
-use crate::resident_session::{NativeBatchConsumer, PreparedVortexSource};
+use crate::resident_session::PreparedVortexSource;
 use shardloom_exec::compute_pool::CancellationToken;
 
 pub(super) fn write(
@@ -15,139 +15,100 @@ pub(super) fn write(
     targets: &[(PathBuf, Format)],
     overwrite: bool,
     policy: Policy,
-    source: &PreparedVortexSource,
+    source: PreparedVortexSource,
     cancellation: &CancellationToken,
-) -> Result<WrittenVortexPrimitiveFanout> {
-    let (policy, physical) = policy.with_writer_sink_physical_policy_for_request(request);
-    let session = native::prepared_dispatch::source_session(source, request, Some(policy))?;
-    if matches!(
-        request.kind,
-        Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject
-    ) || (request.kind == Kind::ExpressionProjectRows && request.structured_projection.is_some())
-    {
-        let operation = native::prepared_dispatch::prepare_projection_from_source(
-            request,
-            policy,
-            source.clone(),
-            cancellation,
-        )?;
-        let written = operation.write_many_shared_controlled(targets, overwrite, cancellation)?;
-        let mut outputs = written.outputs;
-        for output in &mut outputs {
-            output.primitive_kind = request.kind;
-            output.physical_policy = physical.clone();
-            native::prepared_dispatch::annotate_projection_output(
-                request,
-                source.file().row_count(),
-                output,
-            )?;
-        }
-        return Ok(WrittenVortexPrimitiveFanout {
-            outputs,
-            replay: written.replay,
-        });
-    }
-    let written = native::prepared_relational::write_produced_many_controlled(
-        &session,
-        policy,
+) -> Result<WrittenVortexRelationalFanout> {
+    let (policy, _) = policy.with_writer_sink_physical_policy_for_request(request);
+    let operation = native::prepared_dispatch::prepare_primitive_from_source(
         request,
-        std::slice::from_ref(source),
-        targets,
-        overwrite,
+        policy,
+        source,
         cancellation,
-        |consume| produce(request, policy, source, cancellation, consume),
     )?;
-    let mut outputs = written.outputs;
+    write_prepared_primitive(&operation, request, targets, overwrite, cancellation)
+}
+
+/// Deliver a previously bound file primitive through the native sink owner.
+/// The request describes the output evidence. Only the prepared operation
+/// supplies rows, ordering, effects, quotas and the cancellation owner.
+///
+/// # Errors
+/// Rejects missing file inputs, invalid targets, changed generations, resource
+/// pressure, cancellation and failures during execution or publication.
+pub fn write_prepared_primitive(
+    operation: &native::prepared_relational::PreparedVortexRelational,
+    request: &Request,
+    targets: &[(PathBuf, Format)],
+    overwrite: bool,
+    cancellation: &CancellationToken,
+) -> Result<WrittenVortexRelationalFanout> {
+    cancellation.check()?;
+    #[cfg(not(feature = "vortex-write"))]
+    super::preflight_targets(targets, overwrite)?;
+    let (source_rows, physical) = operation.primitive_writer_metadata(request)?;
+    #[cfg(feature = "vortex-write")]
+    let (execution, mut outputs, replay) = {
+        let written = operation.write_many_shared_controlled(targets, overwrite, cancellation)?;
+        (written.execution, written.outputs, written.replay)
+    };
+    #[cfg(not(feature = "vortex-write"))]
+    let (execution, mut outputs) = {
+        let [(path, format)] = targets else {
+            return Err(super::failed(
+                "multiple targets require native result replay support",
+            ));
+        };
+        let written = operation.write_controlled(path, *format, overwrite, cancellation)?;
+        (written.execution, vec![written.output])
+    };
     for output in &mut outputs {
         output.primitive_kind = request.kind;
         output.physical_policy = physical.clone();
+        execution.annotate_output(output);
+        if let Some(execution) = &execution.primitive_execution {
+            annotate(output, execution);
+        } else {
+            output.rows_scanned = source_rows;
+            let scans = &execution.native_io_certificate.file_scans.contracts;
+            output.evidence.pushdown.filter_pushdown_applied = scans.iter().any(|scan| {
+                scan.pushed_predicate_columns
+                    .as_ref()
+                    .is_some_and(|fields| !fields.is_empty())
+            });
+            output.evidence.pushdown.projection_pushdown_applied =
+                scans.iter().any(|scan| scan.projected_columns.is_some());
+        }
         output.source_order_limit_requested = request
             .source_order_limit
             .map(native::usize_to_u64)
             .transpose()?;
-        if let Some(execution) = &written.execution {
-            annotate(output, execution);
-        } else {
-            // Metadata COUNT's producer reads no source payload. Keep actual
-            // output-adapter work, separate from its one-row replay scan.
-            output.rows_scanned = source.file().row_count();
-            output.arrays_read_count = 0;
-            output.max_chunk_rows = 0;
-            output.evidence.upstream_scan_called = false;
-            output.evidence.side_effects.data_read = false;
+        if let Some(completed) = &execution.unary_completion {
+            output.state_budget.clone_from(&completed.state);
+            output.pre_limit_result_row_count = completed.before_limit;
+            output.evidence.pushdown.source_order_limit_applied =
+                request.source_order_limit.is_some();
+            if let Some(sink) = &mut output.evidence.native_array_sink {
+                sink.pre_limit_result_row_count = completed.before_limit;
+                sink.pre_limit_result_row_count_exact = completed.exact;
+            }
         }
-        if request.kind == Kind::SimpleAggregate {
+        if matches!(
+            request.kind,
+            Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject
+        ) || (request.kind == Kind::ExpressionProjectRows
+            && request.structured_projection.is_some())
+        {
+            native::prepared_dispatch::annotate_projection_output(request, source_rows, output)?;
+        } else if request.kind == Kind::SimpleAggregate {
             native::prepared_aggregate::annotate_output_count(output, request);
         }
     }
-    Ok(WrittenVortexPrimitiveFanout {
+    Ok(WrittenVortexRelationalFanout {
+        execution,
         outputs,
-        replay: Some(written.replay),
+        #[cfg(feature = "vortex-write")]
+        replay,
     })
-}
-
-fn produce(
-    request: &Request,
-    policy: Policy,
-    source: &PreparedVortexSource,
-    cancellation: &CancellationToken,
-    consume: &mut NativeBatchConsumer<'_>,
-) -> Result<Option<Execution>> {
-    cancellation.check()?;
-    let report = match request.kind {
-        Kind::CountAll => {
-            let operation =
-                native::collect::prepare_count_from_source(request, source, cancellation)?;
-            let (_, result) = operation.execute_native_result(cancellation)?;
-            result.for_each_native_batch(cancellation, consume)?;
-            None
-        }
-        Kind::CountWhere => {
-            let operation = native::prepared_count::prepare_count_where_from_source_controlled(
-                request,
-                policy,
-                source.clone(),
-                cancellation,
-            )?;
-            let completed = operation.execute_native_result(cancellation)?;
-            completed
-                .result
-                .for_each_native_batch(cancellation, consume)?;
-            Some(completed.execution.report)
-        }
-        Kind::SimpleAggregate => Some(
-            native::prepared_aggregate::prepare_aggregate_from_source(
-                request,
-                policy,
-                source.clone(),
-            )?
-            .for_each_batch(cancellation, consume)?
-            .report,
-        ),
-        Kind::SortRows => Some(
-            native::prepared_dispatch::for_each_sort_batch(
-                request,
-                policy,
-                source,
-                cancellation,
-                consume,
-            )?
-            .report,
-        ),
-        _ if native::prepared_unary::supports(request.kind)
-            && request.structured_projection.is_none() =>
-        {
-            Some(
-                native::prepared_unary::prepare_unary_from_source(request, policy, source.clone())?
-                    .for_each_batch(cancellation, consume)?
-                    .report,
-            )
-        }
-        _ => return Err(failed("native primitive fanout producer is not admitted")),
-    };
-    source.validate_generation()?;
-    cancellation.check()?;
-    Ok(report)
 }
 
 fn annotate(output: &mut Output, execution: &Execution) {

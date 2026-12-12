@@ -1030,11 +1030,7 @@ impl VortexSortSpillPolicy {
         memory_bytes: u64,
     ) -> Result<Self> {
         let workspace = workspace.into();
-        if !workspace.is_absolute() || quota_bytes == 0 || memory_bytes < 1024 * 1024 {
-            return Err(ShardLoomError::InvalidOperation(
-                "native sort spill requires an absolute workspace, positive byte quota, and at least 1 MiB operator memory; no fallback execution was attempted".to_string(),
-            ));
-        }
+        Self::validate_resources(&workspace, quota_bytes, memory_bytes)?;
         Ok(Self {
             workspace,
             quota_bytes,
@@ -1043,6 +1039,19 @@ impl VortexSortSpillPolicy {
             #[cfg(all(feature = "vortex-local-primitives", not(target_arch = "wasm32")))]
             quota_owner: crate::query_spill_quota::Owner::default(),
         })
+    }
+
+    pub(crate) fn validate_resources(
+        workspace: &std::path::Path,
+        quota_bytes: u64,
+        memory_bytes: u64,
+    ) -> Result<()> {
+        if !workspace.is_absolute() || quota_bytes == 0 || memory_bytes < 1024 * 1024 {
+            return Err(ShardLoomError::InvalidOperation(
+                "native sort spill requires an absolute workspace, positive byte quota, and at least 1 MiB operator memory; no fallback execution was attempted".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Return the same validated configuration with an independent live cancellation
@@ -1193,9 +1202,7 @@ impl VortexAggregateSpillPolicy {
         memory_bytes: u64,
     ) -> Result<Self> {
         let workspace = workspace.into();
-        if !workspace.is_absolute() || quota_bytes < 32 * 1024 || memory_bytes < 2 * 1024 * 1024 {
-            return Err(ShardLoomError::InvalidOperation("native aggregate spill requires an absolute workspace, at least 32 KiB byte quota, and at least 2 MiB operator memory; no fallback execution was attempted".to_string()));
-        }
+        Self::validate_resources(&workspace, quota_bytes, memory_bytes)?;
         Ok(Self {
             workspace,
             quota_bytes,
@@ -1204,6 +1211,17 @@ impl VortexAggregateSpillPolicy {
             #[cfg(all(feature = "vortex-local-primitives", not(target_arch = "wasm32")))]
             quota_owner: crate::query_spill_quota::Owner::default(),
         })
+    }
+
+    pub(crate) fn validate_resources(
+        workspace: &std::path::Path,
+        quota_bytes: u64,
+        memory_bytes: u64,
+    ) -> Result<()> {
+        if !workspace.is_absolute() || quota_bytes < 32 * 1024 || memory_bytes < 2 * 1024 * 1024 {
+            return Err(ShardLoomError::InvalidOperation("native aggregate spill requires an absolute workspace, at least 32 KiB byte quota, and at least 2 MiB operator memory; no fallback execution was attempted".to_string()));
+        }
+        Ok(())
     }
 
     /// Return the same validated configuration with an independent live cancellation

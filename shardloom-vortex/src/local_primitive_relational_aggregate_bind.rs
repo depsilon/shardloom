@@ -33,12 +33,105 @@ pub(super) fn filter_column(
 }
 
 impl Binder<'_> {
+    /// An unfiltered file COUNT(*) binds cardinality, even if the root
+    /// array is scalar. No value or field needs to be admitted or decoded.
+    /// Only the metadata kernel can consume this column-free declaration.
+    fn cardinality_input(
+        &mut self,
+        aggregate: &VortexRelationalAggregate,
+        depth: usize,
+    ) -> Result<Option<Node>> {
+        let [measure] = aggregate.measures.as_slice() else {
+            return Ok(None);
+        };
+        if aggregate.grouping_sets.is_some()
+            || !aggregate.group_by.is_empty()
+            || !measure.function.eq_ignore_ascii_case("count")
+            || measure.input_columns().next().is_some()
+            || depth >= crate::relational_query::NATIVE_RECURSION_LIMIT
+        {
+            return Ok(None);
+        }
+        self.cardinality_plan(&aggregate.input, depth + 1)
+    }
+
+    fn cardinality_plan(
+        &mut self,
+        plan: &crate::relational_query::VortexRelationalPlan,
+        depth: usize,
+    ) -> Result<Option<Node>> {
+        use super::super::{LocalVortexScanPlan, ScanSource};
+        use crate::relational_query::{
+            VortexRelationalPlan as Plan, VortexRelationalSetKind as SetKind,
+        };
+        self.cancellation.check()?;
+        if depth > crate::relational_query::NATIVE_RECURSION_LIMIT {
+            return Ok(None);
+        }
+        if let Plan::Set(set) = plan
+            && set.kind == SetKind::UnionAll
+        {
+            let Some(left) = self.cardinality_plan(&set.left, depth + 1)? else {
+                return Ok(None);
+            };
+            let Some(right) = self.cardinality_plan(&set.right, depth + 1)? else {
+                return Ok(None);
+            };
+            self.charge(4096)?;
+            return Ok(Some(Node {
+                fields: Vec::new(),
+                kind: NodeKind::Set {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    kind: SetKind::UnionAll,
+                    names: Vec::new(),
+                },
+            }));
+        }
+        let Plan::Scan(scan) = plan else {
+            return Ok(None);
+        };
+        if scan.predicate.is_some()
+            || !matches!(scan.projection, shardloom_plan::ProjectionRequest::All)
+        {
+            return Ok(None);
+        }
+        let super::SourceIndex::File(index) = self.input(&scan.source_uri)? else {
+            return Ok(None);
+        };
+        // Struct sources keep their normal schema for the independent
+        // decoded reference and compositions which need a row carrier.
+        if self.sources.values[index]
+            .dtype()
+            .as_struct_fields_opt()
+            .is_some()
+        {
+            return Ok(None);
+        }
+        self.charge(4096)?;
+        Ok(Some(Node {
+            fields: Vec::new(),
+            kind: NodeKind::Scan {
+                source: ScanSource::File(index),
+                source_uri: scan.source_uri.clone(),
+                predicate: None,
+                finite_float_predicate: false,
+                plan: LocalVortexScanPlan::passthrough(),
+                columns: Vec::new(),
+                residual: None,
+            },
+        }))
+    }
+
     pub(super) fn aggregate(
         &mut self,
         aggregate: &VortexRelationalAggregate,
         depth: usize,
     ) -> Result<Node> {
-        let mut input = Box::new(self.bind(&aggregate.input, depth + 1)?);
+        let mut input = Box::new(match self.cardinality_input(aggregate, depth)? {
+            Some(scan) => scan,
+            None => self.bind(&aggregate.input, depth + 1)?,
+        });
         let spec = if aggregate.grouping_sets.is_some()
             && aggregate.group_by.is_empty()
             && aggregate.measures.is_empty()
@@ -52,14 +145,16 @@ impl Binder<'_> {
         } else {
             self.aggregate_spec(&input.fields, &aggregate.group_by, &aggregate.measures)?
         };
-        self.narrow_source_demand(
-            &mut input,
-            spec.group_names.iter().map(String::as_str).chain(
-                spec.measures
-                    .iter()
-                    .flat_map(kernel::Measure::input_columns),
-            ),
-        )?;
+        if !input.fields.is_empty() {
+            self.narrow_source_demand(
+                &mut input,
+                spec.group_names.iter().map(String::as_str).chain(
+                    spec.measures
+                        .iter()
+                        .flat_map(kernel::Measure::input_columns),
+                ),
+            )?;
+        }
         if let Some(grouping) = &aggregate.grouping_sets {
             return self.grouping_aggregate(input, spec, grouping);
         }

@@ -102,6 +102,14 @@ fn scan(
     (rows, reader.report(&prepared, &metrics).unwrap())
 }
 
+fn assert_no_payload_reads(report: &ColumnarReadReport) {
+    assert_eq!(report.physical_leaf_columns, 0);
+    assert_eq!(report.data_read_bytes, 0);
+    assert_eq!(report.data_read_requests, 0);
+    assert_eq!(report.rows_decoded, 0);
+    assert!(report.metadata_read_bytes > 0);
+}
+
 fn ints(
     fixture: &Fixture,
     name: &str,
@@ -175,6 +183,16 @@ fn delta_reconciles_files_and_freezes_latest_or_historical_state() {
     assert_eq!(report.files, 2);
     assert!(!report.parquet_selected_chunks);
     assert_eq!(report.table_snapshot.unwrap().snapshot, "1");
+    let (regions, report) = scan(&source, &memory, &["region", "added"], Some(3));
+    assert_eq!(
+        regions,
+        vec![
+            json!({"region":"east","added":null}),
+            json!({"region":"east","added":null}),
+            json!({"region":null,"added":null}),
+        ]
+    );
+    assert_no_payload_reads(&report);
     let old = admit(
         &fixture.0,
         "delta",

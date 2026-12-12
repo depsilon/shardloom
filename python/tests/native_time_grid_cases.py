@@ -5,12 +5,10 @@ from bisect import bisect_right
 from datetime import datetime, timezone
 from decimal import Decimal
 from fractions import Fraction
-import os
 import math
 from pathlib import Path
 import random
 import tempfile
-from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 
@@ -384,30 +382,6 @@ def check_fill(case):
                         case.assertAlmostEqual(observed, wanted, delta=2e-17)
 
 
-def _refuse(case, frame, relation, statement, message):
-    import shardloom as sl
-    from shardloom.errors import ShardLoomCommandError
-    arguments = ["sql", "--sql", statement, "--request", "collect", "--bounded", "true",
-                 "--memory-bytes", str(128 << 20), "--max-parallelism", "2"]
-    for surface, error, run in [
-        ("dataframe", ShardLoomCommandError, lambda: frame.collect(check=True)),
-        ("typed", RuntimeError, lambda: case.session.plan(relation).collect()),
-        ("sql", RuntimeError, lambda: case.session.sql(statement).collect()),
-        ("workflow", RuntimeError, lambda: case.session.workflow(arguments).collect()),
-    ]:
-        with case.subTest(surface=surface), case.assertRaisesRegex(error, message):
-            run()
-    with patch("subprocess.Popen", case.real_popen):
-        cli = sl.ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"), transport="subprocess",
-                                use_persistent_worker=False, memory_bytes=128 << 20, max_parallelism=2, timeout=30)
-        try:
-            with case.assertRaisesRegex(ShardLoomCommandError, message) as raised:
-                sl.sql(statement, client=cli).collect(check=True)
-            case.assertFalse(raised.exception.envelope.fallback.attempted)
-        finally:
-            cli.close()
-
-
 def check_refusals(case):
     import shardloom as sl
     pa, native, client = case.pa, case.native, _client(case)
@@ -428,7 +402,7 @@ def check_refusals(case):
             tick = lambda value: "NULL" if value is None else str(value)
             statement = f"SELECT * FROM GAP_FILL((SELECT * FROM '{path}'),'instant',{every},'{unit}','',{tick(start)},{tick(end)}) AS grid"
             with case.subTest(case=index):
-                _refuse(case, frame, relation, statement, message)
+                case.refuse_all_surfaces(frame, relation, statement, message)
         for index, (dtype, ticks, value_type, values, message) in enumerate([
             (pa.timestamp("s"), [0, 0], pa.int64(), [1, None], "unique"),
             (pa.timestamp("s"), [0, None], pa.int64(), [1, None], "non-NULL"),
@@ -445,4 +419,4 @@ def check_refusals(case):
             relation = native.Relation.scan(str(path)).window([], [native.WindowExpression("interpolate_linear", "linear", source_column="value", order_by=[("instant", False, "last")])])
             statement = f"SELECT {declaration} FROM '{path}'"
             with case.subTest(fill_case=index):
-                _refuse(case, frame, relation, statement, message)
+                case.refuse_all_surfaces(frame, relation, statement, message)

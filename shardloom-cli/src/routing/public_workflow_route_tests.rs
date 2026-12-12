@@ -249,6 +249,98 @@ fn complete_partition_observations_preserve_each_provided_counter() {
 
 use super::*;
 
+#[test]
+fn sql_operation_payload_must_preserve_the_declared_semantics() {
+    let sort = "SELECT * FROM 'orders.vortex' ORDER BY value DESC LIMIT 3 OFFSET 2";
+    let aggregate = "SELECT SUM(value) AS total FROM 'orders.vortex'";
+    for (sql, flag, payload) in [
+        (
+            sort,
+            "--vortex-sort-rows",
+            r#"{"order_by":[{"column":"value","descending":false}],"offset":2}"#,
+        ),
+        (
+            sort,
+            "--vortex-sort-rows",
+            r#"{"order_by":[{"column":"value","descending":true}],"offset":2,"limit":1}"#,
+        ),
+        (
+            sort,
+            "--vortex-sort-rows",
+            r#"{"order_by":[{"column":"value","descending":true}],"offset":3}"#,
+        ),
+        (
+            aggregate,
+            "--vortex-aggregate",
+            r#"{"measures":[{"function":"max","column":"value","alias":"total"}]}"#,
+        ),
+        (
+            aggregate,
+            "--vortex-aggregate",
+            r#"{"measures":[{"function":"sum","column":"value","alias":"other"}]}"#,
+        ),
+    ] {
+        let args = ["sql", "--request", "collect", "--sql", sql, flag, payload];
+        let error =
+            PublicWorkflowRouteRequest::parse(args.into_iter().map(str::to_owned)).unwrap_err();
+        assert!(error.to_string().contains("conflict with --sql"), "{error}");
+    }
+}
+
+#[test]
+fn sql_cannot_supply_a_missing_primitive_for_explicit_payloads() {
+    for sql in [
+        "SELECT COUNT(*) AS n FROM 'absent.vortex' WHERE value < 2",
+        "WITH t AS (SELECT value FROM 'absent.vortex') SELECT value FROM t LIMIT 1",
+        "SELECT value FROM 'absent.parquet' UNION ALL SELECT value FROM 'absent.parquet'",
+    ] {
+        for payload in [
+            ["--vortex-predicate", "gte:value:4"],
+            ["--vortex-columns", "value"],
+            ["--vortex-source-order-limit", "2"],
+            ["--vortex-sample-fraction", "0.25"],
+            ["--vortex-aggregate", "{}"],
+            ["--vortex-sort-rows", "{}"],
+            ["--vortex-primitive", "unknown"],
+        ] {
+            let args = [
+                "sql",
+                "--request",
+                "collect",
+                "--bounded",
+                "true",
+                "--memory-gb",
+                "1",
+                "--max-parallelism",
+                "1",
+                "--sql",
+                sql,
+                payload[0],
+                payload[1],
+            ]
+            .map(str::to_owned);
+            let reason = PublicWorkflowRouteRequest::parse(args.clone().into_iter())
+                .unwrap_err()
+                .to_string();
+            assert!(reason.contains("--vortex-primitive"), "{reason}");
+            assert!(
+                reason.contains("matching complete primitive declaration"),
+                "{reason}"
+            );
+            #[cfg(all(feature = "vortex-local-primitives", unix))]
+            {
+                let command = PublicWorkflowRouteRequest::parse_execution(args.clone().into_iter())
+                    .unwrap_err();
+                let embedded = native::NativeWorkflowDeclaration::new(args.to_vec())
+                    .err()
+                    .expect("ambiguous workflow must fail before any input is opened");
+                assert_eq!(command.to_string(), reason);
+                assert_eq!(embedded.to_string(), reason);
+            }
+        }
+    }
+}
+
 fn field(fields: &[(String, String)], key: &str) -> String {
     fields
         .iter()
@@ -1960,6 +2052,114 @@ fn route_planner_blocks_explicit_direct_local_file_policy() {
 }
 
 #[test]
+fn advisory_sql_is_reported_but_cannot_bound_a_primitive_collect() {
+    let sql = "SELECT value FROM 'absent.vortex' ORDER BY value LIMIT 1";
+    let request = PublicWorkflowRouteRequest::parse(
+        [
+            "cli",
+            "--input",
+            "actual.vortex",
+            "--request",
+            "collect",
+            "--sql",
+            sql,
+            "--vortex-primitive",
+            "project",
+            "--vortex-columns",
+            "value",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    assert_eq!(field(&fields, "sql_statement_present"), "true");
+    assert_eq!(field(&fields, "sql_statement"), sql);
+    assert_eq!(field(&fields, "primary_input"), "actual.vortex");
+    assert_eq!(
+        field(&fields, "blocker_id"),
+        "cg21.route.unbounded_collect_blocked"
+    );
+}
+
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+#[test]
+fn primitive_validation_precedes_both_collect_and_writer_execution() {
+    for payload in [
+        vec![
+            "--vortex-primitive",
+            "count",
+            "--vortex-predicate",
+            "gte:value:4",
+        ],
+        vec!["--vortex-primitive", "count", "--vortex-columns", "value"],
+        vec![
+            "--vortex-primitive",
+            "count",
+            "--vortex-source-order-limit",
+            "1",
+        ],
+        vec!["--vortex-primitive", "filter_project"],
+        vec![
+            "--vortex-primitive",
+            "project",
+            "--vortex-columns",
+            "value",
+            "--vortex-predicate",
+            "gte:value:4",
+        ],
+        vec![
+            "--vortex-primitive",
+            "filter",
+            "--vortex-predicate",
+            "gte:value:4",
+            "--vortex-columns",
+            "value",
+        ],
+        vec![
+            "--vortex-primitive",
+            "count_where",
+            "--vortex-predicate",
+            "gte:value:4",
+            "--vortex-columns",
+            "value",
+        ],
+        vec![
+            "--vortex-primitive",
+            "drop_duplicates",
+            "--vortex-columns",
+            "id",
+        ],
+        vec!["--vortex-primitive", "aggregate", "--vortex-columns", "id"],
+        vec!["--vortex-primitive", "sort_rows"],
+    ] {
+        let mut reasons = Vec::new();
+        for action in ["collect", "write_jsonl"] {
+            let mut args = vec![
+                "cli",
+                "--input",
+                "missing.vortex",
+                "--request",
+                action,
+                "--bounded",
+                "true",
+            ];
+            if action == "write_jsonl" {
+                args.extend(["--output", "target/unused.jsonl"]);
+            }
+            args.extend(&payload);
+            let request =
+                PublicWorkflowRouteRequest::parse(args.into_iter().map(str::to_owned)).unwrap();
+            let plan = plan_public_workflow_route(&request);
+            assert_eq!(plan.blocker_id, "cg21.route.native_vortex_payload_invalid");
+            reasons.push(plan.blocker_reason);
+        }
+        assert_eq!(reasons[0], reasons[1], "{payload:?}");
+    }
+}
+
+#[test]
 fn route_planner_blocks_unbounded_collect_before_execution() {
     let request = PublicWorkflowRouteRequest::parse(
         [
@@ -3208,22 +3408,17 @@ fn native_source_expression_predicate_survives_export_and_collect_normalization(
         .map(str::to_owned),
     )
     .unwrap();
-    let binding = NativeVortexInputBinding::single(
-        "target/input.vortex",
-        &shardloom_exec::live_memory::LiveMemoryPool::new(1 << 20).unwrap(),
-    )
-    .unwrap();
+    let uri = DatasetUri::new("target/input.vortex").unwrap();
     let exported = native_vortex_primitive_row_export_execution(
         &request,
         "target/input.vortex".to_owned(),
         PublicVortexPrimitive::ExpressionProject,
     )
-    .unwrap()
-    .primitive_request;
-    let (collected, _, _) = native_vortex_bound_request_and_arg(
+    .unwrap();
+    let (collected, _) = native_vortex_request_and_arg(
         &request,
         PublicVortexPrimitive::ExpressionProject,
-        &binding,
+        uri.clone(),
     )
     .unwrap();
     for parsed in [exported, collected] {
@@ -3245,14 +3440,10 @@ fn native_source_expression_predicate_survives_export_and_collect_normalization(
         "target/input.vortex".to_owned(),
         PublicVortexPrimitive::ExpressionProject,
     )
-    .unwrap()
-    .primitive_request;
-    let (collected, _, _) = native_vortex_bound_request_and_arg(
-        &constructed,
-        PublicVortexPrimitive::ExpressionProject,
-        &binding,
-    )
     .unwrap();
+    let (collected, _) =
+        native_vortex_request_and_arg(&constructed, PublicVortexPrimitive::ExpressionProject, uri)
+            .unwrap();
     for parsed in [exported, collected] {
         assert_eq!(
             parsed.predicate,

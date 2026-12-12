@@ -28,6 +28,7 @@ enum SqlDeclarationBody {
     Legacy(ParsedRelationQuery),
     Canonical {
         plan: Box<shardloom_plan::sql_binder::BoundSqlPlan>,
+        requirements: super::canonical::Requirements,
         bound_names: Vec<String>,
         raw_sql: String,
     },
@@ -58,61 +59,48 @@ impl NativeSqlDeclaration {
 
     pub(crate) fn new(
         raw: &str,
-        names: &[String],
+        relations: &[(String, Arc<crate::native::NativeRelationDeclaration>)],
         parameters: BTreeMap<String, Expression>,
     ) -> NativeResult<Self> {
         super::parameters::validate(raw, &parameters)?;
-        let canonical_candidate = match super::canonical::classify_canonical_sql(raw) {
-            super::canonical::CanonicalSqlRoute::Admitted(plan) => Some(plan),
-            super::canonical::CanonicalSqlRoute::LegacyNative => None,
-            super::canonical::CanonicalSqlRoute::Rejected(err) => return Err(err),
-        };
-        if let Some(plan) = canonical_candidate
-            .as_ref()
-            .filter(|plan| super::canonical::prefers_canonical_lowering(plan, names))
-        {
-            let summary = super::canonical::inspect_canonical_plan(plan, names)?;
-            return Ok(Self {
-                query: SqlDeclarationBody::Canonical {
-                    plan: canonical_candidate.expect("checked Some above"),
-                    bound_names: names.to_vec(),
-                    raw_sql: raw.to_owned(),
-                },
-                metadata_bytes: summary.metadata_bytes,
-                sources: summary.sources,
-                input_uses: summary.input_uses,
-                depth: summary.depth,
-                recursive_depth: 0,
-                dynamic: false,
-                parameters,
-                observation: None,
-            });
-        }
-        let mut legacy = match parsed_native_query(raw) {
-            Ok(query) => query,
-            Err(legacy_err) => {
-                let Some(plan) = canonical_candidate else {
-                    return Err(legacy_err);
-                };
-                let summary = super::canonical::inspect_canonical_plan(&plan, names)?;
-                return Ok(Self {
-                    query: SqlDeclarationBody::Canonical {
-                        plan,
-                        bound_names: names.to_vec(),
-                        raw_sql: raw.to_owned(),
-                    },
-                    metadata_bytes: summary.metadata_bytes,
-                    sources: summary.sources,
-                    input_uses: summary.input_uses,
-                    depth: summary.depth,
-                    recursive_depth: 0,
-                    dynamic: false,
-                    parameters,
-                    observation: None,
-                });
+        let names = relations
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        let mut legacy = match super::native_syntax(raw)? {
+            super::NativeSyntax::Legacy(query) => query,
+            super::NativeSyntax::Canonical(plan) => {
+                let summary = super::canonical::inspect_canonical_plan(&plan, &names)?;
+                // A captured outer column is an execution parameter. As for
+                // explicit outer.* syntax, bind it to the enclosing row in
+                // the native deferred operator before any input is opened.
+                if summary
+                    .input_uses
+                    .keys()
+                    .any(|index| relations[*index].1.outer)
+                {
+                    parsed_native_query(raw)?
+                } else {
+                    return Ok(Self {
+                        query: SqlDeclarationBody::Canonical {
+                            plan,
+                            requirements: summary.requirements,
+                            bound_names: names,
+                            raw_sql: raw.to_owned(),
+                        },
+                        metadata_bytes: summary.metadata_bytes,
+                        sources: summary.sources,
+                        input_uses: summary.input_uses,
+                        depth: summary.depth,
+                        recursive_depth: 0,
+                        dynamic: false,
+                        parameters,
+                        observation: None,
+                    });
+                }
             }
         };
-        relation_sources::scopes::bind_inputs(&mut legacy, names)?;
+        relation_sources::scopes::bind_inputs(&mut legacy, &names)?;
         let admission = visit::Admission::inspect(&legacy, &CancellationToken::default())?;
         let metadata_bytes = admission.bytes;
         let sources = admission
@@ -143,7 +131,7 @@ impl NativeSqlDeclaration {
                 super::retained::validate_query(query, inputs)?;
                 scalar::validate_bound_query(query, inputs)
             }
-            SqlDeclarationBody::Canonical { .. } => Ok(()),
+            SqlDeclarationBody::Canonical { requirements, .. } => requirements.validate(inputs),
         }
     }
 
@@ -288,4 +276,104 @@ pub(crate) fn prune_bound_plan(
         parameters: BTreeMap::new(),
     };
     lowerer.prune(plan, None, &mut BTreeSet::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::NativeRelationDeclaration;
+
+    fn binding(name: &str) -> (String, Arc<NativeRelationDeclaration>) {
+        (
+            name.to_owned(),
+            Arc::new(NativeRelationDeclaration::scan("missing.vortex").unwrap()),
+        )
+    }
+
+    #[test]
+    fn named_sources_keep_one_syntax_decision_and_lexical_scope() {
+        let names = [binding("Orders"), binding("recent")];
+        let statement = "WITH recent AS MATERIALIZED (SELECT id FROM orders)
+                         SELECT id FROM recent UNION ALL SELECT id FROM 'orders'";
+        let declared = NativeSqlDeclaration::new(statement, &names, BTreeMap::new()).unwrap();
+        assert!(matches!(
+            declared.query,
+            SqlDeclarationBody::Canonical { .. }
+        ));
+        assert_eq!(declared.input_uses, BTreeMap::from([(0, 1)]));
+        assert_eq!(declared.sources.len(), 1);
+        let path = declared.sources.keys().next().unwrap();
+        assert!(!path.declared_identifier);
+        assert_eq!(path.path, std::path::Path::new("orders"));
+        assert!(super::super::is_relational(statement).unwrap());
+        assert!(!super::super::is_plain_select(statement).unwrap());
+
+        let statement = "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM 'orders'";
+        let paths = super::super::source_leaves(statement).unwrap();
+        for bindings in [names.as_slice(), &[]] {
+            let declared = NativeSqlDeclaration::new(statement, bindings, BTreeMap::new()).unwrap();
+            assert!(matches!(
+                declared.query,
+                SqlDeclarationBody::Canonical { .. }
+            ));
+            assert_eq!(
+                declared.sources.keys().cloned().collect::<BTreeSet<_>>(),
+                paths
+            );
+            assert!(declared.input_uses.is_empty());
+        }
+    }
+
+    #[test]
+    fn transitive_cte_uses_preserve_replay_and_schema_admission() {
+        let inputs = [binding("events")];
+        let sql = "WITH a AS (SELECT id FROM events), b AS
+                   (SELECT id FROM a UNION ALL SELECT id FROM a)
+                   SELECT id FROM b UNION ALL SELECT id FROM b";
+        let declared = NativeSqlDeclaration::new(sql, &inputs, BTreeMap::new()).unwrap();
+        assert_eq!(declared.input_uses, BTreeMap::from([(0, 4)]));
+        let files = NativeSqlDeclaration::new(sql, &[], BTreeMap::new()).unwrap();
+        assert_eq!(files.sources.values().copied().collect::<Vec<_>>(), [2]);
+
+        let pivot = NativeRelationDeclaration::sql(
+            r#"SELECT * FROM PIVOT((SELECT 1 AS id,'a' AS category,4 AS amount),
+               '{"index":"id","columns":"category","values":"amount","aggregate":"sum"}') AS p"#,
+            vec![],
+        )
+        .unwrap();
+        let dynamic = vec![("events".to_string(), Arc::new(pivot))];
+        for (consumer, reason) in [
+            (
+                "b AS MATERIALIZED (SELECT * FROM a) SELECT * FROM b",
+                "static parameter-independent",
+            ),
+            (
+                "b AS (SELECT * FROM a) SELECT (SELECT id FROM b) AS x FROM 'missing.vortex'",
+                "statically bound",
+            ),
+        ] {
+            let sql = format!("WITH a AS (SELECT * FROM events), {consumer}");
+            let error = NativeRelationDeclaration::sql(&sql, dynamic.clone())
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn discovery_and_declaration_preserve_the_authoritative_denial() {
+        let sql = "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM orders QUALIFY pos = 1";
+        let error = super::super::source_leaves(sql).unwrap_err();
+        assert!(error.to_string().contains("QUALIFY"));
+        assert_eq!(super::super::is_plain_select(sql).unwrap_err(), error);
+        assert_eq!(super::super::is_relational(sql).unwrap_err(), error);
+        for names in [vec![], vec![binding("orders")]] {
+            assert_eq!(
+                NativeSqlDeclaration::new(sql, &names, BTreeMap::new())
+                    .err()
+                    .unwrap(),
+                error
+            );
+        }
+    }
 }

@@ -163,7 +163,7 @@ fn primitive_fanout_all_providers_preserve_results_without_repeating_source_read
                     &targets,
                     false,
                     policy,
-                    &source,
+                    source.clone(),
                     &CancellationToken::default(),
                 )
                 .unwrap_or_else(|error| panic!("{name}/{grant}/{count}: {error}"));
@@ -171,7 +171,7 @@ fn primitive_fanout_all_providers_preserve_results_without_repeating_source_read
                 assert_eq!(replay.replays, count);
                 assert_eq!(replay.rows_detached, expected.len() as u64);
                 assert!(replay.spill.is_none());
-                let reports = written.outputs;
+                let reports = &written.outputs;
                 let observed = observer
                     .close_and_drain(std::time::Duration::from_secs(5))
                     .unwrap();
@@ -224,7 +224,13 @@ fn primitive_fanout_all_providers_preserve_results_without_repeating_source_read
                 }
                 drop(source);
                 drop(observer);
-                assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+                // The completed execution owns its file evidence. Releasing
+                // the input cannot refund memory still held by that report.
+                if written.execution.primitive_execution.is_some() {
+                    assert!(session.snapshot().memory.reserved_bytes > 0, "{name}");
+                }
+                drop(written);
+                assert_eq!(session.snapshot().memory.reserved_bytes, 0, "{name}");
                 assert!(session.snapshot().memory.peak_reserved_bytes <= grant);
             }
         }
@@ -250,7 +256,10 @@ fn primitive_fanout_empty_providers_deliver_the_schema_and_exact_scalar_counts()
                 format,
             )
         });
-        let reports = runtime::output_fanout::write_primitive_in_session(
+        let runtime::output_fanout::WrittenVortexPrimitiveFanout {
+            outputs: reports,
+            replay,
+        } = runtime::output_fanout::write_primitive_with_replay_in_session(
             &request,
             &targets,
             false,
@@ -259,6 +268,7 @@ fn primitive_fanout_empty_providers_deliver_the_schema_and_exact_scalar_counts()
             &CancellationToken::default(),
         )
         .unwrap_or_else(|error| panic!("empty {name}: {error}"));
+        assert_eq!(replay.unwrap().replays, targets.len());
         for (report, (path, format)) in reports.iter().zip(&targets) {
             assert_eq!(report.rows_written, expected.len() as u64);
             assert_eq!(report.projected_columns, columns);
@@ -275,4 +285,373 @@ fn primitive_fanout_empty_providers_deliver_the_schema_and_exact_scalar_counts()
         }
         assert_eq!(session.snapshot().memory.reserved_bytes, 0);
     }
+}
+
+fn session_policy() -> (ResidentVortexSession, VortexLocalPrimitiveExecutionPolicy) {
+    let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 1).unwrap();
+    policy.resource_envelope.memory_budget_bytes = 64 << 20;
+    (ResidentVortexSession::new(64 << 20, 1).unwrap(), policy)
+}
+
+fn consume_with_backpressure(
+    operation: &runtime::prepared_relational::PreparedVortexRelational,
+    session: &ResidentVortexSession,
+) -> Vec<Value> {
+    use std::sync::mpsc::{channel, sync_channel};
+    // Hold each callback until another thread has observed the provisional
+    // batch. No timing assumption and no buffering in front of the consumer.
+    let mut rows = runtime::collect::JsonRows::new(session.memory(), 8192, false).unwrap();
+    let before = session.snapshot().completed_executions;
+    std::thread::scope(|scope| {
+        let (notify, received) = channel::<usize>();
+        let (resume, gate) = sync_channel(0);
+        let held = scope.spawn(move || {
+            let mut total = 0;
+            while let Ok(count) = received.recv() {
+                assert_eq!(before, session.snapshot().completed_executions);
+                total += count;
+                resume.send(()).unwrap();
+            }
+            total
+        });
+        let report = operation
+            .for_each_batch(&CancellationToken::default(), |batch, context| {
+                notify.send(batch.len()).unwrap();
+                gate.recv().unwrap();
+                rows.append_native(&batch, context)
+            })
+            .unwrap();
+        drop(notify);
+        assert_eq!(held.join().unwrap() as u64, report.output_rows);
+    });
+    assert_eq!(session.snapshot().completed_executions, before + 1);
+    serde_json::from_str(rows.finish().unwrap().value()).unwrap()
+}
+
+#[test]
+fn primitive_count_delivery_respects_the_declared_root_and_observed_reads() {
+    let fixture = Fixture::new(&[Some(3), None, Some(1), Some(2)], &[30, 99, 10, 20], 2);
+    // The extended floating domain keeps filtered expressions in the typed
+    // pipeline. Exact unfiltered cardinality is independent of that policy.
+    let (_, policy) = session_policy();
+    let session = ResidentVortexSession::new_with_float_policy(
+        64 << 20,
+        1,
+        shardloom_core::FloatPolicy::Extended,
+    )
+    .unwrap();
+    let (source, observer) = session
+        .prepare_observed_file(&fixture.path(), ReadObservationLimits::default())
+        .unwrap();
+    let token = CancellationToken::default();
+    let footer = observer.snapshot().unwrap();
+    for (name, request, _, expected) in cases(&fixture).into_iter().take(3) {
+        let operation = runtime::prepared_dispatch::prepare_primitive_from_source(
+            &request,
+            policy,
+            source.clone(),
+            &token,
+        )
+        .unwrap();
+        let before = session.snapshot();
+        if name == "project" {
+            assert!(operation.collect_count_rows(&token).is_err());
+            assert_eq!(
+                session.snapshot().completed_executions,
+                before.completed_executions
+            );
+            continue;
+        }
+        assert!(operation.collect_bounded_rows(&token).is_err());
+        let (count, rows) = operation.collect_count_rows(&token).unwrap();
+        assert_eq!(json!({"count_all":count}), expected[0]);
+        assert_eq!(
+            serde_json::from_str::<Value>(rows.result_jsonl.value()).unwrap(),
+            expected[0]
+        );
+        assert_eq!(
+            session.snapshot().completed_executions,
+            before.completed_executions + 1
+        );
+        let certificate = &rows.execution.native_io_certificate;
+        assert!(certificate.is_certified());
+        if name == "count" {
+            assert_eq!(observer.snapshot().unwrap(), footer);
+            assert_eq!(
+                certificate.representation_transition_order(),
+                "metadata_only->metadata_only"
+            );
+            assert!(
+                certificate
+                    .source_pushdown_report
+                    .proof_basis
+                    .contains("native_pipeline_file_kernel_invocations=1")
+            );
+            assert!(!certificate.side_effects.data_read);
+        } else {
+            assert!(rows.execution.primitive_execution.is_none());
+            assert!(certificate.side_effects.data_read);
+        }
+        drop(rows);
+        let after = session.snapshot();
+        assert_eq!(
+            after.reserved_without_source_segment_cache(),
+            before.reserved_without_source_segment_cache(),
+            "{name}: {before:?} -> {after:?}"
+        );
+    }
+    drop(source);
+    drop(observer);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn primitive_one_preparation_serves_owned_stream_single_and_shared_outputs() {
+    let fixture = Fixture::new(&[Some(3), None, Some(1), Some(2)], &[30, 99, 10, 20], 2);
+    for (name, request, columns, expected) in cases(&fixture) {
+        let (session, policy) = session_policy();
+        let (source, observer) = session
+            .prepare_observed_file(&fixture.path(), ReadObservationLimits::default())
+            .unwrap();
+        let footer = observer.snapshot().unwrap();
+        let token = CancellationToken::default();
+        let operation = runtime::prepared_dispatch::prepare_primitive_from_source(
+            &request, policy, source, &token,
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let names = columns
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        let held = operation.execute_native(&token).unwrap();
+        assert_eq!(held.execution.output_rows, expected.len() as u64, "{name}");
+        let io = &held.execution.native_io_certificate.side_effects;
+        assert!(!io.fallback_attempted);
+        if name == "count" {
+            assert!(!io.data_read && !io.data_decoded && !io.row_read);
+            assert_eq!(held.execution.scan_batches, 0);
+        }
+        assert_eq!(
+            consume_with_backpressure(&operation, &session),
+            expected,
+            "{name}"
+        );
+        let json = operation.collect_jsonl(&token).unwrap();
+        assert_eq!(
+            json.result_jsonl
+                .value()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>(),
+            expected,
+            "{name}",
+        );
+        drop(json);
+        for count in [1, 3] {
+            let targets = [Format::Vortex, Format::ArrowIpc, Format::Parquet]
+                .into_iter()
+                .take(count)
+                .map(|format| {
+                    (
+                        fixture
+                            .0
+                            .join(format!("{name}-{count}-{}", format.as_str())),
+                        format,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let before = session.snapshot().completed_executions;
+            let result = operation
+                .write_many_shared_controlled(&targets, false, &token)
+                .unwrap();
+            assert_eq!(
+                result.replay.as_ref().map(|replay| replay.replays),
+                (count > 1).then_some(count)
+            );
+            assert_eq!(
+                session.snapshot().completed_executions,
+                before + 1,
+                "{name}/{count}"
+            );
+            assert_eq!(result.outputs.len(), count);
+            for (path, format) in targets {
+                assert_eq!(
+                    read_binary(&path, format, &columns),
+                    expected,
+                    "{name}/{format:?}"
+                );
+            }
+        }
+        assert_eq!(session.snapshot().prepared_source_opens, 1);
+        let final_reads = observer
+            .close_and_drain(std::time::Duration::from_secs(5))
+            .unwrap();
+        if name == "count" {
+            assert_eq!(final_reads.completed_ranges, footer.completed_ranges);
+        } else {
+            assert!(
+                final_reads.completed_ranges.len() > footer.completed_ranges.len(),
+                "{name}"
+            );
+        }
+        drop(operation);
+        drop(observer);
+        let text = held.result.to_bounded_json(&names, 8192).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<Value>>(text.value()).unwrap(),
+            expected,
+            "{name}"
+        );
+        drop(text);
+        drop(held);
+        assert_eq!(session.snapshot().memory.reserved_bytes, 0, "{name}");
+    }
+}
+
+#[test]
+fn primitive_consumer_errors_cancellation_pressure_and_replacement_never_rebind() {
+    let fixture = Fixture::new(&[Some(3), None, Some(1), Some(2)], &[30, 99, 10, 20], 2);
+    for (name, request, _, expected) in cases(&fixture) {
+        let (session, policy) = session_policy();
+        let source = session.prepare_file(fixture.path()).unwrap();
+        let token = CancellationToken::default();
+        let operation = runtime::prepared_dispatch::prepare_primitive_from_source(
+            &request, policy, source, &token,
+        )
+        .unwrap();
+        let mut delivered = 0;
+        let rejected = operation
+            .for_each_batch(&token, |_, _| {
+                delivered += 1;
+                Err(shardloom_core::ShardLoomError::InvalidOperation(
+                    "stop this consumer".into(),
+                ))
+            })
+            .err()
+            .unwrap();
+        assert!(
+            rejected.to_string().contains("stop this consumer"),
+            "{name}: {rejected}"
+        );
+        assert_eq!(delivered, 1);
+        let stop = CancellationToken::default();
+        let interrupted = operation
+            .for_each_batch(&stop, |_, _| {
+                stop.cancel();
+                Ok(())
+            })
+            .err()
+            .unwrap();
+        assert!(
+            interrupted.to_string().to_lowercase().contains("cancel"),
+            "{name}: {interrupted}"
+        );
+        let memory = session.memory().snapshot();
+        let occupied = session
+            .memory()
+            .reserve(memory.limit_bytes - memory.reserved_bytes)
+            .unwrap();
+        assert!(operation.execute_native(&token).is_err(), "{name}");
+        drop(occupied);
+        assert_eq!(
+            operation
+                .execute_native(&token)
+                .unwrap()
+                .execution
+                .output_rows,
+            expected.len() as u64
+        );
+        // First observation invalidates a handle. Compare the first
+        // diagnostic on two independent handles and the latched refusal on reuse.
+        let (writer_session, _) = session_policy();
+        let writer = runtime::prepared_dispatch::prepare_primitive_from_source(
+            &request,
+            policy,
+            writer_session.prepare_file(fixture.path()).unwrap(),
+            &token,
+        )
+        .unwrap();
+        fixture.replace();
+        let path = fixture.0.join(format!("replaced-{name}"));
+        let original = operation.execute_native(&token).err().unwrap().to_string();
+        assert!(
+            original.contains("prepared source changed"),
+            "{name}: {original}"
+        );
+        let error = writer
+            .write_controlled(&path, Format::Vortex, false, &token)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), original, "{name}");
+        let latched = operation
+            .write_controlled(&path, Format::Vortex, false, &token)
+            .err()
+            .unwrap();
+        assert!(
+            latched.to_string().contains("generation invalidated"),
+            "{latched}"
+        );
+        assert_eq!(writer_session.snapshot().prepared_source_opens, 1);
+        assert!(!path.exists());
+        assert_eq!(session.snapshot().prepared_source_opens, 1);
+        drop(operation);
+        assert_eq!(session.snapshot().memory.reserved_bytes, 0, "{name}");
+    }
+}
+
+#[test]
+fn primitive_shared_spill_scope_refunds_denial_retries_and_honors_original_cancellation() {
+    let fixture = Fixture::new(&[Some(3), None, Some(1), Some(2)], &[30, 99, 10, 20], 2);
+    let (session, policy) = session_policy();
+    let (_, mut request, columns, expected) = cases(&fixture).pop().unwrap();
+    let workspace = fixture.0.join("runs");
+    fs::create_dir(&workspace).unwrap();
+    let spill = crate::VortexSortSpillPolicy::new(&workspace, 64 << 20, 2 << 20).unwrap();
+    let quota = spill.quota_owner.bind(spill.quota_bytes).unwrap();
+    request.sort_rows.as_mut().unwrap().spill = Some(spill.clone());
+    let token = CancellationToken::default();
+    let operation = runtime::prepared_dispatch::prepare_primitive_from_source(
+        &request,
+        policy,
+        session.prepare_file(fixture.path()).unwrap(),
+        &token,
+    )
+    .unwrap();
+    let targets = [Format::Vortex, Format::ArrowIpc, Format::Parquet]
+        .map(|format| (fixture.0.join(format.as_str()), format));
+    let pending = quota.reserve(spill.quota_bytes).unwrap();
+    let denial = operation
+        .write_many_shared_controlled(&targets, false, &token)
+        .err()
+        .unwrap();
+    assert!(denial.to_string().contains("quota"), "{denial}");
+    assert!(targets.iter().all(|(path, _)| !path.exists()));
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+    drop(pending);
+    assert_eq!(quota.snapshot().unwrap().pending_bytes, 0);
+    let written = operation
+        .write_many_shared_controlled(&targets, false, &token)
+        .unwrap();
+    let replay = written.replay.unwrap();
+    let state = quota.snapshot().unwrap();
+    assert_eq!(state.pending_bytes + state.live_bytes, 0);
+    assert!(state.peak_live_bytes > 0);
+    assert_eq!(
+        replay.shared_spill_peak_disk_bytes,
+        Some(state.peak_live_bytes)
+    );
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+    for (path, format) in targets {
+        assert_eq!(read_binary(&path, format, &columns), expected);
+    }
+    spill.cancel();
+    let path = fixture.0.join("cancelled");
+    assert!(operation.execute_native(&token).is_err());
+    assert!(
+        operation
+            .write_controlled(&path, Format::Vortex, false, &token)
+            .is_err()
+    );
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
 }

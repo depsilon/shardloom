@@ -17,6 +17,14 @@ mod payload_tests;
 #[path = "local_primitive_relational_source_facts_native_tests.rs"]
 mod source_facts_native_tests;
 
+fn union(left: VortexRelationalPlan, right: VortexRelationalPlan) -> VortexRelationalPlan {
+    VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+        left,
+        right,
+        kind: SetKind::UnionAll,
+    }))
+}
+
 fn column(name: &str) -> Expression {
     Expression::column(ExprId::new(name).unwrap(), ColumnRef::new(name).unwrap())
 }
@@ -91,7 +99,7 @@ fn range(input: VortexRelationalPlan, count: usize, offset: usize) -> VortexRela
 }
 
 #[test]
-fn prepared_file_prefix_requires_every_projected_integer_to_be_a_sort_key() {
+fn prepared_file_prefix_validates_payload_and_keeps_stable_winners() {
     let fixture = Fixture::new(
         StructArray::new(
             ["rank", "payload"].into(),
@@ -143,8 +151,8 @@ fn prepared_file_prefix_requires_every_projected_integer_to_be_a_sort_key() {
                 .source_pushdown_report
                 .proof_basis;
             // Compilation now admits the inner bounded sort as one file kernel.
-            // The reference plan still proves the key-only prefix admission rule.
-            let expected = if file_kernels || keep_payload { 0 } else { 6 };
+            // The shared operator also validates non-key columns before pruning.
+            let expected = if file_kernels { 0 } else { 6 };
             assert!(
                 proof
                     .split_whitespace()
@@ -160,6 +168,134 @@ fn prepared_file_prefix_requires_every_projected_integer_to_be_a_sort_key() {
         }
     }
 }
+#[test]
+fn grouped_nullable_count_keeps_session_owned_state_and_empty_groups() {
+    let fixture = Fixture::new(
+        keyed(
+            &[Some(4), None, Some(7), None, None, Some(1)],
+            &[1, 2, 3, 2, 1, 3],
+        ),
+        2,
+    );
+    let plan = range(
+        sort(
+            aggregate(
+                fixture.scan(),
+                &["amount"],
+                vec![measure("count", Some("entity"), "n")],
+            ),
+            "n",
+        ),
+        3,
+        0,
+    );
+    for plan in [plan.clone(), plan.compact_streaming()] {
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        assert!(
+            !prepared.root_has_file_kernel(),
+            "a grouped nullable count must not own a second group map"
+        );
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [
+                    serde_json::json!({"amount": 2, "n": 0}),
+                    serde_json::json!({"amount": 1, "n": 1}),
+                    serde_json::json!({"amount": 3, "n": 2}),
+                ]
+            );
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        }
+    }
+}
+
+#[test]
+fn sparse_group_counts_refund_credit_on_pressure_cancel_and_retry() {
+    const ROWS: u64 = 32_771;
+    let fixture = Fixture::new(
+        StructArray::new(
+            ["bucket", "value"].into(),
+            vec![
+                PrimitiveArray::from_iter(
+                    (0..ROWS).map(|i| if i % 3 == 0 { 7 } else { u64::MAX - i }),
+                )
+                .into_array(),
+                PrimitiveArray::from_option_iter((0..ROWS).map(|i| (i % 5 != 0).then_some(i)))
+                    .into_array(),
+            ],
+            usize::try_from(ROWS).unwrap(),
+            Validity::NonNullable,
+        )
+        .into_array(),
+        2048,
+    );
+    let grouped = aggregate(
+        fixture.scan(),
+        &["bucket"],
+        vec![measure("count", Some("value"), "n")],
+    );
+    let plan = range(sort(grouped, "bucket"), 4, 0).compact_streaming();
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    assert!(!prepared.root_has_file_kernel());
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let pressure = prepared
+        .session
+        .memory()
+        .reserve((32 << 20) - baseline - (256 << 10))
+        .unwrap();
+    let denied = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .unwrap();
+    assert!(denied.to_string().contains("memory"), "{denied}");
+    drop(pressure);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+    let cancelled = CancellationToken::default();
+    let error = prepared
+        .for_each_batch(&cancelled, |_, _| {
+            cancelled.cancel();
+            Ok(())
+        })
+        .err()
+        .unwrap();
+    assert_eq!(error.to_diagnostic().code.as_str(), "SL_CANCELLED");
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let mut expected = vec![serde_json::json!({
+        "bucket": 7, "n": (0..ROWS).filter(|i| i % 3 == 0 && i % 5 != 0).count()
+    })];
+    expected.extend(
+        (0..ROWS)
+            .rev()
+            .filter(|i| i % 3 != 0)
+            .take(3)
+            .map(|i| serde_json::json!({"bucket": u64::MAX - i, "n": u64::from(i % 5 != 0)})),
+    );
+    assert_eq!(json_rows(&result), expected);
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
+
 fn fixture() -> Fixture {
     Fixture::new(
         keyed(&[Some(2), None, Some(1), Some(2), None], &[7, 8, 9, 10, 11]),

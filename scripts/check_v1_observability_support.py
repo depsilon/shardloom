@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from check_v1_api_schema_stability import DIAGNOSTIC_CODE_DOC, validate_diagnostic_code_policy
 from release_feature_contract import RELEASE_USER_SURFACE_EXAMPLE_FEATURES
 from release_report_utils import fail_closed_fields, load_json, read_text, resolve_path, write_json
 
@@ -29,7 +30,6 @@ SCHEMA_VERSION = "shardloom.v1_observability_support_report.v1"
 DEFAULT_FEATURES = RELEASE_USER_SURFACE_EXAMPLE_FEATURES
 SCOPE_DOC = Path("docs/architecture/v1-observability-support.md")
 TROUBLESHOOTING_DOC = Path("docs/release/troubleshooting-diagnostics.md")
-DIAGNOSTIC_CODE_DOC = Path("docs/release/diagnostic-code-stability.md")
 USER_ROUTE_REPORT = Path("target/user-route-capability-report.json")
 API_SCHEMA_REPORT = Path("target/v1-api-schema-stability-report.json")
 BENCHMARK_ARTIFACT = Path("website/assets/benchmarks/latest/benchmark-results.json")
@@ -780,23 +780,23 @@ def validate_user_route_report(payload: Mapping[str, Any]) -> tuple[dict[str, An
     }, blockers
 
 
-def validate_api_schema_report(payload: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    blockers: list[str] = []
+def validate_api_schema_report(
+    repo_root: Path, payload: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    expected, blockers = validate_diagnostic_code_policy(repo_root)
     if payload.get("schema_version") != "shardloom.v1_api_schema_stability_report.v1":
         blockers.append("api_schema_stability: schema_version mismatch")
     if payload.get("status") != "passed":
-        blockers.extend(payload.get("blockers", ["api schema stability report blocked"]))
-    if payload.get("diagnostic_code_count") != 22:
+        blockers.append("api_schema_stability: report did not pass")
+    if payload.get("diagnostic_code_count") != len(expected):
         blockers.append(
             "api_schema_stability: diagnostic_code_count="
             + str(payload.get("diagnostic_code_count", "missing"))
         )
     if payload.get("diagnostic_code_doc_ref") != DIAGNOSTIC_CODE_DOC.as_posix():
         blockers.append("api_schema_stability: diagnostic_code_doc_ref mismatch")
-    codes = payload.get("diagnostic_code_order")
-    for code in ("SL_INVALID_INPUT", "SL_UNSUPPORTED_SQL", "SL_RESOURCE_BUDGET_EXCEEDED"):
-        if not isinstance(codes, list) or code not in codes:
-            blockers.append(f"api_schema_stability: missing diagnostic code {code}")
+    if payload.get("diagnostic_code_order") != expected:
+        blockers.append("api_schema_stability: diagnostic_code_order differs from current source")
     return {
         "status": "passed" if not blockers else "failed",
         "diagnostic_code_count": payload.get("diagnostic_code_count"),
@@ -1069,7 +1069,7 @@ def build_report(
         user_summary, user_validate_blockers = validate_user_route_report(user_payload)
         blockers.extend(user_validate_blockers)
     if isinstance(api_payload, dict):
-        api_summary, api_validate_blockers = validate_api_schema_report(api_payload)
+        api_summary, api_validate_blockers = validate_api_schema_report(repo_root, api_payload)
         blockers.extend(api_validate_blockers)
 
     docs_summary, docs_blockers = validate_docs(repo_root)

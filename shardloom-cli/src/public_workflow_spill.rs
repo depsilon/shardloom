@@ -80,6 +80,7 @@ fn invalid(reason: &str) -> ShardLoomError {
     ))
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 pub(super) fn attach(
     request: &PublicWorkflowRouteRequest,
     primitive: &mut VortexQueryPrimitiveRequest,
@@ -136,31 +137,39 @@ fn validate(
     }
     match plan.route_id {
         // The nested native route has already validated the same spill options.
-        "native_vortex_relational_collect"
-        | "native_vortex_relational_write"
-        | "local_file_prepare_once_first_query" => Ok(()),
+        "local_file_prepare_once_first_query" => return Ok(()),
+        "native_vortex_relational_collect" | "native_vortex_relational_write" =>
+        {
+            #[cfg(all(feature = "vortex-local-primitives", unix))]
+            if !super::uses_primitive_source_demand(request) {
+                return Ok(());
+            }
+        }
         "native_vortex_sort_rows"
         | "native_vortex_aggregate"
-        | "native_vortex_primitive_row_export" => {
-            let primitive = normalized_vortex_primitive(request)
-                .filter(|primitive| {
-                    matches!(
-                        primitive,
-                        PublicVortexPrimitive::SortRows | PublicVortexPrimitive::Aggregate
-                    )
-                })
-                .ok_or_else(|| invalid("this native provider has no admitted spill contract"))?;
-            let arg = native_vortex_primitive_arg_for_request(request, primitive)?;
-            let mut typed = vortex_primitive_execution::parse_vortex_primitive_request(
-                DatasetUri::new("public-spill-validation.vortex")?,
-                &arg,
-            )?;
-            options.attach(&mut typed)
+        | "native_vortex_primitive_row_export" => {}
+        _ => {
+            return Err(invalid(
+                "this public route has no admitted native spill contract",
+            ));
         }
-        _ => Err(invalid(
-            "this public route has no admitted native spill contract",
-        )),
     }
+    // A primitive carries the same explicit permission on every source format.
+    // In particular, reject two owners before opening a compatibility input.
+    let primitive = normalized_vortex_primitive(request)
+        .filter(|primitive| {
+            matches!(
+                primitive,
+                PublicVortexPrimitive::SortRows | PublicVortexPrimitive::Aggregate
+            )
+        })
+        .ok_or_else(|| invalid("this native provider has no admitted spill contract"))?;
+    let arg = native_vortex_primitive_arg_for_request(request, primitive)?;
+    let mut typed = vortex_primitive_execution::parse_vortex_primitive_request(
+        DatasetUri::new("public-spill-validation.vortex")?,
+        &arg,
+    )?;
+    options.attach(&mut typed)
 }
 
 pub(super) fn append_request_fields(

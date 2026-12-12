@@ -294,7 +294,9 @@ def lit(value) -> ColumnExpression:
         # Naive TimestampMicros fields use the native UTC epoch representation.
         # Reuse the SQL literal formatter while preserving every supplied field.
         value = value.replace(tzinfo=timezone.utc)
-    return ColumnExpression("NULL" if value is None else _sql_literal(value))
+    from . import _deferred_expression as deferred
+    result = ColumnExpression("NULL" if value is None else _sql_literal(value))
+    return deferred.attach(result, deferred.literal(value))
 
 
 def abs(value) -> ColumnExpression:

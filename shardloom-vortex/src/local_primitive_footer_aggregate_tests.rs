@@ -647,7 +647,10 @@ fn footer_aggregate_report_requires_exact_completion_and_zero_scan_work() {
             serde_json::json!("source_rows_visited"),
         ),
         ("file_preparation_reads_excluded", serde_json::json!(false)),
-        ("exact_statistics_consumed", serde_json::json!(9)),
+        (
+            "exact_statistics_consumed",
+            serde_json::json!(max_exact_statistics_for_request(&request) + 1),
+        ),
         ("exact_statistics_consumed", serde_json::json!(-1)),
         ("exact_statistics_consumed", serde_json::Value::Null),
     ] {
@@ -752,6 +755,62 @@ fn footer_aggregate_completes_count_on_all_nonnullable_and_nullable_dtypes() {
             .is_none()
         );
         assert_eq!(states_inexact.states[0].count, 0);
+    }
+}
+
+#[test]
+fn footer_aggregate_one_float_extremum_still_requires_the_other_bound() {
+    let field = DType::Primitive(PType::F64, Nullability::Nullable);
+    for (function, selected, other, selected_value, opposite, unbounded) in [
+        ("min", Stat::Min, Stat::Max, 1.0_f64, 2.0_f64, f64::INFINITY),
+        (
+            "max",
+            Stat::Max,
+            Stat::Min,
+            2.0_f64,
+            1.0_f64,
+            f64::NEG_INFINITY,
+        ),
+    ] {
+        let request = VortexQueryPrimitiveRequest::simple_aggregate(
+            DatasetUri::new("one-float-extremum.vortex").unwrap(),
+            VortexSimpleAggregateRequest::new(vec![VortexSimpleAggregateMeasure::new(
+                function,
+                Some(ColumnRef::new("value").unwrap()),
+                "bound".into(),
+            )]),
+        );
+        for (bound, admitted) in [
+            (None, false),
+            (Some(Precision::Inexact(opposite.into())), false),
+            (Some(Precision::Exact(unbounded.into())), false),
+            (Some(Precision::Exact(opposite.into())), true),
+        ] {
+            let mut fields = vec![
+                (Stat::NullCount, Precision::Exact(1_u64.into())),
+                (Stat::NaNCount, Precision::Exact(0_u64.into())),
+                (selected, Precision::Exact(selected_value.into())),
+            ];
+            if let Some(value) = bound {
+                fields.push((other, value));
+            }
+            let stats = stats_for(field.clone(), &fields);
+            let mut states = states(&request);
+            let completion = complete_from_stats(
+                &dtype(field.clone(), Nullability::NonNullable),
+                4,
+                Some(&stats),
+                &request,
+                &mut states,
+            )
+            .unwrap();
+            assert_eq!(completion.is_some(), admitted);
+            if let Some(proof) = completion {
+                assert_eq!(proof.exact_statistics, 4);
+                assert_eq!(max_exact_statistics_for_request(&request), 4);
+                assert_eq!(states.result_values().unwrap()["bound"], selected_value);
+            }
+        }
     }
 }
 

@@ -103,17 +103,35 @@ pub(super) fn complete(
     )
 }
 
+/// Prove that each requested statistic is available without installing a
+/// state, merging values across files or retaining a query answer.
+#[cfg(unix)]
+pub(super) fn supports_file(
+    file: &VortexFile,
+    request: &VortexQueryPrimitiveRequest,
+) -> Result<bool> {
+    Ok(stage_values_from_stats(
+        file.dtype(),
+        file.row_count(),
+        file.file_stats(),
+        request,
+        &mut 0,
+    )?
+    .is_some())
+}
+
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(super) fn complete_partitioned(
-    files: &[VortexFile],
+pub(super) fn complete_partitioned<'a>(
+    mut files: impl ExactSizeIterator<Item = &'a VortexFile>,
     request: &VortexQueryPrimitiveRequest,
     states: &mut SimpleAggregateStates,
 ) -> Result<Option<Completion>> {
-    if files.is_empty() || !admitted_shape(request) {
+    let count = files.len();
+    if count == 0 || !admitted_shape(request) {
         return Ok(None);
     }
-    if files.len() == 1 {
-        return complete(&files[0], request, states);
+    if count == 1 {
+        return complete(files.next().expect("one file"), request, states);
     }
     let aggregate = required_simple_aggregate(request)?;
     if states.states.len() != aggregate.measures.len() {
@@ -156,7 +174,7 @@ pub(super) fn complete_partitioned(
         source_rows,
         exact_statistics,
         measures: aggregate.measures.len(),
-        partitions_covered: Some(files.len()),
+        partitions_covered: Some(count),
     }))
 }
 
@@ -448,20 +466,27 @@ fn complete_minmax_measure(
             return Err(failed("extremum contradicts empty or all-NULL input"));
         }
         None
-    } else {
-        if matches!(field_dtype, DType::Primitive(PType::F32 | PType::F64, _)) {
-            let Some(nan_count) = parse_exact_u64_stat(stats, Stat::NaNCount, "NaN count")? else {
-                return Ok(None);
-            };
-            let valid_rows = rows.saturating_sub(nulls.unwrap_or(0));
-            if nan_count > valid_rows {
-                return Err(failed("NaN count contradicts source rows"));
-            }
-            if nan_count != 0 {
-                return Ok(None);
-            }
-            *exact_statistics += 1;
+    } else if matches!(field_dtype, DType::Primitive(PType::F32 | PType::F64, _)) {
+        let Some(nan_count) = parse_exact_u64_stat(stats, Stat::NaNCount, "NaN count")? else {
+            return Ok(None);
+        };
+        if nan_count > rows.saturating_sub(nulls.unwrap_or(0)) {
+            return Err(failed("NaN count contradicts source rows"));
         }
+        if nan_count != 0 {
+            return Ok(None);
+        }
+        let Some((min, max)) = super::file_pruning::exact_ordered_bounds(stats, field_dtype) else {
+            return Ok(None);
+        };
+        let value = if stat == Stat::Min { min } else { max };
+        // Equal floating zeros retain the sign of the first observed row.
+        if matches!(value, StatValue::Float64(number) if number == 0.0) {
+            return Ok(None);
+        }
+        *exact_statistics += 3; // NaN count and both finite extrema.
+        Some(value)
+    } else {
         let Some(Precision::Exact(raw)) = stats.map(|s| s.get(stat)) else {
             return Ok(None);
         };
@@ -476,15 +501,6 @@ fn complete_minmax_measure(
             DType::Primitive(ptype, _) if is_admitted_integer_ptype(*ptype) => {
                 if !matches!(value, StatValue::Int64(_) | StatValue::UInt64(_)) {
                     return Err(failed("extremum is not a native integer"));
-                }
-            }
-            DType::Primitive(PType::F32 | PType::F64, _) => {
-                let StatValue::Float64(number) = value else {
-                    return Err(failed("extremum is not a native float"));
-                };
-                if !number.is_finite() || number == 0.0 {
-                    // Signed zero (-0.0 vs +0.0) depends on scan encounter order; non-finite errors match full scan.
-                    return Ok(None);
                 }
             }
             DType::Bool(_) => {
@@ -660,8 +676,14 @@ fn max_exact_statistics_for_request(request: &VortexQueryPrimitiveRequest) -> u6
             .map(
                 |measure| match SimpleAggregateFunction::parse(&measure.function) {
                     Ok(SimpleAggregateFunction::Count) => u64::from(measure.column.is_some()),
-                    Ok(SimpleAggregateFunction::Min | SimpleAggregateFunction::Max) => 3,
-                    Ok(SimpleAggregateFunction::Sum | SimpleAggregateFunction::Avg) => 4,
+                    // At most null count, NaN count and both bounds for a
+                    // float extremum, or null count, both bounds and sum.
+                    Ok(
+                        SimpleAggregateFunction::Min
+                        | SimpleAggregateFunction::Max
+                        | SimpleAggregateFunction::Sum
+                        | SimpleAggregateFunction::Avg,
+                    ) => 4,
                     _ => 0,
                 },
             )

@@ -81,6 +81,91 @@ fn file_sort_kernel_preserves_hidden_and_outside_prefix_payload_errors() {
 }
 
 #[test]
+fn prepared_wide_prefix_keeps_earlier_ties_and_checks_the_last_loser() {
+    use vortex::array::{
+        VortexSessionExecute as _,
+        arrays::{ListArray, VarBinArray},
+    };
+    const N: u32 = 16_391;
+    // Stable ties straddle three source batches. The NULLs come first, then
+    // every 4096th key. The last row never qualifies, even with an offset.
+    for invalid in [false, true] {
+        let rank = PrimitiveArray::from_option_iter(
+            (0..N).map(|row| (!matches!(row, 20 | 9_321)).then_some(row % 4096)),
+        );
+        let items = ListArray::try_new(
+            PrimitiveArray::from_iter(0..N).into_array(),
+            PrimitiveArray::from_iter(0..=N).into_array(),
+            Validity::NonNullable,
+            &mut vortex::session::VortexSession::empty().create_execution_ctx(),
+        )
+        .unwrap();
+        let payload = PrimitiveArray::from_iter((0..N).map(|row| {
+            if invalid && row == N - 1 {
+                f64::NAN
+            } else {
+                f64::from(row)
+            }
+        }));
+        let fixture = Fixture::new(
+            StructArray::new(
+                ["rank", "items", "text", "payload"].into(),
+                vec![
+                    rank.into_array(),
+                    items.into_array(),
+                    VarBinArray::from(vec!["é東京"; N as usize]).into_array(),
+                    payload.into_array(),
+                ],
+                N as usize,
+                Validity::NonNullable,
+            )
+            .into_array(),
+            8192,
+        );
+        let plan = range(sort(fixture.scan(), "rank"), 5, 1);
+        for current in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&current, policy()).unwrap();
+            assert!(!prepared.root_has_file_kernel());
+            let initial = prepared.snapshot().reserved_without_source_segment_cache();
+            let result = prepared.collect_jsonl(&CancellationToken::default());
+            if invalid {
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("finite declared dtype")
+                );
+            } else {
+                let result = result.unwrap();
+                let expected = [9321, 0, 4096, 8192, 12288].map(|row| {
+                    serde_json::json!({
+                        "rank": if row == 9321 { None } else { Some(0) },
+                        "items": [row], "text": "é東京", "payload": f64::from(row),
+                    })
+                });
+                assert_eq!(json_rows(&result), expected);
+                let proof = &result
+                    .execution
+                    .native_io_certificate
+                    .source_pushdown_report
+                    .proof_basis;
+                assert!(
+                    proof
+                        .split_whitespace()
+                        .any(|value| value
+                            == format!("streaming_ordering_prefix_rows_validated={N}"))
+                );
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        }
+    }
+}
+
+#[test]
 fn projection_before_sort_retains_file_kernel_with_unobserved_source_payload() {
     let fixture = payload_fixture(10, 0);
     let input = project(fixture.scan(), vec![("key", column("rank"))]);

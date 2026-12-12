@@ -477,15 +477,19 @@ fn prepared_prefix_input(input: &Node, spec: &native_relational_sort::Spec) -> b
         // consumer sees it. Aggregate keys and join output share native gather;
         // computed aggregate/window values use the checked result builders.
         NodeKind::Window { .. } | NodeKind::Aggregate { .. } | NodeKind::Join { .. } => true,
-        // There is no payload-only field here. The original sort already
-        // requires every integer key from every row. StreamingPrefix checks
-        // the complete record and takes independent ownership before pruning.
+        // A direct file has not validated the payload yet. The shared prefix
+        // checks every incoming value (including rows it drops) before
+        // detaching candidates. Only admit keys whose validation cannot fail
+        // after a payload error and change the first ordering diagnostic.
         NodeKind::Scan {
             source: super::ScanSource::File(_),
             ..
-        } => spec.fields.iter().all(|(name, dtype)| {
-            matches!(dtype, vortex::array::dtype::DType::Primitive(ptype, _) if ptype.is_int())
-                && spec.names.contains(name)
+        } => spec.keys.iter().all(|key| {
+            spec.fields.iter().any(|(name, dtype)| {
+                name == key.column.as_str()
+                    && matches!(dtype, vortex::array::dtype::DType::Primitive(ptype, _) if ptype.is_int())
+                    && (key.nulls.is_some() || !dtype.is_nullable())
+            })
         }),
         _ => false,
     }

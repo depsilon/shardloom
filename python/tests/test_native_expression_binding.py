@@ -79,6 +79,46 @@ class NativeExpressionBindingTests(unittest.TestCase):
     def arrow_rows(self, result):
         return self.pa.RecordBatchReader.from_stream(result).read_all().to_pylist()
 
+    def test_typed_consumers_of_a_join_keep_the_same_namespace_under_union(self):
+        session = self.session()
+        expr = self.native.Expression
+        joined = session.sql(
+            "SELECT * FROM (SELECT 1 AS id, 41 AS amount) AS f "
+            "JOIN (SELECT 1 AS id, 1 AS increment) AS d ON f.id=d.id"
+        )
+        for filters in (0, 13):
+            with self.subTest(filters=filters):
+                branch = joined.as_relation()
+                for _ in range(filters):
+                    branch = branch.filter(expr.column("amount") > expr.literal(0))
+                projected = branch.project([("total", expr.column("amount") + expr.column("increment"))])
+                both = projected.set_operation(projected)
+                self.assertEqual(self.arrow_rows(session.plan(both).collect()), [{"total": 42}, {"total": 42}])
+                self.assertEqual(self.arrow_rows(session.plan(projected).collect()), [{"total": 42}])
+        ambiguous = joined.as_relation().project([("id", expr.column("id"))])
+        with self.assertRaisesRegex(RuntimeError, 'column "id" is ambiguous'):
+            session.plan(ambiguous.set_operation(ambiguous)).collect()
+
+    def test_join_after_a_pivot_resolves_names_on_the_live_input(self):
+        session = self.session()
+        expr = self.native.Expression
+        source = session.from_rows([
+            {"entity": 1, "category": "a", "amount": 5},
+            {"entity": 2, "category": "a", "amount": 8},
+        ])
+        options = json.dumps({"index": "entity", "columns": "category", "values": "amount", "aggregate": "sum"})
+        parent = session.sql(
+            f"SELECT * FROM PIVOT((SELECT * FROM 'memory://events'), '{options}') AS f "
+            "JOIN (SELECT 2 AS id) AS d ON f.entity=d.id",
+            sources=[("memory://events", source)],
+        )
+        self.assertEqual(parent.declaration_fields()["data_dependent_schema"], "true")
+        child = (parent.as_relation().limit(2).filter(expr.column("pivot_a") > expr.literal(0.0))
+                 .sort([("id", False, None)]).project([("amount", expr.column("pivot_a"))]))
+        plan = session.plan(child, inputs=[parent])
+        for _ in range(2):
+            self.assertEqual(self.arrow_rows(plan.collect()), [{"amount": 8.0}])
+
     def test_range_filter_project_reuse_vortex_roundtrip_and_stream(self):
         native = self.native
         expr = native.Expression

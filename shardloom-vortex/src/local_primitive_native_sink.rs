@@ -1,20 +1,25 @@
-//! Generation-bound native projection/filter arrays streamed into a native sink.
+//! Stage admitted native results and publish only after generation validation.
 
+#[cfg(all(test, feature = "vortex-write"))]
 use super::{
-    DiagnosticSeverity, Result, ShardLoomError, VortexExpressionProjectionRequest,
+    DiagnosticSeverity, VortexExpressionProjectionRequest, VortexQueryPrimitiveKind,
+    bind_vortex_scan_expr, predicate_field_expr, projected_column_names, row_export_scan_plan,
+};
+use super::{Result, ShardLoomError, prepare_output_target, temporary_output_path, vortex_error};
+#[cfg(feature = "vortex-write")]
+use super::{
     VortexLocalPrimitiveExecutionPolicy, VortexLocalPrimitiveExecutionStatus,
     VortexLocalPrimitivePhysicalPolicyReport, VortexLocalPrimitiveRowExportPushdownEvidence,
     VortexLocalPrimitiveRowExportReport, VortexLocalPrimitiveStateBudgetReport,
-    VortexNativeArraySinkEvidence, VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest,
-    bind_vortex_scan_expr, disabled_row_export_evidence, native_flat_layout, predicate_field_expr,
-    prepare_output_target, projected_column_names, row_export_scan_plan, temporary_output_path,
-    usize_to_u64, vortex_error,
+    VortexNativeArraySinkEvidence, VortexQueryPrimitiveRequest, disabled_row_export_evidence,
+    native_flat_layout, usize_to_u64,
 };
+#[cfg(all(test, feature = "vortex-write"))]
 use crate::VortexStructuredProjectionExpr;
 use crate::resident_session::{
     NativeExecutionContext, PreparedVortexSource, ResidentVortexSession,
 };
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use crate::universal_format_io::demanded::LocalColumnarSource;
 use sha2::{Digest, Sha256};
 use shardloom_exec::compute_pool::CancellationToken;
@@ -24,26 +29,30 @@ use std::{
     io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
 };
+#[cfg(feature = "vortex-write")]
 use vortex::{
-    array::{
-        VortexSessionExecute as _,
-        dtype::{DType, Nullability},
-    },
+    array::VortexSessionExecute as _,
     editions::{ComponentKind, EditionSessionExt as _},
-    expr::{BoundExpression, pack},
     file::OpenOptionsSessionExt as _,
     io::runtime::BlockingRuntime as _,
-    layout::scan::split_by::SplitBy,
 };
+use vortex::{array::dtype::DType, expr::BoundExpression};
+#[cfg(all(test, feature = "vortex-write"))]
+use vortex::{array::dtype::Nullability, expr::pack, layout::scan::split_by::SplitBy};
 
+#[cfg(feature = "vortex-write")]
 const SCAN_ROWS: usize = 8192;
+#[cfg(feature = "vortex-write")]
 const METADATA_BYTES_PER_CHUNK: u64 = 8192;
+#[cfg(feature = "vortex-write")]
 const NATIVE_SINK_ZONED_MAX_COLUMNS: usize = 1024;
+#[cfg(feature = "vortex-write")]
 const NATIVE_SINK_ZONED_MIN_MEMORY_BYTES: u64 = 32 * 1024 * 1024;
 
+#[cfg(feature = "vortex-write")]
 fn build_native_sink_strategy(
     dtype: &DType,
-    produced: bool,
+    input: &NativeSinkInput,
     max_chunks: usize,
     force_flat: bool,
     memory_limit_bytes: u64,
@@ -63,7 +72,7 @@ fn build_native_sink_strategy(
     };
 
     let flat_fallback = || {
-        let strategy = if produced {
+        let strategy = if input.is_produced() {
             native_flat_layout::SequentialNativeFlatLayout::accounted_strategy(
                 max_chunks,
                 Arc::clone(metadata),
@@ -76,7 +85,7 @@ fn build_native_sink_strategy(
     let Some(fields) = dtype.as_struct_fields_opt() else {
         return flat_fallback();
     };
-    if produced
+    if input.needs_compaction()
         || force_flat
         || fields.nfields() == 0
         || fields.nfields() > NATIVE_SINK_ZONED_MAX_COLUMNS
@@ -117,6 +126,7 @@ fn build_native_sink_strategy(
     (Arc::new(table), true)
 }
 
+#[cfg(feature = "vortex-write")]
 #[path = "local_primitive_native_sink_batches.rs"]
 mod batches;
 
@@ -140,14 +150,18 @@ pub(super) struct NativeSinkPlan {
 }
 
 pub(super) enum NativeSinkInput {
+    #[cfg(all(test, feature = "vortex-write"))]
     Source(PreparedVortexSource),
+    #[cfg(feature = "vortex-write")]
     Completed(crate::resident_session::OwnedVortexResultBatch),
     Produced {
         session: ResidentVortexSession,
         sources: Vec<PreparedVortexSource>,
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(feature = "vortex-write")]
+        file_projection: bool,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         preparations: Vec<std::sync::Arc<crate::prepared_source_binding::LocalPreparationIdentity>>,
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         columnar: Vec<std::sync::Arc<LocalColumnarSource>>,
     },
 }
@@ -164,13 +178,15 @@ impl NativeSinkInput {
         match self {
             // Complete owned output was exposed only after final source
             // validation. Its lifetime no longer depends on a source file.
+            #[cfg(feature = "vortex-write")]
             Self::Completed(_) => Ok(()),
+            #[cfg(all(test, feature = "vortex-write"))]
             Self::Source(source) => source.validate_generation(),
             Self::Produced { sources, .. } => {
                 sources
                     .iter()
                     .try_for_each(PreparedVortexSource::validate_generation)?;
-                #[cfg(feature = "universal-format-io")]
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 if let Self::Produced {
                     preparations,
                     columnar,
@@ -190,11 +206,28 @@ impl NativeSinkInput {
     }
 
     pub(super) fn is_source(&self) -> bool {
-        matches!(self, Self::Source(_))
+        match self {
+            #[cfg(all(test, feature = "vortex-write"))]
+            Self::Source(_) => true,
+            #[cfg(feature = "vortex-write")]
+            Self::Completed(_) => false,
+            Self::Produced { .. } => false,
+        }
     }
 
     pub(super) fn is_produced(&self) -> bool {
         matches!(self, Self::Produced { .. })
+    }
+
+    #[cfg(feature = "vortex-write")]
+    fn needs_compaction(&self) -> bool {
+        matches!(
+            self,
+            Self::Produced {
+                file_projection: false,
+                ..
+            }
+        )
     }
 
     pub(super) fn with_native_execution_or_admitted<T>(
@@ -216,16 +249,19 @@ impl NativeSinkInput {
                     self.validate_generation()?;
                     Ok(result)
                 }),
+                #[cfg(feature = "vortex-write")]
                 _ => Err(sink_error(
                     "shared admission requires a produced result from the same native owner",
                 )),
             };
         }
         match self {
+            #[cfg(all(test, feature = "vortex-write"))]
             Self::Source(source) => source
                 .with_native_execution_controlled(cancellation, |file, context| {
                     execute(Some(file), context)
                 }),
+            #[cfg(feature = "vortex-write")]
             Self::Completed(result) => result
                 .retained_session()
                 .with_native_execution_context(cancellation, |context| execute(None, context)),
@@ -250,6 +286,7 @@ impl NativeSinkInput {
     }
 }
 
+#[cfg(all(test, feature = "vortex-write"))]
 pub(super) fn try_execute(
     request: &VortexQueryPrimitiveRequest,
     source_path: &Path,
@@ -264,28 +301,7 @@ pub(super) fn try_execute(
         .map(Some)
 }
 
-pub(super) fn prepare(
-    request: &VortexQueryPrimitiveRequest,
-    source_path: &Path,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-) -> Result<Option<NativeSinkPlan>> {
-    prepare_with_source(request, source_path, policy, None)
-}
-
-pub(super) fn prepare_from_source(
-    request: &VortexQueryPrimitiveRequest,
-    source: PreparedVortexSource,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-) -> Result<Option<NativeSinkPlan>> {
-    let uri = request
-        .source_uri
-        .as_ref()
-        .ok_or_else(|| sink_error("source URI is absent"))?;
-    let path = super::local_vortex_path(uri, request.kind)?
-        .ok_or_else(|| sink_error("requires one local native source"))?;
-    prepare_with_source(request, &path, policy, Some(source))
-}
-
+#[cfg(all(test, feature = "vortex-write"))]
 fn is_source_projection(request: &VortexQueryPrimitiveRequest) -> bool {
     request.kind == VortexQueryPrimitiveKind::ExpressionProjectRows
         && request
@@ -303,11 +319,11 @@ fn is_source_projection(request: &VortexQueryPrimitiveRequest) -> bool {
             })
 }
 
-fn prepare_with_source(
+#[cfg(all(test, feature = "vortex-write"))]
+pub(super) fn prepare(
     request: &VortexQueryPrimitiveRequest,
     source_path: &Path,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    source: Option<PreparedVortexSource>,
 ) -> Result<Option<NativeSinkPlan>> {
     let simple = matches!(
         request.kind,
@@ -337,17 +353,11 @@ fn prepare_with_source(
     if request.source_order_limit == Some(0) {
         return Err(sink_error("source-order limit must be positive"));
     }
-    let (session, source) = if let Some(source) = source {
-        let session = super::prepared_dispatch::source_session(&source, request, Some(policy))?;
-        (session, source)
-    } else {
-        let session = ResidentVortexSession::new(
-            policy.resource_envelope().memory_budget_bytes,
-            policy.max_parallelism,
-        )?;
-        let source = session.prepare_file(source_path)?;
-        (session, source)
-    };
+    let session = ResidentVortexSession::new(
+        policy.resource_envelope().memory_budget_bytes,
+        policy.max_parallelism,
+    )?;
+    let source = session.prepare_file(source_path)?;
     let metadata = source_metadata(request, &session, &source, source_projection)?;
     let scan_plan = row_export_scan_plan(request, source.dtype())?;
     if scan_plan.residual_predicate.is_some() {
@@ -409,6 +419,7 @@ fn prepare_with_source(
     }))
 }
 
+#[cfg(all(test, feature = "vortex-write"))]
 fn source_metadata(
     request: &VortexQueryPrimitiveRequest,
     session: &ResidentVortexSession,
@@ -446,6 +457,7 @@ fn source_metadata(
     Ok(metadata)
 }
 
+#[cfg(all(test, feature = "vortex-write"))]
 fn prepare_source_projection(
     request: &VortexQueryPrimitiveRequest,
     source: &PreparedVortexSource,
@@ -475,6 +487,19 @@ fn prepare_source_projection(
 }
 
 impl NativeSinkPlan {
+    /// Preserve the bound file kernel's native batches across terminal
+    /// delivery. Other producers may emit arbitrarily small fragments.
+    #[cfg(feature = "vortex-write")]
+    pub(super) fn with_file_projection(mut self, projected: bool) -> Self {
+        if let NativeSinkInput::Produced {
+            file_projection, ..
+        } = &mut self.source
+        {
+            *file_projection = projected;
+        }
+        self
+    }
+
     /// Control whether `sync_all()` is issued before reopening and atomically
     /// committing the output file (`true` by default for durable publications).
     #[must_use]
@@ -484,7 +509,7 @@ impl NativeSinkPlan {
         self
     }
 
-    #[cfg(feature = "universal-format-io")]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn with_columnar_sources<'a>(
         mut self,
         sources: impl Iterator<Item = &'a std::sync::Arc<LocalColumnarSource>> + Clone,
@@ -509,7 +534,7 @@ impl NativeSinkPlan {
         Ok(self)
     }
 
-    #[cfg(feature = "universal-format-io")]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn with_preparation_sources(
         mut self,
         sources: Vec<std::sync::Arc<crate::prepared_source_binding::LocalPreparationIdentity>>,
@@ -520,6 +545,7 @@ impl NativeSinkPlan {
         self
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn produced(
         session: ResidentVortexSession,
         dtype: DType,
@@ -556,9 +582,11 @@ impl NativeSinkPlan {
             source: NativeSinkInput::Produced {
                 session: session.clone(),
                 sources,
-                #[cfg(feature = "universal-format-io")]
+                #[cfg(feature = "vortex-write")]
+                file_projection: false,
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 preparations: Vec::new(),
-                #[cfg(feature = "universal-format-io")]
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 columnar: Vec::new(),
             },
             session,
@@ -576,8 +604,16 @@ impl NativeSinkPlan {
     }
 
     pub(super) fn validate_destination(&self, path: &Path) -> Result<()> {
+        debug_assert!(
+            self.schema_metadata.bytes()
+                >= self
+                    .columns
+                    .iter()
+                    .map(|name| name.len() as u64)
+                    .sum::<u64>()
+        );
         self.source.validate_generation()?;
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if let NativeSinkInput::Produced {
             preparations,
             columnar,
@@ -592,7 +628,9 @@ impl NativeSinkPlan {
             }
         }
         let same_file = match &self.source {
+            #[cfg(all(test, feature = "vortex-write"))]
             NativeSinkInput::Source(source) => source.aliases_file(path)?,
+            #[cfg(feature = "vortex-write")]
             NativeSinkInput::Completed(_) => false,
             NativeSinkInput::Produced { sources, .. } => {
                 let mut same_file = false;
@@ -623,38 +661,42 @@ impl NativeSinkPlan {
         producer: Option<&mut ArrayProducer<'_>>,
         mut consume: impl FnMut(vortex::array::ArrayRef) -> Result<bool>,
     ) -> Result<()> {
-        if self.source.is_produced() {
-            return producer.ok_or_else(|| sink_error("computed result producer is absent"))?(
-                context,
-                batch_rows,
-                &mut |array| {
-                    context.check_cancelled()?;
-                    if array.dtype() != &self.dtype {
-                        return Err(sink_error("computed result changed the declared dtype"));
-                    }
-                    let keep = consume(array)?;
-                    context.check_cancelled()?;
-                    if !keep {
-                        return Err(sink_error(
-                            "computed result consumer stopped before complete output",
-                        ));
-                    }
-                    Ok(true)
-                },
-            );
-        }
-        let arrays = self.arrays(file, context.runtime(), batch_rows)?;
-        #[cfg(test)]
-        let arrays = overlap_timing::instrument(arrays);
-        for array in arrays {
-            context.check_cancelled()?;
-            if !consume(array?)? {
-                break;
+        #[cfg(not(feature = "vortex-write"))]
+        let _ = file;
+        #[cfg(feature = "vortex-write")]
+        if !self.source.is_produced() {
+            let arrays = self.arrays(file, context.runtime(), batch_rows)?;
+            #[cfg(test)]
+            let arrays = overlap_timing::instrument(arrays);
+            for array in arrays {
+                context.check_cancelled()?;
+                if !consume(array?)? {
+                    break;
+                }
             }
+            return context.check_cancelled();
         }
-        context.check_cancelled()
+        producer.ok_or_else(|| sink_error("computed result producer is absent"))?(
+            context,
+            batch_rows,
+            &mut |array| {
+                context.check_cancelled()?;
+                if array.dtype() != &self.dtype {
+                    return Err(sink_error("computed result changed the declared dtype"));
+                }
+                let keep = consume(array)?;
+                context.check_cancelled()?;
+                if !keep {
+                    return Err(sink_error(
+                        "computed result consumer stopped before complete output",
+                    ));
+                }
+                Ok(true)
+            },
+        )
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn completed(
         result: crate::resident_session::OwnedVortexResultBatch,
     ) -> Result<Self> {
@@ -685,6 +727,7 @@ impl NativeSinkPlan {
         })
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn arrays<'a>(
         &'a self,
         file: Option<&'a vortex::file::VortexFile>,
@@ -700,34 +743,43 @@ impl NativeSinkPlan {
                 })
             })));
         }
-        let file = file.ok_or_else(|| sink_error("native source file is absent"))?;
-        let mut scan = file
-            .scan()
-            .map_err(vortex_error)?
-            .with_ordered(true)
-            .with_split_by(SplitBy::RowCount(batch_rows))
-            .with_concurrency(1);
-        if let Some(projection) = self.projection.clone() {
-            scan = scan.with_projection(projection);
-        }
-        if let Some(filter) = self.filter.clone() {
-            scan = scan.with_filter(filter);
-        }
-        if self.filter.is_none()
-            && let Some(limit) = self.limit
+        #[cfg(not(test))]
         {
-            scan = scan.with_limit(limit);
+            let _ = (file, runtime);
+            Err(sink_error("a produced result requires its native consumer"))
         }
-        Ok(Box::new(
-            scan.into_array_iter(runtime)
+        #[cfg(test)]
+        {
+            let file = file.ok_or_else(|| sink_error("native source file is absent"))?;
+            let mut scan = file
+                .scan()
                 .map_err(vortex_error)?
-                .map(|array| array.map_err(vortex_error)),
-        ))
+                .with_ordered(true)
+                .with_split_by(SplitBy::RowCount(batch_rows))
+                .with_concurrency(1);
+            if let Some(projection) = self.projection.clone() {
+                scan = scan.with_projection(projection);
+            }
+            if let Some(filter) = self.filter.clone() {
+                scan = scan.with_filter(filter);
+            }
+            if self.filter.is_none()
+                && let Some(limit) = self.limit
+            {
+                scan = scan.with_limit(limit);
+            }
+            Ok(Box::new(
+                scan.into_array_iter(runtime)
+                    .map_err(vortex_error)?
+                    .map(|array| array.map_err(vortex_error)),
+            ))
+        }
     }
 
     // Keep reservation, staged generation validation, publication, and evidence
     // in one operation so their lifetime and commit ordering remain visible.
     #[allow(clippy::too_many_lines)]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(super) fn write(
         self,
         request: &VortexQueryPrimitiveRequest,
@@ -747,6 +799,7 @@ impl NativeSinkPlan {
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[cfg(feature = "vortex-write")]
     pub(super) fn metadata_reservation_bytes(
         &self,
         max_chunks: usize,
@@ -758,9 +811,17 @@ impl NativeSinkPlan {
             .max(encoded_schema_bytes)
             .checked_add(128 * 1024)
             .ok_or_else(|| sink_error("native sink schema metadata overflow"))?;
-        if self.source.is_produced() {
+        if self.source.needs_compaction() {
             Ok(metadata_base)
         } else {
+            // The zoned strategy repartitions file slices into SCAN_ROWS
+            // blocks irrespective of the consumer batch size. A flat writer
+            // still meters each actual fragment via accounted_strategy.
+            let max_chunks = if self.source.is_produced() {
+                max_chunks.div_ceil(SCAN_ROWS)
+            } else {
+                max_chunks
+            };
             u64::try_from(max_chunks)
                 .ok()
                 .and_then(|chunks| chunks.checked_mul(METADATA_BYTES_PER_CHUNK))
@@ -770,6 +831,7 @@ impl NativeSinkPlan {
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[cfg(feature = "vortex-write")]
     pub(super) fn write_produced(
         self,
         request: &VortexQueryPrimitiveRequest,
@@ -860,7 +922,7 @@ impl NativeSinkPlan {
                 let has_binary_objects = false;
                 let (strategy, used_zoned) = build_native_sink_strategy(
                     &self.dtype,
-                    self.source.is_produced(),
+                    &self.source,
                     max_chunks,
                     has_binary_objects,
                     self.session.memory().snapshot().limit_bytes,
@@ -884,11 +946,11 @@ impl NativeSinkPlan {
                     objects.watch_sink_failure(writer.failure_signal())?;
                 }
                 let mut batches =
-                    batches::Batches::new(&self.dtype, self.source.is_produced(), execution)?;
+                    batches::Batches::new(&self.dtype, self.source.needs_compaction(), execution)?;
                 let mut submit = |array| {
                     // Complete only pending native work; larger admitted
                     // physical arrays pass through the batcher unchanged.
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "vortex-write"))]
                     let started = overlap_timing::clock();
                     let (array, _) = native_flat_layout::complete_for_serialization(
                         array,
@@ -896,7 +958,7 @@ impl NativeSinkPlan {
                         &mut context,
                     )
                     .map_err(vortex_error)?;
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "vortex-write"))]
                     overlap_timing::record("serialization_completion", started);
                     native_bytes = native_bytes
                         .checked_add(array.nbytes())
@@ -905,10 +967,10 @@ impl NativeSinkPlan {
                     if let Some(objects) = &objects {
                         objects.observe(&array, execution)?;
                     }
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "vortex-write"))]
                     let started = overlap_timing::clock();
                     writer.push(array).map_err(vortex_error)?;
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "vortex-write"))]
                     {
                         overlap_timing::record("writer_push", started);
                         overlap_timing::buffered(writer.buffered_bytes());
@@ -920,8 +982,6 @@ impl NativeSinkPlan {
                     || (!self.metadata_pruned && self.row_count > 0)
                 {
                     self.consume(file, execution, SCAN_ROWS, producer, |array| {
-                        arrays_read += 1;
-                        max_rows = max_rows.max(array.len());
                         if array.len() > SCAN_ROWS {
                             return Err(sink_error(
                                 "native source scan exceeded admitted row batch",
@@ -930,6 +990,8 @@ impl NativeSinkPlan {
                         if array.is_empty() {
                             return Ok(true);
                         }
+                        arrays_read += 1;
+                        max_rows = max_rows.max(array.len());
                         matched_rows_observed = matched_rows_observed
                             .checked_add(usize_to_u64(array.len())?)
                             .ok_or_else(|| sink_error("native sink observed row count overflow"))?;
@@ -963,7 +1025,7 @@ impl NativeSinkPlan {
                 if let Some(objects) = &objects {
                     objects.complete_input();
                 }
-                #[cfg(test)]
+                #[cfg(all(test, feature = "vortex-write"))]
                 let started = overlap_timing::clock();
                 let summary = writer.finish().map_err(vortex_error)?;
                 #[cfg(feature = "native-binary-objects")]
@@ -972,7 +1034,7 @@ impl NativeSinkPlan {
                         .as_ref()
                         .map_or(0, |objects| objects.metadata_bytes());
                 }
-                #[cfg(test)]
+                #[cfg(all(test, feature = "vortex-write"))]
                 overlap_timing::record("writer_finish", started);
                 let metadata_bytes = metadata
                     .lock()
@@ -993,7 +1055,7 @@ impl NativeSinkPlan {
                         "native output row count or footer exceeded admission",
                     ));
                 }
-                #[cfg(test)]
+                #[cfg(all(test, feature = "vortex-write"))]
                 let started = overlap_timing::clock();
                 if self.durable_sync {
                     output.file.sync_all().map_err(vortex_error)?;
@@ -1006,12 +1068,12 @@ impl NativeSinkPlan {
                         "native output dtype or row count validation failed",
                     ));
                 }
-                #[cfg(test)]
+                #[cfg(all(test, feature = "vortex-write"))]
                 overlap_timing::record("sync_and_reopen", started);
                 Ok(())
             },
         )?;
-        #[cfg(test)]
+        #[cfg(all(test, feature = "vortex-write"))]
         let started = overlap_timing::clock();
         let checksum = output.checksum()?;
         cancellation.check()?;
@@ -1023,7 +1085,7 @@ impl NativeSinkPlan {
             .bytes();
         #[cfg(feature = "native-binary-objects")]
         let metadata_bytes = metadata_bytes.saturating_add(object_metadata_bytes);
-        #[cfg(test)]
+        #[cfg(all(test, feature = "vortex-write"))]
         overlap_timing::record("checksum_and_commit", started);
         // An unfiltered footer proves the pre-limit count without reading all
         // rows. Otherwise early limit termination proves only the matches
@@ -1062,7 +1124,7 @@ impl NativeSinkPlan {
             adapter_payload_bytes_copied: adapter_copied_bytes,
             scalar_values_materialized: adapter_scalars,
             scan_row_bound: SCAN_ROWS,
-            writer_input_batch_bound: if self.source.is_produced() {
+            writer_input_batch_bound: if self.source.needs_compaction() {
                 batches::INPUT_ARRAY_BOUND
             } else {
                 3
@@ -1251,10 +1313,10 @@ fn sink_error(message: &str) -> ShardLoomError {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "local_primitive_native_sink_overlap_timing.rs"]
 mod overlap_timing;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "local_primitive_native_sink_tests.rs"]
 mod tests;

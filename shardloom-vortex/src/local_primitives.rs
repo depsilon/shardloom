@@ -378,9 +378,6 @@ mod aggregate_result_values;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitive_completed_result.rs"]
 pub(crate) mod completed_result;
-#[cfg(feature = "vortex-local-primitives")]
-#[path = "local_primitive_json_sink.rs"]
-mod json_sink;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_prepared_count.rs"]
 pub mod prepared_count;
@@ -425,7 +422,6 @@ use numeric_aggregate_sum::CompactI128;
 use numeric_aggregate_sum::NumericAggregateSum;
 #[cfg(all(
     feature = "vortex-local-primitives",
-    feature = "vortex-write",
     feature = "universal-format-io",
     unix
 ))]
@@ -437,10 +433,10 @@ mod differential_oracle_tests;
 #[cfg(all(test, feature = "vortex-local-primitives"))]
 #[path = "local_primitives/independent_reference_regression_tests.rs"]
 mod independent_reference_regression_tests;
-#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_native_sink.rs"]
 pub(crate) mod native_sink;
-#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_native_text_sink.rs"]
 mod native_text_sink;
 #[cfg(feature = "vortex-local-primitives")]
@@ -449,7 +445,7 @@ mod numeric_count_partial;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/numeric_count_partitions.rs"]
 mod numeric_count_partitions;
-#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_output_fanout.rs"]
 pub mod output_fanout;
 #[cfg(feature = "vortex-local-primitives")]
@@ -506,7 +502,11 @@ use crate::{
     VortexReaderGeneratedPreparedBatchReport, VortexSimpleAggregateMeasure,
     VortexSimpleAggregateRequest,
 };
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io"
+))]
 use crate::{VortexStructuredProjectionExpr, VortexStructuredProjectionRequest};
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -1447,6 +1447,7 @@ impl VortexLocalPrimitiveEmbeddedLayoutReport {
         let metadata_row_count_consumed = self
             .planner_consumption_status
             .contains("metadata_row_count")
+            || child.planner_consumption_status == "exact_footer_row_count_consumed"
             || child
                 .planner_consumption_status
                 .contains("metadata_row_count");
@@ -2994,7 +2995,13 @@ fn disabled_row_export_evidence() -> VortexLocalPrimitiveRowExportEvidence {
     }
 }
 
-#[cfg(feature = "vortex-local-primitives")]
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
 fn executed_row_export_evidence(
     filter_pushdown_applied: bool,
     projection_pushdown_applied: bool,
@@ -3025,7 +3032,13 @@ fn executed_row_export_evidence(
     }
 }
 
-#[cfg(feature = "vortex-local-primitives")]
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
 fn metadata_pruned_row_export_evidence(
     filter_pushdown_applied: bool,
     projection_pushdown_applied: bool,
@@ -4089,7 +4102,7 @@ fn local_primitive_pushdown_proof_basis(
     report: &VortexLocalPrimitiveExecutionReport,
 ) -> &'static str {
     if report.mode == VortexLocalPrimitiveExecutionMode::MetadataPreservingAggregate {
-        return "ShardLoom completed all admitted identity integer extrema/count measures from the held Vortex file's exact footer statistics, row count and nonnullable Struct schema before constructing a scan; fresh scalar state reused ordinary HAVING and output aliases; source rows covered differ from zero source rows visited; file preparation reads are outside this query-work claim";
+        return "ShardLoom completed the admitted scalar measures from the held Vortex file's exact footer statistics, row count and nonnullable Struct schema before constructing a scan; fresh scalar state reused ordinary HAVING and output aliases; source rows covered differ from zero source rows visited; file preparation reads are outside this query-work claim";
     }
     if local_primitive_empty_aggregate_source_scan(report) {
         if report.embedded_layout.status == "owned_array_source_no_file_layout" {
@@ -5094,7 +5107,7 @@ pub fn execute_vortex_local_primitive_row_export_with_policy(
             "native sort spill currently returns bounded query rows; combined row-file export is not admitted; no fallback execution was attempted".to_string(),
         ));
     }
-    #[cfg(feature = "vortex-local-primitives")]
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     {
         execute_vortex_local_primitive_row_export_enabled(
             request,
@@ -5104,7 +5117,7 @@ pub fn execute_vortex_local_primitive_row_export_with_policy(
             policy,
         )
     }
-    #[cfg(not(feature = "vortex-local-primitives"))]
+    #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
     {
         let _ = allow_overwrite;
         Ok(VortexLocalPrimitiveRowExportReport::feature_disabled(
@@ -5126,8 +5139,7 @@ fn native_resource_owner_diagnostic() -> Option<Diagnostic> {
     ))
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines)]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn execute_vortex_local_primitive_row_export_enabled(
     request: &VortexQueryPrimitiveRequest,
     output_path: &std::path::Path,
@@ -5135,1757 +5147,37 @@ fn execute_vortex_local_primitive_row_export_enabled(
     allow_overwrite: bool,
     policy: VortexLocalPrimitiveExecutionPolicy,
 ) -> Result<VortexLocalPrimitiveRowExportReport> {
-    use std::io::Write as _;
-    use vortex::file::OpenOptionsSessionExt as _;
-    use vortex::io::runtime::BlockingRuntime as _;
-
-    let (policy, physical_policy) = policy.with_writer_sink_physical_policy_for_request(request);
-    #[cfg(all(feature = "vortex-write", unix))]
-    if prepared_unary::supports(request.kind)
-        && let Some(prepared) = prepared_unary::prepare_unary_for_optional_reuse(request, policy)?
-    {
-        return prepared
-            .write(output_path, output_format, allow_overwrite)
-            .map(|report| report.with_physical_policy(physical_policy));
-    }
-    #[cfg(all(feature = "vortex-write", unix))]
-    if request.kind == VortexQueryPrimitiveKind::SimpleAggregate {
-        return prepared_aggregate::prepare_aggregate(request, policy)?
-            .write(output_path, output_format, allow_overwrite)
-            .map(|report| report.with_physical_policy(physical_policy));
-    }
-    #[cfg(all(feature = "vortex-write", unix))]
-    if request.kind == VortexQueryPrimitiveKind::SortRows {
-        return completed_result::export_sort(
-            request,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
+    output_fanout::write_primitive(
+        request,
+        &[(output_path.to_path_buf(), output_format)],
+        allow_overwrite,
+        policy,
+    )?
+    .pop()
+    .ok_or_else(|| {
+        ShardLoomError::InvalidOperation(
+            "the native writer did not return its completed output".into(),
         )
-        .map(|report| report.with_physical_policy(physical_policy));
-    }
-    #[cfg(all(feature = "vortex-write", unix))]
-    if matches!(
-        request.kind,
-        VortexQueryPrimitiveKind::ProjectColumns
-            | VortexQueryPrimitiveKind::FilterPredicate
-            | VortexQueryPrimitiveKind::FilterAndProject
-    ) {
-        let source = prepared_dispatch::prepare_source(request, policy)?;
-        if let Some(report) = prepared_dispatch::try_write_source(
-            request,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
-            source.clone(),
-        )? {
-            return Ok(report.with_physical_policy(physical_policy));
-        }
-        // Residual predicates use the existing native relational scan. Retain
-        // the same source and pool when the direct array sink cannot bind them.
-        // Neither path executes through the legacy unowned text reader.
-        let uri = request.source_uri.clone().ok_or_else(|| {
-            ShardLoomError::InvalidOperation("native row export source URI is absent".into())
-        })?;
-        let prepared = prepared_relational::prepare_relational_from_source(
-            uri.clone(),
-            source,
-            policy,
-            |_| {
-                use crate::relational_query::{
-                    VortexRelationalLimit, VortexRelationalPlan, VortexRelationalScan,
-                };
-                let scan = VortexRelationalPlan::Scan(VortexRelationalScan {
-                    source_uri: uri,
-                    projection: request.projection.clone(),
-                    predicate: request.predicate.clone(),
-                });
-                Ok(match request.source_order_limit {
-                    None => scan,
-                    Some(count) => VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
-                        input: scan,
-                        offset: 0,
-                        count,
-                    })),
-                })
-            },
-        )?;
-        let mut written = prepared.write(output_path, output_format, allow_overwrite)?;
-        written.output.primitive_kind = request.kind;
-        return Ok(written.output.with_physical_policy(physical_policy));
-    }
-    if output_format == VortexLocalPrimitiveRowExportFormat::Json {
-        return json_sink::execute(request, output_path, allow_overwrite, policy)
-            .map(|report| report.with_physical_policy(physical_policy));
-    }
-    if request.kind == VortexQueryPrimitiveKind::PivotRows {
-        return execute_vortex_local_pivot_row_export_enabled(
-            request,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
-        )
-        .map(|report| report.with_physical_policy(physical_policy));
-    }
-    if request.kind == VortexQueryPrimitiveKind::SimpleAggregate {
-        return execute_vortex_local_simple_aggregate_row_export_enabled(
-            request,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
-        )
-        .map(|report| report.with_physical_policy(physical_policy));
-    }
-    if request.kind == VortexQueryPrimitiveKind::SortRows {
-        return execute_vortex_local_sort_rows_row_export_enabled(
-            request,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
-        )
-        .map(|report| report.with_physical_policy(physical_policy));
-    }
-    if !matches!(
-        request.kind,
-        VortexQueryPrimitiveKind::FilterPredicate
-            | VortexQueryPrimitiveKind::ProjectColumns
-            | VortexQueryPrimitiveKind::FilterAndProject
-            | VortexQueryPrimitiveKind::DistinctRows
-            | VortexQueryPrimitiveKind::DropDuplicateRows
-            | VortexQueryPrimitiveKind::DuplicateMaskRows
-            | VortexQueryPrimitiveKind::TailRows
-            | VortexQueryPrimitiveKind::SampleRows
-            | VortexQueryPrimitiveKind::ExpressionProjectRows
-            | VortexQueryPrimitiveKind::MeltRows
-            | VortexQueryPrimitiveKind::ExplodeRows
-            | VortexQueryPrimitiveKind::RollingWindowRows
-            | VortexQueryPrimitiveKind::SortRows
-    ) {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::unsupported(
-                DiagnosticCode::NotImplemented,
-                "vortex_local_primitive_row_export",
-                "local Vortex primitive row export supports filter, project, filter-project, distinct, drop-duplicates, duplicate-mask, tail, sample, expression-project, melt, explode, pivot, and rolling-window row streams only",
-                Some("use scalar collect for count primitives, or an admitted provider sink for provider-backed result summaries".to_string()),
-            ),
-        )
-        .with_physical_policy(physical_policy));
-    }
-    let Some(uri) = request.source_uri.as_ref() else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                "local Vortex primitive row export requires a source URI",
-                "provide a local `.vortex` source URI",
-            ),
-        )
-        .with_physical_policy(physical_policy));
-    };
-    let Some(path) = local_vortex_path(uri, request.kind)? else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                format!(
-                    "unsupported local Vortex row export target: {}",
-                    uri.as_str()
-                ),
-                "provide an existing local path or file:// `.vortex` target",
-            ),
-        )
-        .with_physical_policy(physical_policy));
-    };
-    #[cfg(all(feature = "vortex-write", unix))]
-    if output_format == VortexLocalPrimitiveRowExportFormat::Vortex
-        && let Some(report) =
-            native_sink::try_execute(request, &path, output_path, allow_overwrite, policy)?
-    {
-        return Ok(report.with_physical_policy(physical_policy));
-    }
-    if output_format.is_structured_projection_export() {
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
-        if let Some(prepared) = columnar_compat_sink::prepare(
-            request,
-            &path,
-            output_format,
-            policy,
-            columnar_compat_sink::CompatibilityLimits::default(),
-        )? {
-            return prepared
-                .write(output_path, allow_overwrite)
-                .map(|completed| completed.report.with_physical_policy(physical_policy));
-        }
-        return execute_vortex_local_structured_binary_row_export_enabled(
-            request,
-            &path,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
-        )
-        .map(|report| report.with_physical_policy(physical_policy));
-    }
-
-    let runtime = local_vortex_runtime(policy);
-    let (session, _control_memory) = local_vortex_session(policy, &runtime)?;
-    let mut ctx = native_numeric_execution_ctx(&session);
-    let file = runtime
-        .block_on(
-            session
-                .open_options()
-                .with_layout_reader_cache()
-                .open_path(&path),
-        )
-        .map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to open local Vortex target for row export: {error}"
-            ))
-        })?;
-    let source_row_count = file.row_count();
-    let plan = row_export_scan_plan(request, file.dtype())?;
-    let duplicate_mask_requested = request.kind == VortexQueryPrimitiveKind::DuplicateMaskRows;
-    let drop_duplicate_requested = request.kind == VortexQueryPrimitiveKind::DropDuplicateRows;
-    let melt_requested = request.kind == VortexQueryPrimitiveKind::MeltRows;
-    let explode_requested = request.kind == VortexQueryPrimitiveKind::ExplodeRows;
-    let rolling_requested = request.kind == VortexQueryPrimitiveKind::RollingWindowRows;
-    let sample_requested = request.kind == VortexQueryPrimitiveKind::SampleRows;
-    let declared_columns = if plan.projected_columns.is_empty() {
-        local_field_names(file.dtype(), request.kind)?
-    } else {
-        plan.projected_columns.clone()
-    };
-    let visible_declared_columns = plan
-        .output_columns
-        .clone()
-        .unwrap_or_else(|| declared_columns.clone());
-    let melt_projection = if melt_requested {
-        Some(required_melt_projection(request)?)
-    } else {
-        None
-    };
-    let explode_projection = if explode_requested {
-        Some(required_explode_projection(request)?)
-    } else {
-        None
-    };
-    let rolling_window = if rolling_requested {
-        Some(required_rolling_window(request)?)
-    } else {
-        None
-    };
-    let expression_projection = if request.kind == VortexQueryPrimitiveKind::ExpressionProjectRows {
-        Some(request.expression_projection.as_ref().ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex expression-project row export requires a typed expression projection payload; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?)
-    } else {
-        None
-    };
-    let output_columns = if duplicate_mask_requested {
-        vec!["duplicated".to_string()]
-    } else if drop_duplicate_requested {
-        drop_duplicate_output_columns(file.dtype(), request)?
-    } else if let Some(expression_projection) = expression_projection {
-        expression_projection_output_columns(&declared_columns, expression_projection)
-    } else if let Some(melt_projection) = melt_projection {
-        melt_projection.output_columns()
-    } else if let Some(explode_projection) = explode_projection {
-        explode_projection.output_columns(&visible_declared_columns)
-    } else if let Some(rolling_window) = rolling_window {
-        rolling_window.output_columns()
-    } else if sample_requested {
-        sample_output_columns(file.dtype(), request)?
-    } else if let Some(output_columns) = plan.output_columns.clone() {
-        output_columns
-    } else {
-        declared_columns.clone()
-    };
-    if let Some(expression_projection) = expression_projection {
-        validate_expression_projection_columns(expression_projection, &declared_columns)?;
-    }
-
-    let temp_path = temporary_output_path(output_path)?;
-    prepare_output_target(output_path, &temp_path, allow_overwrite)?;
-    let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-        let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to create local Vortex row export temp file {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        if output_format == VortexLocalPrimitiveRowExportFormat::Csv {
-            write_csv_header(&mut output, &output_columns)?;
-        }
-
-        let filter_pushdown_applied = plan.filter.is_some();
-        let projection_pushdown_applied = plan.projection.is_some();
-        let source_order_limit = plan.source_order_limit;
-        let metadata_pruned = if let Some(filter) = plan.filter.as_ref() {
-            file_pruning::can_prune_file_with_predicate(
-                &file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?
-        } else {
-            false
-        };
-        if metadata_pruned {
-            output.flush().map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to flush metadata-pruned local Vortex row export {}: {error}",
-                    temp_path.display()
-                ))
-            })?;
-            drop(output);
-            std::fs::rename(&temp_path, output_path).map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to commit metadata-pruned local Vortex row export {} -> {}: {error}",
-                    temp_path.display(),
-                    output_path.display()
-                ))
-            })?;
-            return Ok(VortexLocalPrimitiveRowExportReport {
-                status: VortexLocalPrimitiveExecutionStatus::Executed,
-                primitive_kind: request.kind,
-                output_path: output_path.display().to_string(),
-                output_format: output_format.as_str(),
-                rows_scanned: source_row_count,
-                rows_written: 0,
-                pre_limit_result_row_count: 0,
-                projected_columns: output_columns,
-                arrays_read_count: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                source_order_limit_requested: source_order_limit.map(usize_to_u64).transpose()?,
-                state_budget: row_export_state_budget_report(request, 0, 0)?,
-                evidence: metadata_pruned_row_export_evidence(
-                    filter_pushdown_applied,
-                    projection_pushdown_applied,
-                    source_order_limit.is_some(),
-                ),
-                diagnostics: Vec::new(),
-            }
-            .with_physical_policy(physical_policy));
-        }
-        let residual_predicate = plan.residual_predicate.clone();
-        let residual_evaluator_columns = if drop_duplicate_requested {
-            row_export_columns_for_output_and_residual(
-                &output_columns,
-                residual_predicate.as_ref(),
-            )?
-        } else {
-            declared_columns.clone()
-        };
-        let residual_evaluator = residual_predicate
-            .as_ref()
-            .map(|predicate| {
-                MaterializedPredicateEvaluator::compile(predicate, &residual_evaluator_columns)
-            })
-            .transpose()?;
-        let mut scan = file.scan().map_err(vortex_error)?;
-        if let Some(filter) = plan.filter {
-            scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-        }
-        if let Some(projection) = plan.projection {
-            scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-        }
-        scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
-
-        let mut rows_written = 0usize;
-        let mut pre_limit_result_row_count = 0usize;
-        let mut arrays_read_count = 0usize;
-        let mut max_chunk_rows = 0usize;
-        let distinct_requested = request.kind == VortexQueryPrimitiveKind::DistinctRows;
-        let mut distinct_keys = rustc_hash::FxHashSet::default();
-        let mut duplicate_keys = rustc_hash::FxHashSet::default();
-        let duplicate_keep = request.duplicate_keep;
-        let duplicate_needs_full_scan =
-            duplicate_mask_requested && duplicate_keep != VortexDuplicateKeepPolicy::First;
-        let mut duplicate_counts = rustc_hash::FxHashMap::<String, usize>::default();
-        let mut duplicate_last_positions = rustc_hash::FxHashMap::<String, usize>::default();
-        let mut duplicate_output_keys = Vec::<(usize, String)>::new();
-        let mut duplicate_global_index = 0usize;
-        let drop_duplicate_key_columns = if drop_duplicate_requested {
-            drop_duplicate_key_columns(file.dtype(), request)?
-        } else {
-            Vec::new()
-        };
-        let mut drop_duplicate_counts = rustc_hash::FxHashMap::<String, usize>::default();
-        let mut drop_duplicate_first_positions = rustc_hash::FxHashMap::<String, usize>::default();
-        let mut drop_duplicate_last_positions = rustc_hash::FxHashMap::<String, usize>::default();
-        let mut drop_duplicate_rows = Vec::<(usize, String, Vec<StatValue>)>::new();
-        let mut drop_duplicate_global_index = 0usize;
-        let drop_duplicate_materialization_columns = if drop_duplicate_requested {
-            residual_evaluator_columns.clone()
-        } else {
-            Vec::new()
-        };
-        let tail_requested = request.kind == VortexQueryPrimitiveKind::TailRows;
-        let mut tail_rows = std::collections::VecDeque::<Vec<StatValue>>::new();
-        let mut sample_rows = Vec::<(u64, usize, Vec<StatValue>)>::new();
-        let mut weighted_sample_rows = Vec::<(f64, usize, Vec<StatValue>)>::new();
-        let mut sample_replacement_population = Vec::<Vec<StatValue>>::new();
-        let mut weighted_sample_replacement_population = Vec::<(Vec<StatValue>, f64)>::new();
-        let mut expression_project_row_offset = 0_u64;
-        let mut expression_projection_state = ExpressionProjectionState::default();
-        let sample_weight_column_index = request
-            .sample_weight_column
-            .as_ref()
-            .map(|column| column_index(&declared_columns, column.as_str()))
-            .transpose()?;
-        let mut melt_value_dtype: Option<LogicalDType> = None;
-        let mut rolling_state =
-            rolling_window.map(|request| RollingWindowState::new(request.window_size));
-        let sample_seed = request.sample_seed.unwrap_or(0);
-        let sample_fraction = normalized_sample_fraction(request.sample_fraction)?;
-        let sample_fraction_candidate_cap = if sample_requested
-            && !request.sample_with_replacement
-            && source_order_limit.is_none()
-        {
-            sample_fraction
-                .map(|fraction| {
-                    let source_rows = usize::try_from(source_row_count).map_err(|_| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex sample source row count did not fit usize; no fallback execution was attempted"
-                                .to_string(),
-                        )
-                    })?;
-                    fractional_sample_size(source_rows, fraction)
-                })
-                .transpose()?
-        } else {
-            None
-        };
-        if tail_requested && source_order_limit.is_none() {
-            return Err(ShardLoomError::InvalidOperation(format!(
-                "local Vortex {} row export requires a bounded row count",
-                request.kind.as_str()
-            )));
-        }
-        if sample_requested && source_order_limit.is_some() && sample_fraction.is_some() {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex sample row export accepts either sample size or sample fraction, not both"
-                    .to_string(),
-            ));
-        }
-        if sample_requested && source_order_limit.is_none() && sample_fraction.is_none() {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex sample row export requires a sample size or sample fraction"
-                    .to_string(),
-            ));
-        }
-        if source_order_limit == Some(0) {
-            return Err(ShardLoomError::InvalidOperation(format!(
-                "local Vortex {} row export row count must be >= 1",
-                request.kind.as_str()
-            )));
-        }
-        for chunk in scan.into_array_iter(&runtime).map_err(vortex_error)? {
-            let chunk = chunk.map_err(vortex_error)?;
-            let chunk_rows = chunk.len();
-            if let Some(explode_projection) = explode_projection {
-                let (candidate_indices, _residual_materialized) = if residual_evaluator.is_some() {
-                    let residual_columns =
-                        row_export_columns_from_chunk(&chunk, &declared_columns, &mut ctx)?;
-                    let materialized_rows =
-                        row_export_materialized_row_count(&residual_columns, chunk_rows)?;
-                    residual_candidate_row_indices_for_chunk(
-                        residual_evaluator.as_ref(),
-                        &chunk,
-                        &declared_columns,
-                        &residual_columns,
-                        materialized_rows,
-                        &mut ctx,
-                    )?
-                } else {
-                    ((0..chunk_rows).collect(), false)
-                };
-                let explode_columns = explode_columns_from_chunk(
-                    &chunk,
-                    &visible_declared_columns,
-                    explode_projection,
-                    &mut ctx,
-                )?;
-                let explode_columns =
-                    select_explode_chunk_columns(explode_columns, &candidate_indices)?;
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(explode_columns.expanded_rows)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex explode row export pre-limit row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                let output_rows =
-                    source_order_limit.map_or(explode_columns.expanded_rows, |limit| {
-                        limit
-                            .saturating_sub(rows_written)
-                            .min(explode_columns.expanded_rows)
-                    });
-                let written = write_row_export_explode_rows(
-                    &mut output,
-                    output_format,
-                    &explode_columns,
-                    output_rows,
-                )?;
-                rows_written = rows_written.checked_add(written).ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex explode row export row count overflowed usize".to_string(),
-                    )
-                })?;
-                max_chunk_rows = max_chunk_rows.max(chunk_rows);
-                arrays_read_count += 1;
-                if source_order_limit.is_some_and(|limit| rows_written >= limit) {
-                    break;
-                }
-                continue;
-            }
-            let mut columns = if duplicate_mask_requested {
-                Vec::new()
-            } else if drop_duplicate_requested {
-                row_export_columns_from_chunk(
-                    &chunk,
-                    &drop_duplicate_materialization_columns,
-                    &mut ctx,
-                )?
-            } else if rolling_window.is_some()
-                && residual_evaluator.is_none()
-                && !distinct_requested
-                && !tail_requested
-                && !sample_requested
-                && melt_projection.is_none()
-                && expression_projection.is_none()
-                && explode_projection.is_none()
-            {
-                Vec::new()
-            } else {
-                row_export_columns_from_chunk(&chunk, &declared_columns, &mut ctx)?
-            };
-            let mut chunk_columns = if drop_duplicate_requested {
-                drop_duplicate_materialization_columns.clone()
-            } else {
-                declared_columns.clone()
-            };
-            let residual_applied_before_projection = expression_projection.is_some()
-                || melt_projection.is_some()
-                || rolling_window.is_some();
-            if let Some(expression_projection) = expression_projection {
-                let source_materialized_rows =
-                    row_export_materialized_row_count(&columns, chunk_rows)?;
-                let (candidate_indices, _residual_materialized) =
-                    residual_candidate_row_indices_for_chunk(
-                        residual_evaluator.as_ref(),
-                        &chunk,
-                        &chunk_columns,
-                        &columns,
-                        source_materialized_rows,
-                        &mut ctx,
-                    )?;
-                columns = select_materialized_columns(&columns, &candidate_indices)?;
-                apply_expression_projection_columns(
-                    &mut chunk_columns,
-                    &mut columns,
-                    expression_projection,
-                    expression_project_row_offset,
-                    &mut expression_projection_state,
-                )?;
-                let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-                expression_project_row_offset = expression_project_row_offset
-                    .checked_add(usize_to_u64(materialized_rows)?)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex expression-project row-number offset overflowed; no fallback execution was attempted"
-                                .to_string(),
-                        )
-                    })?;
-            } else if (melt_projection.is_some() || rolling_window.is_some())
-                && residual_evaluator.is_some()
-            {
-                let source_materialized_rows =
-                    row_export_materialized_row_count(&columns, chunk_rows)?;
-                let (candidate_indices, _residual_materialized) =
-                    residual_candidate_row_indices_for_chunk(
-                        residual_evaluator.as_ref(),
-                        &chunk,
-                        &chunk_columns,
-                        &columns,
-                        source_materialized_rows,
-                        &mut ctx,
-                    )?;
-                columns = select_materialized_columns(&columns, &candidate_indices)?;
-            }
-            if distinct_requested {
-                let row_key_columns = row_key_columns_from_chunk(
-                    &chunk,
-                    &declared_columns,
-                    &output_columns,
-                    &mut ctx,
-                )?;
-                let materialized_rows = row_key_materialized_row_count(&row_key_columns)?;
-                let (candidate_indices, _residual_materialized) =
-                    residual_candidate_row_indices_for_chunk(
-                        residual_evaluator.as_ref(),
-                        &chunk,
-                        &chunk_columns,
-                        &columns,
-                        materialized_rows,
-                        &mut ctx,
-                    )?;
-                let selected_rows = distinct_row_indices_from_candidates(
-                    &row_key_columns,
-                    &mut distinct_keys,
-                    candidate_indices.iter().copied(),
-                    source_order_limit.map(|limit| limit.saturating_sub(rows_written)),
-                )?;
-                pre_limit_result_row_count = distinct_keys.len();
-                let materialized_selected_rows = selected_rows
-                    .iter()
-                    .map(|row_index| {
-                        row_export_materialized_projected_row(
-                            &declared_columns,
-                            &columns,
-                            &output_columns,
-                            *row_index,
-                        )
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                write_row_export_materialized_rows(
-                    &mut output,
-                    output_format,
-                    &output_columns,
-                    &materialized_selected_rows,
-                )?;
-                rows_written = rows_written
-                    .checked_add(selected_rows.len())
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex row export row count overflowed usize".to_string(),
-                        )
-                    })?;
-            } else if drop_duplicate_requested {
-                let row_key_columns = row_key_columns_from_chunk(
-                    &chunk,
-                    &declared_columns,
-                    &drop_duplicate_key_columns,
-                    &mut ctx,
-                )?;
-                let materialized_rows = row_key_materialized_row_count(&row_key_columns)?;
-                let output_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-                if output_rows != materialized_rows {
-                    return Err(ShardLoomError::InvalidOperation(
-                        "local Vortex drop_duplicates row-key and output columns had mismatched row counts; no fallback execution was attempted"
-                        .to_string(),
-                    ));
-                }
-                let (candidate_indices, _residual_materialized) =
-                    residual_candidate_row_indices_for_chunk(
-                        residual_evaluator.as_ref(),
-                        &chunk,
-                        &chunk_columns,
-                        &columns,
-                        materialized_rows,
-                        &mut ctx,
-                    )?;
-                for local_index in candidate_indices {
-                    let key = row_key_from_key_columns(&row_key_columns, local_index)?;
-                    *drop_duplicate_counts.entry(key.clone()).or_insert(0) += 1;
-                    drop_duplicate_first_positions
-                        .entry(key.clone())
-                        .or_insert(drop_duplicate_global_index);
-                    drop_duplicate_last_positions.insert(key.clone(), drop_duplicate_global_index);
-                    let row = row_export_materialized_projected_row(
-                        &drop_duplicate_materialization_columns,
-                        &columns,
-                        &output_columns,
-                        local_index,
-                    )?;
-                    drop_duplicate_rows.push((drop_duplicate_global_index, key, row));
-                    drop_duplicate_global_index =
-                        drop_duplicate_global_index.checked_add(1).ok_or_else(|| {
-                            ShardLoomError::InvalidOperation(
-                                "local Vortex drop_duplicates row ordinal overflowed usize"
-                                    .to_string(),
-                            )
-                        })?;
-                }
-            } else if duplicate_mask_requested {
-                let row_key_columns = row_key_columns_from_chunk(
-                    &chunk,
-                    &declared_columns,
-                    &declared_columns,
-                    &mut ctx,
-                )?;
-                let materialized_rows = row_key_materialized_row_count(&row_key_columns)?;
-                pre_limit_result_row_count =
-                    pre_limit_result_row_count
-                        .checked_add(materialized_rows)
-                        .ok_or_else(|| {
-                            ShardLoomError::InvalidOperation(
-                                "local Vortex duplicate-mask row export pre-limit row count overflowed usize"
-                                    .to_string(),
-                            )
-                        })?;
-                if duplicate_needs_full_scan {
-                    for row_index in 0..materialized_rows {
-                        let key = row_key_from_key_columns(&row_key_columns, row_index)?;
-                        *duplicate_counts.entry(key.clone()).or_insert(0) += 1;
-                        duplicate_last_positions.insert(key.clone(), duplicate_global_index);
-                        if source_order_limit
-                            .is_none_or(|limit| duplicate_output_keys.len() < limit)
-                        {
-                            duplicate_output_keys.push((duplicate_global_index, key));
-                        }
-                        duplicate_global_index =
-                            duplicate_global_index.checked_add(1).ok_or_else(|| {
-                                ShardLoomError::InvalidOperation(
-                                    "local Vortex duplicate-mask row ordinal overflowed usize"
-                                        .to_string(),
-                                )
-                            })?;
-                    }
-                } else {
-                    let output_rows = source_order_limit.map_or(materialized_rows, |limit| {
-                        limit.saturating_sub(rows_written).min(materialized_rows)
-                    });
-                    let duplicate_values =
-                        duplicate_mask_values(&row_key_columns, &mut duplicate_keys, output_rows)?;
-                    write_row_export_chunk(
-                        &mut output,
-                        output_format,
-                        &output_columns,
-                        &[duplicate_values],
-                        output_rows,
-                    )?;
-                    rows_written = rows_written.checked_add(output_rows).ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex duplicate-mask row export row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                }
-            } else if let Some(melt_projection) = melt_projection {
-                let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-                validate_melt_value_dtype(&columns, melt_projection, &mut melt_value_dtype)?;
-                let expanded_rows = checked_melt_expanded_rows(materialized_rows, melt_projection)?;
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(expanded_rows)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex melt row export pre-limit row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                let output_rows = source_order_limit.map_or(expanded_rows, |limit| {
-                    limit.saturating_sub(rows_written).min(expanded_rows)
-                });
-                let written = write_row_export_melt_rows(
-                    &mut output,
-                    output_format,
-                    melt_projection,
-                    &columns,
-                    materialized_rows,
-                    output_rows,
-                )?;
-                rows_written = rows_written.checked_add(written).ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex melt row export row count overflowed usize".to_string(),
-                    )
-                })?;
-            } else if let Some(rolling_window) = rolling_window {
-                let source_column_index =
-                    column_index(&chunk_columns, rolling_window.source_column.as_str())?;
-                let Some(state) = rolling_state.as_mut() else {
-                    return Err(ShardLoomError::InvalidOperation(
-                        "local Vortex rolling row export state was not initialized; no fallback execution was attempted"
-                            .to_string(),
-                    ));
-                };
-                let output_values = if columns.is_empty() {
-                    rolling_window_values_from_chunk(
-                        &chunk,
-                        chunk_columns[source_column_index].as_str(),
-                        rolling_window,
-                        state,
-                        chunk_rows,
-                        false,
-                        &mut ctx,
-                    )?
-                } else {
-                    let rolling_columns = vec![columns[source_column_index].clone()];
-                    let materialized_rows =
-                        row_export_materialized_row_count(&rolling_columns, chunk_rows)?;
-                    rolling_window_values(
-                        &rolling_columns,
-                        rolling_window,
-                        state,
-                        materialized_rows,
-                        false,
-                    )?
-                };
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(output_values.len())
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex rolling row export pre-limit row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                let output_rows = source_order_limit.map_or(output_values.len(), |limit| {
-                    limit.saturating_sub(rows_written).min(output_values.len())
-                });
-                write_row_export_chunk(
-                    &mut output,
-                    output_format,
-                    &output_columns,
-                    &[output_values],
-                    output_rows,
-                )?;
-                rows_written = rows_written.checked_add(output_rows).ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex rolling row export row count overflowed usize".to_string(),
-                    )
-                })?;
-            } else if tail_requested {
-                let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(materialized_rows)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex row export pre-limit row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                let limit = source_order_limit.expect("tail row export checked bounded limit");
-                for row_index in 0..materialized_rows {
-                    tail_rows.push_back(row_export_materialized_row(&columns, row_index)?);
-                    if tail_rows.len() > limit {
-                        tail_rows.pop_front();
-                    }
-                }
-            } else if sample_requested {
-                let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-                let (candidate_indices, _residual_materialized) =
-                    residual_candidate_row_indices_for_chunk(
-                        residual_evaluator.as_ref(),
-                        &chunk,
-                        &declared_columns,
-                        &columns,
-                        materialized_rows,
-                        &mut ctx,
-                    )?;
-                let candidate_count = candidate_indices.len();
-                for (candidate_index, local_index) in candidate_indices.into_iter().enumerate() {
-                    let row_index = pre_limit_result_row_count
-                        .checked_add(candidate_index)
-                        .ok_or_else(|| {
-                            ShardLoomError::InvalidOperation(
-                                "local Vortex sample row export ordinal overflowed usize"
-                                    .to_string(),
-                            )
-                        })?;
-                    let row = row_export_materialized_projected_row(
-                        &declared_columns,
-                        &columns,
-                        &output_columns,
-                        local_index,
-                    )?;
-                    if let Some(weight_column_index) = sample_weight_column_index {
-                        let weight =
-                            sample_weight_value(&columns[weight_column_index][local_index])?;
-                        let score =
-                            deterministic_weighted_sample_score(sample_seed, row_index, weight);
-                        if request.sample_with_replacement {
-                            weighted_sample_replacement_population.push((row, weight));
-                        } else if let Some(limit) = source_order_limit {
-                            insert_weighted_sample_row_export_candidate(
-                                &mut weighted_sample_rows,
-                                limit,
-                                score,
-                                row_index,
-                                row,
-                            );
-                        } else if let Some(candidate_cap) = sample_fraction_candidate_cap {
-                            insert_weighted_sample_row_export_candidate(
-                                &mut weighted_sample_rows,
-                                candidate_cap,
-                                score,
-                                row_index,
-                                row,
-                            );
-                        } else {
-                            weighted_sample_rows.push((score, row_index, row));
-                        }
-                    } else {
-                        let score = deterministic_sample_score(sample_seed, row_index);
-                        if request.sample_with_replacement {
-                            sample_replacement_population.push(row);
-                        } else if let Some(limit) = source_order_limit {
-                            insert_sample_row_export_candidate(
-                                &mut sample_rows,
-                                limit,
-                                score,
-                                row_index,
-                                row,
-                            );
-                        } else if let Some(candidate_cap) = sample_fraction_candidate_cap {
-                            insert_sample_row_export_candidate(
-                                &mut sample_rows,
-                                candidate_cap,
-                                score,
-                                row_index,
-                                row,
-                            );
-                        } else {
-                            sample_rows.push((score, row_index, row));
-                        }
-                    }
-                }
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(candidate_count)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex row export pre-limit row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-            } else {
-                let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-                let (candidate_indices, _residual_materialized) =
-                    residual_candidate_row_indices_for_chunk(
-                        if residual_applied_before_projection {
-                            None
-                        } else {
-                            residual_evaluator.as_ref()
-                        },
-                        &chunk,
-                        &declared_columns,
-                        &columns,
-                        materialized_rows,
-                        &mut ctx,
-                    )?;
-                let candidate_count = candidate_indices.len();
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(candidate_count)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex row export pre-limit row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                let output_rows = source_order_limit.map_or(candidate_count, |limit| {
-                    limit.saturating_sub(rows_written).min(candidate_count)
-                });
-                if output_columns == chunk_columns {
-                    write_row_export_selected_rows(
-                        &mut output,
-                        output_format,
-                        &output_columns,
-                        &columns,
-                        &candidate_indices[..output_rows],
-                    )?;
-                } else {
-                    let materialized_selected_rows = candidate_indices
-                        .iter()
-                        .take(output_rows)
-                        .map(|row_index| {
-                            row_export_materialized_projected_row(
-                                &declared_columns,
-                                &columns,
-                                &output_columns,
-                                *row_index,
-                            )
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    write_row_export_materialized_rows(
-                        &mut output,
-                        output_format,
-                        &output_columns,
-                        &materialized_selected_rows,
-                    )?;
-                }
-                rows_written = rows_written.checked_add(output_rows).ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex row export row count overflowed usize".to_string(),
-                    )
-                })?;
-            }
-            max_chunk_rows = max_chunk_rows.max(chunk_rows);
-            arrays_read_count += 1;
-            if !duplicate_needs_full_scan
-                && source_order_limit.is_some_and(|limit| rows_written >= limit)
-            {
-                break;
-            }
-        }
-        if let Some(rolling_window) = rolling_window
-            && rolling_window.center
-            && source_order_limit.is_none_or(|limit| rows_written < limit)
-        {
-            let Some(state) = rolling_state.as_mut() else {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex centered rolling row export state was not initialized; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            };
-            let output_values = state.emit_ready_centered(rolling_window, true)?;
-            pre_limit_result_row_count = pre_limit_result_row_count
-                .checked_add(output_values.len())
-                .ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex centered rolling row export pre-limit row count overflowed usize"
-                            .to_string(),
-                    )
-                })?;
-            let output_rows = source_order_limit.map_or(output_values.len(), |limit| {
-                limit.saturating_sub(rows_written).min(output_values.len())
-            });
-            write_row_export_chunk(
-                &mut output,
-                output_format,
-                &output_columns,
-                &[output_values],
-                output_rows,
-            )?;
-            rows_written = rows_written.checked_add(output_rows).ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local Vortex centered rolling row export row count overflowed usize"
-                        .to_string(),
-                )
-            })?;
-        }
-        if drop_duplicate_requested {
-            let mut selected_rows = retain_drop_duplicate_rows_from_policy(
-                &drop_duplicate_rows,
-                &drop_duplicate_counts,
-                &drop_duplicate_first_positions,
-                &drop_duplicate_last_positions,
-                duplicate_keep,
-                None,
-            )?;
-            pre_limit_result_row_count = selected_rows.len();
-            if let Some(limit) = source_order_limit {
-                selected_rows.truncate(limit);
-            }
-            write_row_export_materialized_rows(
-                &mut output,
-                output_format,
-                &output_columns,
-                &selected_rows,
-            )?;
-            rows_written = selected_rows.len();
-        } else if duplicate_needs_full_scan {
-            let duplicate_values = duplicate_mask_values_from_policy(
-                &duplicate_output_keys,
-                &duplicate_counts,
-                &duplicate_last_positions,
-                duplicate_keep,
-            )?;
-            write_row_export_chunk(
-                &mut output,
-                output_format,
-                &output_columns,
-                &[duplicate_values],
-                duplicate_output_keys.len(),
-            )?;
-            rows_written = duplicate_output_keys.len();
-        } else if tail_requested {
-            let selected_rows = tail_rows.into_iter().collect::<Vec<_>>();
-            write_row_export_materialized_rows(
-                &mut output,
-                output_format,
-                &output_columns,
-                &selected_rows,
-            )?;
-            rows_written = selected_rows.len();
-        } else if sample_requested {
-            let target_count = sample_target_count(request, pre_limit_result_row_count)?;
-            let selected_rows = if request.sample_with_replacement {
-                if sample_weight_column_index.is_some() {
-                    deterministic_weighted_sample_replacement_rows(
-                        sample_seed,
-                        target_count,
-                        &weighted_sample_replacement_population,
-                    )?
-                } else {
-                    (0..target_count)
-                        .map(|draw_index| {
-                            let row_index = deterministic_sample_replacement_index(
-                                sample_seed,
-                                draw_index,
-                                sample_replacement_population.len(),
-                            );
-                            sample_replacement_population[row_index].clone()
-                        })
-                        .collect::<Vec<_>>()
-                }
-            } else if sample_weight_column_index.is_some() {
-                truncate_weighted_sample_candidates_to_target(
-                    &mut weighted_sample_rows,
-                    target_count,
-                );
-                weighted_sample_rows
-                    .into_iter()
-                    .map(|(_score, _row_index, row)| row)
-                    .collect::<Vec<_>>()
-            } else {
-                truncate_sample_candidates_to_target(&mut sample_rows, target_count);
-                sample_rows
-                    .into_iter()
-                    .map(|(_score, _row_index, row)| row)
-                    .collect::<Vec<_>>()
-            };
-            write_row_export_materialized_rows(
-                &mut output,
-                output_format,
-                &output_columns,
-                &selected_rows,
-            )?;
-            rows_written = selected_rows.len();
-        }
-        output.flush().map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to flush local Vortex row export {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        drop(output);
-        std::fs::rename(&temp_path, output_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to commit local Vortex row export {} -> {}: {error}",
-                temp_path.display(),
-                output_path.display()
-            ))
-        })?;
-
-        Ok(VortexLocalPrimitiveRowExportReport {
-            status: VortexLocalPrimitiveExecutionStatus::Executed,
-            primitive_kind: request.kind,
-            output_path: output_path.display().to_string(),
-            output_format: output_format.as_str(),
-            rows_scanned: source_row_count,
-            rows_written: usize_to_u64(rows_written)?,
-            pre_limit_result_row_count: usize_to_u64(pre_limit_result_row_count)?,
-            projected_columns: output_columns,
-            arrays_read_count,
-            max_chunk_rows,
-            resource_envelope: policy.resource_envelope(),
-            physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-            max_parallelism_requested: policy.max_parallelism,
-            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-            source_order_limit_requested: source_order_limit.map(usize_to_u64).transpose()?,
-            state_budget: row_export_state_budget_report(
-                request,
-                pre_limit_result_row_count,
-                rows_written,
-            )?,
-            evidence: executed_row_export_evidence(
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                source_order_limit.is_some(),
-            ),
-            diagnostics: Vec::new(),
-        }
-        .with_physical_policy(physical_policy))
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    write_result
+    })
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines)]
-#[cfg_attr(not(feature = "universal-format-io"), allow(clippy::unnecessary_wraps))]
-fn execute_vortex_local_structured_binary_row_export_enabled(
-    request: &VortexQueryPrimitiveRequest,
-    source_path: &std::path::Path,
-    output_path: &std::path::Path,
-    output_format: VortexLocalPrimitiveRowExportFormat,
-    allow_overwrite: bool,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-) -> Result<VortexLocalPrimitiveRowExportReport> {
-    #[cfg(not(feature = "universal-format-io"))]
-    {
-        let _ = source_path;
-        let _ = allow_overwrite;
-        Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::unsupported(
-                DiagnosticCode::NotImplemented,
-                "vortex_local_structured_binary_row_export",
-                "local Vortex structured Vortex/Parquet/Arrow IPC/Avro export requires universal-format-io",
-                Some("use a release-user-surfaces build or rebuild with universal-format-io,vortex-local-primitives".to_string()),
-            ),
-        ))
-    }
-    #[cfg(feature = "universal-format-io")]
-    {
-        use std::io::Write as _;
-        use vortex::file::OpenOptionsSessionExt as _;
-        use vortex::io::runtime::BlockingRuntime as _;
-
-        let Some(structured_projection) = request.structured_projection.as_ref() else {
-            return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-                request.kind,
-                policy.resource_envelope(),
-                output_path,
-                output_format,
-                Diagnostic::unsupported(
-                    DiagnosticCode::NotImplemented,
-                    "vortex_local_structured_binary_row_export",
-                    "structured Vortex/compatibility row export requires a structured expression-project payload",
-                    Some("pass expression-project JSON with structured_columns containing source, array, or struct projections".to_string()),
-                ),
-            ));
-        };
-        if structured_projection.is_empty() {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex structured row export requires at least one output column; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        let runtime = local_vortex_runtime(policy);
-        let (session, control_memory) = local_vortex_session(policy, &runtime)?;
-        let mut ctx = native_numeric_execution_ctx(&session);
-        let file = runtime
-            .block_on(
-                session
-                    .open_options()
-                    .with_layout_reader_cache()
-                    .open_path(source_path),
-            )
-            .map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to open local Vortex target for structured row export: {error}"
-                ))
-            })?;
-        let source_row_count = file.row_count();
-        let plan = row_export_scan_plan(request, file.dtype())?;
-        let declared_columns = if plan.projected_columns.is_empty() {
-            structured_projection
-                .source_columns()
-                .into_iter()
-                .map(|column| column.as_str().to_string())
-                .collect::<Vec<_>>()
-        } else {
-            plan.projected_columns.clone()
-        };
-        if declared_columns.is_empty() {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex structured row export requires at least one source column so the route remains Vortex-derived; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        if plan.source_order_limit == Some(0) {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex structured row export row count must be >= 1".to_string(),
-            ));
-        }
-        let output_columns = structured_projection.output_columns();
-        let column_dtypes =
-            structured_projection_column_dtypes(file.dtype(), structured_projection)?;
-
-        let filter_pushdown_applied = plan.filter.is_some();
-        let projection_pushdown_applied = plan.projection.is_some();
-        let metadata_pruned = if let Some(filter) = plan.filter.as_ref() {
-            file_pruning::can_prune_file_with_predicate(
-                &file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?
-        } else {
-            false
-        };
-        if metadata_pruned {
-            if output_format == VortexLocalPrimitiveRowExportFormat::Vortex {
-                return execute_vortex_local_structured_vortex_row_export_enabled(
-                    request,
-                    output_path,
-                    allow_overwrite,
-                    output_columns,
-                    column_dtypes,
-                    Vec::new(),
-                    source_row_count,
-                    0,
-                    0,
-                    0,
-                    policy,
-                    plan.source_order_limit,
-                    metadata_pruned_row_export_evidence(
-                        filter_pushdown_applied,
-                        projection_pushdown_applied,
-                        plan.source_order_limit.is_some(),
-                    ),
-                    control_memory.pool(),
-                );
-            }
-            let bytes = encode_structured_row_export_bytes(
-                output_format,
-                &output_columns,
-                &column_dtypes,
-                &[],
-            )?;
-            let temp_path = temporary_output_path(output_path)?;
-            prepare_output_target(output_path, &temp_path, allow_overwrite)?;
-            let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-                let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to create metadata-pruned local Vortex structured row export temp file {}: {error}",
-                        temp_path.display()
-                    ))
-                })?;
-                output.write_all(&bytes).map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write metadata-pruned local Vortex structured row export {}: {error}",
-                        temp_path.display()
-                    ))
-                })?;
-                output.flush().map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to flush metadata-pruned local Vortex structured row export {}: {error}",
-                        temp_path.display()
-                    ))
-                })?;
-                drop(output);
-                std::fs::rename(&temp_path, output_path).map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to commit metadata-pruned local Vortex structured row export {} -> {}: {error}",
-                        temp_path.display(),
-                        output_path.display()
-                    ))
-                })?;
-                Ok(VortexLocalPrimitiveRowExportReport {
-                    status: VortexLocalPrimitiveExecutionStatus::Executed,
-                    primitive_kind: request.kind,
-                    output_path: output_path.display().to_string(),
-                    output_format: output_format.as_str(),
-                    rows_scanned: source_row_count,
-                    rows_written: 0,
-                    pre_limit_result_row_count: 0,
-                    projected_columns: output_columns,
-                    arrays_read_count: 0,
-                    max_chunk_rows: 0,
-                    resource_envelope: policy.resource_envelope(),
-                    physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-                    max_parallelism_requested: policy.max_parallelism,
-                    scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                    source_order_limit_requested: plan
-                        .source_order_limit
-                        .map(usize_to_u64)
-                        .transpose()?,
-                    state_budget: row_export_state_budget_report(request, 0, 0)?,
-                    evidence: metadata_pruned_row_export_evidence(
-                        filter_pushdown_applied,
-                        projection_pushdown_applied,
-                        plan.source_order_limit.is_some(),
-                    ),
-                    diagnostics: Vec::new(),
-                })
-            })();
-            if write_result.is_err() {
-                let _ = std::fs::remove_file(&temp_path);
-            }
-            return write_result;
-        }
-        let mut scan = file.scan().map_err(vortex_error)?;
-        if let Some(filter) = plan.filter {
-            scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-        }
-        if let Some(projection) = plan.projection {
-            scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-        }
-        scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
-
-        let mut rows = Vec::<Vec<(String, ScalarValue)>>::new();
-        let mut pre_limit_result_row_count = 0usize;
-        let mut arrays_read_count = 0usize;
-        let mut max_chunk_rows = 0usize;
-        for chunk in scan.into_array_iter(&runtime).map_err(vortex_error)? {
-            let chunk = chunk.map_err(vortex_error)?;
-            let chunk_rows = chunk.len();
-            let columns = row_export_columns_from_chunk(&chunk, &declared_columns, &mut ctx)?;
-            let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-            pre_limit_result_row_count = pre_limit_result_row_count
-                .checked_add(materialized_rows)
-                .ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex structured binary row export pre-limit row count overflowed usize"
-                            .to_string(),
-                    )
-                })?;
-            let remaining = plan
-                .source_order_limit
-                .map_or(materialized_rows, |limit| limit.saturating_sub(rows.len()));
-            let output_rows = remaining.min(materialized_rows);
-            for row_index in 0..output_rows {
-                rows.push(structured_projection_row(
-                    structured_projection,
-                    &declared_columns,
-                    &columns,
-                    row_index,
-                )?);
-            }
-            max_chunk_rows = max_chunk_rows.max(chunk_rows);
-            arrays_read_count += 1;
-            if plan
-                .source_order_limit
-                .is_some_and(|limit| rows.len() >= limit)
-            {
-                break;
-            }
-        }
-
-        if output_format == VortexLocalPrimitiveRowExportFormat::Vortex {
-            return execute_vortex_local_structured_vortex_row_export_enabled(
-                request,
-                output_path,
-                allow_overwrite,
-                output_columns,
-                column_dtypes,
-                rows,
-                source_row_count,
-                pre_limit_result_row_count,
-                arrays_read_count,
-                max_chunk_rows,
-                policy,
-                plan.source_order_limit,
-                executed_row_export_evidence(
-                    filter_pushdown_applied,
-                    projection_pushdown_applied,
-                    plan.source_order_limit.is_some(),
-                ),
-                control_memory.pool(),
-            );
-        }
-
-        let bytes = encode_structured_row_export_bytes(
-            output_format,
-            &output_columns,
-            &column_dtypes,
-            &rows,
-        )?;
-        let temp_path = temporary_output_path(output_path)?;
-        prepare_output_target(output_path, &temp_path, allow_overwrite)?;
-        let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-            let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to create local Vortex structured row export temp file {}: {error}",
-                    temp_path.display()
-                ))
-            })?;
-            output.write_all(&bytes).map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to write local Vortex structured row export {}: {error}",
-                    temp_path.display()
-                ))
-            })?;
-            output.flush().map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to flush local Vortex structured row export {}: {error}",
-                    temp_path.display()
-                ))
-            })?;
-            drop(output);
-            std::fs::rename(&temp_path, output_path).map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to commit local Vortex structured row export {} -> {}: {error}",
-                    temp_path.display(),
-                    output_path.display()
-                ))
-            })?;
-            Ok(VortexLocalPrimitiveRowExportReport {
-                status: VortexLocalPrimitiveExecutionStatus::Executed,
-                primitive_kind: request.kind,
-                output_path: output_path.display().to_string(),
-                output_format: output_format.as_str(),
-                rows_scanned: source_row_count,
-                rows_written: usize_to_u64(rows.len())?,
-                pre_limit_result_row_count: usize_to_u64(pre_limit_result_row_count)?,
-                projected_columns: output_columns,
-                arrays_read_count,
-                max_chunk_rows,
-                resource_envelope: policy.resource_envelope(),
-                physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                source_order_limit_requested: plan
-                    .source_order_limit
-                    .map(usize_to_u64)
-                    .transpose()?,
-                state_budget: row_export_state_budget_report(
-                    request,
-                    pre_limit_result_row_count,
-                    rows.len(),
-                )?,
-                evidence: executed_row_export_evidence(
-                    filter_pushdown_applied,
-                    projection_pushdown_applied,
-                    plan.source_order_limit.is_some(),
-                ),
-                diagnostics: Vec::new(),
-            })
-        })();
-        if write_result.is_err() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-        write_result
-    }
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::too_many_arguments,
-    clippy::unnecessary_wraps
-)]
-fn execute_vortex_local_structured_vortex_row_export_enabled(
-    request: &VortexQueryPrimitiveRequest,
-    output_path: &std::path::Path,
-    allow_overwrite: bool,
-    output_columns: Vec<String>,
-    column_dtypes: Vec<Option<LogicalDType>>,
-    rows: Vec<Vec<(String, ScalarValue)>>,
-    rows_scanned: u64,
-    pre_limit_result_row_count: usize,
-    arrays_read_count: usize,
-    max_chunk_rows: usize,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    source_order_limit: Option<usize>,
-    evidence: VortexLocalPrimitiveRowExportEvidence,
-    memory: &shardloom_exec::live_memory::LiveMemoryPool,
-) -> Result<VortexLocalPrimitiveRowExportReport> {
-    #[cfg(not(feature = "vortex-write"))]
-    {
-        let _ = request;
-        let _ = allow_overwrite;
-        let _ = output_columns;
-        let _ = column_dtypes;
-        let _ = rows;
-        let _ = rows_scanned;
-        let _ = pre_limit_result_row_count;
-        let _ = arrays_read_count;
-        let _ = max_chunk_rows;
-        let _ = source_order_limit;
-        let _ = evidence;
-        let _ = memory;
-        Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            VortexLocalPrimitiveRowExportFormat::Vortex,
-            Diagnostic::unsupported(
-                DiagnosticCode::NotImplemented,
-                "vortex_local_structured_vortex_row_export",
-                "local Vortex structured row export requires vortex-write",
-                Some("use a release-user-surfaces build or rebuild with vortex-write,universal-format-io,vortex-local-primitives".to_string()),
-            ),
-        ))
-    }
-    #[cfg(feature = "vortex-write")]
-    {
-        let rows_written = rows.len();
-        let write_report =
-            crate::vortex_ingest::write_flat_scalar_vortex_prepared_state_with_memory(
-                crate::VortexPreparedStateWriteRequest::new(
-                    output_path.to_path_buf(),
-                    output_columns.clone(),
-                    rows,
-                    policy.resource_envelope().declared_resources,
-                )
-                .column_dtypes(column_dtypes)
-                .allow_overwrite(allow_overwrite)
-                .certification_level(crate::VortexIngestCertificationLevel::IngestCertified),
-                memory,
-            )?;
-        Ok(VortexLocalPrimitiveRowExportReport {
-            status: VortexLocalPrimitiveExecutionStatus::Executed,
-            primitive_kind: request.kind,
-            output_path: write_report.target_path.display().to_string(),
-            output_format: VortexLocalPrimitiveRowExportFormat::Vortex.as_str(),
-            rows_scanned,
-            rows_written: write_report.reopen_row_count,
-            pre_limit_result_row_count: usize_to_u64(pre_limit_result_row_count)?,
-            projected_columns: output_columns,
-            arrays_read_count,
-            max_chunk_rows,
-            resource_envelope: policy.resource_envelope(),
-            physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-            max_parallelism_requested: policy.max_parallelism,
-            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-            source_order_limit_requested: source_order_limit.map(usize_to_u64).transpose()?,
-            state_budget: row_export_state_budget_report(
-                request,
-                pre_limit_result_row_count,
-                rows_written,
-            )?,
-            evidence,
-            diagnostics: Vec::new(),
-        })
-    }
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-fn encode_structured_row_export_bytes(
-    output_format: VortexLocalPrimitiveRowExportFormat,
-    output_columns: &[String],
-    column_dtypes: &[Option<LogicalDType>],
-    rows: &[Vec<(String, ScalarValue)>],
-) -> Result<Vec<u8>> {
-    match output_format {
-        VortexLocalPrimitiveRowExportFormat::Parquet => {
-            crate::encode_flat_parquet_rows_with_dtypes(output_columns, column_dtypes, rows)
-        }
-        VortexLocalPrimitiveRowExportFormat::ArrowIpc => {
-            crate::encode_flat_arrow_ipc_rows_with_dtypes(output_columns, column_dtypes, rows)
-        }
-        VortexLocalPrimitiveRowExportFormat::Avro => {
-            crate::encode_flat_avro_rows_with_dtypes(output_columns, column_dtypes, rows)
-        }
-        VortexLocalPrimitiveRowExportFormat::Orc => {
-            crate::encode_flat_orc_rows_with_dtypes(output_columns, column_dtypes, rows)
-        }
-        VortexLocalPrimitiveRowExportFormat::Jsonl
-        | VortexLocalPrimitiveRowExportFormat::Json
-        | VortexLocalPrimitiveRowExportFormat::Csv
-        | VortexLocalPrimitiveRowExportFormat::Vortex => {
-            Err(ShardLoomError::InvalidOperation(
-                "structured compatibility binary row export received a non-compatibility format; no fallback execution was attempted"
-                    .to_string(),
-            ))
-        }
-    }
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-fn structured_projection_column_dtypes(
-    source_dtype: &vortex::array::dtype::DType,
-    projection: &VortexStructuredProjectionRequest,
-) -> Result<Vec<Option<LogicalDType>>> {
-    projection
-        .columns
-        .iter()
-        .map(|column| match &column.expr {
-            VortexStructuredProjectionExpr::ArrayLiteral(_) => Ok(Some(LogicalDType::List)),
-            VortexStructuredProjectionExpr::StructColumns(_) => Ok(Some(LogicalDType::Struct)),
-            VortexStructuredProjectionExpr::SourceColumn(source_column) => {
-                Ok(source_column_logical_dtype(source_dtype, source_column))
-            }
-        })
-        .collect()
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-fn source_column_logical_dtype(
-    source_dtype: &vortex::array::dtype::DType,
-    column: &ColumnRef,
-) -> Option<LogicalDType> {
-    match source_dtype {
-        vortex::array::dtype::DType::Struct(fields, _) => fields
-            .field(column.as_str())
-            .as_ref()
-            .and_then(structured_logical_dtype_from_vortex_dtype),
-        _ if column.as_str() == "value" => structured_logical_dtype_from_vortex_dtype(source_dtype),
-        _ => None,
-    }
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-fn structured_logical_dtype_from_vortex_dtype(
-    dtype: &vortex::array::dtype::DType,
-) -> Option<LogicalDType> {
-    match dtype {
-        vortex::array::dtype::DType::Binary(_) => Some(LogicalDType::Binary),
-        vortex::array::dtype::DType::Struct(_, _) => Some(LogicalDType::Struct),
-        vortex::array::dtype::DType::List(_, _)
-        | vortex::array::dtype::DType::FixedSizeList(_, _, _) => Some(LogicalDType::List),
-        _ => shardloom_logical_dtype_from_vortex_dtype(dtype),
-    }
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-fn structured_projection_row(
-    projection: &VortexStructuredProjectionRequest,
-    source_columns: &[String],
-    column_values: &[Vec<StatValue>],
-    row_index: usize,
-) -> Result<Vec<(String, ScalarValue)>> {
-    let mut row = Vec::with_capacity(projection.columns.len());
-    for column in &projection.columns {
-        let value = match &column.expr {
-            VortexStructuredProjectionExpr::SourceColumn(source_column) => {
-                source_scalar_value(source_columns, column_values, source_column, row_index)?
-            }
-            VortexStructuredProjectionExpr::ArrayLiteral(values) => {
-                ScalarValue::List(values.clone())
-            }
-            VortexStructuredProjectionExpr::StructColumns(fields) => {
-                let mut values = Vec::with_capacity(fields.len());
-                for field in fields {
-                    values.push((
-                        field.as_str().to_string(),
-                        source_scalar_value(source_columns, column_values, field, row_index)?,
-                    ));
-                }
-                ScalarValue::Struct(values)
-            }
-        };
-        row.push((column.output_column.clone(), value));
-    }
-    Ok(row)
-}
-
-#[cfg(all(feature = "vortex-local-primitives", feature = "universal-format-io"))]
-fn source_scalar_value(
-    source_columns: &[String],
-    column_values: &[Vec<StatValue>],
-    column: &ColumnRef,
-    row_index: usize,
-) -> Result<ScalarValue> {
-    let Some(column_index) = source_columns
-        .iter()
-        .position(|candidate| candidate == column.as_str())
-    else {
-        return Err(ShardLoomError::InvalidOperation(format!(
-            "local Vortex structured row export source column '{}' was not scanned; no fallback execution was attempted",
-            column.as_str()
-        )));
-    };
-    let Some(value) = column_values
-        .get(column_index)
-        .and_then(|values| values.get(row_index))
-    else {
-        return Err(ShardLoomError::InvalidOperation(format!(
-            "local Vortex structured row export source column '{}' missing row {}; no fallback execution was attempted",
-            column.as_str(),
-            row_index
-        )));
-    };
-    Ok(stat_value_to_scalar_value(value))
-}
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
+#[path = "local_primitives/structured_export_reference.rs"]
+mod structured_export_reference;
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
+use structured_export_reference::execute_vortex_local_structured_binary_row_export_enabled;
 
 #[cfg(feature = "vortex-local-primitives")]
 fn stat_value_to_scalar_value(value: &StatValue) -> ScalarValue {
@@ -6899,7 +5191,12 @@ fn stat_value_to_scalar_value(value: &StatValue) -> ScalarValue {
     }
 }
 
-#[cfg(feature = "vortex-local-primitives")]
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    unix
+))]
 fn scalar_value_to_json_value(value: &ScalarValue) -> Result<serde_json::Value> {
     match value {
         ScalarValue::Null => Ok(serde_json::Value::Null),
@@ -6949,763 +5246,6 @@ fn binary_to_hex(value: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn scalar_value_to_csv_cell(value: &ScalarValue) -> Result<String> {
-    match value {
-        ScalarValue::Null => Ok(String::new()),
-        ScalarValue::Boolean(value) => Ok(value.to_string()),
-        ScalarValue::Int64(value) => Ok(value.to_string()),
-        ScalarValue::UInt64(value) => Ok(value.to_string()),
-        ScalarValue::Float64(value) if value.is_finite() => Ok(value.to_string()),
-        ScalarValue::Float64(_) => Err(ShardLoomError::InvalidOperation("nonfinite floating values cannot be written as CSV numeric fields; explicitly cast to UTF8 to select a text representation".into())),
-        ScalarValue::Utf8(value) => Ok(csv_escape(value)),
-        ScalarValue::Binary(_)
-        | ScalarValue::Decimal128 { .. }
-        | ScalarValue::Date32(_)
-        | ScalarValue::TimestampMicros(_)
-        | ScalarValue::Temporal(_)
-        | ScalarValue::List(_)
-        | ScalarValue::Struct(_) => {
-            scalar_value_to_json_value(value).map(|json| csv_escape(&json.to_string()))
-        }
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines)]
-fn execute_vortex_local_pivot_row_export_enabled(
-    request: &VortexQueryPrimitiveRequest,
-    output_path: &std::path::Path,
-    output_format: VortexLocalPrimitiveRowExportFormat,
-    allow_overwrite: bool,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-) -> Result<VortexLocalPrimitiveRowExportReport> {
-    use std::io::Write as _;
-    use vortex::file::OpenOptionsSessionExt as _;
-    use vortex::io::runtime::BlockingRuntime as _;
-
-    let Some(uri) = request.source_uri.as_ref() else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                "local Vortex pivot row export requires a source URI",
-                "provide a local `.vortex` source URI",
-            ),
-        ));
-    };
-    let Some(path) = local_vortex_path(uri, request.kind)? else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                format!(
-                    "unsupported local Vortex pivot row export target: {}",
-                    uri.as_str()
-                ),
-                "provide an existing local path or file:// `.vortex` target",
-            ),
-        ));
-    };
-    let pivot_projection = required_pivot_projection(request)?;
-    let aggregate = normalized_pivot_aggregate(pivot_projection)?;
-    let temp_path = temporary_output_path(output_path)?;
-    prepare_output_target(output_path, &temp_path, allow_overwrite)?;
-
-    let runtime = local_vortex_runtime(policy);
-    let (session, _control_memory) = local_vortex_session(policy, &runtime)?;
-    let mut ctx = native_numeric_execution_ctx(&session);
-    let file = runtime
-        .block_on(
-            session
-                .open_options()
-                .with_layout_reader_cache()
-                .open_path(&path),
-        )
-        .map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to open local Vortex target for pivot row export: {error}"
-            ))
-        })?;
-    let source_row_count = file.row_count();
-    let plan = row_export_scan_plan(request, file.dtype())?;
-    if plan.source_order_limit == Some(0) {
-        return Err(ShardLoomError::InvalidOperation(
-            "local Vortex pivot row export row count must be >= 1".to_string(),
-        ));
-    }
-    let declared_columns = if plan.projected_columns.is_empty() {
-        vec![
-            pivot_projection.index_column.as_str().to_string(),
-            pivot_projection.pivot_column.as_str().to_string(),
-            pivot_projection.value_column.as_str().to_string(),
-        ]
-    } else {
-        plan.projected_columns.clone()
-    };
-    let index_column_index =
-        column_index(&declared_columns, pivot_projection.index_column.as_str())?;
-    let pivot_column_index =
-        column_index(&declared_columns, pivot_projection.pivot_column.as_str())?;
-    let value_column_index =
-        column_index(&declared_columns, pivot_projection.value_column.as_str())?;
-
-    let filter_pushdown_applied = plan.filter.is_some();
-    let projection_pushdown_applied = plan.projection.is_some();
-    let residual_predicate = plan.residual_predicate.clone();
-    let metadata_pruned = if let Some(filter) = plan.filter.as_ref() {
-        file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?
-    } else {
-        false
-    };
-    if metadata_pruned {
-        let output_columns = vec![pivot_projection.index_column.as_str().to_string()];
-        let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-            let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to create metadata-pruned local Vortex pivot row export temp file {}: {error}",
-                    temp_path.display()
-                ))
-            })?;
-            if output_format == VortexLocalPrimitiveRowExportFormat::Csv {
-                write_csv_header(&mut output, &output_columns)?;
-            }
-            output.flush().map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to flush metadata-pruned local Vortex pivot row export {}: {error}",
-                    temp_path.display()
-                ))
-            })?;
-            drop(output);
-            std::fs::rename(&temp_path, output_path).map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to commit metadata-pruned local Vortex pivot row export {} -> {}: {error}",
-                    temp_path.display(),
-                    output_path.display()
-                ))
-            })?;
-            Ok(VortexLocalPrimitiveRowExportReport {
-                status: VortexLocalPrimitiveExecutionStatus::Executed,
-                primitive_kind: request.kind,
-                output_path: output_path.display().to_string(),
-                output_format: output_format.as_str(),
-                rows_scanned: source_row_count,
-                rows_written: 0,
-                pre_limit_result_row_count: 0,
-                projected_columns: output_columns,
-                arrays_read_count: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                source_order_limit_requested: plan
-                    .source_order_limit
-                    .map(usize_to_u64)
-                    .transpose()?,
-                state_budget: pivot_row_export_state_budget_report(0, 0)?,
-                evidence: metadata_pruned_row_export_evidence(
-                    filter_pushdown_applied,
-                    projection_pushdown_applied,
-                    plan.source_order_limit.is_some(),
-                ),
-                diagnostics: Vec::new(),
-            })
-        })();
-        if write_result.is_err() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-        return write_result;
-    }
-    let residual_evaluator = residual_predicate
-        .as_ref()
-        .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
-        .transpose()?;
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
-
-    let mut arrays_read_count = 0usize;
-    let mut max_chunk_rows = 0usize;
-    let mut state = PivotRowExportState::default();
-    for chunk in scan.into_array_iter(&runtime).map_err(vortex_error)? {
-        let chunk = chunk.map_err(vortex_error)?;
-        let chunk_rows = chunk.len();
-        let columns = row_export_columns_from_chunk(&chunk, &declared_columns, &mut ctx)?;
-        let required_column_count = index_column_index
-            .max(pivot_column_index)
-            .max(value_column_index)
-            + 1;
-        if columns.len() < required_column_count {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex pivot row export scanned fewer columns than required; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        let materialized_rows = row_export_materialized_row_count(&columns, chunk_rows)?;
-        let (candidate_indices, _residual_materialized) = residual_candidate_row_indices_for_chunk(
-            residual_evaluator.as_ref(),
-            &chunk,
-            &declared_columns,
-            &columns,
-            materialized_rows,
-            &mut ctx,
-        )?;
-        let selected_columns = select_materialized_columns(&columns, &candidate_indices)?;
-        state.update(
-            pivot_projection,
-            aggregate,
-            &selected_columns[index_column_index],
-            &selected_columns[pivot_column_index],
-            &selected_columns[value_column_index],
-        )?;
-        max_chunk_rows = max_chunk_rows.max(chunk_rows);
-        arrays_read_count += 1;
-    }
-    let pre_limit_data_row_count = state.index_keys.len();
-    let data_rows_written = plan
-        .source_order_limit
-        .map_or(pre_limit_data_row_count, |limit| {
-            let limit_for_data_rows = if pivot_projection.margins {
-                limit.saturating_sub(1)
-            } else {
-                limit
-            };
-            limit_for_data_rows.min(pre_limit_data_row_count)
-        });
-    let output_columns = state.output_columns(pivot_projection);
-    let rows = state.materialized_rows(aggregate, pivot_projection, data_rows_written)?;
-    let rows_written = rows.len();
-    let pre_limit_result_row_count =
-        pre_limit_data_row_count.saturating_add(usize::from(pivot_projection.margins));
-
-    let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-        let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to create local Vortex pivot row export temp file {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        if output_format == VortexLocalPrimitiveRowExportFormat::Csv {
-            write_csv_header(&mut output, &output_columns)?;
-        }
-        write_row_export_sparse_materialized_rows(
-            &mut output,
-            output_format,
-            &output_columns,
-            &rows,
-        )?;
-        output.flush().map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to flush local Vortex pivot row export {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        drop(output);
-        std::fs::rename(&temp_path, output_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to commit local Vortex pivot row export {} -> {}: {error}",
-                temp_path.display(),
-                output_path.display()
-            ))
-        })?;
-
-        Ok(VortexLocalPrimitiveRowExportReport {
-            status: VortexLocalPrimitiveExecutionStatus::Executed,
-            primitive_kind: request.kind,
-            output_path: output_path.display().to_string(),
-            output_format: output_format.as_str(),
-            rows_scanned: source_row_count,
-            rows_written: usize_to_u64(rows_written)?,
-            pre_limit_result_row_count: usize_to_u64(pre_limit_result_row_count)?,
-            projected_columns: output_columns,
-            arrays_read_count,
-            max_chunk_rows,
-            resource_envelope: policy.resource_envelope(),
-            physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-            max_parallelism_requested: policy.max_parallelism,
-            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-            source_order_limit_requested: plan.source_order_limit.map(usize_to_u64).transpose()?,
-            state_budget: pivot_row_export_state_budget_report(
-                pre_limit_result_row_count,
-                rows_written,
-            )?,
-            evidence: executed_row_export_evidence(
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                plan.source_order_limit.is_some(),
-            ),
-            diagnostics: Vec::new(),
-        })
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    write_result
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-// Keep admitted routing and the existing text publication lifecycle together.
-#[allow(clippy::too_many_lines)]
-fn execute_vortex_local_simple_aggregate_row_export_enabled(
-    request: &VortexQueryPrimitiveRequest,
-    output_path: &std::path::Path,
-    output_format: VortexLocalPrimitiveRowExportFormat,
-    allow_overwrite: bool,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-) -> Result<VortexLocalPrimitiveRowExportReport> {
-    use std::io::Write as _;
-
-    #[cfg(all(feature = "vortex-write", unix))]
-    if output_format == VortexLocalPrimitiveRowExportFormat::Vortex
-        || output_format.is_compatibility_binary()
-    {
-        #[cfg(not(feature = "universal-format-io"))]
-        if output_format != VortexLocalPrimitiveRowExportFormat::Vortex {
-            return Err(ShardLoomError::InvalidOperation("aggregate compatibility output requires universal-format-io; no fallback execution was attempted".into()));
-        }
-        return prepared_aggregate::prepare_aggregate(request, policy)?
-            .execute_owned()?
-            .write(output_path, output_format, allow_overwrite);
-    }
-
-    let aggregate = required_simple_aggregate(request)?;
-    let Some(uri) = request.source_uri.as_ref() else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                "local Vortex aggregate row export requires a source URI",
-                "provide a local `.vortex` source URI",
-            ),
-        ));
-    };
-    let Some(path) = local_vortex_path(uri, request.kind)? else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                format!(
-                    "unsupported local Vortex aggregate row export target: {}",
-                    uri.as_str()
-                ),
-                "provide an existing local path or file:// `.vortex` target",
-            ),
-        ));
-    };
-    let scan = read_local_vortex_simple_aggregate_scan(uri, &path, request, policy)?;
-    let mut export_evidence = executed_row_export_evidence(
-        false,
-        scan.scan.projection_pushdown_applied,
-        scan.scan.source_order_limit.is_some(),
-    );
-    if scan.metadata_completed {
-        export_evidence.upstream_scan_called = false;
-        export_evidence.pushdown.projection_pushdown_applied = false;
-        export_evidence.side_effects.data_read = false;
-        export_evidence.side_effects.data_decoded = false;
-        export_evidence.side_effects.row_read = false;
-        // Text export still materializes the final scalar result row.
-    }
-    let output_columns = aggregate.output_columns();
-    let result_rows = simple_aggregate_result_rows(&scan.result_summary, &output_columns)?;
-    let temp_path = temporary_output_path(output_path)?;
-    prepare_output_target(output_path, &temp_path, allow_overwrite)?;
-    let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-        let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to create local Vortex aggregate row export temp file {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        if output_format == VortexLocalPrimitiveRowExportFormat::Csv {
-            write_csv_header(&mut output, &output_columns)?;
-        }
-        write_simple_aggregate_result_rows(
-            &mut output,
-            output_format,
-            &output_columns,
-            &result_rows,
-        )?;
-        output.flush().map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to flush local Vortex aggregate row export {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        drop(output);
-        std::fs::rename(&temp_path, output_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to commit local Vortex aggregate row export {} -> {}: {error}",
-                temp_path.display(),
-                output_path.display()
-            ))
-        })?;
-
-        Ok(VortexLocalPrimitiveRowExportReport {
-            status: VortexLocalPrimitiveExecutionStatus::Executed,
-            primitive_kind: request.kind,
-            output_path: output_path.display().to_string(),
-            output_format: output_format.as_str(),
-            rows_scanned: scan.scan.source_row_count,
-            rows_written: usize_to_u64(result_rows.len())?,
-            pre_limit_result_row_count: usize_to_u64(result_rows.len())?,
-            projected_columns: output_columns,
-            arrays_read_count: scan.scan.arrays_read_count,
-            max_chunk_rows: scan.scan.max_chunk_rows,
-            resource_envelope: scan.scan.resource_envelope,
-            physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-            max_parallelism_requested: scan.scan.max_parallelism_requested,
-            scan_concurrency_per_worker: scan.scan.scan_concurrency_per_worker,
-            source_order_limit_requested: scan
-                .scan
-                .source_order_limit
-                .map(usize_to_u64)
-                .transpose()?,
-            state_budget: scan.state_budget.clone(),
-            evidence: export_evidence.clone(),
-            diagnostics: Vec::new(),
-        })
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    write_result
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-// Keep result handoff and the existing atomic text publication lifecycle together.
-#[allow(clippy::too_many_lines)]
-fn execute_vortex_local_sort_rows_row_export_enabled(
-    request: &VortexQueryPrimitiveRequest,
-    output_path: &std::path::Path,
-    output_format: VortexLocalPrimitiveRowExportFormat,
-    allow_overwrite: bool,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-) -> Result<VortexLocalPrimitiveRowExportReport> {
-    use std::io::Write as _;
-
-    #[cfg(all(feature = "vortex-write", unix))]
-    if output_format == VortexLocalPrimitiveRowExportFormat::Vortex
-        || output_format.is_compatibility_binary()
-    {
-        return completed_result::export_sort(
-            request,
-            output_path,
-            output_format,
-            allow_overwrite,
-            policy,
-        );
-    }
-
-    let Some(uri) = request.source_uri.as_ref() else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                "local Vortex sort row export requires a source URI",
-                "provide a local `.vortex` source URI",
-            ),
-        ));
-    };
-    let Some(path) = local_vortex_path(uri, request.kind)? else {
-        return Ok(VortexLocalPrimitiveRowExportReport::blocked(
-            request.kind,
-            policy.resource_envelope(),
-            output_path,
-            output_format,
-            Diagnostic::invalid_input(
-                "vortex_local_primitive_row_export",
-                format!(
-                    "unsupported local Vortex sort row export target: {}",
-                    uri.as_str()
-                ),
-                "provide an existing local path or file:// `.vortex` target",
-            ),
-        ));
-    };
-    let scan = read_local_vortex_sort_rows_scan(uri, &path, request, policy)?;
-    let output_columns = scan.scan.projected_columns.clone();
-    let result_rows = sort_rows_result_rows(&scan.result_summary, &output_columns)?;
-    let temp_path = temporary_output_path(output_path)?;
-    prepare_output_target(output_path, &temp_path, allow_overwrite)?;
-    let write_result = (|| -> Result<VortexLocalPrimitiveRowExportReport> {
-        let mut output = std::fs::File::create_new(&temp_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to create local Vortex sort row export temp file {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        if output_format == VortexLocalPrimitiveRowExportFormat::Csv {
-            write_csv_header(&mut output, &output_columns)?;
-        }
-        write_simple_aggregate_result_rows(
-            &mut output,
-            output_format,
-            &output_columns,
-            &result_rows,
-        )?;
-        output.flush().map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to flush local Vortex sort row export {}: {error}",
-                temp_path.display()
-            ))
-        })?;
-        drop(output);
-        std::fs::rename(&temp_path, output_path).map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to commit local Vortex sort row export {} -> {}: {error}",
-                temp_path.display(),
-                output_path.display()
-            ))
-        })?;
-        Ok(VortexLocalPrimitiveRowExportReport {
-            status: VortexLocalPrimitiveExecutionStatus::Executed,
-            primitive_kind: request.kind,
-            output_path: output_path.display().to_string(),
-            output_format: output_format.as_str(),
-            rows_scanned: scan.scan.source_row_count,
-            rows_written: usize_to_u64(result_rows.len())?,
-            pre_limit_result_row_count: usize_to_u64(scan.scan.pre_limit_result_row_count)?,
-            projected_columns: output_columns,
-            arrays_read_count: scan.scan.arrays_read_count,
-            max_chunk_rows: scan.scan.max_chunk_rows,
-            resource_envelope: scan.scan.resource_envelope,
-            physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-            max_parallelism_requested: scan.scan.max_parallelism_requested,
-            scan_concurrency_per_worker: scan.scan.scan_concurrency_per_worker,
-            source_order_limit_requested: scan
-                .scan
-                .source_order_limit
-                .map(usize_to_u64)
-                .transpose()?,
-            state_budget: sort_rows_state_budget_report(
-                request,
-                &scan.scan,
-                usize_to_u64(scan.scan.pre_limit_result_row_count)?,
-            )?,
-            evidence: executed_row_export_evidence(
-                scan.scan.filter_pushdown_applied,
-                scan.scan.projection_pushdown_applied,
-                scan.scan.source_order_limit.is_some(),
-            ),
-            diagnostics: Vec::new(),
-        })
-    })();
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    write_result
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn simple_aggregate_result_rows(
-    result_summary: &str,
-    output_columns: &[String],
-) -> Result<Vec<Vec<serde_json::Value>>> {
-    let payload = serde_json::from_str::<serde_json::Value>(result_summary).map_err(|error| {
-        ShardLoomError::InvalidOperation(format!(
-            "local Vortex aggregate result summary was not valid JSON: {error}; no fallback execution was attempted"
-        ))
-    })?;
-    if payload
-        .get("rows")
-        .and_then(serde_json::Value::as_u64)
-        .is_some_and(|rows| rows == 0)
-    {
-        return Ok(Vec::new());
-    }
-    let values = payload.get("values").ok_or_else(|| {
-        ShardLoomError::InvalidOperation(
-            "local Vortex aggregate result summary did not include values; no fallback execution was attempted"
-                .to_string(),
-        )
-    })?;
-    let rows = match values {
-        serde_json::Value::Object(object) => vec![object],
-        serde_json::Value::Array(rows) => rows
-            .iter()
-            .map(|row| {
-                row.as_object().ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex grouped aggregate result row was not a JSON object; no fallback execution was attempted"
-                            .to_string(),
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>>>()?,
-        _ => {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex aggregate result summary values must be an object or row array; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-    };
-    rows.into_iter()
-        .map(|row| {
-            output_columns
-                .iter()
-                .map(|column| {
-                    row.get(column).cloned().ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "local Vortex aggregate result summary did not include output alias '{column}'; no fallback execution was attempted"
-                        ))
-                    })
-                })
-                .collect()
-        })
-        .collect()
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn sort_rows_result_rows(
-    result_summary: &str,
-    output_columns: &[String],
-) -> Result<Vec<Vec<serde_json::Value>>> {
-    let payload = serde_json::from_str::<serde_json::Value>(result_summary).map_err(|error| {
-        ShardLoomError::InvalidOperation(format!(
-            "local Vortex sort rows result summary was not valid JSON: {error}; no fallback execution was attempted"
-        ))
-    })?;
-    let values = payload
-        .get("values")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex sort rows result summary did not include values array; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-    values
-        .iter()
-        .map(|row| {
-            let object = row.as_object().ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local Vortex sort rows result row was not a JSON object; no fallback execution was attempted"
-                        .to_string(),
-                )
-            })?;
-            output_columns
-                .iter()
-                .map(|column| {
-                    object.get(column).cloned().ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "local Vortex sort rows result summary did not include output column '{column}'; no fallback execution was attempted"
-                        ))
-                    })
-                })
-                .collect()
-        })
-        .collect()
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_simple_aggregate_result_rows(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    output_columns: &[String],
-    result_rows: &[Vec<serde_json::Value>],
-) -> Result<()> {
-    for row_values in result_rows {
-        write_simple_aggregate_result_row(output, format, output_columns, row_values)?;
-    }
-    Ok(())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_simple_aggregate_result_row(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    output_columns: &[String],
-    row_values: &[serde_json::Value],
-) -> Result<()> {
-    use std::io::Write as _;
-
-    if output_columns.len() != row_values.len() {
-        return Err(ShardLoomError::InvalidOperation(
-            "local Vortex aggregate row export had mismatched output column/value counts; no fallback execution was attempted"
-                .to_string(),
-        ));
-    }
-    match format {
-        VortexLocalPrimitiveRowExportFormat::Jsonl | VortexLocalPrimitiveRowExportFormat::Json => {
-            let mut row = serde_json::Map::with_capacity(output_columns.len());
-            for (column, value) in output_columns.iter().zip(row_values) {
-                row.insert(column.clone(), value.clone());
-            }
-            let line = serde_json::Value::Object(row).to_string();
-            writeln!(output, "{line}").map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to write local Vortex aggregate JSONL row: {error}"
-                ))
-            })?;
-        }
-        VortexLocalPrimitiveRowExportFormat::Csv => {
-            let line = row_values
-                .iter()
-                .map(json_value_to_csv_cell)
-                .collect::<Result<Vec<_>>>()?
-                .join(",");
-            writeln!(output, "{line}").map_err(|error| {
-                ShardLoomError::InvalidOperation(format!(
-                    "failed to write local Vortex aggregate CSV row: {error}"
-                ))
-            })?;
-        }
-        VortexLocalPrimitiveRowExportFormat::Parquet
-        | VortexLocalPrimitiveRowExportFormat::ArrowIpc
-        | VortexLocalPrimitiveRowExportFormat::Avro
-        | VortexLocalPrimitiveRowExportFormat::Orc
-        | VortexLocalPrimitiveRowExportFormat::Vortex => {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex aggregate row export text writer received a structured or native Vortex format; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn json_value_to_csv_cell(value: &serde_json::Value) -> Result<String> {
-    match value {
-        serde_json::Value::Null => Ok(String::new()),
-        serde_json::Value::Bool(value) => Ok(value.to_string()),
-        serde_json::Value::Number(value) => Ok(value.to_string()),
-        serde_json::Value::String(value) => Ok(csv_escape(value)),
-        serde_json::Value::Array(_) | serde_json::Value::Object(_) => Err(
-            ShardLoomError::InvalidOperation(
-                "local Vortex aggregate CSV row export supports only scalar aggregate values; no fallback execution was attempted"
-                    .to_string(),
-            ),
-        ),
-    }
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -7828,22 +5368,6 @@ fn prepare_output_target(
         })?;
     }
     Ok(())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_csv_header(output: &mut std::fs::File, columns: &[String]) -> Result<()> {
-    use std::io::Write as _;
-
-    let header = columns
-        .iter()
-        .map(|column| csv_escape(column))
-        .collect::<Vec<_>>()
-        .join(",");
-    writeln!(output, "{header}").map_err(|error| {
-        ShardLoomError::InvalidOperation(format!(
-            "failed to write local Vortex row export CSV header: {error}"
-        ))
-    })
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -7988,196 +5512,6 @@ fn row_export_selected_values_from_vortex_array(
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-fn write_row_export_chunk(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    columns: &[String],
-    column_values: &[Vec<StatValue>],
-    rows: usize,
-) -> Result<()> {
-    let row_indices = (0..rows).collect::<Vec<_>>();
-    write_row_export_selected_rows(output, format, columns, column_values, &row_indices)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_row_export_selected_rows(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    columns: &[String],
-    column_values: &[Vec<StatValue>],
-    row_indices: &[usize],
-) -> Result<()> {
-    use std::io::Write as _;
-
-    for &row_index in row_indices {
-        match format {
-            VortexLocalPrimitiveRowExportFormat::Jsonl
-            | VortexLocalPrimitiveRowExportFormat::Json => {
-                let mut row = serde_json::Map::with_capacity(columns.len());
-                for (column_index, column) in columns.iter().enumerate() {
-                    row.insert(
-                        column.clone(),
-                        stat_value_to_json_value(&column_values[column_index][row_index])?,
-                    );
-                }
-                let line = serde_json::Value::Object(row).to_string();
-                writeln!(output, "{line}").map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write local Vortex row export JSONL row: {error}"
-                    ))
-                })?;
-            }
-            VortexLocalPrimitiveRowExportFormat::Csv => {
-                let line = column_values
-                    .iter()
-                    .map(|values| checked_stat_value_to_csv_cell(&values[row_index]))
-                    .collect::<Result<Vec<_>>>()?
-                    .join(",");
-                writeln!(output, "{line}").map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write local Vortex row export CSV row: {error}"
-                    ))
-                })?;
-            }
-            VortexLocalPrimitiveRowExportFormat::Parquet
-            | VortexLocalPrimitiveRowExportFormat::ArrowIpc
-            | VortexLocalPrimitiveRowExportFormat::Avro
-            | VortexLocalPrimitiveRowExportFormat::Orc
-            | VortexLocalPrimitiveRowExportFormat::Vortex => {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex row export text writer received a structured or native Vortex format; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_row_export_materialized_rows(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    columns: &[String],
-    rows: &[Vec<StatValue>],
-) -> Result<()> {
-    use std::io::Write as _;
-
-    for row_values in rows {
-        if row_values.len() != columns.len() {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex row export materialized rows had mismatched column counts; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        match format {
-            VortexLocalPrimitiveRowExportFormat::Jsonl
-            | VortexLocalPrimitiveRowExportFormat::Json => {
-                let mut row = serde_json::Map::with_capacity(columns.len());
-                for (column, value) in columns.iter().zip(row_values) {
-                    row.insert(column.clone(), stat_value_to_json_value(value)?);
-                }
-                let line = serde_json::Value::Object(row).to_string();
-                writeln!(output, "{line}").map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write local Vortex row export JSONL row: {error}"
-                    ))
-                })?;
-            }
-            VortexLocalPrimitiveRowExportFormat::Csv => {
-                let line = row_values
-                    .iter()
-                    .map(checked_stat_value_to_csv_cell)
-                    .collect::<Result<Vec<_>>>()?
-                    .join(",");
-                writeln!(output, "{line}").map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write local Vortex row export CSV row: {error}"
-                    ))
-                })?;
-            }
-            VortexLocalPrimitiveRowExportFormat::Parquet
-            | VortexLocalPrimitiveRowExportFormat::ArrowIpc
-            | VortexLocalPrimitiveRowExportFormat::Avro
-            | VortexLocalPrimitiveRowExportFormat::Orc
-            | VortexLocalPrimitiveRowExportFormat::Vortex => {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex materialized row text writer received a structured or native Vortex format; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_row_export_sparse_materialized_rows(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    columns: &[String],
-    rows: &[Vec<Option<StatValue>>],
-) -> Result<()> {
-    use std::io::Write as _;
-
-    for row_values in rows {
-        if row_values.len() != columns.len() {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex sparse row export materialized rows had mismatched column counts; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        match format {
-            VortexLocalPrimitiveRowExportFormat::Jsonl
-            | VortexLocalPrimitiveRowExportFormat::Json => {
-                let mut row = serde_json::Map::with_capacity(columns.len());
-                for (column, value) in columns.iter().zip(row_values) {
-                    row.insert(
-                        column.clone(),
-                        value
-                            .as_ref()
-                            .map_or(Ok(serde_json::Value::Null), stat_value_to_json_value)?,
-                    );
-                }
-                let line = serde_json::Value::Object(row).to_string();
-                writeln!(output, "{line}").map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write local Vortex sparse row export JSONL row: {error}"
-                    ))
-                })?;
-            }
-            VortexLocalPrimitiveRowExportFormat::Csv => {
-                let line = row_values
-                    .iter()
-                    .map(|value| {
-                        value
-                            .as_ref()
-                            .map_or_else(|| Ok(String::new()), checked_stat_value_to_csv_cell)
-                    })
-                    .collect::<Result<Vec<_>>>()?
-                    .join(",");
-                writeln!(output, "{line}").map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to write local Vortex sparse row export CSV row: {error}"
-                    ))
-                })?;
-            }
-            VortexLocalPrimitiveRowExportFormat::Parquet
-            | VortexLocalPrimitiveRowExportFormat::ArrowIpc
-            | VortexLocalPrimitiveRowExportFormat::Avro
-            | VortexLocalPrimitiveRowExportFormat::Orc
-            | VortexLocalPrimitiveRowExportFormat::Vortex => {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex sparse row text writer received a structured or native Vortex format; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 fn required_melt_projection(
     request: &VortexQueryPrimitiveRequest,
 ) -> Result<&VortexMeltProjectionRequest> {
@@ -8260,97 +5594,6 @@ fn validate_melt_value_dtype(
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::needless_range_loop)]
-fn write_row_export_melt_rows(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    melt_projection: &VortexMeltProjectionRequest,
-    column_values: &[Vec<StatValue>],
-    source_rows: usize,
-    output_rows: usize,
-) -> Result<usize> {
-    use std::io::Write as _;
-
-    let id_count = melt_projection.id_columns.len();
-    let value_count = melt_projection.value_columns.len();
-    if column_values.len() < id_count + value_count {
-        return Err(ShardLoomError::InvalidOperation(
-            "local Vortex melt row export scanned fewer columns than requested; no fallback execution was attempted"
-                .to_string(),
-        ));
-    }
-    let output_columns = melt_projection.output_columns();
-    let mut written = 0usize;
-    for row_index in 0..source_rows {
-        for value_offset in 0..value_count {
-            if written >= output_rows {
-                return Ok(written);
-            }
-            let value_column = melt_projection.value_columns[value_offset].as_str();
-            let value_index = id_count + value_offset;
-            match format {
-                VortexLocalPrimitiveRowExportFormat::Jsonl
-                | VortexLocalPrimitiveRowExportFormat::Json => {
-                    let mut row = serde_json::Map::with_capacity(output_columns.len());
-                    for (id_index, id_column) in melt_projection.id_columns.iter().enumerate() {
-                        row.insert(
-                            id_column.as_str().to_string(),
-                            stat_value_to_json_value(&column_values[id_index][row_index])?,
-                        );
-                    }
-                    row.insert(
-                        melt_projection.variable_column.clone(),
-                        serde_json::Value::String(value_column.to_string()),
-                    );
-                    row.insert(
-                        melt_projection.value_column.clone(),
-                        stat_value_to_json_value(&column_values[value_index][row_index])?,
-                    );
-                    let line = serde_json::Value::Object(row).to_string();
-                    writeln!(output, "{line}").map_err(|error| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "failed to write local Vortex melt JSONL row: {error}"
-                        ))
-                    })?;
-                }
-                VortexLocalPrimitiveRowExportFormat::Csv => {
-                    let mut cells = Vec::with_capacity(output_columns.len());
-                    for values in column_values.iter().take(id_count) {
-                        cells.push(checked_stat_value_to_csv_cell(&values[row_index])?);
-                    }
-                    cells.push(csv_escape(value_column));
-                    cells.push(checked_stat_value_to_csv_cell(
-                        &column_values[value_index][row_index],
-                    )?);
-                    writeln!(output, "{}", cells.join(",")).map_err(|error| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "failed to write local Vortex melt CSV row: {error}"
-                        ))
-                    })?;
-                }
-                VortexLocalPrimitiveRowExportFormat::Parquet
-                | VortexLocalPrimitiveRowExportFormat::ArrowIpc
-                | VortexLocalPrimitiveRowExportFormat::Avro
-                | VortexLocalPrimitiveRowExportFormat::Orc
-                | VortexLocalPrimitiveRowExportFormat::Vortex => {
-                    return Err(ShardLoomError::InvalidOperation(
-                        "local Vortex melt text writer received a structured or native Vortex format; no fallback execution was attempted"
-                            .to_string(),
-                    ));
-                }
-            }
-            written = written.checked_add(1).ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local Vortex melt row export output count overflowed usize; no fallback execution was attempted"
-                        .to_string(),
-                )
-            })?;
-        }
-    }
-    Ok(written)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 fn required_explode_projection(
     request: &VortexQueryPrimitiveRequest,
 ) -> Result<&VortexExplodeProjectionRequest> {
@@ -8367,7 +5610,6 @@ struct ExplodeChunkColumns {
     output_columns: Vec<String>,
     column_values: Vec<ExplodeOutputColumnValues>,
     row_lengths: Vec<usize>,
-    source_rows: usize,
     expanded_rows: usize,
 }
 
@@ -8383,26 +5625,6 @@ impl ExplodeOutputColumnValues {
         match self {
             Self::Scalar(values) => values.len(),
             Self::Exploded(rows) => rows.len(),
-        }
-    }
-
-    fn value_at(&self, source_index: usize, element_index: usize) -> Result<&ScalarValue> {
-        match self {
-            Self::Scalar(values) => values.get(source_index).ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local Vortex explode scalar companion row index was out of bounds; no fallback execution was attempted"
-                        .to_string(),
-                )
-            }),
-            Self::Exploded(rows) => rows
-                .get(source_index)
-                .and_then(|elements| elements.get(element_index))
-                .ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex explode element row index was out of bounds; no fallback execution was attempted"
-                            .to_string(),
-                    )
-                }),
         }
     }
 }
@@ -8466,7 +5688,6 @@ fn select_explode_chunk_columns(
         output_columns: explode_columns.output_columns,
         column_values: selected_column_values,
         row_lengths: selected_row_lengths,
-        source_rows: row_indices.len(),
         expanded_rows,
     })
 }
@@ -8569,7 +5790,6 @@ fn explode_columns_from_chunk(
         output_columns,
         column_values,
         row_lengths,
-        source_rows,
         expanded_rows,
     })
 }
@@ -8821,75 +6041,6 @@ fn struct_scalar_values_from_vortex_array(
         out.push(ScalarValue::Struct(fields));
     }
     Ok(out)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn write_row_export_explode_rows(
-    output: &mut std::fs::File,
-    format: VortexLocalPrimitiveRowExportFormat,
-    explode_columns: &ExplodeChunkColumns,
-    output_rows: usize,
-) -> Result<usize> {
-    use std::io::Write as _;
-
-    let mut written = 0usize;
-    for source_index in 0..explode_columns.source_rows {
-        for element_index in 0..explode_columns.row_lengths[source_index] {
-            if written >= output_rows {
-                return Ok(written);
-            }
-            match format {
-                VortexLocalPrimitiveRowExportFormat::Jsonl
-                | VortexLocalPrimitiveRowExportFormat::Json => {
-                    let mut row =
-                        serde_json::Map::with_capacity(explode_columns.output_columns.len());
-                    for (column, values) in explode_columns
-                        .output_columns
-                        .iter()
-                        .zip(&explode_columns.column_values)
-                    {
-                        let value = values.value_at(source_index, element_index)?;
-                        row.insert(column.clone(), scalar_value_to_json_value(value)?);
-                    }
-                    let line = serde_json::Value::Object(row).to_string();
-                    writeln!(output, "{line}").map_err(|error| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "failed to write local Vortex explode JSONL row: {error}"
-                        ))
-                    })?;
-                }
-                VortexLocalPrimitiveRowExportFormat::Csv => {
-                    let mut cells = Vec::with_capacity(explode_columns.output_columns.len());
-                    for values in &explode_columns.column_values {
-                        let value = values.value_at(source_index, element_index)?;
-                        cells.push(scalar_value_to_csv_cell(value)?);
-                    }
-                    writeln!(output, "{}", cells.join(",")).map_err(|error| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "failed to write local Vortex explode CSV row: {error}"
-                        ))
-                    })?;
-                }
-                VortexLocalPrimitiveRowExportFormat::Parquet
-                | VortexLocalPrimitiveRowExportFormat::ArrowIpc
-                | VortexLocalPrimitiveRowExportFormat::Avro
-                | VortexLocalPrimitiveRowExportFormat::Orc
-                | VortexLocalPrimitiveRowExportFormat::Vortex => {
-                    return Err(ShardLoomError::InvalidOperation(
-                        "local Vortex explode text writer received a structured or native Vortex format; no fallback execution was attempted"
-                            .to_string(),
-                    ));
-                }
-            }
-            written = written.checked_add(1).ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local Vortex explode row export output count overflowed usize; no fallback execution was attempted"
-                        .to_string(),
-                )
-            })?;
-        }
-    }
-    Ok(written)
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -9436,24 +6587,6 @@ fn row_export_materialized_row_count(
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-fn row_export_materialized_row(
-    column_values: &[Vec<StatValue>],
-    row_index: usize,
-) -> Result<Vec<StatValue>> {
-    column_values
-        .iter()
-        .map(|values| {
-            values.get(row_index).cloned().ok_or_else(|| {
-                ShardLoomError::InvalidOperation(
-                    "local Vortex row export materialized row index was out of bounds; no fallback execution was attempted"
-                        .to_string(),
-                )
-            })
-        })
-        .collect()
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 fn row_export_materialized_projected_row(
     declared_columns: &[String],
     column_values: &[Vec<StatValue>],
@@ -9477,37 +6610,12 @@ fn row_export_materialized_projected_row(
         .collect()
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-fn insert_sample_row_export_candidate(
-    selected: &mut Vec<(u64, usize, Vec<StatValue>)>,
-    limit: usize,
-    score: u64,
-    row_index: usize,
-    row: Vec<StatValue>,
-) {
-    if limit == 0 {
-        return;
-    }
-    if selected.len() < limit {
-        selected.push((score, row_index, row));
-        return;
-    }
-    let Some((replace_index, lowest_score)) = selected
-        .iter()
-        .enumerate()
-        .min_by_key(|(_index, (candidate_score, row_index, _row))| {
-            (*candidate_score, std::cmp::Reverse(*row_index))
-        })
-        .map(|(index, (candidate_score, _row_index, _row))| (index, *candidate_score))
-    else {
-        return;
-    };
-    if score > lowest_score {
-        selected[replace_index] = (score, row_index, row);
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    unix
+))]
 fn insert_weighted_sample_row_export_candidate(
     selected: &mut Vec<(f64, usize, Vec<StatValue>)>,
     limit: usize,
@@ -9612,17 +6720,12 @@ fn sample_target_count(request: &VortexQueryPrimitiveRequest, row_count: usize) 
     ))
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-fn truncate_sample_candidates_to_target(
-    sample_rows: &mut Vec<(u64, usize, Vec<StatValue>)>,
-    target_count: usize,
-) {
-    sample_rows.sort_by_key(|(score, row_index, _row)| (std::cmp::Reverse(*score), *row_index));
-    sample_rows.truncate(target_count);
-    sample_rows.sort_by_key(|(_score, row_index, _row)| *row_index);
-}
-
-#[cfg(feature = "vortex-local-primitives")]
+#[cfg(all(
+    test,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    unix
+))]
 fn truncate_weighted_sample_candidates_to_target(
     sample_rows: &mut Vec<(f64, usize, Vec<StatValue>)>,
     target_count: usize,
@@ -9736,44 +6839,6 @@ fn deterministic_sample_unit(seed: u64, row_index: usize) -> f64 {
 #[cfg(feature = "vortex-local-primitives")]
 fn deterministic_weighted_sample_score(seed: u64, row_index: usize, weight: f64) -> f64 {
     deterministic_sample_unit(seed, row_index).ln() / weight
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn deterministic_weighted_sample_replacement_rows(
-    seed: u64,
-    target_count: usize,
-    population: &[(Vec<StatValue>, f64)],
-) -> Result<Vec<Vec<StatValue>>> {
-    if population.is_empty() || target_count == 0 {
-        return Ok(Vec::new());
-    }
-    let total_weight = population.iter().map(|(_row, weight)| weight).sum::<f64>();
-    if !total_weight.is_finite() || total_weight <= 0.0 {
-        return Err(ShardLoomError::InvalidOperation(
-            "local Vortex weighted replacement sample total weight was not positive and finite; no fallback execution was attempted"
-                .to_string(),
-        ));
-    }
-    let mut selected = Vec::with_capacity(target_count);
-    for draw_index in 0..target_count {
-        let threshold =
-            deterministic_sample_unit(seed ^ 0xa076_1d64_78bd_642f, draw_index) * total_weight;
-        let mut cumulative = 0.0_f64;
-        let mut fallback_row = None;
-        for (row, weight) in population {
-            cumulative += *weight;
-            fallback_row = Some(row);
-            if threshold <= cumulative {
-                selected.push(row.clone());
-                fallback_row = None;
-                break;
-            }
-        }
-        if let Some(row) = fallback_row {
-            selected.push(row.clone());
-        }
-    }
-    Ok(selected)
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -14503,40 +11568,6 @@ fn row_key_materialized_row_count(row_key_columns: &[Vec<String>]) -> Result<usi
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-fn duplicate_mask_values_from_policy(
-    output_keys: &[(usize, String)],
-    counts: &rustc_hash::FxHashMap<String, usize>,
-    last_positions: &rustc_hash::FxHashMap<String, usize>,
-    keep: VortexDuplicateKeepPolicy,
-) -> Result<Vec<StatValue>> {
-    output_keys
-        .iter()
-        .map(|(position, key)| {
-            let duplicated = match keep {
-                VortexDuplicateKeepPolicy::First => false,
-                VortexDuplicateKeepPolicy::Last => {
-                    last_positions.get(key).copied().ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex duplicate-mask missing last-position state; no fallback execution was attempted"
-                                .to_string(),
-                        )
-                    })? != *position
-                }
-                VortexDuplicateKeepPolicy::AllDuplicates => {
-                    counts.get(key).copied().ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "local Vortex duplicate-mask missing count state; no fallback execution was attempted"
-                                .to_string(),
-                        )
-                    })? > 1
-                }
-            };
-            Ok(StatValue::Boolean(duplicated))
-        })
-        .collect()
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 fn retain_drop_duplicate_rows_from_policy(
     rows: &[(usize, String, Vec<StatValue>)],
     counts: &rustc_hash::FxHashMap<String, usize>,
@@ -14922,14 +11953,6 @@ fn stat_value_to_csv_cell(value: &StatValue) -> String {
         StatValue::Float64(value) => value.to_string(),
         StatValue::Utf8(value) => csv_escape(value),
     }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn checked_stat_value_to_csv_cell(value: &StatValue) -> Result<String> {
-    if matches!(value, StatValue::Float64(value) if !value.is_finite()) {
-        return Err(ShardLoomError::InvalidOperation("nonfinite floating values cannot be written as CSV numeric fields; explicitly cast to UTF8 to select a text representation".into()));
-    }
-    Ok(stat_value_to_csv_cell(value))
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -15400,8 +12423,9 @@ struct LocalVortexScan {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum ResidualPredicateMaterialization {
+    #[default]
     None,
     PlannedNoMaterialization,
     Materialized,
@@ -15813,25 +12837,6 @@ fn row_export_state_budget_report(
         }
         _ => Ok(VortexLocalPrimitiveStateBudgetReport::not_required()),
     }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn pivot_row_export_state_budget_report(
-    input_rows: usize,
-    output_rows: usize,
-) -> Result<VortexLocalPrimitiveStateBudgetReport> {
-    Ok(VortexLocalPrimitiveStateBudgetReport::bounded_in_memory(
-        "pivot_wide_reshape_state",
-        vec![
-            "vortex_scan",
-            "capillary_wide_reshape",
-            "compatibility_sink",
-        ],
-        vec!["pivot_cell_cardinality", "wide_output_columns", "sink_rows"],
-        usize_to_u64(input_rows.max(output_rows))?,
-        Some(usize_to_u64(input_rows.max(output_rows))?),
-        "local_vortex_pivot_row_export",
-    ))
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -17599,8 +14604,7 @@ fn direct_host_primitive(
     array.as_opt::<vortex::array::arrays::Primitive>()
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-#[cfg(any(test, feature = "universal-format-io"))]
+#[cfg(all(test, feature = "vortex-local-primitives"))]
 fn shardloom_logical_dtype_from_vortex_dtype(
     dtype: &vortex::array::dtype::DType,
 ) -> Option<LogicalDType> {
@@ -17736,6 +14740,16 @@ fn count_all_held_metadata_report(
     policy: VortexLocalPrimitiveExecutionPolicy,
 ) -> VortexLocalPrimitiveExecutionReport {
     let embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::for_footer_count(file);
+    debug_assert_eq!(embedded_layout.footer_row_count, rows);
+    count_all_layout_metadata_report(embedded_layout, policy)
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+fn count_all_layout_metadata_report(
+    embedded_layout: VortexLocalPrimitiveEmbeddedLayoutReport,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+) -> VortexLocalPrimitiveExecutionReport {
+    let rows = embedded_layout.footer_row_count;
     VortexLocalPrimitiveExecutionReport {
         status: VortexLocalPrimitiveExecutionStatus::Executed,
         mode: VortexLocalPrimitiveExecutionMode::MetadataPreservingCount,
@@ -17798,7 +14812,6 @@ fn partitioned_count_all_metadata_report(
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
     let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
-    let mut rows = 0_u64;
     let mut embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::partitioned();
     for source in sources {
         check_local_vortex_context(context)?;
@@ -17809,66 +14822,11 @@ fn partitioned_count_all_metadata_report(
                     "failed to open partitioned local Vortex target for count_all metadata: {error}"
                 ))
             })?;
-        rows = rows.checked_add(file.row_count()).ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "partitioned local Vortex count_all metadata row count overflowed u64; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        let mut child_layout = VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
-            &file,
-            VortexQueryPrimitiveKind::CountAll,
-            false,
-            false,
-        );
-        child_layout.mark_footer_count();
-        embedded_layout.merge_partition(&child_layout)?;
+        embedded_layout.merge_partition(
+            &VortexLocalPrimitiveEmbeddedLayoutReport::for_footer_count(&file),
+        )?;
     }
-    Ok(VortexLocalPrimitiveExecutionReport {
-        status: VortexLocalPrimitiveExecutionStatus::Executed,
-        mode: VortexLocalPrimitiveExecutionMode::MetadataPreservingCount,
-        primitive_kind: VortexQueryPrimitiveKind::CountAll,
-        scan_columns: None,
-        result_summary: Some(rows.to_string()),
-        rows_scanned: rows,
-        rows_selected: Some(rows),
-        rows_projected: None,
-        projected_columns: Vec::new(),
-        arrays_read_count: 0,
-        reader_splits: Vec::new(),
-        reader_generated_prepared_batch_report: None,
-        max_chunk_rows: 0,
-        streaming_scan_used: false,
-        full_stream_collected: false,
-        resource_envelope: policy.resource_envelope(),
-        physical_policy: VortexLocalPrimitivePhysicalPolicyReport::not_selected(),
-        max_parallelism_requested: policy.max_parallelism,
-        scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-        filter_pushdown_applied: false,
-        projection_pushdown_applied: false,
-        upstream_filter_expression_used: false,
-        upstream_projection_expression_used: false,
-        source_order_limit_requested: None,
-        source_order_limit_applied: false,
-        source_order_limit_input_rows: None,
-        source_order_limit_rows_output: None,
-        state_budget: VortexLocalPrimitiveStateBudgetReport::not_required(),
-        embedded_layout,
-        evidence_collector: VortexLocalPrimitiveEvidenceCollectorReport::not_required(),
-        data_read: false,
-        data_decoded: false,
-        data_materialized: false,
-        upstream_scan_called: false,
-        row_read: false,
-        arrow_converted: false,
-        object_store_io: false,
-        write_io: false,
-        spill_io_performed: false,
-        external_effects_executed: false,
-        fallback_execution_allowed: false,
-        materialization_boundary_reported: false,
-        diagnostics: Vec::new(),
-    })
+    Ok(count_all_layout_metadata_report(embedded_layout, policy))
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -18934,55 +15892,6 @@ impl<T, C: Default> Default for PivotRowExportState<T, C> {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-impl<T: PivotValue> PivotRowExportState<T> {
-    fn update(
-        &mut self,
-        projection: &VortexPivotProjectionRequest,
-        aggregate: &str,
-        index_values: &[T],
-        pivot_values: &[T],
-        value_values: &[T],
-    ) -> Result<()> {
-        self.update_with(
-            projection,
-            aggregate,
-            index_values,
-            pivot_values,
-            value_values,
-            |value| Ok(value.clone()),
-            |cells, key, value| {
-                let mut cell = cells.get(&key).copied().unwrap_or_default();
-                cell.count = cell.count.checked_add(1).ok_or_else(|| {
-                    ShardLoomError::InvalidOperation(
-                        "local Vortex pivot cell count overflow; no fallback execution was attempted"
-                            .to_string(),
-                    )
-                })?;
-                if aggregate != "count" {
-                    let value = value.pivot_numeric().map_err(|_| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "local Vortex scoped pivot_table row export aggregate '{aggregate}' requires a numeric value column '{}'; no fallback execution was attempted",
-                            projection.value_column.as_str()
-                        ))
-                    })?;
-                    if !value.is_finite() {
-                        return Err(ShardLoomError::InvalidOperation(format!(
-                            "local Vortex scoped pivot_table row export aggregate '{aggregate}' found non-finite value in '{}'; no fallback execution was attempted",
-                            projection.value_column.as_str()
-                        )));
-                    }
-                    cell.sum += value;
-                    cell.min = Some(cell.min.map_or(value, |current| current.min(value)));
-                    cell.max = Some(cell.max.map_or(value, |current| current.max(value)));
-                }
-                cells.insert(key, cell);
-                Ok(())
-            },
-        )
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 impl<T: PivotValue, C> PivotRowExportState<T, C> {
     // Domain naming, duplicate-first semantics and index retention are shared
     // across primitive and typed native cell stores.
@@ -19043,253 +15952,9 @@ impl<T: PivotValue, C> PivotRowExportState<T, C> {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-impl PivotRowExportState {
-    fn output_columns(&self, projection: &VortexPivotProjectionRequest) -> Vec<String> {
-        let active_pivot_keys = self.active_pivot_keys(projection.aggregate.as_str(), projection);
-        let mut columns =
-            Vec::with_capacity(1 + active_pivot_keys.len() + usize::from(projection.margins));
-        columns.push(projection.index_column.as_str().to_string());
-        columns.extend(
-            active_pivot_keys
-                .iter()
-                .filter_map(|pivot_key| self.pivot_columns.get(pivot_key).cloned()),
-        );
-        if projection.margins {
-            columns.push(pivot_output_column_name(&StatValue::Utf8(
-                projection.margins_name.clone(),
-            )));
-        }
-        columns
-    }
-
-    fn materialized_rows(
-        &self,
-        aggregate: &str,
-        projection: &VortexPivotProjectionRequest,
-        limit: usize,
-    ) -> Result<Vec<Vec<Option<StatValue>>>> {
-        if projection.margins && !matches!(aggregate, "count" | "sum" | "mean" | "min" | "max") {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex scoped pivot margins require pivot_table aggregate count, sum, mean, min, or max; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        let active_pivot_keys = self.active_pivot_keys(aggregate, projection);
-        let row_count = limit.min(self.index_keys.len());
-        let mut rows = Vec::with_capacity(row_count + usize::from(projection.margins));
-        for index_key in self.index_keys.iter().take(limit) {
-            let Some(index_value) = self.index_values.get(index_key) else {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex pivot row export lost index value state; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            };
-            let mut row =
-                Vec::with_capacity(1 + active_pivot_keys.len() + usize::from(projection.margins));
-            row.push(Some(index_value.clone()));
-            for pivot_key in &active_pivot_keys {
-                let cell_key = (index_key.clone(), pivot_key.clone());
-                row.push(Self::apply_pivot_fill(
-                    self.materialized_cell(aggregate, &cell_key),
-                    projection,
-                )?);
-            }
-            if projection.margins {
-                row.push(Self::apply_pivot_fill(
-                    self.row_margin_value(aggregate, index_key, &active_pivot_keys)?,
-                    projection,
-                )?);
-            }
-            rows.push(row);
-        }
-        if projection.margins {
-            let mut margin_row = Vec::with_capacity(1 + active_pivot_keys.len() + 1);
-            margin_row.push(Some(StatValue::Utf8(projection.margins_name.clone())));
-            for pivot_key in &active_pivot_keys {
-                margin_row.push(Self::apply_pivot_fill(
-                    self.column_margin_value(
-                        aggregate,
-                        pivot_key,
-                        self.index_keys.iter().take(limit),
-                    )?,
-                    projection,
-                )?);
-            }
-            margin_row.push(Self::apply_pivot_fill(
-                self.grand_margin_value(
-                    aggregate,
-                    self.index_keys.iter().take(limit),
-                    &active_pivot_keys,
-                )?,
-                projection,
-            )?);
-            rows.push(margin_row);
-        }
-        Ok(rows)
-    }
-
-    fn active_pivot_keys(
-        &self,
-        aggregate: &str,
-        projection: &VortexPivotProjectionRequest,
-    ) -> Vec<String> {
-        self.pivot_columns
-            .keys()
-            .filter(|pivot_key| {
-                !projection.dropna
-                    || self.index_keys.iter().any(|index_key| match aggregate {
-                        "first" | "first_unique" => self
-                            .first_cells
-                            .contains_key(&(index_key.clone(), (*pivot_key).clone())),
-                        _ => self
-                            .aggregate_cells
-                            .contains_key(&(index_key.clone(), (*pivot_key).clone())),
-                    })
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn apply_pivot_fill(
-        value: Option<StatValue>,
-        projection: &VortexPivotProjectionRequest,
-    ) -> Result<Option<StatValue>> {
-        if value.is_some() {
-            return Ok(value);
-        }
-        projection
-            .fill_value
-            .as_ref()
-            .map(crate::query_primitive::primitive_scalar_literal)
-            .transpose()
-    }
-
-    fn materialized_cell(&self, aggregate: &str, cell_key: &(String, String)) -> Option<StatValue> {
-        match aggregate {
-            "first" | "first_unique" => self.first_cells.get(cell_key).cloned(),
-            "count" => self
-                .aggregate_cells
-                .get(cell_key)
-                .map(|cell| StatValue::UInt64(cell.count)),
-            "sum" => self
-                .aggregate_cells
-                .get(cell_key)
-                .map(|cell| StatValue::Float64(cell.sum)),
-            "mean" => self
-                .aggregate_cells
-                .get(cell_key)
-                .and_then(|cell| pivot_mean_value(cell.sum, cell.count).map(StatValue::Float64)),
-            "min" => self
-                .aggregate_cells
-                .get(cell_key)
-                .and_then(|cell| cell.min)
-                .map(StatValue::Float64),
-            "max" => self
-                .aggregate_cells
-                .get(cell_key)
-                .and_then(|cell| cell.max)
-                .map(StatValue::Float64),
-            _ => unreachable!("pivot aggregate normalized before row materialization"),
-        }
-    }
-
-    fn row_margin_value(
-        &self,
-        aggregate: &str,
-        index_key: &str,
-        active_pivot_keys: &[String],
-    ) -> Result<Option<StatValue>> {
-        let cells = active_pivot_keys
-            .iter()
-            .filter_map(|pivot_key| {
-                self.aggregate_cells
-                    .get(&(index_key.to_string(), pivot_key.clone()))
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        pivot_margin_from_cells(aggregate, &cells)
-    }
-
-    fn column_margin_value<'a>(
-        &self,
-        aggregate: &str,
-        pivot_key: &str,
-        index_keys: impl Iterator<Item = &'a String>,
-    ) -> Result<Option<StatValue>> {
-        let cells = index_keys
-            .filter_map(|index_key| {
-                self.aggregate_cells
-                    .get(&(index_key.clone(), pivot_key.to_string()))
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        pivot_margin_from_cells(aggregate, &cells)
-    }
-
-    fn grand_margin_value<'a>(
-        &self,
-        aggregate: &str,
-        index_keys: impl Iterator<Item = &'a String>,
-        active_pivot_keys: &[String],
-    ) -> Result<Option<StatValue>> {
-        let index_keys = index_keys.cloned().collect::<Vec<_>>();
-        let cells = index_keys
-            .iter()
-            .flat_map(|index_key| {
-                active_pivot_keys.iter().filter_map(move |pivot_key| {
-                    self.aggregate_cells
-                        .get(&(index_key.clone(), pivot_key.clone()))
-                })
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        pivot_margin_from_cells(aggregate, &cells)
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 #[allow(clippy::cast_precision_loss)]
 fn pivot_mean_value(sum: f64, count: u64) -> Option<f64> {
     (count > 0).then_some(sum / count as f64)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn pivot_margin_from_cells(
-    aggregate: &str,
-    cells: &[PivotAggregateCell],
-) -> Result<Option<StatValue>> {
-    if cells.is_empty() {
-        return Ok(None);
-    }
-    match aggregate {
-        "count" => Ok(Some(StatValue::UInt64(cells.iter().map(|cell| cell.count).sum()))),
-        "sum" => Ok(Some(StatValue::Float64(
-            cells.iter().map(|cell| cell.sum).sum(),
-        ))),
-        "mean" => {
-            let count: u64 = cells.iter().map(|cell| cell.count).sum();
-            let sum: f64 = cells.iter().map(|cell| cell.sum).sum();
-            Ok(pivot_mean_value(sum, count).map(StatValue::Float64))
-        }
-        "min" => {
-            let value = cells
-                .iter()
-                .filter_map(|cell| cell.min)
-                .reduce(f64::min);
-            Ok(value.map(StatValue::Float64))
-        }
-        "max" => {
-            let value = cells
-                .iter()
-                .filter_map(|cell| cell.max)
-                .reduce(f64::max);
-            Ok(value.map(StatValue::Float64))
-        }
-        _ => Err(ShardLoomError::InvalidOperation(
-            "local Vortex scoped pivot margin aggregate was not admitted; no fallback execution was attempted"
-                .to_string(),
-        )),
-    }
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -22166,6 +18831,41 @@ fn read_lowered_vortex_simple_aggregate_scan_with_pool(
     Ok(scan)
 }
 
+/// Complete one scalar or grouped operation for either a single file or a
+/// partition set. All sinks apply HAVING before the final result range.
+#[cfg(feature = "vortex-local-primitives")]
+fn finish_aggregate_states(
+    aggregate: &VortexSimpleAggregateRequest,
+    limit: Option<usize>,
+    input_rows: usize,
+    grouped: Option<GroupedAggregateStates<'_>>,
+    scalar: Option<SimpleAggregateStates>,
+    output: Option<&mut aggregate_owned::AggregateOutput<'_>>,
+) -> Result<(usize, String, VortexLocalPrimitiveStateBudgetReport)> {
+    if let Some(states) = grouped {
+        let (rows, summary) = match output {
+            Some(output) => output.finish(&states)?,
+            None => states.result_row_count_and_summary(limit)?,
+        };
+        let budget = states.state_budget_report(aggregate, input_rows, rows)?;
+        return Ok((rows, summary, budget));
+    }
+    let states = scalar.ok_or_else(|| {
+        ShardLoomError::InvalidOperation(
+            "local Vortex simple aggregate state was not initialized; no fallback execution was attempted"
+                .to_string(),
+        )
+    })?;
+    let (rows, summary) = if let Some(output) = output {
+        output.finish_scalar(&states, aggregate, limit)?
+    } else {
+        let (rows, payload) = states.scalar_payload(&aggregate.having, aggregate.offset, limit)?;
+        (rows, payload.to_string())
+    };
+    let budget = states.state_budget_report(aggregate, input_rows, rows)?;
+    Ok((rows, summary, budget))
+}
+
 #[cfg(feature = "vortex-local-primitives")]
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn execute_lowered_vortex_simple_aggregate_scan(
@@ -23327,41 +20027,14 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             &states.native_numeric_accessor_work
         })
         .clone();
-    let (result_row_count, mut result_summary, state_budget) = if let Some(states) = grouped_states
-    {
-        let (result_row_count, result_summary) = if let Some(output) = owned_output {
-            output.finish(&states)?
-        } else {
-            states.result_row_count_and_summary(result_limit)?
-        };
-        (
-            result_row_count,
-            result_summary,
-            states.state_budget_report(aggregate, pre_limit_result_row_count, result_row_count)?,
-        )
-    } else {
-        let states = scalar_states.ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex simple aggregate state was not initialized; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        let result_row_count = if aggregate.measures.is_empty() {
-            0
-        } else {
-            states.result_row_count(&aggregate.having)?
-        };
-        let (result_row_count, result_summary) = if let Some(output) = owned_output {
-            output.finish_scalar(&states, &aggregate.having)?
-        } else {
-            (result_row_count, states.result_summary(&aggregate.having)?)
-        };
-        (
-            result_row_count,
-            result_summary,
-            states.state_budget_report(aggregate, pre_limit_result_row_count, result_row_count)?,
-        )
-    };
+    let (result_row_count, mut result_summary, state_budget) = finish_aggregate_states(
+        aggregate,
+        result_limit,
+        pre_limit_result_row_count,
+        grouped_states,
+        scalar_states,
+        owned_output,
+    )?;
     aggregate_timing.finalization_nanos = finalization_started.elapsed().as_nanos();
     if let Some(completion) = &metadata_completion {
         completion.annotate(&mut result_summary)?;
@@ -23923,7 +20596,8 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
                 ));
             }
         }
-        metadata_completion = footer_aggregate::complete_partitioned(&opened, request, states)?;
+        metadata_completion =
+            footer_aggregate::complete_partitioned(opened.iter(), request, states)?;
         if metadata_completion.is_some() {
             for (source, file) in sources.iter().zip(&opened) {
                 source_row_count = source_row_count
@@ -24269,6 +20943,73 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
             }
         }
     }
+    debug_assert_eq!(source_row_count, embedded_layout.footer_row_count);
+    finish_partitioned_aggregate(
+        request,
+        &sources[0].uri,
+        &aggregate_plan,
+        policy,
+        physical_policy,
+        embedded_layout,
+        PartitionedAggregateWork {
+            input_rows: pre_limit_result_row_count,
+            reader_splits,
+            arrays_read_count,
+            max_chunk_rows,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                residual_predicate_materialized,
+            ),
+            grouped_states,
+            scalar_states,
+            scalar_numeric_accessor_work,
+            metadata_completion,
+        },
+        output,
+    )
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+#[derive(Default)]
+struct PartitionedAggregateWork<'a> {
+    grouped_states: Option<GroupedAggregateStates<'a>>,
+    scalar_states: Option<SimpleAggregateStates>,
+    scalar_numeric_accessor_work: NativeNumericAccessorWork,
+    metadata_completion: Option<footer_aggregate::Completion>,
+    input_rows: usize,
+    reader_splits: Vec<VortexReaderBackedSplitEvidence>,
+    arrays_read_count: usize,
+    max_chunk_rows: usize,
+    filter_pushdown_applied: bool,
+    projection_pushdown_applied: bool,
+    residual: ResidualPredicateMaterialization,
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+#[allow(clippy::too_many_arguments)]
+fn finish_partitioned_aggregate(
+    request: &VortexQueryPrimitiveRequest,
+    source_uri: &DatasetUri,
+    aggregate_plan: &AggregateEmbeddedDerivedRewrite,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+    physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
+    embedded_layout: VortexLocalPrimitiveEmbeddedLayoutReport,
+    scan: PartitionedAggregateWork<'_>,
+    output: Option<&mut aggregate_owned::AggregateOutput<'_>>,
+) -> Result<LocalVortexAggregateScan> {
+    let aggregate = &aggregate_plan.aggregate;
+    let PartitionedAggregateWork {
+        reader_splits,
+        grouped_states,
+        scalar_states,
+        scalar_numeric_accessor_work,
+        metadata_completion,
+        ..
+    } = scan;
+    let source_row_count = embedded_layout.footer_row_count;
+    let pre_limit_result_row_count = scan.input_rows;
     let result_limit = request.source_order_limit;
     let numeric_accessor_work = grouped_states
         .as_ref()
@@ -24276,48 +21017,21 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
             &states.native_numeric_accessor_work
         })
         .clone();
-    let (result_row_count, mut result_summary, state_budget) = if let Some(states) = grouped_states
-    {
-        let (result_row_count, result_summary) = if let Some(output) = output {
-            output.finish(&states)?
-        } else {
-            states.result_row_count_and_summary(result_limit)?
-        };
-        (
-            result_row_count,
-            result_summary,
-            states.state_budget_report(aggregate, pre_limit_result_row_count, result_row_count)?,
-        )
-    } else {
-        let states = scalar_states.ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "partitioned local Vortex aggregate state was not initialized; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        let result_row_count = if aggregate.measures.is_empty() {
-            0
-        } else {
-            states.result_row_count(&aggregate.having)?
-        };
-        let (result_row_count, result_summary) = if let Some(output) = output {
-            output.finish_scalar(&states, &aggregate.having)?
-        } else {
-            (result_row_count, states.result_summary(&aggregate.having)?)
-        };
-        (
-            result_row_count,
-            result_summary,
-            states.state_budget_report(aggregate, pre_limit_result_row_count, result_row_count)?,
-        )
-    };
+    let (result_row_count, mut result_summary, state_budget) = finish_aggregate_states(
+        aggregate,
+        result_limit,
+        pre_limit_result_row_count,
+        grouped_states,
+        scalar_states,
+        output,
+    )?;
     if let Some(completion) = &metadata_completion {
         completion.annotate(&mut result_summary)?;
     }
     numeric_accessor_work.annotate(&mut result_summary)?;
-    annotate_simple_aggregate_rewrite_summary(&mut result_summary, &aggregate_plan)?;
+    annotate_simple_aggregate_rewrite_summary(&mut result_summary, aggregate_plan)?;
     annotate_simple_aggregate_layout_correlation_summary(&mut result_summary, &embedded_layout)?;
-    let source = UniversalInputSource::from_dataset_uri(sources[0].uri.clone())?;
+    let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
     // Native operators consume the original provider arrays. Preserve reader/source
     // certificates without retaining a second, unused set of executable values.
     let reader_generated_prepared_batch_report =
@@ -24331,22 +21045,19 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
             source_row_count,
             result_row_count,
             pre_limit_result_row_count,
-            arrays_read_count,
+            arrays_read_count: scan.arrays_read_count,
             reader_splits,
             reader_generated_prepared_batch_report,
             control_plane_micros: 0,
             evidence_collection_micros: 0,
-            max_chunk_rows,
+            max_chunk_rows: scan.max_chunk_rows,
             resource_envelope: policy.resource_envelope(),
             max_parallelism_requested: policy.max_parallelism,
             scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
             projected_columns: aggregate.output_columns(),
-            filter_pushdown_applied,
-            projection_pushdown_applied,
-            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                residual_predicate.is_some(),
-                residual_predicate_materialized,
-            ),
+            filter_pushdown_applied: scan.filter_pushdown_applied,
+            projection_pushdown_applied: scan.projection_pushdown_applied,
+            residual_predicate_materialization: scan.residual,
             source_order_limit: result_limit,
             embedded_layout,
             embedded_derived_column_rewrites: aggregate_plan.rewritten_columns.clone(),
@@ -28212,26 +24923,42 @@ impl SimpleAggregateStates {
         }
     }
 
-    fn result_row_count(&self, having: &[VortexAggregateHavingExpr]) -> Result<usize> {
+    fn selected_scalar(
+        &self,
+        having: &[VortexAggregateHavingExpr],
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>> {
+        // Always finish and validate the measures, even when the range
+        // suppresses the only candidate. A range cannot hide an error.
         let values = self.result_values()?;
-        Ok(usize::from(aggregate_row_matches_having(&values, having)?))
+        let matched = aggregate_row_matches_having(&values, having)?;
+        Ok(
+            (matched && !self.states.is_empty() && offset == 0 && limit != Some(0))
+                .then_some(values),
+        )
     }
 
+    fn scalar_payload(
+        &self,
+        having: &[VortexAggregateHavingExpr],
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<(usize, serde_json::Value)> {
+        let selected = self.selected_scalar(having, offset, limit)?;
+        let rows = usize::from(selected.is_some());
+        let values = serde_json::Value::Object(selected.unwrap_or_default());
+        Ok((rows, self.result_payload_for_values(rows, &values)))
+    }
+
+    #[cfg(test)]
     fn result_summary(&self, having: &[VortexAggregateHavingExpr]) -> Result<String> {
         Ok(self.result_payload(having)?.to_string())
     }
 
+    #[cfg(test)]
     fn result_payload(&self, having: &[VortexAggregateHavingExpr]) -> Result<serde_json::Value> {
-        let values = self.result_values()?;
-        let matched = aggregate_row_matches_having(&values, having)?;
-        Ok(self.result_payload_for_values(
-            usize::from(matched),
-            &serde_json::Value::Object(if matched {
-                values
-            } else {
-                serde_json::Map::new()
-            }),
-        ))
+        Ok(self.scalar_payload(having, 0, None)?.1)
     }
 
     fn result_payload_for_values(
@@ -49689,10 +46416,7 @@ fn projected_column_names(
             let mut out = Vec::new();
             for column in columns {
                 if !available_set.contains(column.as_str()) {
-                    return Err(ShardLoomError::InvalidOperation(format!(
-                        "projection column '{}' was not found in local Vortex target",
-                        column.as_str()
-                    )));
+                    return Err(ShardLoomError::missing_input_column(column.as_str()));
                 }
                 out.push(column.as_str().to_string());
             }

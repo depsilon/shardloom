@@ -79,10 +79,12 @@ pub(super) fn certificate(
     let parquet_sources = input.map_or(0, |input| input.columnar_parquet_sources);
     let parquet_only = columnar > 0 && columnar == parquet_sources;
     let metadata_counts = input.map_or(0, |input| input.metadata_count_sources);
-    let columnar_data = input.is_some_and(|input| {
-        input.columnar_rows_decoded > 0 || input.columnar_schema_discovery_read_bytes > 0
-    });
+    let columnar_data = metrics.table_batch_converted.get()
+        || input.is_some_and(|input| {
+            input.columnar_rows_decoded > 0 || input.columnar_schema_discovery_read_bytes > 0
+        });
     let data_work = metrics.data_scans.get() > 0 || columnar_data;
+    let file_projection = metrics.pipeline.root_file_projection.get();
     let source_kind = if parquet_only {
         "native_arrays_and_parquet"
     } else if columnar > 0 {
@@ -332,7 +334,19 @@ pub(super) fn certificate(
             metadata_loss: "computed_columns_do_not_inherit_source_layouts_or_statistics".into(),
             fallback_attempted: false,
         },
-        if data_work {
+        if data_work && file_projection {
+            vec![NativeIoMaterializationBoundaryReport {
+                boundary_id: "native_relational.file_projection".into(),
+                from_state: source_state,
+                to_state: RepresentationState::DecodedColumnar,
+                required_by: "bound_native_file_projection".into(),
+                reason: "Ordered Vortex projection and optional native predicate return bounded array slices. Provider decoding is unobserved. No row adapter participates in the scan.".into(),
+                bytes_decoded: 0,
+                rows_materialized: rows,
+                fidelity_loss: "none_for_bound_native_values_schema_and_nulls".into(),
+                fallback_attempted: false,
+            }]
+        } else if data_work {
             vec![NativeIoMaterializationBoundaryReport {
                 boundary_id: "native_relational.keys_and_selected_payload".into(),
                 from_state: source_state,
@@ -357,7 +371,7 @@ pub(super) fn certificate(
             data_read: data_work,
             data_decoded: data_work,
             data_materialized: data_work,
-            row_read: data_work,
+            row_read: data_work && !file_projection,
             arrow_converted: columnar_data,
             object_store_io: false,
             write_io: spilled,

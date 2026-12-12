@@ -170,8 +170,7 @@ fn filtered_count_writer_preserves_sink_policy_and_producer_evidence() {
         let producer = prepare_count_where_from_source(&request, policy, source.clone()).unwrap();
         let expected = producer.execute().unwrap();
         let output = fixture.0.join(format!("filtered-count-{threshold}.jsonl"));
-        // The embedded native runtime returns this helper's report directly;
-        // the direct dispatcher must not be needed to repair the sink policy.
+        let before = source.retained_session().snapshot().completed_executions;
         let report = write_count_result_controlled(
             &request,
             &output,
@@ -186,6 +185,10 @@ fn filtered_count_writer_preserves_sink_policy_and_producer_evidence() {
             },
         )
         .unwrap();
+        assert_eq!(
+            source.retained_session().snapshot().completed_executions,
+            before + 1
+        );
         assert!(report.physical_policy.writer_coalescing_enabled);
         assert_eq!(
             report.physical_policy,

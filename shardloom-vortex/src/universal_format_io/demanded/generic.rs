@@ -766,7 +766,11 @@ impl Reader {
                 if let Some(batch) = active.next() {
                     let batch = batch.map_err(decoder::source_error)?;
                     let actual_rows = batch.num_rows();
-                    self.decoded_rows = add(self.decoded_rows, actual_rows as u64)?;
+                    // A zero-column table batch advances physical positions
+                    // without decoding any data pages.
+                    if source.table.is_none() || batch.num_columns() > 0 {
+                        self.decoded_rows = add(self.decoded_rows, actual_rows as u64)?;
+                    }
                     let rows = if source.table.is_some() {
                         actual_rows
                     } else {

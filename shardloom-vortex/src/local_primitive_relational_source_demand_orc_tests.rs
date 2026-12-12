@@ -55,10 +55,11 @@ fn assert_work(result: &CollectedVortexRelational, groups: u64, rows: u64) {
 fn orc_source_demand_exact_counts_preserve_empty_aliased_and_repeated_execution() {
     for rows in [0, 16] {
         let fixture = Fixture::new(rows, false);
-        let prepared = prepare(
+        let mut prepared = prepare(
             &fixture.path,
             count(project(scan(&fixture.path, None), &[("n", "alias")])),
         );
+        prepared.require_metadata_count().unwrap();
         let initial = prepared.snapshot().memory.reserved_bytes;
         for _ in 0..2 {
             let result = prepared
@@ -189,6 +190,23 @@ fn orc_source_demand_missing_file_total_declines_and_disagreement_fails_without_
         0
     );
     assert_work(&result, 4, 16);
+    drop(result);
+    // The same missing optional fact cannot authorize payload reads when
+    // the caller has required exact metadata. No result batch may escape.
+    let mut strict = prepare(&fixture.path, count(scan(&fixture.path, None)));
+    strict.require_metadata_count().unwrap();
+    let initial = strict.snapshot().memory.reserved_bytes;
+    let error = strict
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("requires exact held source metadata")
+    );
+    assert_eq!(strict.snapshot().completed_executions, 0);
+    assert_eq!(strict.snapshot().memory.reserved_bytes, initial);
     fixture.tail(Some(15), false);
     let memory = LiveMemoryPool::new(64 << 20).unwrap();
     let error =

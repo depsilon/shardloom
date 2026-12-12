@@ -107,7 +107,6 @@ impl ExecutedOwnedVortexAggregate {
     }
 }
 
-#[cfg(feature = "vortex-write")]
 pub(super) fn annotate_output_count(
     report: &mut super::VortexLocalPrimitiveRowExportReport,
     request: &VortexQueryPrimitiveRequest,

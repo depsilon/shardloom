@@ -25,15 +25,67 @@ mod batches;
 mod sources;
 pub(super) use batches::run as run_batches;
 pub(super) use sources::{
-    has_file_collection, prepare_in_session, prepare_in_session_with_reuse,
-    prepare_native_in_session, prepare_workflow_in_session, source_kinds,
+    has_file_collection, prepare_declared_primitive, prepare_in_session, prepare_native_in_session,
+    source_kinds,
 };
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use sources::{prepare_in_session_with_reuse, prepare_workflow_in_session};
+
+/// The caller owns a prepared handle and decides whether it may survive
+/// delivery. A fresh footer and reuse of a prepared declaration are different
+/// observations, especially when a session holds an immutable file cache.
+#[derive(Clone, Copy)]
+pub(super) struct HandleUse {
+    pub(super) reused: bool,
+    pub(super) retained: bool,
+    pub(super) footer_opened_this_call: Option<bool>,
+}
+
+impl HandleUse {
+    pub(super) const ONCE: Self = Self::new(false, false);
+
+    pub(super) const fn new(reused: bool, retained: bool) -> Self {
+        Self {
+            reused,
+            retained,
+            footer_opened_this_call: None,
+        }
+    }
+}
 
 pub(super) struct PreparedPublicRelational {
     pub(super) request: PublicWorkflowRouteRequest,
-    operation: PreparedVortexRelational,
+    pub(super) operation: PreparedVortexRelational,
+    /// An explicit primitive can carry advisory SQL in the same request.
+    /// Preserve which declaration produced this handle when checking reuse.
+    pub(super) primitive_source: Option<shardloom_core::DatasetUri>,
     prepared_sources: usize,
     preparations: PublicSourcePreparations,
+}
+
+impl PreparedPublicRelational {
+    pub(super) fn primitive(
+        request: &PublicWorkflowRouteRequest,
+        uri: shardloom_core::DatasetUri,
+        operation: PreparedVortexRelational,
+        preparations: PublicSourcePreparations,
+    ) -> Self {
+        Self {
+            request: request.clone(),
+            operation,
+            primitive_source: Some(uri),
+            prepared_sources: 1,
+            preparations,
+        }
+    }
+
+    pub(super) fn matches(
+        &self,
+        request: &PublicWorkflowRouteRequest,
+        preparations: &PublicSourcePreparations,
+    ) -> bool {
+        self.request == *request && self.preparations.same_generations(preparations)
+    }
 }
 
 pub(super) fn route(request: &PublicWorkflowRouteRequest) -> Option<PublicWorkflowRoutePlan> {
@@ -105,7 +157,16 @@ fn route_for_sources(
             "relational compatibility normalization requires vortex-write and universal-format-io",
         );
     }
-    if request.execution_policy == "direct" {
+    // A native file already satisfies the direct policy. A compatibility
+    // input or a registered relation still needs ordinary source admission.
+    if request.execution_policy == "direct"
+        && (normalization_required
+            || request.input_format.as_deref() != Some("vortex")
+            || request
+                .source_bindings
+                .values()
+                .any(|binding| binding.input_format != "vortex"))
+    {
         return denied("relational execution requires native Vortex normalization");
     }
     if request.materialization_policy == "zero_decode"
@@ -168,26 +229,23 @@ pub(super) fn run(
     session: &mut PublicExecutionSession,
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> ExitCode {
-    run_with_source(
+    run_with_preparations(
         request,
         plan,
         format,
         session,
         Vec::new(),
-        None,
         PublicSourcePreparations::default(),
         admission,
     )
 }
 
-#[allow(clippy::too_many_arguments)] // Preserve the shared route/report contract and its caller-owned admission.
-pub(super) fn run_with_source(
+pub(super) fn run_with_preparations(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
     session: &mut PublicExecutionSession,
     extra_fields: Vec<(String, String)>,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> ExitCode {
@@ -197,7 +255,6 @@ pub(super) fn run_with_source(
         format,
         session,
         extra_fields,
-        source,
         preparations,
         admission,
     ) {
@@ -210,20 +267,18 @@ pub(super) fn run_with_source(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Reuse the route's prepared source, result cache and admission together.
 fn execute(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
     session: &mut PublicExecutionSession,
     extra_fields: Vec<(String, String)>,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> Result<(), ShardLoomError> {
     admission.check()?;
     let reused = session.relational.as_ref().is_some_and(|entry| {
-        entry.request == *request && entry.preparations.same_generations(&preparations)
+        entry.primitive_source.is_none() && entry.matches(request, &preparations)
     }) && !sources::has_file_collection(
         &sources::source_statement(request)?,
         request,
@@ -231,12 +286,12 @@ fn execute(
         &admission.cancellation(),
     )?;
     let opens_before = admission.native_session()?.snapshot().prepared_source_opens;
+    let mut transient = None;
     if !reused {
         session.clear_operation_slots();
         let native_session = admission.native_session()?.clone();
         let cancellation = admission.cancellation();
-        let cache_enabled =
-            preparations.sources.is_empty() && request.execution_policy != "prepare_once";
+        let cache_enabled = preparations.is_empty() && request.execution_policy != "prepare_once";
         let mut cache_lookup = |uri: &shardloom_core::DatasetUri| {
             if !cache_enabled {
                 return Ok(None);
@@ -245,26 +300,42 @@ fn execute(
                 .get_or_prepare_uri_source(uri, &native_session, &cancellation)
                 .map(|opt| opt.map(|(cached, _)| cached))
         };
-        let (operation, _, prepared_sources) = sources::prepare_workflow_in_session(
+        let (operation, reusable, prepared_sources) = sources::prepare_workflow_in_session(
             request,
-            source,
             preparations.clone(),
             &native_session,
             &cancellation,
             Some(&mut cache_lookup),
         )?;
-        session.relational = Some(PreparedPublicRelational {
+        let entry = PreparedPublicRelational {
+            primitive_source: None,
             request: request.clone(),
             operation,
             prepared_sources,
             preparations,
-        });
+        };
+        if reusable {
+            session.relational = Some(entry);
+        } else {
+            transient = Some(entry);
+        }
     }
-    let footer_opened_this_call =
-        !reused && admission.native_session()?.snapshot().prepared_source_opens > opens_before;
-    let prepared = session.relational.as_ref().ok_or_else(|| {
-        ShardLoomError::InvalidOperation("native relational preparation did not complete".into())
-    })?;
+    let handle = HandleUse {
+        reused,
+        retained: transient.is_none(),
+        footer_opened_this_call: Some(
+            !reused && admission.native_session()?.snapshot().prepared_source_opens > opens_before,
+        ),
+    };
+    let prepared = session
+        .relational
+        .as_ref()
+        .or(transient.as_ref())
+        .ok_or_else(|| {
+            ShardLoomError::InvalidOperation(
+                "native relational preparation did not complete".into(),
+            )
+        })?;
     let operation = &prepared.operation;
     let mut fields = execution_attachment_fields("run", request, plan);
     fields.extend(extra_fields);
@@ -285,13 +356,12 @@ fn execute(
     ));
     if is_write_request(request) {
         #[cfg(feature = "vortex-write")]
-        return execute_write_controlled_with_footer_open(
+        return execute_write_controlled(
             request,
             format,
             operation,
             fields,
-            reused,
-            Some(footer_opened_this_call),
+            handle,
             &admission.cancellation(),
         );
         #[cfg(not(feature = "vortex-write"))]
@@ -299,61 +369,28 @@ fn execute(
             "native relational writers require vortex-write".into(),
         ));
     }
-    execute_collect_with_footer_open(
-        format,
-        operation,
-        fields,
-        reused,
-        Some(footer_opened_this_call),
-        &admission.cancellation(),
-    )
+    execute_collect(format, operation, fields, handle, &admission.cancellation())
 }
 
 fn execute_collect(
     format: OutputFormat,
     operation: &PreparedVortexRelational,
     fields: Vec<(String, String)>,
-    reused: bool,
-    cancellation: &CancellationToken,
-) -> Result<(), ShardLoomError> {
-    execute_collect_with_footer_open(format, operation, fields, reused, None, cancellation)
-}
-
-fn execute_collect_with_footer_open(
-    format: OutputFormat,
-    operation: &PreparedVortexRelational,
-    fields: Vec<(String, String)>,
-    reused: bool,
-    footer_opened_this_call: Option<bool>,
+    handle: HandleUse,
     cancellation: &CancellationToken,
 ) -> Result<(), ShardLoomError> {
     let collected = operation.collect_jsonl(cancellation)?;
-    emit_collected_with_footer_open(format, collected, fields, reused, footer_opened_this_call);
+    emit_collected(format, collected, fields, handle);
     Ok(())
 }
 
 fn emit_collected(
     format: OutputFormat,
     collected: shardloom_vortex::local_primitives::prepared_relational::CollectedVortexRelational,
-    fields: Vec<(String, String)>,
-    reused: bool,
-) {
-    emit_collected_with_footer_open(format, collected, fields, reused, None);
-}
-
-fn emit_collected_with_footer_open(
-    format: OutputFormat,
-    collected: shardloom_vortex::local_primitives::prepared_relational::CollectedVortexRelational,
     mut fields: Vec<(String, String)>,
-    reused: bool,
-    footer_opened_this_call: Option<bool>,
+    handle: HandleUse,
 ) {
-    append_execution_with_footer_open(
-        &mut fields,
-        &collected.execution,
-        reused,
-        footer_opened_this_call,
-    );
+    append_execution(&mut fields, &collected.execution, handle);
     crate::execution_resources::append_query_timing_fields(&mut fields, Some(collected.timing));
     let (jsonl, _ownership) = collected.result_jsonl.into_parts();
     let (schema, _schema_ownership) = collected.result_schema_json.into_parts();
@@ -384,28 +421,7 @@ fn execute_write_controlled(
     format: OutputFormat,
     operation: &PreparedVortexRelational,
     fields: Vec<(String, String)>,
-    reused: bool,
-    cancellation: &CancellationToken,
-) -> Result<(), ShardLoomError> {
-    execute_write_controlled_with_footer_open(
-        request,
-        format,
-        operation,
-        fields,
-        reused,
-        None,
-        cancellation,
-    )
-}
-
-#[cfg(feature = "vortex-write")]
-fn execute_write_controlled_with_footer_open(
-    request: &PublicWorkflowRouteRequest,
-    format: OutputFormat,
-    operation: &PreparedVortexRelational,
-    fields: Vec<(String, String)>,
-    reused: bool,
-    footer_opened_this_call: Option<bool>,
+    handle: HandleUse,
     cancellation: &CancellationToken,
 ) -> Result<(), ShardLoomError> {
     let targets =
@@ -424,13 +440,7 @@ fn execute_write_controlled_with_footer_open(
         cancellation,
     )?;
     let mut fields = fields;
-    let primary = append_written_fanout_with_footer_open(
-        &mut fields,
-        &targets,
-        written,
-        reused,
-        footer_opened_this_call,
-    );
+    let primary = append_written_fanout(&mut fields, &targets, written, handle);
     emit(
         "run",
         format,
@@ -464,7 +474,7 @@ pub(super) fn append_written(
     let primary = &reports[0];
     append_native_vortex_primitive_row_export_fields(fields, primary);
     append_native_vortex_primitive_row_export_target_fields(fields, targets, &reports);
-    append_execution(fields, &final_write.execution, reused);
+    append_execution(fields, &final_write.execution, HandleUse::new(reused, true));
     reports.remove(0)
 }
 
@@ -472,19 +482,8 @@ pub(super) fn append_written(
 pub(super) fn append_written_fanout(
     fields: &mut Vec<(String, String)>,
     targets: &[super::NativeVortexPrimitiveRowExportTarget],
-    written: shardloom_vortex::local_primitives::prepared_relational::WrittenVortexRelationalFanout,
-    reused: bool,
-) -> shardloom_vortex::VortexLocalPrimitiveRowExportReport {
-    append_written_fanout_with_footer_open(fields, targets, written, reused, None)
-}
-
-#[cfg(feature = "vortex-write")]
-fn append_written_fanout_with_footer_open(
-    fields: &mut Vec<(String, String)>,
-    targets: &[super::NativeVortexPrimitiveRowExportTarget],
     mut written: shardloom_vortex::local_primitives::prepared_relational::WrittenVortexRelationalFanout,
-    reused: bool,
-    footer_opened_this_call: Option<bool>,
+    handle: HandleUse,
 ) -> shardloom_vortex::VortexLocalPrimitiveRowExportReport {
     append_native_vortex_primitive_row_export_fields(fields, &written.outputs[0]);
     super::append_native_vortex_primitive_row_export_target_fields_with_execution(
@@ -498,7 +497,7 @@ fn append_written_fanout_with_footer_open(
             "native_query_once_direct_output"
         },
     );
-    append_execution_with_footer_open(fields, &written.execution, reused, footer_opened_this_call);
+    append_execution(fields, &written.execution, handle);
     append_output_replay_fields(fields, written.replay.as_ref());
     written.outputs.remove(0)
 }
@@ -644,17 +643,7 @@ fn append_spill(fields: &mut Vec<(String, String)>, result: &ExecutedVortexRelat
 pub(super) fn append_execution(
     fields: &mut Vec<(String, String)>,
     result: &ExecutedVortexRelational,
-    reused: bool,
-) {
-    append_execution_with_footer_open(fields, result, reused, None);
-}
-
-#[allow(clippy::too_many_lines)]
-fn append_execution_with_footer_open(
-    fields: &mut Vec<(String, String)>,
-    result: &ExecutedVortexRelational,
-    reused: bool,
-    footer_opened_this_call: Option<bool>,
+    handle: HandleUse,
 ) {
     if !result.observations.is_empty() {
         fields.push((
@@ -766,7 +755,15 @@ fn append_execution_with_footer_open(
         ("runtime_execution".into(), "true".into()),
         (
             "execution".into(),
-            "native_vortex_relational_performed".into(),
+            if fields
+                .iter()
+                .any(|(key, value)| key == "mode" && value == "native_vortex_primitive_row_export")
+            {
+                "native_vortex_primitive_row_export_performed"
+            } else {
+                "native_vortex_relational_performed"
+            }
+            .into(),
         ),
         (
             "source_io_performed".into(),
@@ -1017,11 +1014,15 @@ fn append_execution_with_footer_open(
         ),
         (
             "resident_footer_open_performed_this_call".into(),
-            footer_opened_this_call
-                .unwrap_or(!reused && result.prepared_file_sources > 0)
+            handle
+                .footer_opened_this_call
+                .unwrap_or(!handle.reused && result.prepared_file_sources > 0)
                 .to_string(),
         ),
-        ("resident_relational_handle_retained".into(), "true".into()),
+        (
+            "resident_relational_handle_retained".into(),
+            handle.retained.to_string(),
+        ),
         (
             "resident_source_generation_validation".into(),
             "all_sources_before_and_after_native_execution_and_final_consumer".into(),
@@ -1047,7 +1048,7 @@ fn append_execution_with_footer_open(
     // Shared sink helpers also report effects; retain one unambiguous value per key.
     for (key, value) in execution_fields
         .into_iter()
-        .chain(schema_binding_fields(result, reused))
+        .chain(schema_binding_fields(result, handle.reused))
     {
         fields.retain(|(existing, _)| existing != &key);
         fields.push((key, value));

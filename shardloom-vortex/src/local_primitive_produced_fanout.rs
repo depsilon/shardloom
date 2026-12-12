@@ -44,17 +44,8 @@ pub fn write_produced_many_controlled<T>(
     ) -> Result<T>,
 ) -> Result<WrittenNativeProducedFanout<T>> {
     super::validate_session_policy(policy, session)?;
-    let admission = replay_spill(request)?;
-    let cancellation = admission.as_ref().map_or_else(
-        || cancellation.clone(),
-        |admission| {
-            CancellationToken::from_shared_flag_with_parent(
-                std::sync::Arc::clone(&admission.cancellation),
-                cancellation,
-            )
-        },
-    );
-    let cancellation = &cancellation;
+    let admission = super::BoundSpill::from_request(request, session)?;
+    let cancellation = &super::BoundSpill::token(admission.as_ref(), cancellation);
     let validate = |path: &std::path::Path| {
         cancellation.check()?;
         for source in sources {
@@ -74,13 +65,8 @@ pub fn write_produced_many_controlled<T>(
     let mut metrics = Metrics::default();
     if let Some(admission) = admission {
         metrics.spill = Some(
-            session.with_native_execution_context(cancellation, |context| {
-                crate::local_primitives::native_relational_spill::State::with_quota_owner(
-                    &admission.policy,
-                    context,
-                    admission.owner,
-                )
-            })?,
+            session
+                .with_native_execution_context(cancellation, |context| admission.start(context))?,
         );
     }
     let mut recorder = None;
@@ -214,58 +200,4 @@ pub fn write_produced_many_controlled<T>(
         outputs,
         replay: replay_report,
     })
-}
-
-struct ReplaySpill {
-    policy: crate::relational_query::VortexRelationalSpillPolicy,
-    owner: crate::query_spill_quota::Owner,
-    cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-fn replay_spill(request: &VortexQueryPrimitiveRequest) -> Result<Option<ReplaySpill>> {
-    use crate::VortexQueryPrimitiveKind as Kind;
-    let config = match request.kind {
-        Kind::SortRows => request
-            .sort_rows
-            .as_ref()
-            .and_then(|request| request.spill.as_ref())
-            .map(|spill| {
-                (
-                    &spill.workspace,
-                    spill.quota_bytes,
-                    spill.memory_bytes,
-                    &spill.quota_owner,
-                    &spill.cancellation,
-                )
-            }),
-        Kind::SimpleAggregate => request
-            .simple_aggregate
-            .as_ref()
-            .and_then(|request| request.spill.as_ref())
-            .map(|spill| {
-                (
-                    &spill.workspace,
-                    spill.quota_bytes,
-                    spill.memory_bytes,
-                    &spill.quota_owner,
-                    &spill.cancellation,
-                )
-            }),
-        _ => None,
-    };
-    config.map(|(workspace, quota_bytes, buffer_bytes, owner, cancellation)| {
-        // Keep the original primitive policy's quota (including a quota too
-        // small for an actual run) until the common store admits physical I/O.
-        // This does not invent a larger quota for a small resident result.
-        if !workspace.is_absolute() || quota_bytes == 0 || buffer_bytes < 1024 * 1024 {
-            return Err(failed("native replay spill requires the original absolute workspace, positive quota and at least 1 MiB buffer"));
-        }
-        Ok(ReplaySpill {
-            policy: crate::relational_query::VortexRelationalSpillPolicy {
-                workspace: workspace.clone(), quota_bytes, buffer_bytes,
-            },
-            owner: owner.clone(),
-            cancellation: std::sync::Arc::clone(cancellation),
-        })
-    }).transpose()
 }

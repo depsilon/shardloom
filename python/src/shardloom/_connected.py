@@ -210,11 +210,59 @@ def _dependencies(frame):
     yield from (source._bound_frame for source in frame._declared_sources() if source._bound_frame is not None)
 
 
+def _typed_stage(module, parent, relation, operation, columns):
+    """Compose native operators on the retained parent, without opening it."""
+    from .query import _limit_operation_parts, _parse_sort_operation_values, _plain_column_name
+
+    def input_relation():
+        return parent.as_relation() if relation is None else relation
+
+    kind = operation.kind
+    if kind == "select" and operation._declaration:
+        expressions = [(node.name, node.bind(module)) for node in operation._declaration]
+        relation = input_relation().project(expressions)
+        columns = tuple(name for name, _ in expressions)
+    elif kind == "filter" and operation._declaration:
+        predicate, = operation._declaration
+        relation = input_relation().filter(predicate.bind(module))
+    elif kind == "sort":
+        direction, keys, nulls = _parse_sort_operation_values(operation.values)
+        if not keys or not all(_plain_column_name(key) for key in keys):
+            return None
+        relation = input_relation().sort([(key, direction == "desc", nulls) for key in keys])
+    elif kind == "limit":
+        parts = _limit_operation_parts(operation.values)
+        if parts is None:
+            raise ValueError("invalid DataFrame limit")
+        count, offset = parts
+        relation = input_relation().limit(int(count), offset=int(offset))
+    else:
+        return None
+    return relation, columns
+
+
+def _source_plan(backend, source, state_for, spill):
+    root = source.relation
+    if root is None:
+        arguments = _input_arguments((source,), state_for)
+        parents = [plan for _, plan in arguments.pop("relations")]
+        if parents:
+            return parents[0]
+        scan = backend.module.Relation.scan(source.uri)
+        return backend.session.plan(scan, **arguments, spill=spill)
+    relations = [(name, state_for(value).plan) for name, value in root.relations]
+    parameters = [(name, native_parameter(backend.module, value)) for name, value in root.parameters]
+    return backend.session.sql(
+        root.statement, **_input_arguments(root.source_bindings, state_for, relations=relations),
+        parameters=parameters, spill=spill,
+    )
+
+
 def native_declaration(backend, frame, spill=None, *, inspect_only=False):
     """Bind a DAG iteratively, without rendering child plans into parent SQL."""
     from ._native_backend import NativePlanState, _checked_native_call
     from ._relational_sql import _render_stages
-    from .query import _quote_sql_local_source_path, _workflow_batch_inputs, _workflow_source_bindings
+    from .query import _workflow_batch_inputs, _workflow_source_bindings
 
     # Inspection may reuse an existing binding. On a cache miss, keep every
     # intermediate local so even a failed explain cannot evict a prepared
@@ -267,19 +315,13 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
             continue
         active.remove(id(current))
         source = current.source
-        root = source.relation
         source_state = state_for(source)
         with source_state.lock:
             if source_state.key == key:
                 plan = source_state.plan
                 references = set(source_state.references)
             else:
-                sources = root.source_bindings if root is not None else (source,)
-                relations = [] if root is None else [(name, state_for(value).plan) for name, value in root.relations]
-                statement = root.statement if root is not None else f"SELECT * FROM {_quote_sql_local_source_path(source.uri)}"
-                parameters = [] if root is None else [(name, native_parameter(backend.module, value)) for name, value in root.parameters]
-                plan = _checked_native_call(backend.session.sql, statement,
-                    **_input_arguments(sources, state_for, relations=relations), parameters=parameters, spill=spill)
+                plan = _checked_native_call(_source_plan, backend, source, state_for, spill)
                 references = set(plan.source_references)
                 source_state.key, source_state.plan = key, plan
                 source_state.references = frozenset(references)
@@ -287,9 +329,20 @@ def native_declaration(backend, frame, spill=None, *, inspect_only=False):
         columns = tuple(name for name, _ in source.schema) or None
         operations = iter(current.operations)
         queued = None
+        relation = None
         while True:
             operation = queued if queued is not None else next(operations, None)
             queued = None
+            if operation is not None:
+                typed = _checked_native_call(_typed_stage, backend.module, plan, relation, operation, columns)
+                if typed is not None:
+                    relation, columns = typed
+                    continue
+            if relation is not None:
+                # Attach the parent owners once per contiguous group. The
+                # declaration alone cannot retain a one-shot input producer.
+                plan = _checked_native_call(backend.session.plan, relation, inputs=[plan], spill=spill)
+                relation = None
             if operation is None:
                 break
             if operation.kind == "observe":

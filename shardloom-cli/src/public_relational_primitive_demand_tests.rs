@@ -14,6 +14,45 @@ fn try_collect_primitive(
     primitive: &str,
     options: &[(&str, &str)],
 ) -> Result<serde_json::Value, ShardLoomError> {
+    collect_with_spill_evidence(fixture, primitive, options, None)
+}
+
+fn assert_metadata_count_delivery(
+    execution: &shardloom_vortex::local_primitives::prepared_relational::ExecutedVortexRelational,
+) {
+    // JSON delivery materializes the answer. Test the input owner
+    // independently so sink evidence cannot hide a payload scan.
+    let input = execution.input.as_ref().unwrap();
+    assert_eq!(
+        (input.metadata_count_sources, input.metadata_count_rows),
+        (1, 4)
+    );
+    assert_eq!(
+        (input.columnar_rows_decoded, input.columnar_row_groups_read),
+        (0, 0)
+    );
+    assert_eq!(
+        (
+            input.columnar_data_read_requests,
+            input.columnar_data_read_bytes
+        ),
+        (0, 0)
+    );
+    assert!(!execution.native_io_certificate.side_effects.data_read);
+    assert!(
+        execution
+            .native_io_certificate
+            .side_effects
+            .data_materialized
+    );
+}
+
+fn collect_with_spill_evidence(
+    fixture: &Fixture,
+    primitive: &str,
+    options: &[(&str, &str)],
+    expected: Option<(u64, u64)>,
+) -> Result<serde_json::Value, ShardLoomError> {
     let mut arguments = vec![
         "sql".to_owned(),
         "--input".into(),
@@ -36,6 +75,11 @@ fn try_collect_primitive(
     }
     let request = PublicWorkflowRouteRequest::parse(arguments.into_iter()).unwrap();
     let plan = super::super::super::super::plan_public_workflow_route(&request);
+    if plan.blocker_id == "cg21.route.spill_not_admitted" {
+        return Err(ShardLoomError::InvalidOperation(
+            plan.diagnostics[0].message.clone(),
+        ));
+    }
     assert_eq!(
         plan.route_id, "native_vortex_relational_collect",
         "{primitive}"
@@ -48,7 +92,6 @@ fn try_collect_primitive(
     .unwrap();
     let (operation, reusable, normalized) = prepare_workflow_in_session(
         &request,
-        None,
         PublicSourcePreparations::default(),
         &session,
         &CancellationToken::default(),
@@ -56,9 +99,16 @@ fn try_collect_primitive(
     )?;
     assert!(reusable);
     assert_eq!(normalized, 1);
+    assert!(
+        operation.output_dtype().is_some(),
+        "static declarations must bind before delivery"
+    );
     let mut observations = Vec::new();
     for _ in 0..2 {
         let result = operation.collect_jsonl(&CancellationToken::default())?;
+        if request.materialization_policy == "zero_decode" {
+            assert_metadata_count_delivery(&result.execution);
+        }
         let rows = result
             .result_jsonl
             .value()
@@ -66,6 +116,12 @@ fn try_collect_primitive(
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(result.execution.input.as_ref().unwrap().columnar_sources, 1);
+        let spill = result.execution.spill.as_ref();
+        assert_eq!(spill.map(|s| (s.quota_bytes, s.buffer_bytes)), expected);
+        if let Some(spill) = spill {
+            assert_eq!(spill.workspace, fixture.0);
+            assert!(spill.peak_disk_bytes <= spill.quota_bytes);
+        }
         assert!(
             !result
                 .execution
@@ -90,6 +146,14 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
     assert_eq!(
         collect_primitive(
             &fixture,
+            "count",
+            &[("--materialization-policy", "zero_decode")]
+        ),
+        serde_json::json!([{"count_all":4}])
+    );
+    assert_eq!(
+        collect_primitive(
+            &fixture,
             "project",
             &[
                 ("--vortex-columns", "value"),
@@ -98,6 +162,18 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
             ]
         ),
         serde_json::json!([{"value":100},{"value":101}])
+    );
+    assert_eq!(
+        collect_primitive(
+            &fixture,
+            "filter_project",
+            &[
+                ("--vortex-predicate", "gte:id:2"),
+                ("--vortex-columns", "value"),
+                ("--sql", "SELECT id FROM source.parquet WHERE id < 2"),
+            ]
+        ),
+        serde_json::json!([{"value":102},{"value":103}])
     );
     assert_eq!(
         collect_primitive(
@@ -114,10 +190,13 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
         collect_primitive(
             &fixture,
             "aggregate",
-            &[(
-                "--vortex-aggregate",
-                r#"{"measures":[{"function":"sum","column":"value","alias":"total"}]}"#
-            ),]
+            &[
+                (
+                    "--vortex-aggregate",
+                    r#"{"measures":[{"function":"sum","column":"value","alias":"total"}]}"#
+                ),
+                ("--sql", "SELECT COUNT(*) AS n FROM source.parquet"),
+            ]
         ),
         serde_json::json!([{"total":406.0}])
     );
@@ -127,6 +206,7 @@ fn explicit_primitive_direct_source_keeps_payload_and_never_creates_preparation(
             "sort_rows",
             &[
                 ("--vortex-columns", "id,value"),
+                ("--sql", "SELECT id FROM source.parquet ORDER BY id LIMIT 1"),
                 (
                     "--vortex-sort-rows",
                     r#"{"order_by":[{"column":"id","descending":true}],"offset":1}"#
@@ -389,5 +469,52 @@ fn primitive_having_preserves_null_mixed_family_and_large_float_ordering() {
             expected,
             "{op} {value}"
         );
+    }
+}
+
+#[test]
+fn explicit_direct_sources_retain_the_original_spill_grant() {
+    let fixture = Fixture::new();
+    for (primitive, flag, mut spec, expected, quota) in [
+        (
+            "sort_rows",
+            "--vortex-sort-rows",
+            serde_json::json!({
+                "order_by":[{"column":"id","descending":true}], "columns":["id"]
+            }),
+            serde_json::json!([{"id":3},{"id":2}]),
+            4096,
+        ),
+        (
+            "aggregate",
+            "--vortex-aggregate",
+            serde_json::json!({
+                "measures":[{"function":"sum","column":"value","alias":"total"}]
+            }),
+            serde_json::json!([{"total":406.0}]),
+            4 << 20,
+        ),
+    ] {
+        let memory = 3 << 20;
+        let shared = serde_json::json!({"workspace":fixture.0, "quota_bytes": 8 << 20, "buffer_bytes":memory}).to_string();
+        let check = |payload: &str, external: bool, grant| {
+            let mut options = vec![(flag, payload)];
+            if primitive == "sort_rows" {
+                options.push(("--vortex-source-order-limit", "2"));
+            }
+            if external {
+                options.push(("--spill", shared.as_str()));
+            }
+            collect_with_spill_evidence(&fixture, primitive, &options, grant)
+        };
+        let rows = check(&spec.to_string(), true, Some((8 << 20, memory))).unwrap();
+        assert_eq!(rows, expected);
+        spec["spill"] =
+            serde_json::json!({"workspace":fixture.0, "quota_bytes":quota, "memory_bytes":memory});
+        let embedded = spec.to_string();
+        let rows = check(&embedded, false, Some((quota, memory))).unwrap();
+        assert_eq!(rows, expected);
+        let error = check(&embedded, true, None).unwrap_err();
+        assert!(error.to_string().contains("declared in both"), "{error}");
     }
 }

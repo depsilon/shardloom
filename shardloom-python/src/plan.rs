@@ -9,6 +9,7 @@ use pyo3::{prelude::*, types::PyDict};
 use shardloom_core::{ExecutionResources, Result};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_runtime::native::{self, PreparedNativeOperation, SqlSource, SqlSourceBinding};
+use shardloom_vortex::local_primitives::prepared_relational::PreparedVortexRelational;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
@@ -21,7 +22,6 @@ use inputs::{InputOwners, Inputs};
 struct Prepared {
     resources: ExecutionResources,
     operation: PreparedNativeOperation,
-    reusable: bool,
 }
 
 #[pyclass(name = "Plan", module = "shardloom._native", frozen)]
@@ -150,10 +150,9 @@ impl PlanCore {
                     .prepared
                     .lock()
                     .map_err(|_| failed("prepared plan ownership poisoned"))?;
-                let reused = prepared
-                    .as_ref()
-                    .is_some_and(|entry| entry.resources == resources && entry.reusable)
-                    && inputs.batches.iter().all(|input| input.streaming);
+                let reused = prepared.as_ref().is_some_and(|entry| {
+                    entry.resources == resources && entry.operation.permits_reuse()
+                }) && inputs.batches.iter().all(|input| input.streaming);
                 if !reused {
                     *prepared = None;
                 }
@@ -181,6 +180,9 @@ impl PlanCore {
                             .push(reader)?;
                         SqlSource::ColumnarStream(schema)
                     } else {
+                        // Streaming readers stay lazy until the operator starts.
+                        // A resident producer is opened here, before execution.
+                        PreparedVortexRelational::preflight_resident_input(session)?;
                         SqlSource::Memory(reader.collect_resident()?)
                     };
                     bindings.push(SqlSourceBinding {
@@ -189,7 +191,7 @@ impl PlanCore {
                     });
                 }
                 if !reused {
-                    let (operation, reusable) = if let Some(declaration) = &self.relation {
+                    let operation = if let Some(declaration) = &self.relation {
                         let (operation, reusable) = declaration.prepare_admitted(
                             resources,
                             session,
@@ -199,18 +201,20 @@ impl PlanCore {
                             admission
                                 .ok_or_else(|| failed("relation metadata admission is absent"))?,
                         )?;
-                        (
-                            PreparedNativeOperation::relational(operation, resources),
-                            reusable,
-                        )
+                        PreparedNativeOperation::relational(operation, resources)
+                            .with_reuse(reusable)
                     } else if let Some(declaration) = &self.workflow {
-                        (declaration.prepare(resources, session, cancellation)?, true)
+                        declaration.prepare(resources, session, cancellation)?
                     } else {
                         return Err(failed("plan has no native declaration"));
                     };
+                    if !operation.permits_reuse() {
+                        // A collection snapshot belongs to this call only. Let
+                        // its handles and leases go even if delivery fails.
+                        return execute(&operation, false, streaming.as_mut());
+                    }
                     *prepared = Some(Prepared {
                         resources,
-                        reusable: reusable && operation.permits_reuse(),
                         operation,
                     });
                 }

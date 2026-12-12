@@ -4731,7 +4731,9 @@ class ReleaseScriptTests(unittest.TestCase):
 
         self.assertEqual(report["status"], "passed", report["blockers"])
         self.assertEqual(report["stable_surface_count"], 12)
-        self.assertEqual(report["diagnostic_code_count"], 22)
+        self.assertEqual(report["diagnostic_code_count"], 24)
+        self.assertIn("SL_TIMEOUT", report["diagnostic_code_order"])
+        self.assertIn("SL_CANCELLED", report["diagnostic_code_order"])
         self.assertEqual(
             report["diagnostic_code_doc_ref"],
             "docs/release/diagnostic-code-stability.md",
@@ -4779,6 +4781,41 @@ class ReleaseScriptTests(unittest.TestCase):
             ),
             report["blockers"],
         )
+
+    def test_observability_checks_the_entire_current_diagnostic_contract(self) -> None:
+        schema = self._load_script_module(
+            "check_v1_api_schema_stability.py", "observability_api_schema_for_test"
+        )
+        support = self._load_script_module(
+            "check_v1_observability_support.py", "observability_contract_for_test"
+        )
+        report = schema.build_report(
+            REPO_ROOT, REPO_ROOT / "docs/release/v1-api-schema-stability-matrix.json"
+        )
+        _, blockers = support.validate_api_schema_report(REPO_ROOT, report)
+        self.assertEqual(blockers, [])
+        codes = report["diagnostic_code_order"]
+        stale = [code for code in codes if code not in ("SL_TIMEOUT", "SL_CANCELLED")]
+        for change in (
+            {"diagnostic_code_count": len(stale), "diagnostic_code_order": stale},
+            {"diagnostic_code_count": len(stale)},
+            {"diagnostic_code_order": codes[::-1]},
+            {"diagnostic_code_order": [*codes[:-1], codes[0]]},
+            {"status": "blocked", "blockers": []},
+        ):
+            with self.subTest(change=change):
+                summary, blockers = support.validate_api_schema_report(REPO_ROOT, report | change)
+                self.assertTrue(blockers)
+                self.assertEqual(summary["status"], "failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in (schema.DIAGNOSTIC_CODE_DOC, schema.DIAGNOSTIC_SOURCE):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                text = (REPO_ROOT / path).read_text(encoding="utf-8")
+                (root / path).write_text(text.replace("- `SL_TIMEOUT`\n", ""), encoding="utf-8")
+            _, blockers = support.validate_api_schema_report(root, report)
+            self.assertTrue(any("stability list" in blocker for blocker in blockers))
 
     def test_v1_observability_support_validator_redacts_command_evidence(self) -> None:
         module = self._load_script_module(
@@ -6289,7 +6326,7 @@ jobs:
         self.assertIn("python_compatibility_matrix", lane_ids)
         self.assertIn("rust_msrv_validation", lane_ids)
 
-    def test_ci_gate_matrix_requires_local_io_replay_and_controls(self) -> None:
+    def test_ci_gate_matrix_requires_saved_replay_and_corruption_controls_once(self) -> None:
         module = self._load_script_module("check_ci_gate_matrix.py", "local_io_ci_contract_test")
         lane = next(lane for lane in module.REQUIRED_LANES if lane.lane_id == "python_tests")
         workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -6297,10 +6334,15 @@ jobs:
         self.assertEqual(module.lane_status(lane, workflow, doc)["status"], "passed")
         commands = [command for command in lane.commands if "local_io" in command]
         self.assertEqual(len(commands), 2)
+        for family in ("shared_key_lookup", "shared_numeric_values"):
+            command = f"python -B -m unittest discover -s scripts -p test_{family}_packet.py -v"
+            self.assertIn(command, lane.commands)
+            commands.append(command)
         for command in commands:
-            with self.subTest(command=command):
-                changed = workflow.replace(command, "echo omitted")
-                self.assertEqual(module.lane_status(lane, changed, doc)["status"], "failed")
+            for replacement in ("echo omitted", f"echo skipped  # {command}", f"{command}\n        run: {command}"):
+                with self.subTest(command=command, replacement=replacement):
+                    changed = workflow.replace(command, replacement)
+                    self.assertEqual(module.lane_status(lane, changed, doc)["status"], "failed")
 
     def test_ci_gate_matrix_requires_windows_native_release_build(self) -> None:
         module = self._load_script_module(

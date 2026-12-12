@@ -386,6 +386,68 @@ fn prepared_join_payload_fixture(keys: &[i64], values: &[f64]) -> Fixture {
 }
 
 #[test]
+fn prepared_join_payload_mask_cannot_capture_a_later_probe_alias() {
+    let fact = prepared_join_payload_fixture(&[1, 2, 3], &[1.0; 3]);
+    let dimension = prepared_join_payload_fixture(&[1, 2, 3], &[2.0; 3]);
+    let selective = prepared_join_payload_fixture(&[102], &[3.0]);
+    let column = |name| ColumnRef::new(name).unwrap();
+    let left = |name, output: &str| VortexRelationalJoinColumn {
+        side: Side::Left,
+        column: column(name),
+        output_column: output.to_owned(),
+    };
+    let join = |input, right, key, columns| {
+        VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: input,
+            right,
+            kind: JoinKind::Inner,
+            keys: vec![VortexRelationalJoinKey {
+                left: column(key),
+                right: column("n"),
+            }],
+            condition: None,
+            columns,
+        }))
+    };
+    for alias in ["visible", "hidden"] {
+        // The original n remains validated, but only other (n + 100) feeds
+        // the second join. Its new name can legally reuse the hidden label.
+        let first = join(
+            fact.scan(),
+            dimension.scan(),
+            "n",
+            vec![left("n", "hidden"), left("other", "payload")],
+        );
+        let projected = project(first, &[("payload", alias)]);
+        let plan = join(
+            projected,
+            selective.scan(),
+            alias,
+            vec![left(alias, "matched")],
+        );
+        let prepared = prepare(&[], &plan);
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("bound plan")
+        };
+        let NodeKind::Join { left, .. } = &root.kind else {
+            panic!("second join")
+        };
+        let NodeKind::Join { spec, .. } = &left.kind else {
+            panic!("alias must be absorbed")
+        };
+        assert!(spec.retained.is_some());
+        assert_eq!(
+            spec.visible_columns().collect::<Vec<_>>(),
+            [(alias, Side::Left, "other")]
+        );
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), [json!({"matched": 102})], "{alias}");
+    }
+}
+
+#[test]
 fn mixed_file_join_narrows_only_the_private_input_and_preserves_hidden_keys() {
     for private_left in [true, false] {
         let private = ParquetFixture::new();

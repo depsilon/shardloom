@@ -26,7 +26,7 @@ pub(super) struct NativeVortexInputBinding {
 impl NativeVortexInputBinding {
     pub(super) fn single(source: &str, pool: &LiveMemoryPool) -> Result<Self> {
         let mut binding = Self::empty("single_file", pool)?;
-        binding.push(source)?;
+        binding.push(Path::new(source))?;
         Ok(binding)
     }
 
@@ -38,7 +38,12 @@ impl NativeVortexInputBinding {
         })
     }
 
-    fn push(&mut self, source: &str) -> Result<()> {
+    fn push(&mut self, path: &Path) -> Result<()> {
+        // Dataset URIs are UTF-8. A replacement character could alias a real
+        // member and silently change cardinality when the listing is sorted.
+        let source = path
+            .to_str()
+            .ok_or_else(|| failed("native Vortex input paths must be valid UTF-8"))?;
         reserve_additional(&mut self.sources, 1, &mut self.lease)?;
         self.sources.push(copy_text(source, &mut self.lease)?);
         Ok(())
@@ -48,6 +53,7 @@ impl NativeVortexInputBinding {
         self.sources.len() > 1
     }
 
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(super) fn evidence_fields(&self) -> Vec<(String, String)> {
         vec![
             (
@@ -82,9 +88,8 @@ impl NativeVortexInputBinding {
 
 /// Charge control/path workspace before even probing the filesystem. The
 /// workspace covers path copies and filesystem iterator metadata, not process RSS.
-fn inspect_workspace(pool: &LiveMemoryPool, path: &str) -> Result<MemoryLease> {
-    let bytes = path
-        .len()
+fn inspect_workspace(pool: &LiveMemoryPool, path_bytes: usize) -> Result<MemoryLease> {
+    let bytes = path_bytes
         .checked_mul(8)
         .and_then(|n| n.checked_add(4096))
         .and_then(|n| u64::try_from(n).ok())
@@ -103,7 +108,7 @@ pub(super) fn is_collection(
     cancellation: &CancellationToken,
 ) -> Result<bool> {
     cancellation.check()?;
-    let _inspection = inspect_workspace(pool, input)?;
+    let _inspection = inspect_workspace(pool, input.len())?;
     let path = local_path(input);
     let collection = path.is_dir() || (manifest_candidate(path) && path.is_file());
     cancellation.check()?;
@@ -116,7 +121,7 @@ pub(super) fn bind(
     cancellation: &CancellationToken,
 ) -> Result<NativeVortexInputBinding> {
     cancellation.check()?;
-    let _inspection = inspect_workspace(pool, input)?;
+    let _inspection = inspect_workspace(pool, input.len())?;
     let path = local_path(input);
     let binding = if path.is_dir() {
         directory_binding(path, pool, cancellation)?
@@ -181,7 +186,7 @@ fn directory_binding(
         if path.is_dir() {
             push_directory(&path, pool, &mut frames, &mut stack_lease)?;
         } else if vortex_file(&path) {
-            binding.push(&path.to_string_lossy())?;
+            binding.push(&path)?;
         }
     }
     binding.sources.sort_unstable();
@@ -208,7 +213,7 @@ fn push_directory(
     stack_lease: &mut MemoryLease,
 ) -> Result<()> {
     reserve_additional(frames, 1, stack_lease)?;
-    let lease = inspect_workspace(pool, &path.to_string_lossy())?;
+    let lease = inspect_workspace(pool, path.as_os_str().len())?;
     let identity = path
         .canonicalize()
         .map_err(|error| io_error("directory identity", &error))?;
@@ -271,8 +276,8 @@ fn manifest_binding(
         let raw_path = value
             .as_str()
             .ok_or_else(|| failed("native Vortex input manifest entries must be strings"))?;
-        let _path_workspace = inspect_workspace(pool, raw_path)?;
-        let _base_workspace = inspect_workspace(pool, &base.to_string_lossy())?;
+        let _path_workspace = inspect_workspace(pool, raw_path.len())?;
+        let _base_workspace = inspect_workspace(pool, base.as_os_str().len())?;
         let entry = Path::new(raw_path);
         let resolved = if entry.is_absolute() {
             entry.to_path_buf()
@@ -291,7 +296,7 @@ fn manifest_binding(
                 resolved.display()
             )));
         }
-        binding.push(&resolved.to_string_lossy())?;
+        binding.push(&resolved)?;
     }
     // Check duplicates without copying source text or changing manifest order.
     let mut order_lease = pool.reserve(0)?;

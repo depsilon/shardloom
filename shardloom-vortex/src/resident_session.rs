@@ -1111,9 +1111,9 @@ impl PreparedVortexSource {
     /// Include hard links and symlinks when rejecting an input as a write target.
     /// # Errors
     /// Rejects inaccessible destination metadata and preparation-input aliases.
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub fn aliases_file(&self, path: &Path) -> Result<bool> {
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if let Some(preparation) = &self.0.preparation {
             for source in &preparation.sources {
                 source.validate_destination(path)?;
@@ -1729,6 +1729,19 @@ pub struct OwnedVortexResultBatch {
 }
 
 impl OwnedVortexResultBatch {
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn with_file_scan_evidence(
+        self,
+        file_scan_evidence: NativeFileScanEvidence,
+        metadata: Option<MemoryLease>,
+    ) -> Self {
+        Self {
+            file_scan_evidence,
+            _file_scan_metadata: metadata,
+            ..self
+        }
+    }
+
     /// Completed native-file work from a direct projection result. Results
     /// produced by composed operators carry their evidence in the accompanying
     /// execution certificate. Empty evidence does not establish zero reads.
@@ -1976,7 +1989,7 @@ impl PreparedVortexProjection {
             slot_lease.preserve_if_previously_completed_and_healthy();
         }
         drop(slot_lease);
-        let (rows, logical_bytes) = scan_result?;
+        let (rows, logical_bytes, _) = scan_result?;
         cancelled?;
         validated?;
         #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -2008,7 +2021,7 @@ impl PreparedVortexProjection {
         &self,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<(u64, u64)> {
+    ) -> Result<(u64, u64, bool)> {
         let result = self
             .source
             .with_admitted_native_execution(context, |file, context| {
@@ -2022,7 +2035,7 @@ impl PreparedVortexProjection {
         file: &VortexFile,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<(u64, u64)> {
+    ) -> Result<(u64, u64, bool)> {
         #[cfg(all(feature = "vortex-local-primitives", unix))]
         let observation = crate::local_primitives::native_file_scan_evidence::Observation::bound(
             &self.source,
@@ -2041,7 +2054,7 @@ impl PreparedVortexProjection {
         if pruned == Some(true) {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             observation.complete(&self.source, context, 0, 0, 1, 1)?;
-            return Ok((0, 0));
+            return Ok((0, 0, true));
         }
         let scan = file
             .scan()
@@ -2101,7 +2114,7 @@ impl PreparedVortexProjection {
             u64::from(pruned.is_some()),
             0,
         )?;
-        Ok((rows, logical_bytes))
+        Ok((rows, logical_bytes, false))
     }
 }
 

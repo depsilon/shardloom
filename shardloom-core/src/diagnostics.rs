@@ -94,6 +94,8 @@ pub enum DiagnosticCode {
     ObjectStoreUnsupported,
     CommitNotAtomic,
     ResourceBudgetExceeded,
+    Timeout,
+    Cancelled,
     NoFallbackExecution,
 }
 
@@ -122,6 +124,8 @@ impl DiagnosticCode {
             Self::ObjectStoreUnsupported => "SL_OBJECT_STORE_UNSUPPORTED",
             Self::CommitNotAtomic => "SL_COMMIT_NOT_ATOMIC",
             Self::ResourceBudgetExceeded => "SL_RESOURCE_BUDGET_EXCEEDED",
+            Self::Timeout => "SL_TIMEOUT",
+            Self::Cancelled => "SL_CANCELLED",
             Self::NoFallbackExecution => "SL_NO_FALLBACK_EXECUTION",
         }
     }

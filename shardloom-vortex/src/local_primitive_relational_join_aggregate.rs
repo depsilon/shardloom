@@ -172,18 +172,46 @@ impl<'a> Plan<'a> {
         }))
     }
 
-    fn stage_validation_infallible(&self, stage: &Stage<'_>) -> bool {
+    fn stage_validation_infallible(
+        &self,
+        stage: &Stage<'_>,
+        prepared: &PreparedVortexRelational,
+        used_footer: &mut bool,
+    ) -> bool {
         stage.validation.values.iter().all(|origin| {
-            let dtype = if origin.source == 0 {
-                self.fact.fields.get(origin.column).map(|(_, dtype)| dtype)
+            let source = if origin.source == 0 {
+                self.fact
             } else {
-                self.stages
-                    .values
-                    .get(origin.source - 1)
-                    .and_then(|dim| dim.right.fields.get(origin.column))
-                    .map(|(_, dtype)| dtype)
+                let Some(dim) = self.stages.values.get(origin.source - 1) else {
+                    return false;
+                };
+                dim.right
             };
-            dtype.is_some_and(super::super::native_relational_probe_filter::is_infallible_key_dtype)
+            let Some((name, dtype)) = source.fields.get(origin.column) else {
+                return false;
+            };
+            if super::super::native_relational_probe_filter::is_infallible_key_dtype(dtype) {
+                return true;
+            }
+            // A later membership filter can omit earlier matches. Preserve
+            // their validation unless the exact fact file proves every
+            // non-null value finite. Derived and dimension fields stay put.
+            if origin.source == 0
+                && matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _))
+                && let NodeKind::Scan {
+                    source: super::ScanSource::File(index),
+                    columns,
+                    residual: None,
+                    ..
+                } = source.semantic_kind()
+                && columns.get(origin.column) == Some(name)
+                && let Some(file) = prepared.sources.get(*index)
+                && super::provider::finite_payload(file.file(), name, dtype)
+            {
+                *used_footer = true;
+                return true;
+            }
+            false
         })
     }
 
@@ -241,13 +269,17 @@ impl<'a> Plan<'a> {
         let mut fact_probe_filters = Vec::new();
         let target = super::fact_probe_filter_target(&self.fact.kind);
         if target != super::FactProbeFilterTarget::UnsupportedOrMemory {
+            let mut used_footer = false;
             for (stage_idx, (join, stage)) in
                 joins.values.iter().zip(&self.stages.values).enumerate()
             {
+                // Earlier stages were already verified on previous iterations.
                 if stage_idx > 0
-                    && !self.stages.values[..stage_idx]
-                        .iter()
-                        .all(|earlier| self.stage_validation_infallible(earlier))
+                    && !self.stage_validation_infallible(
+                        &self.stages.values[stage_idx - 1],
+                        prepared,
+                        &mut used_footer,
+                    )
                 {
                     break;
                 }
@@ -272,6 +304,9 @@ impl<'a> Plan<'a> {
                         (fact_dtype == stage_dtype).then(|| fact_name.clone())
                     });
                     if let Some(mut mapped) = remapped {
+                        if used_footer {
+                            metrics.pipeline.finite_join_filter.set(true);
+                        }
                         if direct && target == super::FactProbeFilterTarget::FileOrRetained {
                             mapped.bloom = None;
                         }

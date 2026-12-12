@@ -812,13 +812,9 @@ fn join_pushdown_side(
     };
     let mut side: Option<Side> = None;
     for col_name in referenced {
-        let found_side = spec
-            .fields
-            .iter()
-            .zip(&spec.columns)
-            .enumerate()
-            .find(|(idx, ((out_name, _), _))| spec.retains(*idx) && out_name == col_name)
-            .map(|(_, (_, (col_side, _)))| *col_side)?;
+        let (_, found_side, _) = spec
+            .visible_columns()
+            .find(|(name, _, _)| *name == col_name)?;
         match side {
             Some(prev) if prev != found_side => return None,
             Some(_) => {}
@@ -837,11 +833,9 @@ fn join_side_column_map(
     referenced: &BTreeSet<String>,
 ) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    for (idx, ((out_name, _), (col_side, src_name))) in
-        spec.fields.iter().zip(&spec.columns).enumerate()
-    {
-        if spec.retains(idx) && *col_side == side && referenced.contains(out_name) {
-            map.insert(out_name.clone(), src_name.clone());
+    for (out_name, col_side, src_name) in spec.visible_columns() {
+        if col_side == side && referenced.contains(out_name) {
+            map.insert(out_name.to_owned(), src_name.to_owned());
         }
     }
     map

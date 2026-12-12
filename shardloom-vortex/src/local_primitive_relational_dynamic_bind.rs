@@ -318,7 +318,9 @@ impl<'a> Binder<'a> {
         self.charge_named_fields(result.fields())?;
         for (name, dtype) in result.fields() {
             super::validate_name(name)?;
-            super::validate_key(dtype, self.schema_scope())?;
+            // The pivot has already checked its input keys. Mixed fill or
+            // margin values are output payloads and cannot become keys.
+            super::validate_payload(dtype, self.schema_scope())?;
         }
         super::validate_unique(result.fields())?;
         self.charge(std::mem::size_of::<

@@ -110,6 +110,32 @@ impl DictReader {
         })
     }
 
+    // Only the live codes may feed an expression that could fail. Restrict
+    // before applying any scalar function, including a fallible descendant
+    // of a comparison. The retained domain itself stays in its native layout.
+    fn evaluate_selected(
+        &self,
+        row_range: &Range<u64>,
+        expr: &BoundExpression,
+        mask: MaskFuture,
+    ) -> VortexResult<BoxFuture<'static, VortexResult<ArrayRef>>> {
+        let identity = root().bind(self.codes.dtype())?;
+        let live = self
+            .codes
+            .projection_evaluation(row_range, &identity, mask)?;
+        let domain = self.values_array();
+        let expr = expr.clone();
+        Ok(async move {
+            let codes = live.await?;
+            if codes.is_empty() {
+                return Ok(vortex_array::Canonical::empty(expr.dtype()).into_array());
+            }
+            let selected = domain.await.map_err(VortexError::from)?.take(codes)?;
+            selected.apply_bound(&expr)
+        }
+        .boxed())
+    }
+
     fn values_array(&self) -> SharedArrayFuture {
         // We capture the name, so it may be wrong if we re-use the same reader within multiple
         // different parent readers. But that's rare...
@@ -160,10 +186,8 @@ impl DictReader {
     }
 
     fn values_eval(&self, expr: BoundExpression) -> SharedArrayFuture {
-        // This is unsound since we cannot be sure that all the values are referenced in the query
-        // after applying the filter, so if the expression is fallible this might fail when it
-        // shouldn't.
-        // TODO(joe): fixme
+        // The filter checks the whole expression for fallibility and the code
+        // stream for nullability before sharing a value-domain evaluation.
 
         let key = ExactBoundExpr(expr.clone());
 
@@ -232,6 +256,25 @@ fn split_expression_for_pushdown(
     }
 }
 
+fn needs_selected_rows(expr: &BoundExpression) -> VortexResult<bool> {
+    use vortex_array::expr::traversal::{TraversalOrder, pre_order_visit_down};
+
+    if expr.is_root() {
+        return Ok(false);
+    }
+    let mut required = false;
+    pre_order_visit_down(expr, |node| {
+        if let Some(function) = node.as_scalar()
+            && !function.signature().is_infallible()
+        {
+            required = true;
+            return Ok(TraversalOrder::Stop);
+        }
+        Ok(TraversalOrder::Continue)
+    })?;
+    Ok(required)
+}
+
 impl LayoutReader for DictReader {
     fn name(&self) -> &Arc<str> {
         &self.name
@@ -273,7 +316,22 @@ impl LayoutReader for DictReader {
         expr: &BoundExpression,
         mask: MaskFuture,
     ) -> VortexResult<MaskFuture> {
-        // TODO(joe): fix up expr partitioning with fallibility and strictness annotations
+        // A nullable code can contribute a true result for a non-strict
+        // predicate. Rebuild the full mask by rank after live-row evaluation.
+        if self.codes.dtype().is_nullable() || needs_selected_rows(expr)? {
+            let selected = self.evaluate_selected(row_range, expr, mask.clone())?;
+            let session = self.session.clone();
+            return Ok(MaskFuture::new(mask.len(), async move {
+                let original = mask.await?;
+                if original.all_false() {
+                    return Ok(original);
+                }
+                let predicate = selected.await?.fill_null(false)?;
+                let retained = predicate.execute::<Mask>(&mut session.create_execution_ctx())?;
+                Ok(original.intersect_by_rank(&retained))
+            }));
+        }
+
         let values_eval = self.values_eval(expr.clone());
 
         // We register interest on the entire codes row_range for now, there
@@ -307,7 +365,9 @@ impl LayoutReader for DictReader {
         expr: &BoundExpression,
         mask: MaskFuture,
     ) -> VortexResult<BoxFuture<'static, VortexResult<ArrayRef>>> {
-        // TODO: fix up expr partitioning with fallibility and strictness annotations
+        if needs_selected_rows(expr)? {
+            return self.evaluate_selected(row_range, expr, mask);
+        }
         let codes_root = root().bind(self.codes.dtype())?;
         let codes_eval = self
             .codes
@@ -337,20 +397,25 @@ impl LayoutReader for DictReader {
                 .vortex_expect("must construct dict values array evaluation")
                 .map_err(Arc::new)
                 .map(move |array| {
-                    Ok(
-                        Shared::with_storage_allocator(array?.apply_bound(&inner)?, storage_allocator)
-                            .into_array(),
+                    Ok(Shared::with_storage_allocator(
+                        array?.apply_bound(&inner)?,
+                        storage_allocator,
                     )
+                    .into_array())
                 })
                 .boxed()
                 .shared()
         } else {
             self.values_array()
         };
-        let all_values_referenced = self.layout.has_all_values_referenced();
+        // The layout describes the full code stream. A projection can only
+        // remove positions, so the resolved length also covers pending masks.
+        let full_len = self.layout.row_count();
+        let full_domain = self.layout.has_all_values_referenced() && *row_range == (0..full_len);
         Ok(async move {
             let (values, codes) = try_join!(values_eval.map_err(VortexError::from), codes_eval)?;
 
+            let all_values_referenced = full_domain && codes.len() as u64 == full_len;
             // SAFETY: Layout was validated at write time.
             //  * The codes dtype is guaranteed to be an integer type from the layout
             //  * The codes child reader ensures the correct dtype.
@@ -763,6 +828,203 @@ mod tests {
                 .into_array();
             assert_arrays_eq!(actual, expected, &mut ctx);
         })
+    }
+
+    // Writers may omit the optional reference fact. Model an incoming layout
+    // where the complete file truthfully declares every dictionary entry used.
+    async fn complete_domain_reader(session: &VortexSession) -> crate::LayoutReaderRef {
+        use vortex_array::arrays::PrimitiveArray;
+
+        dict_reader(
+            session,
+            PrimitiveArray::from_iter([0_i32, 7]).into_array(),
+            PrimitiveArray::from_iter([0_u8, 1, 1, 1, 1, 1, 1, 1]).into_array(),
+        )
+        .await
+    }
+
+    async fn dict_reader(
+        session: &VortexSession,
+        values: ArrayRef,
+        codes: ArrayRef,
+    ) -> crate::LayoutReaderRef {
+        let segments = Arc::new(TestSegments::default());
+        let child = async |input: ArrayRef| {
+            let (start, end) = SequenceId::root().split();
+            FlatLayoutStrategy::default()
+                .write_stream(
+                    ArrayContext::empty().into(),
+                    Arc::<TestSegments>::clone(&segments),
+                    SequentialStreamAdapter::new(
+                        input.dtype().clone(),
+                        input.to_array_stream().sequenced(start),
+                    )
+                    .sendable(),
+                    end,
+                    session,
+                )
+                .await
+                .unwrap()
+        };
+        let values = child(values).await;
+        let codes = child(codes).await;
+        let complete =
+            super::DictLayout::new_with_all_values_referenced(values, codes, true).into_layout();
+        complete
+            .new_reader("numbers".into(), segments, session, &Default::default())
+            .unwrap()
+    }
+
+    #[test]
+    fn dict_selection_null_codes_and_null_values_recover_their_original_positions() {
+        use vortex_array::arrays::PrimitiveArray;
+        use vortex_array::expr::is_null;
+        use vortex_mask::Mask;
+
+        block_on(|handle| async move {
+            let session = session_with_handle(handle);
+            let values = PrimitiveArray::from_option_iter([Some(0_i32), Some(7), None]);
+            let codes = PrimitiveArray::from_option_iter([
+                Some(0_u8),
+                None,
+                Some(1),
+                Some(2),
+                None,
+                Some(0),
+                Some(1),
+                None,
+            ]);
+            let reader = dict_reader(&session, values.into_array(), codes.into_array()).await;
+            let expression = is_null(root()).bind(reader.dtype()).unwrap();
+            // Select physical positions 1, 2, 3, 6 and 7. Positions 1 and 7
+            // have null codes. Position 3 has a valid code for a null value.
+            // The null at position 4 is not live and must never reappear.
+            let selected = MaskFuture::new(7, async {
+                Ok(Mask::from_iter([
+                    true, true, true, false, false, true, true,
+                ]))
+            });
+            let filtered = reader
+                .filter_evaluation(&(1..8), &expression, selected.clone())
+                .unwrap()
+                .await
+                .unwrap();
+            assert_eq!(
+                filtered,
+                Mask::from_iter([true, false, true, false, false, false, true])
+            );
+            let projected = reader
+                .projection_evaluation(&(1..8), &expression, selected)
+                .unwrap()
+                .await
+                .unwrap();
+            let expected = BoolArray::from_iter([true, false, true, false, true]);
+            assert_arrays_eq!(projected, expected, &mut session.create_execution_ctx());
+        });
+    }
+
+    #[test]
+    fn dict_selection_extrema_obey_the_returned_codes() {
+        use vortex_array::aggregate_fn::NumericalAggregateOpts;
+        use vortex_array::aggregate_fn::fns::min_max::min_max;
+        use vortex_mask::Mask;
+
+        block_on(|handle| async move {
+            let session = session_with_handle(handle);
+            let reader = complete_domain_reader(&session).await;
+            let mut ctx = session.create_execution_ctx();
+            let expr = root().bind(reader.dtype()).unwrap();
+            for (range, mask, minimum) in [
+                (0..8, MaskFuture::new_true(8), 0),
+                (1..8, MaskFuture::new_true(7), 7),
+                (
+                    0..8,
+                    MaskFuture::new(8, async { Ok(Mask::from_iter((0..8).map(|i| i > 0))) }),
+                    7,
+                ),
+            ] {
+                let selected = reader
+                    .projection_evaluation(&range, &expr, mask)
+                    .unwrap()
+                    .await
+                    .unwrap();
+                let stats = min_max(&selected, &mut ctx, NumericalAggregateOpts::default())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(i32::try_from(&stats.min).unwrap(), minimum, "{range:?}");
+                assert_eq!(i32::try_from(&stats.max).unwrap(), 7);
+            }
+        });
+    }
+
+    #[test]
+    fn dict_selection_filter_validates_only_live_rows() {
+        use vortex_array::expr::binary;
+        use vortex_array::scalar_fn::fns::operators::Operator;
+        use vortex_mask::Mask;
+
+        block_on(|handle| async move {
+            let session = session_with_handle(handle);
+            let reader = complete_domain_reader(&session).await;
+            let quotient = binary(Operator::Div, lit(49_i32), root());
+            let expr = eq(quotient, lit(7_i32)).bind(reader.dtype()).unwrap();
+            let selected = Mask::from_iter((0..8).map(|i| i % 2 == 1));
+            let filtered = reader
+                .filter_evaluation(&(0..8), &expr, MaskFuture::ready(selected.clone()))
+                .unwrap()
+                .await
+                .unwrap();
+            assert_eq!(filtered, selected);
+            let complete = reader
+                .filter_evaluation(&(0..8), &expr, MaskFuture::new_true(8))
+                .unwrap()
+                .await;
+            assert!(
+                complete.is_err(),
+                "selecting zero must restore the division failure"
+            );
+        });
+    }
+
+    #[test]
+    fn dict_selection_projection_handles_empty_sparse_and_complete_masks() {
+        use vortex_array::arrays::PrimitiveArray;
+        use vortex_array::expr::binary;
+        use vortex_array::scalar_fn::fns::operators::Operator;
+        use vortex_mask::Mask;
+
+        block_on(|handle| async move {
+            let session = session_with_handle(handle);
+            let reader = complete_domain_reader(&session).await;
+            let quotient = binary(Operator::Div, lit(42_i32), root())
+                .bind(reader.dtype())
+                .unwrap();
+            let mut ctx = session.create_execution_ctx();
+            for (mask, expected) in [
+                (Mask::new_false(8), vec![]),
+                (
+                    Mask::from_iter((0..8).map(|i| i == 1 || i == 7)),
+                    vec![6_i32, 6],
+                ),
+            ] {
+                let projected = reader
+                    .projection_evaluation(&(0..8), &quotient, MaskFuture::ready(mask))
+                    .unwrap()
+                    .await
+                    .unwrap();
+                assert_arrays_eq!(projected, PrimitiveArray::from_iter(expected), &mut ctx);
+            }
+            let selected = reader
+                .projection_evaluation(&(0..8), &quotient, MaskFuture::new_true(8))
+                .unwrap()
+                .await;
+            let result =
+                selected.and_then(|array| array.execute::<vortex_array::Canonical>(&mut ctx));
+            assert!(
+                result.is_err(),
+                "the full projection must evaluate the zero"
+            );
+        });
     }
 
     fn pushed_inner(exprs: impl IntoIterator<Item = Expression>) -> Expression {

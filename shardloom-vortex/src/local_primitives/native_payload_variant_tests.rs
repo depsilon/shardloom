@@ -233,6 +233,73 @@ fn native_variant_dictionary_chunks_and_constant_null_keep_selected_coordinates(
 }
 
 #[test]
+fn native_variant_scalar_selection_preserves_types_nulls_and_detached_ownership() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let indices = index_array(4, true, context, |row| {
+                Ok([Some(6), None, Some(0), Some(6)][row])
+            })?;
+            let all_present = index_array(2, false, context, |row| Ok(Some(row)))?;
+            let dtype = DType::Variant(Nullability::Nullable);
+            let mut execution = context.native_session().create_execution_ctx();
+            for expected in [
+                Scalar::from(true),
+                Scalar::from(i64::MIN),
+                Scalar::from(u64::MAX),
+                Scalar::from(-3.25_f64),
+                Scalar::from("a detached constant λ with a long payload"),
+            ] {
+                let source = ConstantArray::new(Scalar::variant(expected.clone()), 7).into_array();
+                let before = context.memory().snapshot().reserved_bytes;
+                validate_selection(&source, &indices, &dtype, context)?;
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                let selected = take(&source, &indices, &dtype, context)?;
+                let repeated = take(&source, &all_present, &dtype, context)?;
+                drop(source);
+                assert!(selected.is_invalid(1, &mut execution).unwrap());
+                for (array, rows) in [(&selected, &[0, 2, 3][..]), (&repeated, &[0, 1][..])] {
+                    assert_eq!(array.dtype(), &dtype);
+                    for &row in rows {
+                        let scalar = array.execute_scalar(row, &mut execution).unwrap();
+                        assert_eq!(
+                            scalar,
+                            Scalar::variant(expected.clone()).cast(&dtype).unwrap()
+                        );
+                    }
+                }
+                drop(selected);
+                drop(repeated);
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            }
+            let unsupported =
+                ConstantArray::new(Scalar::variant(Scalar::from(12_i32)), 7).into_array();
+            let before = context.memory().snapshot();
+            let error = take(&unsupported, &indices, &dtype, context).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported constant Variant payload"),
+                "{error}"
+            );
+            let source =
+                ConstantArray::new(Scalar::variant(Scalar::from("payload")), 7).into_array();
+            let blocker = context
+                .memory()
+                .reserve(before.limit_bytes - before.reserved_bytes - 1024)?;
+            assert!(take(&source, &indices, &dtype, context).is_err());
+            drop(blocker);
+            assert_eq!(
+                context.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn native_variant_malformed_selected_bytes_fail_without_observing_unselected_values() {
     let source = ParquetVariant::try_new(
         Validity::NonNullable,

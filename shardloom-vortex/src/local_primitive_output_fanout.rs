@@ -17,11 +17,25 @@ use std::{
 
 #[path = "local_primitive_output_fanout_producer.rs"]
 mod producer;
+pub use producer::write_prepared_primitive;
 
-/// Every committed primitive output and the single native replay, when needed.
+/// Stable public projection of committed primitive outputs and replay evidence.
+/// Callers can continue to destructure the original result without a session lease.
 pub struct WrittenVortexPrimitiveFanout {
     pub outputs: Vec<super::VortexLocalPrimitiveRowExportReport>,
+    #[cfg(feature = "vortex-write")]
     pub replay: Option<super::prepared_relational::VortexRelationalOutputReplay>,
+}
+
+/// A held source exposes the complete execution to the command adapter.
+#[cfg(feature = "vortex-write")]
+pub use super::prepared_relational::WrittenVortexRelationalFanout;
+
+/// A single directly streamed output when replay is not compiled.
+#[cfg(not(feature = "vortex-write"))]
+pub struct WrittenVortexRelationalFanout {
+    pub execution: super::prepared_relational::ExecutedVortexRelational,
+    pub outputs: Vec<super::VortexLocalPrimitiveRowExportReport>,
 }
 
 /// Coordinate native primitive outputs with one retained source and resource grant.
@@ -40,7 +54,7 @@ pub fn write_primitive(
         targets,
         overwrite,
         policy,
-        &source,
+        source,
         &CancellationToken::default(),
     )
     .map(|written| written.outputs)
@@ -92,55 +106,28 @@ pub fn write_primitive_with_replay_in_session(
         session,
         cancellation,
     )?;
-    write_primitive_with_source(request, targets, overwrite, policy, &source, cancellation)
+    let result =
+        write_primitive_with_source(request, targets, overwrite, policy, source, cancellation)?;
+    Ok(WrittenVortexPrimitiveFanout {
+        outputs: result.outputs,
+        #[cfg(feature = "vortex-write")]
+        replay: result.replay,
+    })
 }
 
+/// Write through a held source, preserving the operation and scan evidence.
+/// # Errors
+/// Rejects invalid destinations, a replaced source and all preparation,
+/// execution, cancellation or publication failures.
 pub(super) fn write_primitive_with_source(
     request: &super::VortexQueryPrimitiveRequest,
     targets: &[(PathBuf, Format)],
     overwrite: bool,
     policy: super::VortexLocalPrimitiveExecutionPolicy,
-    source: &PreparedVortexSource,
+    source: PreparedVortexSource,
     cancellation: &CancellationToken,
-) -> Result<WrittenVortexPrimitiveFanout> {
-    preflight_targets(targets, overwrite)?;
-    if targets.len() > 1 {
-        return producer::write(request, targets, overwrite, policy, source, cancellation);
-    }
-    let mut reports = write(
-        targets,
-        overwrite,
-        |path| {
-            cancellation.check()?;
-            source.validate_generation()?;
-            cancellation.check()?;
-            if source.aliases_file(path)? {
-                return Err(failed("source and output must be different files"));
-            }
-            cancellation.check()?;
-            Ok(())
-        },
-        |path, format| {
-            cancellation.check()?;
-            super::prepared_dispatch::try_write_source_controlled(
-                request,
-                path,
-                format,
-                false,
-                policy,
-                source.clone(),
-                cancellation,
-            )?
-            .ok_or_else(|| failed("native primitive output schema is not admitted"))
-        },
-    )?;
-    for (report, (path, _)) in reports.iter_mut().zip(targets) {
-        report.output_path = path.display().to_string();
-    }
-    Ok(WrittenVortexPrimitiveFanout {
-        outputs: reports,
-        replay: None,
-    })
+) -> Result<WrittenVortexRelationalFanout> {
+    producer::write(request, targets, overwrite, policy, source, cancellation)
 }
 
 /// Write a bounded set of outputs using the supplied existing native adapter.
@@ -200,15 +187,28 @@ impl<T> Staged<T> {
             validate(&plan.target_path)?;
         }
         for (index, (output, _directory)) in self.outputs.iter_mut().enumerate() {
-            if let Err(error) = output.commit() {
+            // The preceding publication may have raced cancellation or a
+            // generation change. Recheck before exposing another target and
+            // preserve the same partial-publication evidence on either error.
+            let ready = if index == 0 {
+                Ok(())
+            } else {
+                validate(&self.plans[index].target_path)
+            };
+            if let Err(error) = ready.and_then(|()| output.commit()) {
                 let published = self.plans[..index]
                     .iter()
                     .map(|plan| plan.target_path.display().to_string())
                     .collect::<Vec<_>>();
-                return Err(failed(&format!(
+                let message = format!(
                     "fanout publication failed at {}: {error}; previously published complete outputs are preserved: {published:?}; inspect the failing target before retrying",
                     self.plans[index].target_path.display()
-                )));
+                );
+                return Err(match error {
+                    ShardLoomError::Timeout(_) => ShardLoomError::Timeout(message),
+                    ShardLoomError::Cancelled(_) => ShardLoomError::Cancelled(message),
+                    _ => failed(&message),
+                });
             }
         }
         Ok(self.results)
@@ -302,6 +302,6 @@ fn failed(reason: &str) -> ShardLoomError {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "local_primitive_output_fanout_tests.rs"]
 mod tests;

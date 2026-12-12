@@ -445,6 +445,10 @@ pub type Result<T> = std::result::Result<T, ShardLoomError>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShardLoomError {
     InvalidOperation(String),
+    /// A cooperative execution deadline expired, including a parent deadline.
+    Timeout(String),
+    /// The owning operation or its parent explicitly cancelled the work.
+    Cancelled(String),
     NotImplemented(String),
     Message(String),
     /// An explicitly invoked application function failed. The owned cause
@@ -471,6 +475,15 @@ impl PartialEq for ApplicationFunctionFailure {
 impl Eq for ApplicationFunctionFailure {}
 
 impl ShardLoomError {
+    /// A field can be missing during SQL binding or when applying a typed
+    /// projection to the same prepared input.
+    #[must_use]
+    pub fn missing_input_column(name: &str) -> Self {
+        Self::InvalidOperation(format!(
+            "column {name:?} is not present in the native input schema; no fallback execution was attempted and external_engine_invoked=false"
+        ))
+    }
+
     /// Construct a new error with a human-readable message.
     #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
@@ -496,6 +509,8 @@ impl ShardLoomError {
     pub fn message(&self) -> &str {
         match self {
             Self::InvalidOperation(message)
+            | Self::Timeout(message)
+            | Self::Cancelled(message)
             | Self::NotImplemented(message)
             | Self::Message(message) => message,
             Self::ApplicationFunction(failure) => &failure.message,
@@ -509,6 +524,26 @@ impl ShardLoomError {
     #[must_use]
     pub fn to_diagnostic(&self) -> Diagnostic {
         match self {
+            Self::Timeout(message) => Diagnostic::new(
+                DiagnosticCode::Timeout,
+                DiagnosticSeverity::Error,
+                DiagnosticCategory::Execution,
+                "Execution deadline exceeded.",
+                Some("execution".into()),
+                Some(message.clone()),
+                Some("Check any published outputs, then reduce the work or allow a longer deadline for a new action.".into()),
+                FallbackStatus::disabled_by_policy(),
+            ),
+            Self::Cancelled(message) => Diagnostic::new(
+                DiagnosticCode::Cancelled,
+                DiagnosticSeverity::Error,
+                DiagnosticCategory::Execution,
+                "Execution cancelled.",
+                Some("execution".into()),
+                Some(message.clone()),
+                Some("Check any published outputs before starting a new action.".into()),
+                FallbackStatus::disabled_by_policy(),
+            ),
             Self::InvalidOperation(message) => Diagnostic::invalid_input(
                 "operation",
                 message.clone(),

@@ -1,4 +1,4 @@
-//! Exact held-file facts used only by fully bound typed scan predicates.
+//! Exact held-file facts for predicates, aggregates and join payload validation.
 
 use super::plan::predicate_preserves_typed_semantics;
 use shardloom_core::{ColumnRef, ComparisonOp, PredicateExpr, StatValue};
@@ -14,6 +14,53 @@ use vortex::{
 
 pub(super) fn admit(predicate: PredicateExpr, file: &VortexFile) -> Option<PredicateExpr> {
     normalize(predicate, file.dtype(), file.row_count(), file.file_stats())
+}
+
+/// Only a direct field of the held generation can discharge a strict float
+/// validation obligation. No inferred bounds, samples or additional reads.
+pub(in super::super) fn finite_payload(file: &VortexFile, name: &str, dtype: &DType) -> bool {
+    let Some(fields) = file.dtype().as_struct_fields_opt() else {
+        return false;
+    };
+    if fields.field(name).as_ref() != Some(dtype) {
+        return false;
+    }
+    let Ok(column) = ColumnRef::new(name) else {
+        return false;
+    };
+    finite_column(file.dtype(), file.row_count(), file.file_stats(), &column).is_some()
+}
+
+/// A scalar extremum observes every non-null input. Preserve its typed
+/// diagnostic when the held file cannot prove the whole domain safe.
+/// A direct scalar column count observes only the validity mask.
+pub(super) fn aggregate_inputs_are_safe(file: &VortexFile, request: &super::Request) -> bool {
+    let Some(aggregate) = request
+        .simple_aggregate
+        .as_ref()
+        .filter(|_| crate::local_primitives::footer_aggregate::admitted_shape(request))
+    else {
+        return true;
+    };
+    aggregate.measures.iter().all(|measure| {
+        let Some(column) = &measure.column else {
+            return true;
+        };
+        if !measure.function.eq_ignore_ascii_case("min")
+            && !measure.function.eq_ignore_ascii_case("max")
+        {
+            return true;
+        }
+        let dtype = file.dtype();
+        let Some(field) = dtype
+            .as_struct_fields_opt()
+            .and_then(|fields| fields.field(column.as_str()))
+        else {
+            return false;
+        };
+        !matches!(field, DType::Primitive(PType::F32 | PType::F64, _))
+            || finite_column(dtype, file.row_count(), file.file_stats(), column).is_some()
+    })
 }
 
 fn normalize(
@@ -113,13 +160,11 @@ fn finite_column(
         }
         return Some(*ptype);
     }
-    let stats = stats?;
     if nans != Some(0) {
         return None;
     }
-    let min = extremum(stats, Stat::Min, &field)?;
-    let max = extremum(stats, Stat::Max, &field)?;
-    (min.is_finite() && max.is_finite() && min.total_cmp(&max).is_le()).then_some(*ptype)
+    crate::local_primitives::file_pruning::exact_ordered_bounds(stats, &field)?;
+    Some(*ptype)
 }
 
 fn count(stats: &StatsSet, stat: Stat) -> Option<u64> {
@@ -130,18 +175,6 @@ fn count(stats: &StatsSet, stat: Stat) -> Option<u64> {
         .ok()?
         .as_primitive()
         .as_::<u64>()
-}
-
-fn extremum(stats: &StatsSet, stat: Stat, dtype: &DType) -> Option<f64> {
-    let Precision::Exact(value) = stats.get(stat) else {
-        return None;
-    };
-    let scalar = Scalar::try_new(stat.dtype(dtype)?, Some(value)).ok()?;
-    let StatValue::Float64(value) = crate::local_primitives::vortex_scalar_to_stat_value(&scalar)?
-    else {
-        return None;
-    };
-    Some(value)
 }
 
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // Widened integer round trips explicitly reject rounding and saturation.

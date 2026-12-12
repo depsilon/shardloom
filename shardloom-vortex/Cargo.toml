@@ -20,6 +20,8 @@ workspace = true
 default = []
 # Opt-in bounded output-delivery diagnostics; absent from release groups.
 output-window-observation = ["vortex-local-primitives"]
+# Test-only bound operator observations. Excluded from every release group.
+native-plan-observation = ["vortex-local-primitives"]
 # Opt-in prerequisites and controls for the finite native transport investigation.
 # This feature is deliberately absent from every release/default group.
 native-encoded-exchange-experiment = [

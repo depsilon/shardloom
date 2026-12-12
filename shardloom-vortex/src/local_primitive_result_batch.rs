@@ -26,6 +26,8 @@ use crate::owned_buffers::{bool_array_with_retained_buffer, retain_empty_array_c
 
 #[path = "local_primitive_variant_result.rs"]
 mod variant;
+#[cfg(unix)]
+pub(super) use variant::copy_constant as copy_variant_constant;
 
 #[cfg(unix)]
 #[path = "local_primitive_result_numeric.rs"]

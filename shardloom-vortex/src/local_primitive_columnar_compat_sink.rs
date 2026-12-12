@@ -43,7 +43,7 @@ use crate::native_arrow_conversion as nested;
 mod batches;
 #[path = "local_primitive_columnar_compat_sizing.rs"]
 mod sizing;
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 use vortex::array::{arrays::VarBinViewArray, dtype::FieldNames};
 
 #[derive(Clone)]
@@ -181,12 +181,13 @@ type CompatibilityWork = super::VortexColumnarCompatibilitySinkEvidence;
 
 pub(super) struct CompletedCompatibilityExport {
     pub report: VortexLocalPrimitiveRowExportReport,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub work: CompatibilityWork,
 }
 
 /// `None` means the request stays on its existing explicitly admitted route.
 /// Errors after this admission are never redirected to a weaker writer.
+#[cfg(all(test, feature = "vortex-write"))]
 pub(super) fn prepare(
     request: &VortexQueryPrimitiveRequest,
     path: &Path,
@@ -612,6 +613,7 @@ impl<'a> Writer<'a> {
 }
 
 impl PreparedCompatibilityExport {
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(super) fn write(
         &self,
         output: &Path,
@@ -620,6 +622,7 @@ impl PreparedCompatibilityExport {
         self.write_controlled(output, overwrite, &CancellationToken::default())
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn write_controlled(
         &self,
         output: &Path,
@@ -647,7 +650,7 @@ impl PreparedCompatibilityExport {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     fn write_observed(
         &self,
         output: &Path,
@@ -876,7 +879,7 @@ impl PreparedCompatibilityExport {
                 evidence,
                 diagnostics: Vec::new(),
             },
-            #[cfg(test)]
+            #[cfg(all(test, feature = "vortex-write"))]
             work,
         })
     }
@@ -1043,6 +1046,6 @@ fn error(message: &str) -> ShardLoomError {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "local_primitive_columnar_compat_sink_tests.rs"]
 mod tests;

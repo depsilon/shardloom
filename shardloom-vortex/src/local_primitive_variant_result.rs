@@ -45,6 +45,28 @@ pub(super) fn build<'a>(
     memory: &LiveMemoryPool,
     value: &mut impl FnMut(usize) -> Result<Value<'a>>,
 ) -> Result<ArrayRef> {
+    build_scalars(dtype, rows, allocator, memory, |row| {
+        let value = value(row)?;
+        Ok(if matches!(value, Value::Null) {
+            if !dtype.is_nullable() {
+                return Err(failed("null in a nonnullable variant column"));
+            }
+            Scalar::null(dtype.clone())
+        } else {
+            Scalar::variant(scalar(value, allocator)?)
+                .cast(dtype)
+                .map_err(vortex_error)?
+        })
+    })
+}
+
+fn build_scalars(
+    dtype: &DType,
+    rows: usize,
+    allocator: &HostAllocatorRef,
+    memory: &LiveMemoryPool,
+    mut value: impl FnMut(usize) -> Result<Scalar>,
+) -> Result<ArrayRef> {
     let metadata = memory.reserve(u64::try_from(metadata_bytes(rows)?).map_err(vortex_error)?)?;
     let mut offsets = allocate(allocator, multiply(add(rows, 1)?, 8)?, 8)?;
     for (index, bytes) in offsets
@@ -59,17 +81,7 @@ pub(super) fn build<'a>(
     let mut chunks = Vec::new();
     chunks.try_reserve_exact(rows).map_err(vortex_error)?;
     for row in 0..rows {
-        let value = value(row)?;
-        let scalar = if matches!(value, Value::Null) {
-            if !dtype.is_nullable() {
-                return Err(failed("null in a nonnullable variant column"));
-            }
-            Scalar::null(dtype.clone())
-        } else {
-            Scalar::variant(scalar(value, allocator)?)
-                .cast(dtype)
-                .map_err(vortex_error)?
-        };
+        let scalar = value(row)?;
         chunks.push(ConstantArray::new(scalar, 1).into_array());
     }
     let array = ChunkedArray::try_new(chunks, dtype.clone()).map_err(vortex_error)?;
@@ -87,6 +99,62 @@ pub(super) fn build<'a>(
     ChunkedArray::try_from_parts(parts)
         .map(IntoArray::into_array)
         .map_err(vortex_error)
+}
+
+/// Rebuild only the scalar domains synthesized by the mixed-value and margin
+/// builders above. A selected string must not retain the original allocation.
+#[cfg(unix)]
+pub(in crate::local_primitives) fn copy_constant<const RETAIN: bool>(
+    source: &Scalar,
+    dtype: &DType,
+    rows: &[Option<usize>],
+    allocator: &HostAllocatorRef,
+    memory: &LiveMemoryPool,
+) -> Result<ArrayRef> {
+    use vortex::array::{
+        dtype::PType,
+        scalar::{PValue, ScalarValue},
+    };
+    let Some(ScalarValue::Variant(inner)) = source.value() else {
+        return Err(failed("expected a native Variant scalar"));
+    };
+    let value = match (inner.dtype(), inner.value()) {
+        (DType::Bool(_), Some(ScalarValue::Bool(value))) => Value::Bool(*value),
+        (DType::Primitive(PType::I64, _), Some(ScalarValue::Primitive(PValue::I64(value)))) => {
+            Value::Int(*value)
+        }
+        (DType::Primitive(PType::U64, _), Some(ScalarValue::Primitive(PValue::U64(value)))) => {
+            Value::UInt(*value)
+        }
+        (DType::Primitive(PType::F64, _), Some(ScalarValue::Primitive(PValue::F64(value)))) => {
+            Value::Float(*value)
+        }
+        (DType::Utf8(_), Some(ScalarValue::Utf8(value))) => Value::SharedText(value.clone()),
+        _ => return Err(failed("unsupported constant Variant payload")),
+    };
+    let absent = if dtype.is_nullable() {
+        Scalar::null(dtype.clone())
+    } else {
+        // An absent parent still needs a valid placeholder for a non-nullable child.
+        Scalar::variant(Scalar::null(DType::Null))
+    };
+    if !RETAIN {
+        return Ok(ConstantArray::new(absent, 0).into_array());
+    }
+    let copied = Scalar::variant(scalar(value, allocator)?)
+        .cast(dtype)
+        .map_err(vortex_error)?;
+    if rows.iter().all(Option::is_some) {
+        return Ok(ConstantArray::new(copied, rows.len()).into_array());
+    }
+    build_scalars(dtype, rows.len(), allocator, memory, |row| {
+        Ok(if rows[row].is_some() {
+            &copied
+        } else {
+            &absent
+        }
+        .clone())
+    })
 }
 
 fn scalar(value: Value<'_>, allocator: &HostAllocatorRef) -> Result<Scalar> {

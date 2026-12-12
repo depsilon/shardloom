@@ -50,10 +50,32 @@ Common v1 diagnostic codes include:
   or process OOM.
 - `SL_NO_FALLBACK_EXECUTION`: ShardLoom refused to delegate work to an external fallback engine.
 
+For `SL_TIMEOUT`, check the execution deadline and how much work the action
+requested. For `SL_CANCELLED`, check the caller and any parent action. In either
+case inspect `diagnostics[].reason` before retrying a write. A multi-output
+action can stop between commits. Preserve the listed completed files and verify
+the remaining destinations before submitting a new action. Neither condition
+starts a retry or another engine.
+
 The complete stable v1 set is maintained in
 [`docs/release/diagnostic-code-stability.md`](diagnostic-code-stability.md).
 
 ## Route And Benchmark Context
+
+If a command mixes `--sql` and `--vortex-*` operation options, choose one
+complete declaration. For ordinary SQL, put the filter, selected columns and
+limit in the statement and remove the primitive options. For an explicit
+operation, name it with `--vortex-primitive` and supply its required payload.
+Use `filter_project` for both a predicate and a projection or `count_where`
+for a filtered count. The accompanying SQL can still identify a source.
+Its limit cannot bound the declared primitive. Use the primitive's own
+supported controls and explicitly request bounded collection.
+
+Existing SQL calls with a single `--vortex-sort-rows` or `--vortex-aggregate`
+payload can keep declaring spill permission there. Omit the primitive name
+when SQL defines the operation. Match its ordering, offset, measures and
+aliases. A sort payload can inherit the SQL limit. Conflicting declarations
+fail before execution.
 
 For benchmark or route issues, include:
 

@@ -44,8 +44,13 @@ boundary; a step or comment cannot satisfy it. See GitHub's
   `vortex_features` checks upstream, file I/O, local primitives, encoded reads,
   release surfaces and release Clippy. Observation, synthetic spill and preparation
   resource tests keep separate runners. Each group stops on its first error and
-  the others keep running. The six Rust checks replace sixteen while preserving
-  all nineteen commands, scheduling rules and release dependencies.
+  the others keep running. The six Rust checks replace sixteen. They retain
+  nineteen command invocations, the scheduling rules and release dependencies.
+  The observation job runs output and credit window tests together, then
+  reuses the same binary to check provider selection. A negative control
+  disables file kernels and verifies that the physical plan changes while
+  the logical result stays the same. The observation features stay out of
+  the release build.
 - Native tests use one checked optimized build with the `ci-native` profile inheriting dev
   opt-level 2, debug level 1, assertions and overflow checks enabled, and LTO disabled. The exact
   test inventory is split into four duration-balanced partitions, each run serially per runner;
@@ -100,7 +105,7 @@ and workflow markers verbatim for contract checking.
 
 ### rust_feature_matrix — rust-feature-matrix
 
-- Commands: `cargo check --workspace`; `cargo check --workspace --all-features`; `cargo check --workspace --no-default-features`; `cargo check -p shardloom-vortex --features upstream-vortex`; `cargo check -p shardloom-vortex --features vortex-file-io`; `cargo check -p shardloom-vortex --features vortex-local-primitives`; `cargo check -p shardloom-vortex --features vortex-encoded-read-spike`; `cargo check -p shardloom-vortex --features release-user-surfaces`; `cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation output_window_observation::tests`; `cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation credit_window::tests`; `cargo test -p shardloom-exec --lib --features spill-payload-fs spill_payload::tests -- --test-threads=1`; `cargo test -p shardloom-vortex --lib --features shardloom-exec/spill-payload-fs bounded_execution::tests -- --test-threads=1`; `cargo test -p shardloom-cli --test required_execution_resources --features shardloom-exec/spill-payload-fs -- --test-threads=1`; `cargo test -p shardloom-cli --all-targets --no-default-features --features vortex-write`; `cargo clippy -p shardloom-cli -p shardloom-vortex --all-targets --features release-user-surfaces -- -D warnings`; `cargo test -p shardloom-contract-tests --test conda_packaging_recipes`
+- Commands: `cargo check --workspace`; `cargo check --workspace --all-features`; `cargo check --workspace --no-default-features`; `cargo check -p shardloom-vortex --features upstream-vortex`; `cargo check -p shardloom-vortex --features vortex-file-io`; `cargo check -p shardloom-vortex --features vortex-local-primitives`; `cargo check -p shardloom-vortex --features vortex-encoded-read-spike`; `cargo check -p shardloom-vortex --features release-user-surfaces`; `cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation -- output_window_observation::tests credit_window::tests`; `cargo test --locked -p shardloom-vortex --lib --features release-user-surfaces,output-window-observation,native-plan-observation provider_tests::normalization_tests::`; `cargo test -p shardloom-exec --lib --features spill-payload-fs spill_payload::tests -- --test-threads=1`; `cargo test -p shardloom-vortex --lib --features shardloom-exec/spill-payload-fs bounded_execution::tests -- --test-threads=1`; `cargo test -p shardloom-cli --test required_execution_resources --features shardloom-exec/spill-payload-fs -- --test-threads=1`; `cargo test -p shardloom-cli --all-targets --no-default-features --features vortex-write`; `cargo clippy -p shardloom-cli -p shardloom-vortex --all-targets --features release-user-surfaces -- -D warnings`; `cargo test -p shardloom-contract-tests --test conda_packaging_recipes`
 - Artifacts: none
 - Release blockers: `workspace feature/build matrix`
 - Workflow markers: `native_vortex_observation`; `fail-fast: false`
@@ -162,6 +167,17 @@ and workflow markers verbatim for contract checking.
 - Workflow markers: `core`; `front_door_benchmark_publication`; `release_scripts`; `fail-fast: false`
 
 ### python_tests — python-tests
+
+The [key](../../scripts/verify_shared_key_lookup_packet.py) and
+[numeric](../../scripts/verify_shared_numeric_values_packet.py) suites each
+run once. Both [check archive bounds and digests](../../scripts/shared_packet_evidence.py)
+before replay. A corrupt candidate can fail its own checks without expanding
+older archives. Every accepted candidate still requires the complete prior
+chain, linked inputs, saved results and distinct runtime products. Neither
+suite runs queries or shares a cached verdict.
+
+- `python -B -m unittest discover -s scripts -p test_shared_key_lookup_packet.py -v`
+- `python -B -m unittest discover -s scripts -p test_shared_numeric_values_packet.py -v`
 
 - Commands: `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`; `python -B -m unittest discover -s scripts -p test_native_saved_operations.py -v`; `python -B -m unittest discover -s scripts -p test_local_io_packet.py -v`; `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03`; `python scripts/merge_python_test_shard_evidence.py`
 - Artifacts: `python-test-shard-*`; `target/python-test-evidence.json`; `python-test-evidence`

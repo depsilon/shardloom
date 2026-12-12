@@ -114,6 +114,53 @@ class NativeSourceSegmentReuseTests(unittest.TestCase):
                             session.close()
                     gc.collect()
 
+    def test_repeated_filter_separates_session_hits_from_scan_local_copies(self):
+        # The committed Struct root admits scan-local reuse for repeated
+        # filter-only columns. A chunked root cannot exercise that policy.
+        path = (Path(__file__).resolve().parents[2] / "shardloom-vortex" / "tests"
+                / "fixtures" / "local_primitive_struct_five.vortex")
+        prefix = "local_primitive_scan_segment_reuse_"
+        for upper, repeated in (("value < 5", True), ("metric < 50", False)):
+            with self.subTest(upper=upper):
+                session = self.native.Session(self.native.ExecutionResources(64 << 20, 1))
+                try:
+                    sql = f"SELECT SUM(metric) AS total FROM '{path}' WHERE value > 1 AND {upper}"
+                    plan = session.sql(sql, files=[(str(path), "vortex", None)])
+                    reports = []
+                    for _ in range(2):
+                        result = plan.collect()
+                        rows, export = result.row_export()
+                        self.assertTrue(export["complete"])
+                        self.assertEqual(list(rows), [{"total": 90.0}])
+                        fields = dict(result.report)
+                        del result
+                        self.assertEqual(fields["fallback_attempted"], "false")
+                        self.assertEqual(fields["external_engine_invoked"], "false")
+                        report = evidence(fields, "file_scans")
+                        reports.append(report)
+                        self.assertEqual(prefix + "copied_bytes" in fields, repeated)
+                        if repeated:
+                            self.assertEqual(fields[prefix + "closed"], "true")
+                            for counter in ("uncached_replays", "in_flight", "retention_live_owned_bytes"):
+                                self.assertEqual(int(fields[prefix + counter]), 0, counter)
+                            completed = int(fields[prefix + "completed_segment_bytes"])
+                            copied = int(fields[prefix + "copied_bytes"])
+                            # Sharing a proven owner may eventually eliminate
+                            # copies. Keep the bound without requiring waste.
+                            self.assertGreater(completed, 0)
+                            self.assertLessEqual(copied, completed)
+                            if len(reports) == 2:
+                                served = report["sources"][0]["segment_reuse"]
+                                self.assertEqual(completed, served["cross_call_hit_segment_bytes"])
+                    self.check_pair(*reports)
+                    second = reports[1]["sources"][0]
+                    self.assertEqual(second["completed_read_bytes"], 0)
+                    self.assertEqual(second["segment_reuse"]["copied_segment_bytes"], 0)
+                    plan.release_prepared()
+                    self.assertEqual(session.snapshot()["reserved_bytes"], 0)
+                finally:
+                    session.close()
+
     def test_independent_prepared_owners_stay_cold_and_generation_changes_refuse_reuse(self):
         with tempfile.TemporaryDirectory(prefix="shardloom-source-segment-generation-") as directory:
             root = Path(directory)

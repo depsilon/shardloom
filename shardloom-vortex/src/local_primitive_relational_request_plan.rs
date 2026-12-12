@@ -20,7 +20,11 @@ use shardloom_core::{
 };
 use vortex::array::dtype::PType;
 
-pub(super) fn lower(request: &Request, input: Plan, dtype: &DType) -> Result<Plan> {
+pub(in crate::local_primitives) fn lower(
+    request: &Request,
+    input: Plan,
+    dtype: &DType,
+) -> Result<Plan> {
     if request.diagnostics.iter().any(|diagnostic| {
         matches!(
             diagnostic.severity,
@@ -45,7 +49,6 @@ pub(super) fn lower(request: &Request, input: Plan, dtype: &DType) -> Result<Pla
         }
         Kind::SimpleAggregate => aggregate(request, input, dtype),
         Kind::SortRows => sort(request, input, dtype),
-        #[cfg(feature = "vortex-write")]
         Kind::ExpressionProjectRows if request.structured_projection.is_some() => {
             crate::local_primitives::prepared_dispatch::structured_projection_plan(request, input)
         }

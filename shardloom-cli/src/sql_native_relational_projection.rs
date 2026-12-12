@@ -12,6 +12,21 @@ use shardloom_vortex::{
     relational_query::VortexRelationalFrameFunction as FrameFunction,
 };
 
+/// Detect collisions before looking up expressions by alias or pushing a
+/// typed projection's dependencies into a scan. A repeated alias must never
+/// make the second expression reference the first one.
+pub(crate) fn validate_aliases<'a>(names: impl Iterator<Item = &'a str>) -> NativeResult<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for name in names {
+        if !seen.insert(name) {
+            return Err(unsupported_sql_error(&format!(
+                "duplicate projected column name {name:?}; assign distinct aliases"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Lowerer<'_, '_> {
     fn projected_expressions(
         &mut self,
@@ -19,6 +34,14 @@ impl Lowerer<'_, '_> {
         parsed: &ParsedSqlLocalSource,
         visible: &[String],
     ) -> NativeResult<(Lowered, Vec<(String, Expression)>)> {
+        if !parsed.replace_or_add_projection {
+            validate_aliases(
+                parsed
+                    .projection_order
+                    .iter()
+                    .filter_map(ParsedProjectionOutput::computed_alias),
+            )?;
+        }
         let mut expressions = Vec::new();
         for output in &parsed.projection_order {
             match output {

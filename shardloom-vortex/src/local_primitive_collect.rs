@@ -3,11 +3,11 @@
 use super::{
     Result, ShardLoomError, VortexLocalPrimitiveExecutionPolicy, VortexQueryPrimitiveKind,
     VortexQueryPrimitiveRequest, local_vortex_path, logical_field_from_native_array,
-    row_export_scan_plan,
+    prepared_relational::PreparedVortexRelational,
 };
 use crate::resident_session::{
-    OwnedVortexResultBatch, PreparedVortexCount, PreparedVortexProjection, PreparedVortexSource,
-    ResidentSessionSnapshot, ResidentVortexSession,
+    OwnedVortexResultBatch, PreparedVortexCount, PreparedVortexSource, ResidentSessionSnapshot,
+    ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_exec::live_memory::{Budgeted, LiveMemoryPool, MemoryLease};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use vortex::array::{ArrayRef, ExecutionCtx, dtype::DType};
 
 const MAX_COLLECT_ROWS: u64 = 65_536;
-const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 /// Prepare the exact native footer count using the same local source admission
 /// as bounded row collection. Each execution validates the source generation.
@@ -66,7 +66,7 @@ pub fn prepare_count_from_source(
     Ok(count)
 }
 
-fn validate_count_request(
+pub(super) fn validate_count_request(
     request: &VortexQueryPrimitiveRequest,
 ) -> Result<&shardloom_core::DatasetUri> {
     if request.kind != VortexQueryPrimitiveKind::CountAll
@@ -155,10 +155,10 @@ pub fn render_count_rows(
     })
 }
 
-/// Complete the requested local projection, retaining arrays until JSON rendering.
+/// Complete the bound projection through the bounded JSON sink.
 ///
 /// # Errors
-/// Rejects unsupported residual predicates, source mutation, unsupported result
+/// Rejects unsupported predicates, source mutation, unsupported result
 /// types, and results exceeding 65,536 rows or 8 MiB. Never returns a preview as
 /// a completed collect; use an explicit streaming export for larger results.
 pub fn collect_rows(
@@ -175,19 +175,15 @@ pub fn collect_rows(
 /// A source-generation-bound projection/filter and its explicit bounded JSON sink.
 /// Repeated calls reuse source metadata, workers, and bound expressions, never answers.
 pub struct PreparedVortexCollect {
-    request: VortexQueryPrimitiveRequest,
-    session: ResidentVortexSession,
     source: PreparedVortexSource,
-    projection: PreparedVortexProjection,
-    projected_columns: Vec<String>,
-    filtered: bool,
+    operation: PreparedVortexRelational,
 }
 
 /// Bind a local collect to a caller-owned resident session. Keep the returned
 /// handle across calls to reuse the opened reader and prepared expressions.
 ///
 /// # Errors
-/// Rejects unsupported requests, residual predicates, source generations, and
+/// Rejects unsupported requests, invalid predicates, changed sources and
 /// projection schemas without invoking another execution engine.
 pub fn prepare_rows_in_session(
     request: &VortexQueryPrimitiveRequest,
@@ -200,7 +196,7 @@ pub fn prepare_rows_in_session(
 /// cancellation/deadline token. No additional session is created.
 ///
 /// # Errors
-/// Rejects cancellation, unsupported requests, residual predicates, source
+/// Rejects cancellation, unsupported requests, invalid predicates, source
 /// generations, and projection schemas without invoking another engine.
 pub fn prepare_rows_in_session_controlled(
     request: &VortexQueryPrimitiveRequest,
@@ -232,7 +228,7 @@ pub fn prepare_rows_from_source_controlled(
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexCollect> {
     cancellation.check()?;
-    let session = super::prepared_dispatch::source_session(&source, request, None)?;
+    let session = source.retained_session();
     prepare_rows(request, &session, Some(source), cancellation)
 }
 
@@ -273,37 +269,31 @@ fn prepare_rows(
         session.prepare_file_with_cancellation(path, cancellation)?
     };
     cancellation.check()?;
-    let plan = row_export_scan_plan(request, source.dtype())?;
-    if plan.residual_predicate.is_some() {
+    let resources = shardloom_core::ExecutionResources::from_bytes(
+        session.memory().snapshot().limit_bytes,
+        session.parallelism(),
+        shardloom_core::ExecutionResourceOrigin::Session,
+    )?;
+    let operation = super::prepared_dispatch::prepare_primitive_from_source(
+        request,
+        VortexLocalPrimitiveExecutionPolicy::from_resources(resources)?,
+        source.clone(),
+        cancellation,
+    )?;
+    cancellation.check()?;
+    Ok(PreparedVortexCollect { source, operation })
+}
+
+pub(super) fn check_projection_result(rows: usize, bytes: u64) -> Result<()> {
+    if rows as u64 > MAX_COLLECT_ROWS {
         return Err(collect_error(
-            "resident collect does not yet admit this residual predicate; use an explicit native row export",
+            "collect exceeds 65,536 rows; use an explicit streaming export",
         ));
     }
-    let names = plan
-        .projected_columns
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    let rows_limit = request
-        .source_order_limit
-        .map_or(MAX_COLLECT_ROWS + 1, |limit| {
-            u64::try_from(limit)
-                .unwrap_or(u64::MAX)
-                .min(MAX_COLLECT_ROWS + 1)
-        });
-    let filtered = plan.filter.is_some();
-    let projection = source
-        .prepare_projection(&names, rows_limit, 32 * 1024 * 1024)?
-        .with_filter(plan.filter)?;
-    cancellation.check()?;
-    Ok(PreparedVortexCollect {
-        request: request.clone(),
-        session: session.clone(),
-        source,
-        projection,
-        projected_columns: plan.projected_columns,
-        filtered,
-    })
+    if bytes > 32 * 1024 * 1024 {
+        return Err(collect_error("projection exceeds completed output bounds"));
+    }
+    Ok(())
 }
 
 impl PreparedVortexCollect {
@@ -335,14 +325,10 @@ impl PreparedVortexCollect {
         cancellation: &CancellationToken,
     ) -> Result<OwnedVortexResultBatch> {
         cancellation.check()?;
-        let result = self.projection.execute_with_cancellation(cancellation)?;
-        cancellation.check()?;
-        if result.row_count() > MAX_COLLECT_ROWS {
-            return Err(collect_error(
-                "collect exceeds 65,536 rows; use an explicit streaming export",
-            ));
-        }
-        Ok(result)
+        Ok(self
+            .operation
+            .retain_projection(cancellation)?
+            .into_projection_result())
     }
 
     /// Execute the prepared projection/filter and return retained native arrays
@@ -375,10 +361,7 @@ impl PreparedVortexCollect {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<CollectedVortexRows> {
-        let started = Instant::now();
-        cancellation.check()?;
-        let result = self.execute_arrays_with_cancellation(cancellation)?;
-        self.complete_json(result, cancellation, started)
+        self.operation.collect_bounded_rows(cancellation)
     }
 
     #[cfg(test)]
@@ -386,128 +369,46 @@ impl PreparedVortexCollect {
         &self,
         after_scan: impl FnOnce(),
     ) -> Result<CollectedVortexRows> {
-        let started = Instant::now();
-        let result = self.execute_arrays()?;
-        after_scan();
-        self.complete_json(result, &CancellationToken::default(), started)
+        self.operation
+            .complete_json_array(&CancellationToken::default(), after_scan)
     }
-
-    fn complete_json(
-        &self,
-        result: OwnedVortexResultBatch,
-        cancellation: &CancellationToken,
-        started: Instant,
-    ) -> Result<CollectedVortexRows> {
-        cancellation.check()?;
-        let serialization_started = Instant::now();
-        let values_json = result.render_admitted_json_controlled(
-            &self.projected_columns,
-            MAX_JSON_BYTES,
-            cancellation,
-        )?;
-        cancellation.check()?;
-        let result_schema_json =
-            serialize_result_schema(result.dtype(), (self.session.memory(), cancellation))?;
-        let result_serialization = serialization_started.elapsed();
-        cancellation.check()?;
-        self.source.validate_generation()?;
-        cancellation.check()?;
-        let native_io_certificate = certificate(&self.request, result.row_count(), self.filtered)?;
-        cancellation.check()?;
-        let rows = result.row_count();
-        drop(result);
-        Ok(CollectedVortexRows {
-            timing: Some(super::query_timing::QueryTiming::from_elapsed(
-                started.elapsed(),
-                result_serialization,
-            )),
-            rows,
-            projected_columns: self.projected_columns.clone(),
-            source_order_limit: self.request.source_order_limit,
-            values_json,
-            result_schema_json,
-            runtime: self.session.snapshot(),
-            native_io_certificate,
-        })
-    }
-}
-
-fn certificate(
-    request: &VortexQueryPrimitiveRequest,
-    rows: u64,
-    filtered: bool,
-) -> Result<shardloom_core::NativeIoCertificate> {
-    certificate_for_origin(
-        request.kind,
-        request.diagnostics.clone(),
-        rows,
-        filtered,
-        false,
-    )
 }
 
 pub(crate) fn memory_certificate(
     rows: u64,
     filtered: bool,
 ) -> Result<shardloom_core::NativeIoCertificate> {
-    let kind = if filtered {
-        VortexQueryPrimitiveKind::FilterAndProject
-    } else {
-        VortexQueryPrimitiveKind::ProjectColumns
-    };
-    certificate_for_origin(kind, Vec::new(), rows, filtered, true)
-}
-
-fn certificate_for_origin(
-    kind: VortexQueryPrimitiveKind,
-    diagnostics: Vec<shardloom_core::Diagnostic>,
-    rows: u64,
-    filtered: bool,
-    in_memory: bool,
-) -> Result<shardloom_core::NativeIoCertificate> {
     use shardloom_core::{
         NativeIoCertificate, NativeIoMaterializationBoundaryReport,
         NativeIoRepresentationTransition, NativeIoSideEffectReport, NativeIoSourceCapabilityReport,
         NativeIoSourcePushdownReport, RepresentationState,
     };
+    let kind = if filtered {
+        VortexQueryPrimitiveKind::FilterAndProject
+    } else {
+        VortexQueryPrimitiveKind::ProjectColumns
+    };
+
     let mut accepted = vec!["projection".to_string()];
     if filtered {
         accepted.push("exact_filter".to_string());
     }
-    let (source_kind, adapter_id, schema_status, statistics, proof, representation) = if in_memory {
-        (
-            "typed_memory_batch",
-            "shardloom.resident_vortex.memory.v1",
-            "validated_immutable_typed_snapshot",
-            "exact_snapshot_row_count",
-            "bound native array expressions over owned immutable typed buffers",
-            RepresentationState::DecodedColumnar,
-        )
-    } else {
-        (
-            "local_vortex_file",
-            "shardloom.resident_vortex.v1",
-            "opened_validated_generation",
-            "native_footer",
-            "bound scan expressions; source generation checked before and after execution",
-            RepresentationState::VortexEncoded,
-        )
-    };
+    let representation = RepresentationState::DecodedColumnar;
     NativeIoCertificate::new(
         format!("resident.{}.bounded_collect.native_io", kind.as_str()),
         "resident_vortex_owned_arrays_to_bounded_json",
         NativeIoSourceCapabilityReport {
-            source_kind: source_kind.into(), adapter_id: adapter_id.into(),
-            schema_discovery_status: schema_status.into(),
-            statistics_availability: statistics.into(),
+            source_kind: "typed_memory_batch".into(), adapter_id: "shardloom.resident_vortex.memory.v1".into(),
+            schema_discovery_status: "validated_immutable_typed_snapshot".into(),
+            statistics_availability: "exact_snapshot_row_count".into(),
             pushdown_capabilities: "projection,exact_filter".into(),
-            encoded_representation_preserved: !in_memory, range_read_capability: !in_memory,
-            streaming_capability: !in_memory, object_store_capability: false, fallback_attempted: false,
+            encoded_representation_preserved: false, range_read_capability: false,
+            streaming_capability: false, object_store_capability: false, fallback_attempted: false,
         },
         NativeIoSourcePushdownReport {
             accepted_operations: accepted, rejected_operations: Vec::new(),
             guarantee: "exact_provider_filter_then_ordered_result_limit".into(),
-            proof_basis: format!("vortex {} {proof}", crate::UPSTREAM_VORTEX_PROVIDER_VERSION),
+            proof_basis: format!("vortex {} bound native array expressions over owned immutable typed buffers", crate::UPSTREAM_VORTEX_PROVIDER_VERSION),
             residual_expression: None, conservative_false_positive_policy: false,
             unsafe_rejected_reason: None, fallback_attempted: false,
         },
@@ -526,7 +427,7 @@ fn certificate_for_origin(
             arrow_converted: false, object_store_io: false, write_io: false, spill_io_performed: false,
             external_effects_executed: false, fallback_attempted: false, fallback_execution_allowed: false,
         },
-        diagnostics,
+        Vec::new(),
     )
 }
 
@@ -771,8 +672,13 @@ impl JsonRows {
             })?
             .0;
         let schema = serialize_result_schema(dtype, &self.memory)?;
+        let delivery = if self.lines {
+            JsonDelivery::Lines
+        } else {
+            JsonDelivery::Array
+        };
         let output = self.finish()?;
-        certify_json_delivery(certificate, rows, false)?;
+        certify_json_delivery(certificate, rows, delivery)?;
         Ok((output, schema))
     }
 
@@ -785,10 +691,17 @@ impl JsonRows {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum JsonDelivery {
+    Array,
+    Lines,
+    Batches,
+}
+
 pub(super) fn certify_json_delivery(
     certificate: &mut shardloom_core::NativeIoCertificate,
     rows: u64,
-    streamed: bool,
+    delivery: JsonDelivery,
 ) -> Result<()> {
     use shardloom_core::{
         NativeIoMaterializationBoundaryReport, NativeIoRepresentationTransition,
@@ -813,6 +726,7 @@ pub(super) fn certify_json_delivery(
             true,
         ));
     certificate.sink_requirement_report = json_sink_requirements();
+    let streamed = matches!(delivery, JsonDelivery::Batches);
     if streamed {
         certificate.sink_requirement_report.supports_streaming = true;
         certificate.sink_requirement_report.max_chunk_size = Some(2048);
@@ -851,10 +765,14 @@ pub(super) fn certify_json_delivery(
     certificate
         .source_pushdown_report
         .proof_basis
-        .push_str(if streamed {
-            ";complete_native_batches_to_incremental_json;no_query_replay=true"
-        } else {
-            ";complete_native_batches_to_bounded_jsonl;no_query_replay=true"
+        .push_str(match delivery {
+            JsonDelivery::Batches => {
+                ";complete_native_batches_to_incremental_json;no_query_replay=true"
+            }
+            JsonDelivery::Lines => ";complete_native_batches_to_bounded_jsonl;no_query_replay=true",
+            JsonDelivery::Array => {
+                ";complete_native_batches_to_bounded_json_array;no_query_replay=true"
+            }
         });
     Ok(())
 }

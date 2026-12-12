@@ -242,7 +242,7 @@ fn native_pipeline_missing_admission_fails_before_result_delivery() {
         &prepared.sources,
         &prepared.session,
         prepared.policy,
-        true,
+        native_pipeline::FileKernels::Equivalent(None),
         &CancellationToken::default(),
     )
     .unwrap_err();
@@ -283,11 +283,12 @@ fn native_pipeline_rejects_foreign_context_before_kernel_admission() {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             provider::prepare(
                 root,
-                &prepared.sources[0],
+                &prepared.sources,
                 policy(),
                 prepared.session.memory(),
                 prepared.session.float_policy(),
                 Some(context),
+                native_pipeline::FileKernels::Equivalent(None),
             )
         })
         .err()
@@ -370,6 +371,49 @@ fn native_pipeline_deferred_nested_evidence_owns_credit_until_result_release() {
     assert!(retained >= baseline + summary_credit);
     drop(result);
     assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+}
+
+#[test]
+fn native_pipeline_spill_grant_keeps_static_and_deferred_counts_metadata_only() {
+    let fixture = Fixture::new(keyed(&[Some(1), None, Some(2)], &[10, 20, 30]), 1);
+    let workspace = fixture.path().with_extension("unused-spill");
+    let uri = DatasetUri::new(fixture.path().display().to_string()).unwrap();
+    let plan = count(fixture.scan());
+    let bound = prepare_relational(&plan, policy()).unwrap();
+    let deferred =
+        prepare_relational_with_dynamic_schema(&[uri], policy(), 65_536, move |_| Ok(plan.clone()))
+            .unwrap();
+    for (operation, known_before_execution) in [(bound, true), (deferred, false)] {
+        let prepared = operation
+            .with_spill(VortexRelationalSpillPolicy::new(&workspace, 64 << 20, 1 << 20).unwrap())
+            .unwrap();
+        assert_eq!(prepared.is_file_metadata_count(), known_before_execution);
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), [json!({"rows":3})]);
+        pipeline(&result.execution, 1);
+        let report = result.execution.primitive_execution.as_ref().unwrap();
+        assert_eq!(report.primitive_kind, VortexQueryPrimitiveKind::CountAll);
+        assert!(report.scan_columns.as_ref().unwrap().metadata_completed);
+        assert_eq!(report.arrays_read_count, 0);
+        assert!(!report.data_read);
+        assert_eq!(result.execution.spill.as_ref().unwrap().runs_written, 0);
+        assert!(
+            !result
+                .execution
+                .native_io_certificate
+                .side_effects
+                .spill_io_performed
+        );
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+        assert!(!workspace.exists());
+    }
 }
 
 #[test]
@@ -464,7 +508,15 @@ fn native_pipeline_spill_policy_selects_operators_before_execution() {
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
     assert_eq!(json_rows(&result), [json!({"left_rows":2,"right_rows":1})]);
-    pipeline(&result.execution, 0);
+    // The join owns the grant. Neither count has state to spill.
+    pipeline(&result.execution, 2);
+    assert!(
+        !result
+            .execution
+            .native_io_certificate
+            .side_effects
+            .data_read
+    );
     assert!(fs::read_dir(workspace).unwrap().next().is_none());
 }
 

@@ -17,7 +17,7 @@ pub(crate) enum Owner {
     SortOutput,
     #[cfg(feature = "vortex-write")]
     Spill,
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+    #[cfg(all(feature = "universal-format-io", unix))]
     CompatibilityWriter,
 }
 
@@ -31,7 +31,7 @@ impl Owner {
             Self::SortOutput => 6,
             #[cfg(feature = "vortex-write")]
             Self::Spill => 4,
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+            #[cfg(all(feature = "universal-format-io", unix))]
             Self::CompatibilityWriter => 5,
         }
     }
@@ -45,7 +45,7 @@ impl Owner {
             Self::SortOutput => "native_sort_output",
             #[cfg(feature = "vortex-write")]
             Self::Spill => "native_spill",
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+            #[cfg(all(feature = "universal-format-io", unix))]
             Self::CompatibilityWriter => "compatibility_writer",
         }
     }
@@ -79,7 +79,7 @@ impl Reports {
             Owner::SortOutput,
             #[cfg(feature = "vortex-write")]
             Owner::Spill,
-            #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+            #[cfg(all(feature = "universal-format-io", unix))]
             Owner::CompatibilityWriter,
         ] {
             let report = self.0[owner.index()];

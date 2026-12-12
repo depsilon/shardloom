@@ -660,8 +660,7 @@ fn canonical_multi_ref_cte_materializes_shared_plan_and_respects_not_materialize
     assert!(canonical::prefers_canonical_lowering(
         canonical::parse_canonical_plan(&mat_sql)
             .as_deref()
-            .unwrap(),
-        &[]
+            .unwrap()
     ));
     let (_session_m, prep_m) = prepare_file_sql(&mat_sql);
     let res_m = prep_m.collect_jsonl(&token).unwrap();

@@ -131,6 +131,9 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
         metadata,
     } = preparation.binding.finish()?;
     Ok(PreparedVortexRelational {
+        primitive_delivery: None,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        metadata_count_required: false,
         session: session.clone(),
         sources,
         memory_sources,
@@ -143,8 +146,6 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
         binding_metadata: metadata,
         #[cfg(feature = "vortex-write")]
         spill: None,
-        #[cfg(feature = "vortex-write")]
-        spill_metadata: None,
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         preparation_sources: Vec::new(),
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -247,7 +248,7 @@ impl PreparedVortexRelational {
             spill: self
                 .spill
                 .as_ref()
-                .map(|policy| super::super::native_relational_spill::State::new(policy, context))
+                .map(|spill| spill.start(context))
                 .transpose()?,
             ..Metrics::default()
         };

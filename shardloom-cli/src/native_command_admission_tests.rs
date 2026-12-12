@@ -280,13 +280,15 @@ fn cancelled_and_expired_public_run_commands_reject_missing_sources_before_open(
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     let expired = CancellationToken::default().with_deadline(Instant::now());
-    for (token, diagnostic) in [
-        (&cancelled, "execution cancelled"),
-        (&expired, "execution deadline exceeded"),
+    for (token, diagnostic, code) in [
+        (&cancelled, "execution cancelled", "SL_CANCELLED"),
+        (&expired, "execution deadline exceeded", "SL_TIMEOUT"),
     ] {
         let response = command_json_in_owner(args.clone(), &owner, token).unwrap();
         let json = envelope(&response);
         assert_eq!(json["status"], "error");
+        assert_eq!(json["diagnostics"][0]["code"], code);
+        assert_eq!(json["diagnostics"][0]["category"], "execution");
         assert!(
             json["diagnostics"].as_array().unwrap().iter().any(|item| {
                 item["reason"]

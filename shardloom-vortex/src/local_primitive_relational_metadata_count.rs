@@ -8,8 +8,17 @@ use shardloom_core::native_io_decisions::{
     NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason, NativeIoObservedWork,
 };
 
+pub(super) fn eligible_root(mut node: &Node) -> bool {
+    while let NodeKind::Limit { input, .. } = &node.kind {
+        node = input;
+    }
+    matches!(&node.kind,
+        NodeKind::Aggregate { input, spec, expansion: None, .. }
+            if spec.is_scalar_count_all() && source_index(input).is_some())
+}
+
 pub(super) fn source_count(
-    mut node: &Node,
+    node: &Node,
     metrics: &Metrics<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<u64>> {
@@ -22,6 +31,19 @@ pub(super) fn source_count(
         )?;
         return Ok(None);
     };
+    let Some(index) = source_index(node) else {
+        context.record_capability_decision(
+            NativeIoCapability::MetadataCount,
+            NativeIoDecisionOutcome::Declined,
+            NativeIoDecisionReason::RequiredValueEvaluation,
+            NativeIoObservedWork::default(),
+        )?;
+        return Ok(None);
+    };
+    input.metadata_count(index, context)
+}
+
+fn source_index(mut node: &Node) -> Option<usize> {
     loop {
         match &node.kind {
             NodeKind::Project {
@@ -41,14 +63,8 @@ pub(super) fn source_count(
             } if plan.filter.is_none()
                 && plan.residual_predicate.is_none()
                 && plan.embedded_derived_column_rewrites.is_empty()
-                && plan.source_order_limit.is_none() => return input.metadata_count(*index, context),
-            _ => {
-                context.record_capability_decision(
-                    NativeIoCapability::MetadataCount, NativeIoDecisionOutcome::Declined,
-                    NativeIoDecisionReason::RequiredValueEvaluation, NativeIoObservedWork::default(),
-                )?;
-                return Ok(None);
-            }
+                && plan.source_order_limit.is_none() => return Some(*index),
+            _ => return None,
         }
     }
 }

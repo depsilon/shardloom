@@ -198,6 +198,44 @@ fn manifest_duplicate_and_invalid_entry_errors_release_all_reserved_credits() {
     assert_released(&pool, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn collection_rejects_lossy_member_names_before_sorting_or_opening() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let pool = pool();
+    let valid = Path::new("part\u{fffd}.vortex");
+    let raw = Path::new(OsStr::from_bytes(b"part\xff.vortex"));
+    assert_ne!(valid, raw);
+    assert_eq!(valid.to_string_lossy(), raw.to_string_lossy());
+    let mut binding = NativeVortexInputBinding::empty("local_directory", &pool).unwrap();
+    binding.push(valid).unwrap();
+    let error = binding
+        .push(raw)
+        .expect_err("lossy conversion would hide a member");
+    assert!(error.to_string().contains("UTF-8"));
+    assert_eq!(binding.sources, [valid.to_str().unwrap()]);
+    drop(binding);
+    assert_released(&pool, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recursive_directory_cannot_merge_distinct_unix_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let fixture = Fixture::new();
+    fixture.write("part\u{fffd}.vortex", b"first");
+    let raw = fixture.0.join(OsStr::from_bytes(b"part\xff.vortex"));
+    fs::write(raw, b"second").unwrap();
+    let pool = pool();
+    let error = bind(fixture.0.to_str().unwrap(), &pool, &cancellation()).unwrap_err();
+    assert!(error.to_string().contains("UTF-8"));
+    assert_released(&pool, 0);
+}
+
 #[test]
 fn recursive_directory_returns_complete_sorted_vortex_paths_and_ignores_other_extensions() {
     let fixture = Fixture::new();

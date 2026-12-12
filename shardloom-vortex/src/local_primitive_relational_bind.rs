@@ -594,7 +594,9 @@ impl<'a> Binder<'a> {
         self.charge_named_fields(operation.fields())?;
         for (name, dtype) in operation.fields() {
             validate_name(name)?;
-            if unary.request.kind == VortexQueryPrimitiveKind::ExplodeRows {
+            if unary.request.kind == VortexQueryPrimitiveKind::ExplodeRows
+                || operation.synthesizes_variant()
+            {
                 validate_payload(dtype, self.schema_scope())?;
             } else {
                 validate_key(dtype, self.schema_scope())?;
@@ -661,9 +663,9 @@ impl<'a> Binder<'a> {
                     "execution-time binding cannot add an undeclared source",
                 ));
             }
-            if self.source_count() >= 128 {
-                return Err(failed("relational preparation exceeds 128 sources"));
-            }
+            // Physical members of a single static collection consume
+            // descriptor, path and execution credits, not declaration slots.
+            // Dynamic plans still cannot add a source after admission.
             self.paths.reserve_one()?;
             self.sources.reserve_one()?;
             let source = self
@@ -711,10 +713,14 @@ impl<'a> Binder<'a> {
         uri: &shardloom_core::DatasetUri,
     ) -> Result<Vec<String>> {
         let source = self.input(uri)?;
-        let fields = self
-            .source_dtype(source)
-            .as_struct_fields_opt()
-            .ok_or_else(|| failed("relational source requires a struct schema"))?;
+        let Some(fields) = self.source_dtype(source).as_struct_fields_opt() else {
+            // A scalar Vortex root has cardinality but no named columns.
+            // Value access still requires a record schema in scan binding.
+            if matches!(source, SourceIndex::File(_)) {
+                return Ok(Vec::new());
+            }
+            return Err(failed("relational source requires a struct schema"));
+        };
         let bytes = names_bytes(fields.names().iter().map(AsRef::as_ref))?;
         self.charge(bytes)?;
         let fields = self

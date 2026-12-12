@@ -54,6 +54,7 @@ mod parameters;
 mod predicate;
 #[path = "sql_native_relational_projection.rs"]
 mod projection;
+pub(crate) use projection::validate_aliases;
 #[path = "sql_native_relational_pruning.rs"]
 mod pruning;
 #[path = "sql_native_relational_scalar.rs"]
@@ -172,32 +173,9 @@ fn prepare_with_owner(
             .map_err(|_| unsupported_sql_error("SQL parser metadata size overflow"))?,
     )?;
     parameters::validate(raw, &BTreeMap::<String, Expression>::new())?;
-    let canonical_candidate = match canonical::classify_canonical_sql(raw) {
-        canonical::CanonicalSqlRoute::Admitted(bound) => Some(bound),
-        canonical::CanonicalSqlRoute::LegacyNative => None,
-        canonical::CanonicalSqlRoute::Rejected(err) => return Err(err),
-    };
-    if let Some(bound) = canonical_candidate
-        .as_ref()
-        .filter(|bound| canonical::prefers_canonical_lowering(bound, &[]))
-    {
-        return prepare_canonical_with_owner(
-            bound,
-            policy,
-            session,
-            parser_bytes,
-            &mut metadata,
-            inputs,
-            &mut resolve_source,
-            cancellation,
-        );
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            let Some(bound) = canonical_candidate else {
-                return Err(legacy_err);
-            };
+    let parsed = match native_syntax(raw)? {
+        NativeSyntax::Legacy(query) => query,
+        NativeSyntax::Canonical(bound) => {
             return prepare_canonical_with_owner(
                 &bound,
                 policy,
@@ -326,21 +304,35 @@ fn prepare_canonical_with_owner(
     )
 }
 
+enum NativeSyntax {
+    Canonical(Box<shardloom_plan::sql_binder::BoundSqlPlan>),
+    Legacy(ParsedRelationQuery),
+}
+
+/// One syntax decision for discovery, source inspection and preparation.
+/// The specialized grammar still owns some syntax. An authoritative denial
+/// is final, as is every error after this syntax-only boundary.
+fn native_syntax(raw: &str) -> NativeResult<NativeSyntax> {
+    match canonical::classify_canonical_sql(raw) {
+        canonical::CanonicalSqlRoute::Rejected(err) => Err(err),
+        canonical::CanonicalSqlRoute::LegacyNative => {
+            parsed_native_query(raw).map(NativeSyntax::Legacy)
+        }
+        canonical::CanonicalSqlRoute::Admitted(bound) => {
+            if !canonical::prefers_canonical_lowering(&bound)
+                && let Ok(parsed) = parsed_native_query(raw)
+            {
+                return Ok(NativeSyntax::Legacy(parsed));
+            }
+            Ok(NativeSyntax::Canonical(bound))
+        }
+    }
+}
+
 /// Shape discovery is syntax-only. File/type/resource admission happens at prepare.
 pub(crate) fn is_relational(raw: &str) -> NativeResult<bool> {
-    let route = canonical::classify_canonical_sql(raw);
-    if let canonical::CanonicalSqlRoute::Rejected(err) = route {
-        return Err(err);
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            return if matches!(route, canonical::CanonicalSqlRoute::Admitted(_)) {
-                Ok(true)
-            } else {
-                Err(legacy_err)
-            };
-        }
+    let NativeSyntax::Legacy(parsed) = native_syntax(raw)? else {
+        return Ok(true);
     };
     let ParsedRelationQuery::Select(parsed) = parsed else {
         return Ok(true);
@@ -365,22 +357,9 @@ pub(crate) fn is_relational(raw: &str) -> NativeResult<bool> {
 
 /// Ordinary local SELECT discovery is inert, including on absent source paths.
 pub(crate) fn is_plain_select(raw: &str) -> NativeResult<bool> {
-    let route = canonical::classify_canonical_sql(raw);
-    if let canonical::CanonicalSqlRoute::Rejected(err) = route {
-        return Err(err);
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            return if matches!(route, canonical::CanonicalSqlRoute::Admitted(_)) {
-                Ok(false)
-            } else {
-                Err(legacy_err)
-            };
-        }
-    };
-    Ok(matches!(parsed,
-        ParsedRelationQuery::Select(parsed) if matches!(parsed.source, ParsedRelationSource::Local(_))))
+    Ok(matches!(native_syntax(raw)?,
+        NativeSyntax::Legacy(ParsedRelationQuery::Select(parsed))
+            if matches!(parsed.source, ParsedRelationSource::Local(_))))
 }
 
 /// Count unique declared paths without opening inputs or preparing subqueries.
@@ -393,18 +372,9 @@ pub(crate) fn source_count(raw: &str) -> NativeResult<usize> {
 }
 
 pub(crate) fn source_leaves(raw: &str) -> NativeResult<BTreeSet<ParsedRelationLeaf>> {
-    let route = canonical::classify_canonical_sql(raw);
-    if let canonical::CanonicalSqlRoute::Rejected(err) = route {
-        return Err(err);
-    }
-    let parsed = match parsed_native_query(raw) {
-        Ok(parsed) => parsed,
-        Err(legacy_err) => {
-            if let canonical::CanonicalSqlRoute::Admitted(bound) = route {
-                return canonical::extract_source_leaves(&bound);
-            }
-            return Err(legacy_err);
-        }
+    let parsed = match native_syntax(raw)? {
+        NativeSyntax::Canonical(bound) => return canonical::extract_source_leaves(&bound),
+        NativeSyntax::Legacy(query) => query,
     };
     let mut paths = BTreeSet::new();
     declared_query_sources(&parsed, &mut paths);
@@ -533,9 +503,34 @@ impl Lowered {
                 return Ok(column.clone());
             }
         }
-        Err(unsupported_sql_error(&format!(
-            "column {name:?} is not present in the native input schema"
-        )))
+        Err(ShardLoomError::missing_input_column(name))
+    }
+
+    /// Resolve a typed consumer against the visible parent before the
+    /// declaration is spliced into the plan and demand pruning sees its keys.
+    /// A projection publishes its own names, so only the direct edge owns
+    /// these qualifiers. No source or schema lookup is needed here.
+    pub(crate) fn resolve_typed_stage(&self, stage: &mut Plan) -> NativeResult<()> {
+        if !self.columns.iter().any(|name| name.contains('.')) {
+            return Ok(());
+        }
+        match stage {
+            Plan::Project(node) => {
+                for (_, value) in &mut node.expressions {
+                    map_columns(value, &mut |name| self.resolve(name))?;
+                }
+            }
+            Plan::Filter(node) => {
+                map_columns(&mut node.predicate, &mut |name| self.resolve(name))?;
+            }
+            Plan::Sort(node) => {
+                for key in &mut node.keys {
+                    key.column = ColumnRef::new(self.resolve(key.column.as_str())?)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn project(self, expressions: Vec<(String, Expression)>) -> Self {
@@ -708,26 +703,22 @@ impl Lowerer<'_, '_> {
         let source_uri = sources
             .first()
             .ok_or_else(|| unsupported_sql_error("native source has no files"))?;
-        let columns = if matches!(
+        let scan = Scan {
+            source_uri: source_uri.clone(),
+            projection: ProjectionRequest::All,
+            predicate: None,
+        };
+        if matches!(
             &leaf.memory_input,
             Some(crate::native_memory_input::MemoryInput::Unit)
         ) {
-            Vec::new()
-        } else {
-            self.schemas.source_columns(source_uri)?
-        };
-        for uri in sources.iter().skip(1) {
-            if self.schemas.source_columns(uri)? != columns {
-                return Err(unsupported_sql_error(
-                    "native source parts have different ordered columns",
-                ));
-            }
+            return Ok(Lowered {
+                plan: Plan::Scan(scan),
+                columns: Vec::new(),
+                qualifiers: BTreeMap::new(),
+            });
         }
-        Ok(Lowered {
-            plan: native_source_plan(&sources)?,
-            columns,
-            qualifiers: BTreeMap::new(),
-        })
+        native_source_plan(&scan, &sources, self.schemas)
     }
 
     fn relation(&mut self, source: &ParsedRelationSource) -> NativeResult<Lowered> {
@@ -1296,19 +1287,45 @@ fn aggregate_filter_column(
 
 /// A file collection is one relation. Shared set/scan nodes keep all downstream
 /// filtering, ordering, aggregation and writers independent of source shape.
-fn native_source_plan(sources: &[DatasetUri]) -> NativeResult<Plan> {
+pub(crate) fn native_source_plan(
+    scan: &Scan,
+    sources: &[DatasetUri],
+    schemas: &mut VortexRelationalPreparation<'_>,
+) -> NativeResult<Lowered> {
+    let (first, rest) = sources
+        .split_first()
+        .ok_or_else(|| unsupported_sql_error("native source has no files"))?;
+    // A file collection is one schema even when a typed projection would
+    // otherwise hide a missing or reordered field. An explicit SQL UNION ALL
+    // remains a combination of independent, positionally aligned relations.
+    let columns = schemas.source_columns(first)?;
+    for uri in rest {
+        if schemas.source_columns(uri)? != columns {
+            return Err(unsupported_sql_error(
+                "native source parts have different ordered columns",
+            ));
+        }
+    }
+    Ok(Lowered {
+        plan: balanced_scans(scan, sources)?,
+        columns,
+        qualifiers: BTreeMap::new(),
+    })
+}
+
+fn balanced_scans(scan: &Scan, sources: &[DatasetUri]) -> NativeResult<Plan> {
     match sources {
         [] => Err(unsupported_sql_error("native source has no files")),
         [source_uri] => Ok(Plan::Scan(Scan {
             source_uri: source_uri.clone(),
-            projection: ProjectionRequest::All,
-            predicate: None,
+            projection: scan.projection.clone(),
+            predicate: scan.predicate.clone(),
         })),
         _ => {
             let (left, right) = sources.split_at(sources.len() / 2);
             Ok(Plan::Set(Box::new(Set {
-                left: native_source_plan(left)?,
-                right: native_source_plan(right)?,
+                left: balanced_scans(scan, left)?,
+                right: balanced_scans(scan, right)?,
                 kind: SetKind::UnionAll,
             })))
         }

@@ -65,10 +65,6 @@ pub fn write_count_result_controlled(
         crate::resident_session::OwnedVortexResultBatch,
     )>,
 ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    use crate::{
-        relational_query::{VortexRelationalPlan, VortexRelationalScan},
-        resident_memory_source::ResidentMemorySource,
-    };
     if !matches!(
         request.kind,
         VortexQueryPrimitiveKind::CountAll | VortexQueryPrimitiveKind::CountWhere
@@ -109,28 +105,39 @@ pub fn write_count_result_controlled(
             "scalar writer received inconsistent producer evidence",
         ));
     }
-    let result = std::sync::Arc::new(result);
-    let memory_source = ResidentMemorySource::from_completed_result(&result, cancellation)?;
-    let uri = shardloom_core::DatasetUri::new("memory://native-count-result")?;
-    let operation =
-        super::prepared_relational::prepare_relational_with_schema_in_session_controlled(
-            policy,
-            &session,
-            |schemas| {
-                schemas.register_memory_source(uri.clone(), |_| Ok(memory_source))?;
-                Ok(VortexRelationalPlan::Scan(VortexRelationalScan {
-                    source_uri: uri,
-                    projection: shardloom_plan::ProjectionRequest::All,
-                    predicate: None,
-                }))
-            },
-            cancellation,
-        )?;
+    if !session.same_owner(&result.retained_session())
+        || result.row_count() != 1
+        || !result.dtype().as_struct_fields_opt().is_some_and(|fields| {
+            fields.nfields() == 1
+                && matches!(
+                    fields.field("count_all"),
+                    Some(vortex::array::dtype::DType::Primitive(
+                        vortex::array::dtype::PType::U64,
+                        vortex::array::dtype::Nullability::NonNullable
+                    ))
+                )
+        })
+    {
+        return Err(failed(
+            "count writer requires the admitted producer's exact UInt64 scalar",
+        ));
+    }
+    // Consume the completed value once. Registering it as an input would
+    // create a second plan, scan and successful query completion.
+    let mut result = Some(result);
     let mut reports =
         super::output_fanout::write(&targets, overwrite, validate, |staged, format| {
-            operation
-                .write_controlled(staged, format, false, cancellation)
-                .map(super::prepared_relational::WrittenVortexRelational::into_output_report)
+            super::completed_result::write_completed_controlled(
+                result
+                    .take()
+                    .ok_or_else(|| failed("count writer already consumed its result"))?,
+                request,
+                staged,
+                format,
+                false,
+                policy,
+                cancellation,
+            )
         })?;
     let mut report = reports
         .pop()
@@ -140,8 +147,7 @@ pub fn write_count_result_controlled(
     report.physical_policy = policy
         .with_writer_sink_physical_policy_for_request(request)
         .1;
-    // These fields describe the original producer, not the one-row memory
-    // handoff. Preserve the sink's policy and actual native-array adapter work.
+    // Preserve producer work separately from the completed value adapter.
     report.rows_scanned = source_rows;
     report.arrays_read_count = 0;
     report.max_chunk_rows = 0;
@@ -251,14 +257,9 @@ pub(super) fn prepare_count_where_from_source_in_context(
     )
 }
 
-fn prepare_count_where(
+pub(super) fn validate_request(
     request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    session: &ResidentVortexSession,
-    prepared: Option<PreparedVortexSource>,
-    cancellation: &CancellationToken,
-) -> Result<PreparedVortexCountWhere> {
-    cancellation.check()?;
+) -> Result<(&shardloom_core::DatasetUri, &shardloom_core::PredicateExpr)> {
     if request.kind != VortexQueryPrimitiveKind::CountWhere
         || request.diagnostics.iter().any(|diagnostic| {
             matches!(
@@ -287,6 +288,18 @@ fn prepare_count_where(
             "filtered count does not admit projection, limit, or other operation payloads",
         ));
     }
+    Ok((uri, predicate))
+}
+
+fn prepare_count_where(
+    request: &VortexQueryPrimitiveRequest,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+    session: &ResidentVortexSession,
+    prepared: Option<PreparedVortexSource>,
+    cancellation: &CancellationToken,
+) -> Result<PreparedVortexCountWhere> {
+    cancellation.check()?;
+    let (uri, predicate) = validate_request(request)?;
     let path = local_vortex_path(uri, request.kind)?
         .ok_or_else(|| failed("local Vortex source is required"))?;
     let source = if let Some(source) = prepared {

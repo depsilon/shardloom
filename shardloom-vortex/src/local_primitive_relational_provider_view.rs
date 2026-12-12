@@ -4,7 +4,7 @@ use crate::local_primitives::{
     LocalVortexScanPlan, native_relational_aggregate,
     native_relational_expression::Expression,
     native_relational_sort,
-    prepared_relational::{Node, NodeKind, PipelineKind, PipelineStage, ScanSource},
+    prepared_relational::{Node, NodeKind, PipelineKind, PipelineStage, ScanSource, SetKind},
 };
 use shardloom_core::{DatasetUri, PredicateExpr};
 use vortex::array::dtype::DType;
@@ -18,7 +18,18 @@ pub(super) enum View<'a> {
     },
 }
 
+/// All partition members must be validated before the declaration can be
+/// replaced. The first scan supplies names to the existing semantic lowering.
+pub(super) struct Target<'a> {
+    pub(super) index: usize,
+    pub(super) partitions: Option<&'a Node>,
+}
+
 pub(super) enum Kind<'a> {
+    UnionAll {
+        node: &'a Node,
+        left: View<'a>,
+    },
     Scan {
         source: &'a ScanSource,
         source_uri: &'a DatasetUri,
@@ -73,6 +84,14 @@ impl<'a> View<'a> {
     pub(super) fn kind(self) -> Kind<'a> {
         match self.normalized() {
             Self::Node(node) => match &node.kind {
+                NodeKind::Set {
+                    left,
+                    kind: SetKind::UnionAll,
+                    ..
+                } => Kind::UnionAll {
+                    node,
+                    left: Self::Node(left),
+                },
                 NodeKind::Scan {
                     source,
                     source_uri,
@@ -136,16 +155,31 @@ impl<'a> View<'a> {
         }
     }
 
-    pub(super) fn single_file(mut self) -> Option<usize> {
+    pub(super) fn target(mut self) -> Option<Target<'a>> {
+        let mut aggregate = false;
+        let mut partitions = None;
         loop {
             self = match self.kind() {
                 Kind::Scan {
                     source: ScanSource::File(index),
                     ..
-                } => return Some(*index),
+                } => {
+                    return Some(Target {
+                        index: *index,
+                        partitions,
+                    });
+                }
+                Kind::UnionAll { node, left } if aggregate => {
+                    partitions.get_or_insert(node);
+                    left
+                }
+                _ if partitions.is_some() => return None,
+                Kind::Aggregate { input, .. } => {
+                    aggregate = true;
+                    input
+                }
                 Kind::Project { input, .. }
                 | Kind::Filter { input, .. }
-                | Kind::Aggregate { input, .. }
                 | Kind::Sort { input, .. }
                 | Kind::Limit { input, .. } => input,
                 _ => return None,

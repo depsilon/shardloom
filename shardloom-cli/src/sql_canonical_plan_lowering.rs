@@ -5,6 +5,9 @@
 //! materialization, and canonical scalar/aggregate expressions) without external
 //! engine fallback.
 
+#[path = "sql_canonical_dependencies.rs"]
+mod dependencies;
+pub(super) use dependencies::Requirements;
 #[path = "sql_canonical_subquery.rs"]
 mod subquery;
 #[path = "sql_canonical_window.rs"]
@@ -32,6 +35,7 @@ pub(super) struct CanonicalPlanSummary {
     pub(super) metadata_bytes: usize,
     pub(super) sources: BTreeMap<ParsedRelationLeaf, u8>,
     pub(super) input_uses: BTreeMap<usize, usize>,
+    pub(super) requirements: dependencies::Requirements,
     pub(super) depth: usize,
 }
 
@@ -109,13 +113,9 @@ impl ScopedRelation {
             {
                 return Ok(first.internal.clone());
             }
-            return Err(unsupported_sql_error(&format!(
-                "column \"{exact_name}\" is not present in the native input schema"
-            )));
+            return Err(ShardLoomError::missing_input_column(&exact_name));
         }
-        Err(unsupported_sql_error(&format!(
-            "column {name:?} is not present in the native input schema"
-        )))
+        Err(ShardLoomError::missing_input_column(name))
     }
 
     fn into_lowered(self) -> Lowered {
@@ -178,15 +178,10 @@ pub(super) fn can_lower_canonically(bound: &BoundSqlPlan) -> bool {
         && !has_unresolved_outer_qualifier(&bound.root, &BTreeSet::new())
 }
 
-/// Returns whether a canonical plan should take precedence over the legacy SQL parser.
-///
-/// Restricts precedence to unparameterized-relation queries (`bound_names.is_empty()`) that use
-/// canonical-converged features (multi-ref/explicit CTEs, AST windows, set operations, or
-/// subqueries) without legacy `outer.*` unresolved correlation qualifiers.
-pub(super) fn prefers_canonical_lowering(bound: &BoundSqlPlan, bound_names: &[String]) -> bool {
-    bound_names.is_empty()
-        && rel_has_canonical_priority(&bound.root)
-        && !has_unresolved_outer_qualifier(&bound.root, &BTreeSet::new())
+/// Only called for admitted plans. Binding a name changes source identity,
+/// never the syntax or lowering selected for an operator.
+pub(super) fn prefers_canonical_lowering(bound: &BoundSqlPlan) -> bool {
+    rel_has_canonical_priority(&bound.root)
 }
 
 fn rel_has_canonical_priority(rel: &LogicalRelation) -> bool {
@@ -244,24 +239,28 @@ fn rel_has_canonical_priority(rel: &LogicalRelation) -> bool {
     }
 }
 
-fn with_cte_has_canonical_priority(ctes: &[LogicalCte], body: &LogicalRelation) -> bool {
-    for (idx, cte) in ctes.iter().enumerate() {
-        let mut counts = BTreeMap::new();
-        let mut shadowed = BTreeSet::new();
-        for later in &ctes[idx + 1..] {
-            count_rel_cte_refs(&later.query, &shadowed, &mut counts);
-            shadowed.insert(later.name.to_ascii_lowercase());
-        }
-        count_rel_cte_refs(body, &shadowed, &mut counts);
-        let refs = counts
-            .get(&cte.name.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0);
-        if cte.materialized == Some(true) || refs >= 2 || rel_has_canonical_priority(&cte.query) {
-            return true;
-        }
+/// Count direct uses once per lexical scope. Later definitions may refer to
+/// earlier ones, so walk them backwards and remove each name before reading
+/// its own definition. Nested scopes still shadow outer names.
+fn cte_references(ctes: &[LogicalCte], body: &LogicalRelation) -> Vec<usize> {
+    let mut counts = BTreeMap::new();
+    let shadowed = BTreeSet::new();
+    count_rel_cte_refs(body, &shadowed, &mut counts);
+    let mut refs = vec![0; ctes.len()];
+    for (index, cte) in ctes.iter().enumerate().rev() {
+        refs[index] = counts.remove(&cte.name.to_ascii_lowercase()).unwrap_or(0);
+        count_rel_cte_refs(&cte.query, &shadowed, &mut counts);
     }
-    rel_has_canonical_priority(body)
+    refs
+}
+
+fn with_cte_has_canonical_priority(ctes: &[LogicalCte], body: &LogicalRelation) -> bool {
+    ctes.iter()
+        .zip(cte_references(ctes, body))
+        .any(|(cte, refs)| {
+            cte.materialized == Some(true) || refs >= 2 || rel_has_canonical_priority(&cte.query)
+        })
+        || rel_has_canonical_priority(body)
 }
 
 fn agg_has_canonical_priority(spec: &LogicalAggregateSpec) -> bool {
@@ -1079,11 +1078,11 @@ pub(super) fn inspect_canonical_plan(
     }
     let mut state = InspectState {
         bound_lookup,
-        sources: BTreeMap::new(),
-        input_uses: BTreeMap::new(),
+        dependencies: dependencies::Graph::default(),
+        scalar: false,
         max_depth: 0,
     };
-    let ctes = BTreeSet::new();
+    let ctes = BTreeMap::new();
     inspect_relation(&bound.root, &ctes, 0, &mut state)?;
     if state.max_depth > 24 {
         return Err(unsupported_sql_error(
@@ -1096,10 +1095,12 @@ pub(super) fn inspect_canonical_plan(
         .checked_mul(1024)
         .and_then(|bytes| bytes.checked_add(65_536))
         .ok_or_else(|| unsupported_sql_error("SQL declaration metadata size overflow"))?;
+    let dependencies = state.dependencies.finish()?;
     Ok(CanonicalPlanSummary {
         metadata_bytes,
-        sources: state.sources,
-        input_uses: state.input_uses,
+        sources: dependencies.sources,
+        input_uses: dependencies.input_uses,
+        requirements: dependencies.requirements,
         depth: state.max_depth,
     })
 }
@@ -1116,14 +1117,14 @@ pub(super) fn extract_source_leaves(
 
 struct InspectState {
     bound_lookup: BTreeMap<String, usize>,
-    sources: BTreeMap<ParsedRelationLeaf, u8>,
-    input_uses: BTreeMap<usize, usize>,
+    dependencies: dependencies::Graph,
+    scalar: bool,
     max_depth: usize,
 }
 
 fn inspect_relation(
     rel: &LogicalRelation,
-    ctes: &BTreeSet<String>,
+    ctes: &BTreeMap<String, usize>,
     depth: usize,
     state: &mut InspectState,
 ) -> NativeResult<()> {
@@ -1133,21 +1134,13 @@ fn inspect_relation(
             reference,
             quoted_path,
             ..
-        } => {
-            if !quoted_path && ctes.contains(&reference.to_ascii_lowercase()) {
-                return Ok(());
-            }
-            if !quoted_path
-                && let Some(&index) = state.bound_lookup.get(&reference.to_ascii_lowercase())
-            {
-                *state.input_uses.entry(index).or_insert(0) += 1;
-                return Ok(());
-            }
-            let leaf = make_relation_leaf(reference, *quoted_path)?;
-            let count = state.sources.entry(leaf).or_insert(0);
-            *count = (*count + 1).min(2);
-            Ok(())
-        }
+        } => state.dependencies.source(
+            reference,
+            *quoted_path,
+            ctes,
+            &state.bound_lookup,
+            state.scalar,
+        ),
         LogicalRelation::Subquery { input, .. } => inspect_relation(input, ctes, depth + 1, state),
         LogicalRelation::Filter { input, predicate } => {
             inspect_relation(input, ctes, depth, state)?;
@@ -1215,9 +1208,13 @@ fn inspect_relation(
             ctes: defs, body, ..
         } => {
             let mut inner_ctes = ctes.clone();
-            for cte in defs {
+            for (cte, refs) in defs.iter().zip(cte_references(defs, body)) {
+                let parent = state.dependencies.begin();
                 inspect_relation(&cte.query, &inner_ctes, depth + 1, state)?;
-                inner_ctes.insert(cte.name.to_ascii_lowercase());
+                let index = state
+                    .dependencies
+                    .define(parent, cte.materialized.unwrap_or(refs >= 2));
+                inner_ctes.insert(cte.name.to_ascii_lowercase(), index);
             }
             inspect_relation(body, &inner_ctes, depth, state)
         }
@@ -1232,7 +1229,7 @@ fn inspect_aggregate_sources(
     group_by: &[LogicalExpr],
     aggregates: &[LogicalAggregateSpec],
     having: Option<&LogicalExpr>,
-    ctes: &BTreeSet<String>,
+    ctes: &BTreeMap<String, usize>,
     depth: usize,
     state: &mut InspectState,
 ) -> NativeResult<()> {
@@ -1431,7 +1428,7 @@ impl CanonicalLowering<'_, '_, '_> {
         body: &LogicalRelation,
     ) -> NativeResult<ScopedRelation> {
         let saved = self.ctes.clone();
-        for (idx, cte) in ctes.iter().enumerate() {
+        for (cte, refs) in ctes.iter().zip(cte_references(ctes, body)) {
             let mut cte_rel = self.lower_relation(&cte.query)?;
             if !cte.columns.is_empty() {
                 if cte.columns.len() != cte_rel.entries.len() {
@@ -1462,15 +1459,7 @@ impl CanonicalLowering<'_, '_, '_> {
                 };
             }
             let cte_key = cte.name.to_ascii_lowercase();
-            let mut ref_counts = BTreeMap::new();
-            let mut shadowed = BTreeSet::new();
-            for later in &ctes[idx + 1..] {
-                count_rel_cte_refs(&later.query, &shadowed, &mut ref_counts);
-                shadowed.insert(later.name.to_ascii_lowercase());
-            }
-            count_rel_cte_refs(body, &shadowed, &mut ref_counts);
-            let refs = ref_counts.get(&cte_key).copied().unwrap_or(0);
-            if cte.materialized == Some(true) || (cte.materialized != Some(false) && refs >= 2) {
+            if cte.materialized.unwrap_or(refs >= 2) {
                 cte_rel.plan = Plan::Materialized(Arc::new(cte_rel.plan));
             }
             self.ctes.insert(cte_key, cte_rel);
@@ -1731,6 +1720,10 @@ impl CanonicalLowering<'_, '_, '_> {
         distinct: bool,
         outer_sort: Option<&[LogicalSortKey]>,
     ) -> NativeResult<ScopedRelation> {
+        super::validate_aliases(items.iter().filter_map(|item| match item {
+            LogicalProjectionItem::Expr { alias, .. } => alias.as_deref(),
+            LogicalProjectionItem::Wildcard { .. } => None,
+        }))?;
         match input {
             LogicalRelation::Aggregate {
                 input: agg_input,

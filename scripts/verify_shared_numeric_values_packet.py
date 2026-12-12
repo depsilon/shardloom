@@ -10,6 +10,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / 'scripts'), str(REPO / 'python/src'),
                str(REPO / 'benchmarks/traditional_analytics')]
 from native_workflow_protocol import strict_json
+from shared_packet_evidence import PacketEvidence
 from parquet_demand_completion_replay import need, replay
 from query_surface.replay import MAX_ARCHIVE, MAX_FILE, bounded_bytes, object_files, sha
 from numeric_values_replay import replay_heldout
@@ -62,84 +63,13 @@ ACTIVATION_TESTS = [
 
 def verify(files, manifest):
     need(manifest['verification_kind'] == 'shared_numeric_values', 'wrong verification kind')
-    root = manifest['original_evidence_root']
-
-    def raw(path):
-        if path in manifest.get('chunked_files', {}):
-            record = manifest['chunked_files'][path]
-            need(type(record['bytes']) is int and 0 <= record['bytes'] <= MAX_ARCHIVE,
-                 'chunked evidence exceeds bound')
-            parts = record['parts']
-            need(0 < len(parts) <= MAX_ARCHIVE // MAX_FILE
-                 and len({part['name'] for part in parts}) == len(parts), 'invalid evidence chunks')
-            chunks = []
-            for part in parts:
-                need(part['name'] in files, 'missing evidence chunk')
-                data = files[part['name']]
-                need(len(data) == part['bytes'] and 0 < len(data) <= MAX_FILE
-                     and sha(data) == part['sha256'], 'evidence chunk changed')
-                chunks.append(data)
-            need(sum(map(len, chunks)) == record['bytes'], 'chunked evidence size changed')
-            data = b''.join(chunks)
-            need(sha(data) == record['sha256'], 'chunked evidence digest changed')
-            return data
-        name = manifest['path_map'].get(path)
-        need(name in files, 'missing linked evidence: ' + path)
-        return files[name]
-
-    def local(name):
-        return strict_json(raw(root + '/' + name))
-
-    external = {(item['path'], item['sha256'], item['bytes']) for item in manifest['external_artifacts']}
-
-    def check_frozen(items):
-        for item in items:
-            size = item['generation']['bytes']
-            if item['path'] in manifest['path_map'] or item['path'] in manifest.get('chunked_files', {}):
-                data = raw(item['path'])
-                need(sha(data) == item['sha256'] and len(data) == size,
-                     'frozen source or evidence changed: ' + item['path'])
-            else:
-                need((item['path'], item['sha256'], size) in external,
-                     'unrepresented frozen payload: ' + item['path'])
-
+    packet = PacketEvidence(files, manifest, PREVIOUS_SHA)
+    raw, local, root = packet.raw, packet.local, packet.root
     need(sha(raw(root + '/protocol-numeric-r1.json')) == PROTOCOL_SHA, 'prospective protocol changed')
     protocol = local('protocol-numeric-r1.json')
-    prior_manifest = strict_json(files['previous/manifest.json'])
-    prior_archive = raw(manifest['previous_archive_path'])
-    need(sha(prior_archive) == PREVIOUS_SHA, 'previous accepted packet changed')
-    prior_files = object_files(prior_manifest, prior_archive)
-    previous = verify_previous(prior_files, prior_manifest)
-    baseline = previous['comparison']
-    need(baseline['candidate_engine_seconds'] == protocol['baseline_engine_seconds']
-         and protocol['baseline_head'] == BASELINE_HEAD, 'accepted baseline changed')
     frozen = local('broad-numeric-r1/inputs.json')
     need(frozen['role'] == 'candidate', 'runtime role changed')
-    check_frozen(frozen['frozen_files'])
-    for name in ('baseline_inputs', 'baseline_observations'):
-        path = frozen[name]['path']
-        original = next((value for value in prior_manifest['path_map'] if value.casefold() == path.casefold()), None)
-        need(original is not None and raw(path) == prior_files[prior_manifest['path_map'][original]],
-             'previous accepted observation changed')
-    comparison = replay(raw, root + '/broad-numeric-r1')
-    need(comparison == local('broad-numeric-r1-comparison.json'), 'comparison differs from complete results')
-    need(frozen['baseline_complete_result_replay']['verification'] == baseline,
-         'candidate changed the accepted baseline')
-    need(comparison['benefit_gate_passed'] is True
-         and comparison['material_case_regressions'] == [ORIGINAL_FLAG]
-         and not comparison['material_family_regressions'], 'original retention evidence changed')
-    diagnostic_root = root + '/numeric-aggregate-diagnostic-r1'
-    need(sha(raw(diagnostic_root + '/protocol.json')) == DIAGNOSTIC_SHA,
-         'prospective diagnostic protocol changed')
-    diagnostic_protocol = strict_json(raw(diagnostic_root + '/protocol.json'))
-    check_frozen(diagnostic_protocol['frozen_files'])
-    need([case['case_id'] for case in diagnostic_protocol['cases']] == [
-        'aggregate_signed_value_group_key_sum_direct_one_percent', ORIGINAL_FLAG,
-        'aggregate_signed_value_group_key_sum_coalesce_one_percent'], 'diagnostic neighbors changed')
-    disposition = diagnostic(raw, diagnostic_root, frozen,
-                             strict_json(raw(frozen['baseline_inputs']['path'])))
-    need(disposition == local('numeric-aggregate-diagnostic-r1-replay.json'),
-         'diagnostic replay summary changed')
+    packet.check_frozen(frozen['frozen_files'])
 
     gates = {}
     for path in manifest['path_map']:
@@ -197,8 +127,6 @@ def verify(files, manifest):
     for item in frozen['runtime']:
         need(runtime['files'][Path(item['path']).name] == dict(sha256=item['sha256'], bytes=item['generation']['bytes']),
              'observed runtime differs from build')
-    need(all(runtime['files'][name]['sha256'] != previous['runtime_files'][name]['sha256']
-             for name in runtime['files']), 'candidate reused baseline products')
 
     public = local('public-numeric-r1.json')
     need({key: public[key] for key in ('status', 'tests', 'failures', 'errors', 'skipped')}
@@ -220,14 +148,13 @@ def verify(files, manifest):
 
     heldout_inputs = local('heldout-r1/inputs.json')
     need(sha(raw(root + '/heldout-r1/inputs.json')) == HELDOUT_SHA, 'frozen held-out population changed')
-    check_frozen(heldout_inputs['frozen_files'])
+    packet.check_frozen(heldout_inputs['frozen_files'])
     bound = local('heldout-r1/runtime.json')
-    check_frozen(bound['runtime'] + [bound['input_manifest'], bound['runtime_manifest'], bound['build_receipt']])
+    packet.check_frozen(bound['runtime'] + [bound['input_manifest'], bound['runtime_manifest'], bound['build_receipt']])
     need(raw(bound['runtime_manifest']['path']) == raw(root + '/candidate-numeric-release-r1/manifest.json')
          and raw(bound['build_receipt']['path']) == raw(root + '/' + build_name + '.json'),
          'held-out runtime binding changed')
-    heldout = replay_heldout(raw, root + '/heldout-r1', protocol, frozen['runtime'])
-    need(heldout == local('heldout-r1-replay.json'), 'held-out replay summary changed')
+
     package = local('installed-wheel-r1/report.json')
     need(package['status'] == package['uninstall_status'] == 'passed'
          and package['publication_attempted'] is False and package['installation_performed'] is True
@@ -242,6 +169,36 @@ def verify(files, manifest):
     for step in package['steps']:
         need(step['returncode'] == 0 and sha(raw(root + '/installed-wheel-r1/' + step['log'])) == step['log_sha256'],
              'package step failed or log changed')
+
+    # Reject local corruption before doing a complete historical replay.
+    heldout = replay_heldout(raw, root + '/heldout-r1', protocol, frozen['runtime'])
+    need(heldout == local('heldout-r1-replay.json'), 'held-out replay summary changed')
+    # The diagnostic freezes the broad report too. Check that report against the
+    # complete results first so a removed regression still gets a precise error.
+    comparison = replay(raw, root + '/broad-numeric-r1')
+    need(comparison == local('broad-numeric-r1-comparison.json'), 'comparison differs from complete results')
+    need(comparison['benefit_gate_passed'] is True
+         and comparison['material_case_regressions'] == [ORIGINAL_FLAG]
+         and not comparison['material_family_regressions'], 'original retention evidence changed')
+    diagnostic_root = root + '/numeric-aggregate-diagnostic-r1'
+    need(sha(raw(diagnostic_root + '/protocol.json')) == DIAGNOSTIC_SHA,
+         'prospective diagnostic protocol changed')
+    diagnostic_protocol = strict_json(raw(diagnostic_root + '/protocol.json'))
+    packet.check_frozen(diagnostic_protocol['frozen_files'])
+    need([case['case_id'] for case in diagnostic_protocol['cases']] == [
+        'aggregate_signed_value_group_key_sum_direct_one_percent', ORIGINAL_FLAG,
+        'aggregate_signed_value_group_key_sum_coalesce_one_percent'], 'diagnostic neighbors changed')
+    disposition = diagnostic(raw, diagnostic_root, frozen,
+                             strict_json(raw(frozen['baseline_inputs']['path'])))
+    need(disposition == local('numeric-aggregate-diagnostic-r1-replay.json'),
+         'diagnostic replay summary changed')
+
+    previous = packet.verify_history(verify_previous, frozen, runtime)
+    baseline = previous['comparison']
+    need(baseline['candidate_engine_seconds'] == protocol['baseline_engine_seconds']
+         and protocol['baseline_head'] == BASELINE_HEAD, 'accepted baseline changed')
+    need(frozen['baseline_complete_result_replay']['verification'] == baseline,
+         'candidate changed the accepted baseline')
     return dict(schema_version='shardloom.shared_numeric_values_acceptance.v1', status='passed',
         source_head=SOURCE_HEAD, dirty_runtime_source_recorded=True, candidate_retained=True,
         comparison=comparison, diagnostic_disposition=disposition, heldout=heldout,

@@ -2,6 +2,7 @@
 //! SQL, typed declarations and workflows retain the same execution object.
 
 use super::super as workflow;
+use super::HandleUse;
 use arrow_array::RecordBatch;
 use shardloom_core::{ExecutionResources, Result};
 use shardloom_exec::compute_pool::CancellationToken;
@@ -52,6 +53,7 @@ pub struct PreparedNativeOperation {
 pub struct ExecutedNativeOperation {
     pub resources: ExecutionResources,
     report: Box<ExecutedVortexRelational>,
+    retained: bool,
     timing: Option<shardloom_vortex::local_primitives::query_timing::QueryTiming>,
 }
 
@@ -84,7 +86,10 @@ impl PreparedNativeOperation {
         }
     }
 
-    pub(super) fn with_reuse(mut self, reusable: bool) -> Self {
+    /// Restrict reuse when the declaration resolves a directory or manifest.
+    /// A restriction cannot be reversed by a later call.
+    #[must_use]
+    pub fn with_reuse(mut self, reusable: bool) -> Self {
         self.reusable &= reusable;
         self
     }
@@ -254,7 +259,8 @@ impl PreparedNativeOperation {
         } else {
             operation.write_controlled(path, format, overwrite, cancellation)?
         };
-        let mut fields = super::written_fields(&written, reused);
+        let mut fields =
+            super::written_fields_for_handle(&written, HandleUse::new(reused, self.reusable));
         workflow::append_native_vortex_primitive_row_export_target_fields(
             &mut fields,
             &targets,
@@ -308,21 +314,18 @@ impl PreparedNativeOperation {
         reused: bool,
     ) -> Result<Vec<(String, String)>> {
         let operation = &self.operation;
-        if let Some(input) = input {
-            super::written_stream_fanout_fields(
-                targets,
-                input
-                    .bind(operation)?
-                    .write_many_controlled(targets, overwrite, cancellation)?,
-                reused,
-            )
+        let written = if let Some(input) = input {
+            input
+                .bind(operation)?
+                .write_many_controlled(targets, overwrite, cancellation)?
         } else {
-            super::written_stream_fanout_fields(
-                targets,
-                operation.write_many_shared_controlled(targets, overwrite, cancellation)?,
-                reused,
-            )
-        }
+            operation.write_many_shared_controlled(targets, overwrite, cancellation)?
+        };
+        super::written_stream_fanout_fields_for_handle(
+            targets,
+            written,
+            HandleUse::new(reused, self.reusable),
+        )
     }
 
     fn relational_execution(&self, report: ExecutedVortexRelational) -> ExecutedNativeOperation {
@@ -330,6 +333,7 @@ impl PreparedNativeOperation {
             resources: self.resources,
             timing: None,
             report: Box::new(report),
+            retained: self.reusable,
         }
     }
 }
@@ -339,7 +343,8 @@ impl ExecutedNativeOperation {
     /// # Errors
     /// Propagates report serialization failures.
     pub fn fields(&self, reused: bool) -> Result<Vec<(String, String)>> {
-        let mut fields = super::execution_fields(&self.report, reused);
+        let mut fields =
+            super::execution_fields_for_handle(&self.report, HandleUse::new(reused, self.retained));
         // Collected values and completed streams retain their native array
         // owners. Keep the established payload contract across consolidation.
         fields.extend([

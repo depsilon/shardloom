@@ -22,8 +22,10 @@ use super::{
 use crate::relational_query::{VortexRelationalFrameExclusion, VortexRelationalFrameUnit};
 use vortex::array::dtype::DecimalDType;
 
+#[cfg(feature = "vortex-write")]
+pub(super) use bounds::monotone;
 pub(super) use bounds::{
-    Cursor, Position, difference, intervals, monotone, validate_intervals, validate_ranges,
+    Cursor, Position, difference, intervals, validate_intervals, validate_ranges,
 };
 pub(super) use input::{Input, Resident};
 pub(super) use shared_identity::can_share;

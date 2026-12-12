@@ -118,7 +118,7 @@ fn scalar_distinct_workers_exact_across_chunks_nulls_slices_and_source_release()
         assert!(!workers.jobs.is_full());
         assert!(workers.jobs.peak_outstanding() <= parallelism * 2);
         let having = [VortexAggregateHavingExpr::new("n", ComparisonOp::Gt, "100")];
-        assert_eq!(states.result_row_count(&having).unwrap(), 0);
+        assert!(states.selected_scalar(&having, 0, None).unwrap().is_none());
         assert_eq!(
             states.result_payload(&having).unwrap()["values"],
             serde_json::json!({})

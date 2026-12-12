@@ -52,6 +52,59 @@ fn transforms(input: VortexRelationalPlan, stages: Vec<Stage>, flat: bool) -> Vo
 }
 
 #[test]
+fn native_pipeline_absorbs_only_slot_preserving_output_names() {
+    let left = Fixture::new(keyed(&[Some(1), None, Some(2)], &[10, 11, 12]), 1);
+    let right = Fixture::new(keyed(&[Some(1), Some(2)], &[20, 21]), 1);
+    for flat in [true, false] {
+        // Reusing the input labels in reverse order is still only a rename
+        // when the source slots remain in order. A real swap must execute.
+        for (sources, absorbed, expected) in [
+            (
+                ["left_rows", "right_rows"],
+                true,
+                json!({"right_rows":3,"left_rows":2}),
+            ),
+            (
+                ["right_rows", "left_rows"],
+                false,
+                json!({"right_rows":2,"left_rows":3}),
+            ),
+            (
+                ["left_rows", "left_rows"],
+                false,
+                json!({"right_rows":3,"left_rows":3}),
+            ),
+        ] {
+            let plan = transforms(
+                count_join(&left, &right),
+                vec![Stage::Project(vec![
+                    ("right_rows".into(), column(sources[0])),
+                    ("left_rows".into(), column(sources[1])),
+                ])],
+                flat,
+            );
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let PreparedRoot::Bound(root) = &prepared.root else {
+                panic!("bound plan")
+            };
+            assert_eq!(matches!(root.kind, NodeKind::Join { .. }), absorbed);
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let actual = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(actual.execution.output_columns, ["right_rows", "left_rows"]);
+            assert_eq!(json_rows(&actual), [expected]);
+            pipeline(&actual.execution, 2);
+            drop(actual);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
+}
+
+#[test]
 fn native_pipeline_flat_and_nested_filters_use_the_same_count_kernel() {
     for keys in [
         vec![],

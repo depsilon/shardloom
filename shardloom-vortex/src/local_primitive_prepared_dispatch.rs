@@ -9,11 +9,9 @@ use crate::resident_session::{
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::dtype::{DType, PType};
 
-#[cfg(feature = "vortex-write")]
 #[path = "local_primitive_structured_plan.rs"]
 mod structured;
 
-#[cfg(feature = "vortex-write")]
 pub(super) fn annotate_projection_output(
     request: &VortexQueryPrimitiveRequest,
     source_rows: u64,
@@ -27,7 +25,6 @@ pub(super) fn annotate_projection_output(
 /// once to the complete input, including when it contains several file scans.
 /// # Errors
 /// Rejects the same invalid structured payload as single-source preparation.
-#[cfg(feature = "vortex-write")]
 pub fn structured_projection_plan(
     request: &VortexQueryPrimitiveRequest,
     input: crate::relational_query::VortexRelationalPlan,
@@ -39,12 +36,112 @@ pub fn structured_projection_plan(
 #[path = "local_primitive_native_results_tests.rs"]
 mod native_results_tests;
 
-/// Bind a primitive projection/filter to the existing native relational scan.
-/// Constructed structured columns use the same shared expression plan as their
-/// writer. No textual SQL, data conversion or replacement evaluator is involved.
+/// Construct the scan once from explicit primitive semantics. A sort,
+/// aggregate or rewrite can depend on fields absent from its final projection.
 /// # Errors
-/// Rejects nonprojection requests, source changes, invalid payloads, cancellation
-/// and shared resource denial.
+/// Rejects absent source references and noncanonical count declarations.
+pub fn primitive_scan(
+    request: &VortexQueryPrimitiveRequest,
+) -> Result<crate::relational_query::VortexRelationalPlan> {
+    use super::VortexQueryPrimitiveKind as Kind;
+    use crate::relational_query::{VortexRelationalPlan, VortexRelationalScan};
+
+    #[cfg(not(feature = "vortex-write"))]
+    if request
+        .sort_rows
+        .as_ref()
+        .is_some_and(|sort| sort.spill.is_some())
+        || request
+            .simple_aggregate
+            .as_ref()
+            .is_some_and(|agg| agg.spill.is_some())
+    {
+        return Err(failed("native primitive spill requires vortex-write"));
+    }
+    let projection = match request.kind {
+        Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject => {
+            request.projection.clone()
+        }
+        Kind::CountAll => {
+            super::collect::validate_count_request(request)?;
+            shardloom_plan::ProjectionRequest::All
+        }
+        Kind::CountWhere => {
+            super::prepared_count::validate_request(request)?;
+            shardloom_plan::ProjectionRequest::All
+        }
+        _ => shardloom_plan::ProjectionRequest::All,
+    };
+    Ok(VortexRelationalPlan::Scan(VortexRelationalScan {
+        source_uri: request
+            .source_uri
+            .clone()
+            .ok_or_else(|| failed("primitive source is absent"))?,
+        projection,
+        predicate: request.predicate.clone(),
+    }))
+}
+
+/// Prepare an explicit file primitive using the same scan, bound operators
+/// and result owner as a relation with registered inputs. The returned
+/// operation supports retained results, streaming and output without rebinding.
+/// # Errors
+/// Rejects cancellation, changed sources, invalid requests and resource denial.
+pub fn prepare_primitive_from_source(
+    request: &VortexQueryPrimitiveRequest,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+    source: PreparedVortexSource,
+    cancellation: &CancellationToken,
+) -> Result<super::prepared_relational::PreparedVortexRelational> {
+    use super::VortexQueryPrimitiveKind as Kind;
+    cancellation.check()?;
+    let session = source_session(&source, request, Some(policy))?;
+    let scan = primitive_scan(request)?;
+    if super::prepared_unary::supports(request.kind) && request.structured_projection.is_none() {
+        super::prepared_unary::canonical(request, true)?;
+    }
+    if request.kind == Kind::PivotRows {
+        // A pivot's output names are values. Retain the declaration and
+        // source, then discover and drain one native population per action.
+        let uri = request
+            .source_uri
+            .as_ref()
+            .ok_or_else(|| failed("pivot source is absent"))?;
+        let bytes = super::prepared_unary::declaration_bytes(request)?;
+        let declaration =
+            super::prepared_relational::request_plan::lower(request, scan, source.dtype())?;
+        return super::prepared_relational::prepare_relational_with_dynamic_inputs_in_session_controlled(
+            std::slice::from_ref(uri), policy, &session, bytes,
+            |schemas| schemas.register_prepared_source(uri, source),
+            move |_| Ok(declaration.clone()),
+            cancellation,
+        );
+    }
+    if matches!(
+        request.kind,
+        Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject
+    ) {
+        super::row_export_scan_plan(request, source.dtype())?;
+    }
+    super::prepared_relational::prepare_relational_with_owner(
+        policy,
+        session,
+        Some(request),
+        |schemas| {
+            let uri = request
+                .source_uri
+                .as_ref()
+                .ok_or_else(|| failed("primitive source is absent"))?;
+            schemas.register_prepared_source(uri, source)?;
+            schemas.primitive_plan(request, scan)
+        },
+        cancellation,
+    )
+}
+
+/// Prepare only the projection family using the common primitive binder.
+/// # Errors
+/// Rejects nonprojections and propagates primitive admission failures.
 #[cfg(feature = "vortex-write")]
 pub fn prepare_projection_from_source(
     request: &VortexQueryPrimitiveRequest,
@@ -52,51 +149,16 @@ pub fn prepare_projection_from_source(
     source: PreparedVortexSource,
     cancellation: &CancellationToken,
 ) -> Result<super::prepared_relational::PreparedVortexRelational> {
-    source_session(&source, request, Some(policy))?;
-    if request.kind == super::VortexQueryPrimitiveKind::ExpressionProjectRows
-        && request.structured_projection.is_some()
-    {
-        return structured::prepare(request, policy, source, cancellation);
-    }
-    if !matches!(
+    use super::VortexQueryPrimitiveKind as Kind;
+    if !(matches!(
         request.kind,
-        super::VortexQueryPrimitiveKind::ProjectColumns
-            | super::VortexQueryPrimitiveKind::FilterPredicate
-            | super::VortexQueryPrimitiveKind::FilterAndProject
-    ) {
+        Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject
+    ) || request.kind == Kind::ExpressionProjectRows
+        && request.structured_projection.is_some())
+    {
         return Err(failed("requires an admitted native projection or filter"));
     }
-    // Retain the existing primitive payload validation before constructing the
-    // equivalent shared scan/limit nodes.
-    super::row_export_scan_plan(request, source.dtype())?;
-    let uri = request
-        .source_uri
-        .clone()
-        .ok_or_else(|| failed("source URI is absent"))?;
-    super::prepared_relational::prepare_relational_from_source_controlled(
-        uri.clone(),
-        source,
-        policy,
-        |_| {
-            use crate::relational_query::{
-                VortexRelationalLimit, VortexRelationalPlan, VortexRelationalScan,
-            };
-            let scan = VortexRelationalPlan::Scan(VortexRelationalScan {
-                source_uri: uri,
-                projection: request.projection.clone(),
-                predicate: request.predicate.clone(),
-            });
-            Ok(match request.source_order_limit {
-                None => scan,
-                Some(count) => VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
-                    input: scan,
-                    offset: 0,
-                    count,
-                })),
-            })
-        },
-        cancellation,
-    )
+    prepare_primitive_from_source(request, policy, source, cancellation)
 }
 
 /// Prepare the source with the same CPU ownership as the optimized operation.
@@ -647,9 +709,8 @@ fn failed(message: &str) -> ShardLoomError {
     ))
 }
 
-/// Write through an existing optimized provider with the admitted source.
-/// `None` means that metadata binding did not admit a simple array sink; no
-/// query execution or output work has occurred. Errors are terminal.
+/// Write one output from the shared bound primitive. The optional return
+/// shape is retained for compatibility. Successful writes return `Some`.
 /// # Errors
 /// Rejects changed sources, unsupported requests, resource pressure and failed
 /// output. Aggregate and order writers retain their existing spill contracts.
@@ -673,13 +734,12 @@ pub fn try_write_source(
     )
 }
 
-/// Write through an existing optimized provider under the operation's parent
-/// cancellation/deadline token. Native writer selection is unchanged.
+/// Write under the operation's parent cancellation/deadline token.
+/// Successful writes return `Some`. All failures are terminal.
 /// # Errors
 /// Rejects cancellation, changed sources, unsupported requests, resource pressure
 /// and failed output.
 #[cfg(feature = "vortex-write")]
-#[allow(clippy::too_many_lines)] // Keep terminal provider choices in one dispatch table.
 pub fn try_write_source_controlled(
     request: &VortexQueryPrimitiveRequest,
     output: &std::path::Path,
@@ -689,134 +749,18 @@ pub fn try_write_source_controlled(
     source: PreparedVortexSource,
     cancellation: &CancellationToken,
 ) -> Result<Option<super::VortexLocalPrimitiveRowExportReport>> {
-    cancellation.check()?;
-    let (policy, physical) = policy.with_writer_sink_physical_policy_for_request(request);
-    source_session(&source, request, Some(policy))?;
-    cancellation.check()?;
-    let report = match request.kind {
-        super::VortexQueryPrimitiveKind::CountAll => {
-            let operation =
-                super::collect::prepare_count_from_source(request, &source, cancellation)?;
-            super::prepared_count::write_count_result_controlled(
-                request,
-                output,
-                format,
-                overwrite,
-                policy,
-                std::slice::from_ref(&source),
-                cancellation,
-                || {
-                    operation
-                        .execute_native_result(cancellation)
-                        .map(|(_, result)| (None, result))
-                },
-            )?
-        }
-        super::VortexQueryPrimitiveKind::CountWhere => {
-            let operation = super::prepared_count::prepare_count_where_from_source_controlled(
-                request,
-                policy,
-                source.clone(),
-                cancellation,
-            )?;
-            super::prepared_count::write_count_result_controlled(
-                request,
-                output,
-                format,
-                overwrite,
-                policy,
-                std::slice::from_ref(&source),
-                cancellation,
-                || {
-                    operation
-                        .execute_native_result(cancellation)
-                        .map(|completed| (Some(completed.execution.report), completed.result))
-                },
-            )?
-        }
-        super::VortexQueryPrimitiveKind::SimpleAggregate => {
-            super::prepared_aggregate::prepare_aggregate_from_source(request, policy, source)?
-                .write_controlled(output, format, overwrite, cancellation)?
-        }
-        super::VortexQueryPrimitiveKind::SortRows => {
-            super::completed_result::export_sort_from_source_controlled(
-                request,
-                output,
-                format,
-                overwrite,
-                policy,
-                &source,
-                cancellation,
-            )?
-        }
-        super::VortexQueryPrimitiveKind::ExpressionProjectRows
-            if request.structured_projection.is_some() =>
-        {
-            // Renames of source columns keep the direct encoded-array sink.
-            // Constructed lists/structs use the shared native expression plan.
-            if let Some(plan) =
-                super::native_sink::prepare_from_source(request, source.clone(), policy)?
-            {
-                return super::completed_result::write_plan_controlled(
-                    plan,
-                    request,
-                    output,
-                    format,
-                    overwrite,
-                    policy,
-                    cancellation,
-                )
-                .map(|report| Some(report.with_physical_policy(physical)));
-            }
-            let source_rows = source.file().row_count();
-            let mut report = structured::prepare(request, policy, source, cancellation)?
-                .write_controlled(output, format, overwrite, cancellation)?
-                .into_output_report();
-            structured::annotate_report(request, source_rows, &mut report)?;
-            report
-        }
-        super::VortexQueryPrimitiveKind::ProjectColumns
-        | super::VortexQueryPrimitiveKind::FilterPredicate
-        | super::VortexQueryPrimitiveKind::FilterAndProject => {
-            let Some(plan) = super::native_sink::prepare_from_source(request, source, policy)?
-            else {
-                return Ok(None);
-            };
-            super::completed_result::write_plan_controlled(
-                plan,
-                request,
-                output,
-                format,
-                overwrite,
-                policy,
-                cancellation,
-            )?
-        }
-        _ => {
-            if super::prepared_unary::supports(request.kind)
-                && request.structured_projection.is_none()
-            {
-                super::prepared_unary::prepare_unary_from_source(request, policy, source)?
-                    .write_controlled(output, format, overwrite, cancellation)?
-            } else if let Some(plan) =
-                super::native_sink::prepare_from_source(request, source.clone(), policy)?
-            {
-                super::completed_result::write_plan_controlled(
-                    plan,
-                    request,
-                    output,
-                    format,
-                    overwrite,
-                    policy,
-                    cancellation,
-                )?
-            } else {
-                return Err(failed(
-                    "optimized source writer is not admitted for this operation",
-                ));
-            }
-        }
-    };
-    cancellation.check()?;
-    Ok(Some(report.with_physical_policy(physical)))
+    let written = super::output_fanout::write_primitive_with_source(
+        request,
+        &[(output.to_path_buf(), format)],
+        overwrite,
+        policy,
+        source,
+        cancellation,
+    )?;
+    written
+        .outputs
+        .into_iter()
+        .next()
+        .map(Some)
+        .ok_or_else(|| failed("primitive writer did not return its completed output"))
 }

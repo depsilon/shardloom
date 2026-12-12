@@ -117,3 +117,26 @@ aggregate declarations through `ZonedLayout::aggregate_functions`. It shares
 the stored declaration owners without reading data or evaluating aggregates.
 The November 17 provenance audit records this already-integrated accessor in
 the modified-source inventory; it does not change its implementation.
+
+## Dictionary selection scope, December 12, 2026
+
+The local reader grants the complete-domain fact only to a projection over
+the entire row range that actually returned every code. A pending mask may
+narrow the codes even when its declared extent spans the whole file.
+Fallible predicates and projections apply to selected codes in row order.
+A filter restores positions in the original mask by rank. Nullable codes
+also require row evaluation for filters that can accept a null.
+
+The regression fixture represents an incoming file with a truthful
+`all_values_referenced` declaration. Its full minimum is zero. Both a
+slice and a delayed mask exclude zero and must return seven. Division by
+an excluded zero must succeed, then fail when the zero is selected again.
+The nullable fixture applies `IS NULL` over a masked range beginning at row
+one. The filter and projection must agree on null codes and codes that point
+to null values. The filter must preserve the positions within the range.
+
+This is a local correction on the reviewed 0.93.0 provider. The upstream
+[selection issue](https://github.com/vortex-data/vortex/pull/12053) and
+[fallible expression issue](https://github.com/vortex-data/vortex/pull/12214)
+also appear in the [0.96.0 release](https://github.com/vortex-data/vortex/releases/tag/0.96.0).
+Keep the regression cases when evaluating a later pin.

@@ -1,6 +1,219 @@
 use super::*;
 
 #[test]
+fn shared_provider_scalar_files_compose_count_before_order_filter_and_range() {
+    let fixture = Fixture::new(PrimitiveArray::from_iter([1_u64, 2, 3]).into_array(), 2);
+    for (input, rows) in [
+        (fixture.scan(), 3),
+        (union(fixture.scan(), fixture.scan()), 6),
+    ] {
+        let count = aggregate(input, &[], vec![measure("count", None, "n")]);
+        let expected = vec![serde_json::json!({"n":rows})];
+        for (plan, expected) in [
+            (sort(count.clone(), "n"), expected.clone()),
+            (
+                filter(count.clone(), "n", ComparisonOp::Gt, ScalarValue::UInt64(1)),
+                expected,
+            ),
+            (range(count, 1, 1), Vec::new()),
+        ] {
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let collected = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&collected), expected);
+            assert!(
+                !collected
+                    .execution
+                    .native_io_certificate
+                    .side_effects
+                    .data_read
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_provider_partitioned_footers_preserve_repeated_inputs_and_aliases() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let scan = VortexRelationalPlan::Scan(VortexRelationalScan {
+        source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
+        projection: shardloom_plan::ProjectionRequest::All,
+        predicate: None,
+    });
+    let repeated = union(scan.clone(), union(scan.clone(), scan));
+    for (measures, kind, expected) in [
+        (
+            vec![measure("count", None, "n")],
+            VortexQueryPrimitiveKind::CountAll,
+            serde_json::json!({"n":15}),
+        ),
+        (
+            vec![
+                measure("sum", Some("metric"), "total"),
+                measure("count", None, "n"),
+            ],
+            VortexQueryPrimitiveKind::SimpleAggregate,
+            serde_json::json!({"total":450.0,"n":15}),
+        ),
+    ] {
+        let plan = aggregate(repeated.clone(), &[], measures);
+        assert_provider_matches_general(&plan, kind);
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let collected = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&collected), [expected]);
+        let executed = &collected.execution;
+        let certificate = &executed.native_io_certificate;
+        assert!(certificate.is_certified());
+        assert!(!certificate.side_effects.data_read);
+        // Only the requested JSON sink materializes the aggregate result. No
+        // source column or intermediate row needs to be read or decoded.
+        assert!(certificate.side_effects.data_decoded);
+        let sink = certificate.materialization_boundaries.last().unwrap();
+        assert_eq!(sink.boundary_id, "resident_collect_json_sink");
+        assert_eq!(sink.rows_materialized, 1);
+        assert_eq!(certificate.file_scans.sources.len(), 1);
+        assert_eq!(
+            certificate
+                .file_scans
+                .contracts
+                .iter()
+                .map(|s| s.invocations)
+                .sum::<u64>(),
+            3
+        );
+        assert!(
+            certificate
+                .file_scans
+                .contracts
+                .iter()
+                .all(|s| s.provider_scan_invocations == Some(0) && s.delivered_rows == 0)
+        );
+        let report = executed.primitive_execution.as_ref().unwrap();
+        assert!(!report.data_read);
+        assert!(!report.data_decoded);
+        assert!(!report.upstream_scan_called);
+        assert_eq!(report.rows_scanned, 15);
+        assert_eq!(report.arrays_read_count, 0);
+        assert_eq!(executed.runtime.prepared_source_opens, 1);
+        assert_eq!(executed.runtime.completed_executions, 1);
+    }
+}
+
+#[test]
+fn shared_provider_partitioned_aggregate_without_complete_proof_reads_values() {
+    let fixture = fixture();
+    let plan = aggregate(
+        union(fixture.scan(), fixture.scan()),
+        &[],
+        vec![
+            measure("sum", Some("amount"), "total"),
+            measure("count", None, "n"),
+        ],
+    );
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    assert!(!prepared.root_has_file_kernel());
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&result),
+        [serde_json::json!({"total":90.0,"n":10})]
+    );
+    assert!(
+        result
+            .execution
+            .native_io_certificate
+            .side_effects
+            .data_read
+    );
+}
+
+#[test]
+fn shared_provider_partitioned_count_does_not_hide_branch_work_or_duplicates() {
+    let fixture = fixture();
+    let filtered = filter(
+        fixture.scan(),
+        "entity",
+        ComparisonOp::Eq,
+        ScalarValue::UInt64(2),
+    );
+    for (input, count) in [
+        (union(fixture.scan(), filtered.clone()), 7),
+        (union(filtered, fixture.scan()), 7),
+        (
+            VortexRelationalPlan::Set(Box::new(VortexRelationalSet {
+                left: fixture.scan(),
+                right: fixture.scan(),
+                kind: SetKind::UnionDistinct,
+            })),
+            5,
+        ),
+        (union(fixture.scan(), range(fixture.scan(), 2, 1)), 7),
+    ] {
+        let plan = aggregate(input, &[], vec![measure("count", None, "n")]);
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        assert!(!prepared.is_file_metadata_count());
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), [serde_json::json!({"n":count})]);
+        assert!(
+            result
+                .execution
+                .native_io_certificate
+                .side_effects
+                .data_read
+        );
+    }
+}
+
+#[test]
+fn shared_provider_partitioned_count_validates_every_file_after_consumption() {
+    let first = fixture();
+    let last = Fixture::new(keyed(&[Some(1), None], &[13, 17]), 1);
+    let plan = aggregate(
+        union(first.scan(), last.scan()),
+        &[],
+        vec![measure("count", None, "rows")],
+    );
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    assert!(prepared.is_file_metadata_count());
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let token = CancellationToken::default();
+    assert!(
+        prepared
+            .for_each_batch(&token, |batch, _| {
+                assert_eq!(batch.len(), 1);
+                token.cancel();
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+    let mut seen = false;
+    let result = prepared.for_each_batch(&CancellationToken::default(), |_, _| {
+        seen = true;
+        last.replace();
+        Ok(())
+    });
+    assert!(seen);
+    assert!(result.is_err());
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
+
+#[test]
 fn constant_group_uses_required_columns_and_preserves_declared_key_order() {
     let fixture = fixture();
     for renamed in [false, true] {
@@ -65,6 +278,24 @@ fn count_provider_reports_exact_footer_proof_without_column_inventory() {
 }
 
 #[test]
+fn count_provider_cannot_drop_an_offset_that_suppresses_the_only_row() {
+    let fixture = fixture();
+    for (offset, expected) in [(0, vec![serde_json::json!({"rows": 5})]), (1, vec![])] {
+        let plan = range(
+            aggregate(fixture.scan(), &[], vec![measure("count", None, "rows")]),
+            1,
+            offset,
+        );
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        assert_eq!(prepared.is_file_metadata_count(), offset == 0);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+    }
+}
+
+#[test]
 fn projection_provider_preserves_aliases_nulls_filter_order_and_limit() {
     let fixture = fixture();
     let plans = [
@@ -105,6 +336,39 @@ fn projection_provider_preserves_aliases_nulls_filter_order_and_limit() {
             let actual = prepared
                 .collect_jsonl(&CancellationToken::default())
                 .unwrap();
+            #[cfg(feature = "native-plan-observation")]
+            {
+                let shapes = |proof: &str| {
+                    let extract = |key: &str| {
+                        proof
+                            .split_whitespace()
+                            .find_map(|field| field.strip_prefix(key))
+                            .unwrap()
+                            .to_owned()
+                    };
+                    (
+                        extract("native_bound_shape_v1="),
+                        extract("native_physical_shape_v1="),
+                    )
+                };
+                let (bound, selected) = shapes(
+                    &actual
+                        .execution
+                        .native_io_certificate
+                        .source_pushdown_report
+                        .proof_basis,
+                );
+                let (reference, ordinary) = shapes(
+                    &expected
+                        .execution
+                        .native_io_certificate
+                        .source_pushdown_report
+                        .proof_basis,
+                );
+                assert_eq!(bound, reference);
+                assert_eq!(selected, "file_projection");
+                assert_ne!(selected, ordinary);
+            }
             assert_eq!(json_rows(&actual), json_rows(&expected));
             assert_eq!(
                 actual.result_schema_json.value(),
@@ -208,11 +472,12 @@ fn provider_admission_uses_its_own_capacity_and_releases_it_on_drop() {
     };
     let provider = provider::prepare(
         root,
-        &prepared.sources[0],
+        &prepared.sources,
         policy(),
         memory,
         shardloom_core::FloatPolicy::Strict,
         None,
+        native_pipeline::FileKernels::Equivalent(None),
     )
     .unwrap();
     assert!(
@@ -226,11 +491,12 @@ fn provider_admission_uses_its_own_capacity_and_releases_it_on_drop() {
     assert!(
         provider::prepare(
             root,
-            &prepared.sources[0],
+            &prepared.sources,
             policy(),
             memory,
             shardloom_core::FloatPolicy::Strict,
             None,
+            native_pipeline::FileKernels::Equivalent(None),
         )
         .unwrap()
         .provider

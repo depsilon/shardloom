@@ -33,7 +33,7 @@ v1_stable_schema_contract_status=passed
 v1_stable_schema_surface_count=11
 v1_schema_compatibility_window=v1_additive_compatibility
 v1_diagnostic_code_stability_doc=docs/release/diagnostic-code-stability.md
-v1_diagnostic_code_count=22
+v1_diagnostic_code_count=24
 legacy_flat_field_policy=stable_aliases_for_v1_with_documented_deprecation_window
 ```
 

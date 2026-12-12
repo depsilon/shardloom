@@ -395,6 +395,51 @@ class NativeParquetAggAndJoinFilterTests(unittest.TestCase):
             finally:
                 native_sess.close()
 
+    def test_star_join_orders_keep_validation_and_propagate_proven_filters(self) -> None:
+        import shardloom as sl
+
+        with tempfile.TemporaryDirectory(prefix="shardloom-two-dimensions-") as tmpdir:
+            root = Path(tmpdir)
+            entities = root / "entities.vortex"
+            active = {7, 31}
+            rows = [dict(entity=i % 257 if i % 197 else None, product=i % 4,
+                         amount=float(i % 37), unused="x" * 1024) for i in range(8192)]
+            kept = [row for row in rows if row["entity"] in active]
+            fact, original = root / "sales.vortex", root / "sales.parquet"
+            self.pq.write_table(self.pa.Table.from_pylist(rows), original, row_group_size=1024)
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+                ctx.read_parquet(original).write_vortex(fact, check=True)
+                ctx.from_rows([dict(id=i, active=int(i in active)) for i in range(257)]).write_vortex(
+                    entities, check=True)
+            for duplicates in (False, True):
+                products = root / f"products-{duplicates}.vortex"
+                ids = [0, 1, 2, 3] + ([1] if duplicates else [])
+                with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+                    ctx.from_rows([dict(id=i, slot=i) for i in ids]).write_vortex(products, check=True)
+                expected = [
+                    dict(slot=i, total=sum(row["amount"] for row in kept if row["product"] == i) * ids.count(i))
+                    for i in range(4)
+                ]
+                by_entity = f"JOIN '{entities}' e ON f.entity=e.id"
+                by_product = f"JOIN '{products}' p ON f.product=p.id"
+                for first, second in ((by_product, by_entity), (by_entity, by_product)):
+                    with self.subTest(duplicates=duplicates, first=first), sl.context(
+                            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+                        query = (f"SELECT p.slot AS slot, SUM(f.amount) AS total FROM '{fact}' f "
+                                 f"{first} {second} WHERE e.active=1 GROUP BY p.slot ORDER BY slot")
+                        result = ctx.sql(query).collect(check=True)
+                        self.assertEqual(result.to_arrow().to_pylist(), expected)
+                        self.assertFalse(result.fallback_attempted)
+                        self.assertFalse(result.external_engine_invoked)
+                        field = result.envelope.field
+                        work = json.loads(field("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+                        self.assertEqual(work["probe_filters_pushed"], 2)
+                        self.assertEqual(work["chains_declined_duplicates"], int(duplicates))
+                        self.assertIn("source_footer_join_validation=held_generation",
+                                      field("local_primitive_native_io_pushdown_proof_basis"))
+                        self.assertEqual(int(field("relational_scan_rows_delivered")),
+                                         len(kept) + len(active) + len(ids))
+
     def test_public_sql_lazyframe_dataframe_session_and_typed_relation_reach_track_a_and_b(self) -> None:
         import shardloom as sl
 

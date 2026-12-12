@@ -9,6 +9,7 @@ import html
 import importlib
 import json
 import math
+import operator as _operator
 import os
 import re
 from dataclasses import field, replace as _dataclass_replace
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence, Union, cast
 
 from ._compat import dataclass
+from . import _deferred_expression as _deferred
 from . import _sql_ast
 from ._native_backend import NativePlanState
 from ._query_reports import (
@@ -148,6 +150,7 @@ class WorkflowOperation:
     right_frame: "LazyFrame | None" = field(default=None, repr=False, compare=False)
     grouping_clause: str | None = None
     batch_function: object | None = field(default=None, repr=False)
+    _declaration: tuple[_deferred.Scalar, ...] = field(default=(), init=False, repr=False, compare=False)
 
     def to_summary(self) -> str:
         """Return a deterministic operation summary."""
@@ -213,35 +216,62 @@ class PredicateExpression:
     sql: str
     source_bindings: tuple[WorkflowSource, ...] = ()
     resource_limits: ExecutionResourceLimits | None = None
+    _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
         return self.sql
 
     def alias(self, name: str) -> "ColumnExpression":
         """Project this native Boolean expression under an explicit field name."""
-        return ColumnExpression(f"{self.sql} AS {_normalize_output_column_name(name)}",
-            self.source_bindings, resource_limits=self.resource_limits)
+        return _aliased_column(self, name)
 
     def __and__(self, other: object) -> "PredicateExpression":
         """Return a scoped logical AND predicate."""
 
-        return PredicateExpression(
-            f"({self.sql} AND {_predicate_sql(other)})", _predicate_sources(self, other),
-            resource_limits=_predicate_limits(self, other),
-        )
+        return _logical_predicate(self, "AND", _operator.and_, other)
 
     def __or__(self, other: object) -> "PredicateExpression":
         """Return a scoped logical OR predicate."""
 
-        return PredicateExpression(
-            f"({self.sql} OR {_predicate_sql(other)})", _predicate_sources(self, other),
-            resource_limits=_predicate_limits(self, other),
-        )
+        return _logical_predicate(self, "OR", _operator.or_, other)
 
     def __invert__(self) -> "PredicateExpression":
         """Return a scoped logical NOT predicate."""
 
-        return PredicateExpression(f"NOT {self.sql}", self.source_bindings, resource_limits=self.resource_limits)
+        return _deferred.attach(
+            PredicateExpression(f"NOT {self.sql}", self.source_bindings, self.resource_limits),
+            _deferred.compose(_operator.invert, self._declaration),
+        )
+
+
+def _logical_predicate(left, token, constructor, right):
+    result = PredicateExpression(
+        f"({left.sql} {token} {_predicate_sql(right)})", _predicate_sources(left, right),
+        resource_limits=_predicate_limits(left, right),
+    )
+    child = right._declaration if isinstance(right, (PredicateExpression, ColumnExpression)) else None
+    return _deferred.attach(result, _deferred.compose(constructor, left._declaration, child))
+
+
+def _aliased_column(expression, name):
+    name = _normalize_output_column_name(name)
+    result = ColumnExpression(
+        f"{expression.sql} AS {name}", expression.source_bindings, expression.resource_limits
+    )
+    return _deferred.attach(result, _deferred.alias(expression._declaration, name))
+
+
+def _scalar_operand(value):
+    if isinstance(value, (ColumnExpression, PredicateExpression)):
+        return value._declaration
+    return _deferred.literal(value)
+
+
+_BINARY_CONSTRUCTORS = {
+    "=": _operator.eq, "!=": _operator.ne, "<": _operator.lt, "<=": _operator.le,
+    ">": _operator.gt, ">=": _operator.ge, "+": _operator.add, "-": _operator.sub,
+    "*": _operator.mul, "/": _operator.truediv, "%": _operator.mod,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,14 +335,14 @@ class ColumnExpression:
     sql: str
     source_bindings: tuple[WorkflowSource, ...] = ()
     resource_limits: ExecutionResourceLimits | None = None
+    _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
         return self.sql
 
     def alias(self, name: str) -> "ColumnExpression":
         """Name a native projection without evaluating the expression."""
-        return ColumnExpression(f"{self.sql} AS {_normalize_output_column_name(name)}",
-            self.source_bindings, self.resource_limits)
+        return _aliased_column(self, name)
 
     def over(self, specification) -> WindowExpression:
         """Apply an immutable WindowSpec through the shared native binder."""
@@ -413,7 +443,14 @@ class ColumnExpression:
             if isinstance(value, ColumnExpression)
             else _sql_literal(value)
         )
-        return PredicateExpression(f"{self.sql} {operator} {rhs}", _predicate_sources(self, value), resource_limits=_predicate_limits(self, value))
+        result = PredicateExpression(
+            f"{self.sql} {operator} {rhs}", _predicate_sources(self, value),
+            resource_limits=_predicate_limits(self, value),
+        )
+        return _deferred.attach(result, self._binary_declaration(operator, value))
+
+    def _binary_declaration(self, token, value):
+        return _deferred.compose(_BINARY_CONSTRUCTORS[token], self._declaration, _scalar_operand(value))
 
     def _numeric_binary(self, operator: str, value: object) -> "ColumnExpression":
         rhs = (
@@ -421,11 +458,12 @@ class ColumnExpression:
             if isinstance(value, ColumnExpression)
             else _sql_numeric_literal(value)
         )
-        return ColumnExpression(
+        result = ColumnExpression(
             f"{_parenthesize_numeric_operand(self.sql)} {operator} {rhs}",
             _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
         )
+        return _deferred.attach(result, self._binary_declaration(operator, value))
 
     def __add__(self, value: object) -> "ColumnExpression":
         """Return a scoped numeric addition expression for predicates."""
@@ -460,53 +498,68 @@ class ColumnExpression:
     def __neg__(self) -> "ColumnExpression":
         """Return a checked native numeric negation expression."""
 
-        return ColumnExpression(f"-({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return _deferred.attach(
+            ColumnExpression(f"-({self.sql})", self.source_bindings, self.resource_limits),
+            _deferred.compose(_operator.neg, self._declaration),
+        )
+
+    def _unary_call(self, name, result_type):
+        return _deferred.attach(
+            result_type(f"{name}({self.sql})", self.source_bindings, self.resource_limits),
+            _deferred.call(name.lower(), self._declaration),
+        )
 
     def abs(self) -> "ColumnExpression":
         """Return a scoped `ABS(column)` numeric absolute-value expression."""
 
-        return ColumnExpression(f"ABS({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("ABS", ColumnExpression)
 
     def floor(self) -> "ColumnExpression":
         """Return a scoped `FLOOR(column)` numeric rounding expression."""
 
-        return ColumnExpression(f"FLOOR({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("FLOOR", ColumnExpression)
 
     def ceil(self) -> "ColumnExpression":
         """Return a scoped `CEIL(column)` numeric rounding expression."""
 
-        return ColumnExpression(f"CEIL({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("CEIL", ColumnExpression)
 
     def round(self) -> "ColumnExpression":
         """Return a scoped `ROUND(column)` numeric rounding expression."""
 
-        return ColumnExpression(f"ROUND({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("ROUND", ColumnExpression)
 
     def is_null(self) -> PredicateExpression:
         """Return a scoped `IS NULL` predicate."""
 
-        return PredicateExpression(f"{self.sql} IS NULL", self.source_bindings, resource_limits=self.resource_limits)
+        return _deferred.attach(
+            PredicateExpression(f"{self.sql} IS NULL", self.source_bindings, self.resource_limits),
+            _deferred.compose(_operator.methodcaller("is_null"), self._declaration),
+        )
 
     def is_nan(self) -> PredicateExpression:
         """Classify floating NaN values, propagating NULL validity."""
-        return PredicateExpression(f"IS_NAN({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("IS_NAN", PredicateExpression)
 
     def is_infinite(self) -> PredicateExpression:
         """Classify either floating infinity, propagating NULL validity."""
-        return PredicateExpression(f"IS_INFINITE({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("IS_INFINITE", PredicateExpression)
 
     def is_finite(self) -> PredicateExpression:
         """Classify finite floating values, propagating NULL validity."""
-        return PredicateExpression(f"IS_FINITE({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("IS_FINITE", PredicateExpression)
 
     def signbit(self) -> PredicateExpression:
         """Observe a floating value's sign bit, including zero and NaN."""
-        return PredicateExpression(f"SIGNBIT({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("SIGNBIT", PredicateExpression)
 
     def is_not_null(self) -> PredicateExpression:
         """Return a scoped `IS NOT NULL` predicate."""
 
-        return PredicateExpression(f"{self.sql} IS NOT NULL", self.source_bindings, resource_limits=self.resource_limits)
+        return _deferred.attach(
+            PredicateExpression(f"{self.sql} IS NOT NULL", self.source_bindings, self.resource_limits),
+            _deferred.compose(_operator.methodcaller("is_not_null"), self._declaration),
+        )
 
     def is_distinct_from(self, value: object) -> PredicateExpression:
         """Return a scoped SQL `IS DISTINCT FROM` null-safe comparison."""
@@ -648,32 +701,32 @@ class ColumnExpression:
     def lower(self) -> "ColumnExpression":
         """Return a scoped `LOWER(column)` UTF-8 transform expression."""
 
-        return ColumnExpression(f"LOWER({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("LOWER", ColumnExpression)
 
     def upper(self) -> "ColumnExpression":
         """Return a scoped `UPPER(column)` UTF-8 transform expression."""
 
-        return ColumnExpression(f"UPPER({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("UPPER", ColumnExpression)
 
     def trim(self) -> "ColumnExpression":
         """Return a scoped `TRIM(column)` UTF-8 transform expression."""
 
-        return ColumnExpression(f"TRIM({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("TRIM", ColumnExpression)
 
     def url_domain(self) -> "ColumnExpression":
         """Return the native URL-domain extraction expression for this column."""
 
-        return ColumnExpression(f"URL_DOMAIN({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("URL_DOMAIN", ColumnExpression)
 
     def regex_domain(self) -> "ColumnExpression":
         """Apply the fixed HTTP(S) domain-replacement contract, not arbitrary regex."""
 
-        return ColumnExpression(f"REGEX_DOMAIN({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("REGEX_DOMAIN", ColumnExpression)
 
     def length(self) -> "ColumnExpression":
         """Return a scoped `LENGTH(column)` UTF-8 length expression."""
 
-        return ColumnExpression(f"LENGTH({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("LENGTH", ColumnExpression)
 
     def concat(self, *parts: object) -> "ColumnExpression":
         """Return a scoped `CONCAT(column-or-string-literal, ...)` expression."""
@@ -732,17 +785,17 @@ class ColumnExpression:
     def unhex(self) -> "ColumnExpression":
         """Return a scoped `UNHEX(<utf8-expression>)` binary helper expression."""
 
-        return ColumnExpression(f"UNHEX({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("UNHEX", ColumnExpression)
 
     def from_base64(self) -> "ColumnExpression":
         """Return a scoped `FROM_BASE64(<utf8-expression>)` binary helper expression."""
 
-        return ColumnExpression(f"FROM_BASE64({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("FROM_BASE64", ColumnExpression)
 
     def byte_length(self) -> "ColumnExpression":
         """Return a scoped `BYTE_LENGTH(<binary-expression>)` byte-count expression."""
 
-        return ColumnExpression(f"BYTE_LENGTH({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._unary_call("BYTE_LENGTH", ColumnExpression)
 
     def fill_null(self, value: object) -> "ColumnExpression":
         """Return a `COALESCE` expression with a scalar value or expression."""
@@ -918,14 +971,20 @@ class ColumnExpression:
     def cast(self, dtype: object) -> "ColumnExpression":
         """Return a scoped `CAST(column AS dtype)` expression for comparisons."""
 
-        normalized_dtype = _normalize_cast_dtype(dtype)
-        return ColumnExpression(f"CAST({self.sql} AS {normalized_dtype})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._cast(dtype, tolerant=False)
 
     def try_cast(self, dtype: object) -> "ColumnExpression":
         """Return a scoped `TRY_CAST(column AS dtype)` expression for dirty values."""
 
+        return self._cast(dtype, tolerant=True)
+
+    def _cast(self, dtype, *, tolerant):
         normalized_dtype = _normalize_cast_dtype(dtype)
-        return ColumnExpression(f"TRY_CAST({self.sql} AS {normalized_dtype})", self.source_bindings, resource_limits=self.resource_limits)
+        function = "TRY_CAST" if tolerant else "CAST"
+        return _deferred.attach(
+            ColumnExpression(f"{function}({self.sql} AS {normalized_dtype})", self.source_bindings, self.resource_limits),
+            _deferred.compose(_operator.methodcaller("cast", normalized_dtype, tolerant=tolerant), self._declaration),
+        )
 
     def date_add_days(self, days: object) -> "ColumnExpression":
         """Return a scoped typed-date day-add expression; native admission checks its domain."""
@@ -2449,6 +2508,11 @@ class LazyFrame:
             payload.update(input_uri=embedded, input_format="vortex")
         return payload
 
+    def _can_pass_relation(self) -> bool:
+        # Native actions bind this frame directly. A declaration can also
+        # be rendered without an initialized client or execution transport.
+        return getattr(self.client, "transport", None) == "native" or self._relation_statement() is not None
+
     def _action_inputs(self, *, allow_summary: bool = False) -> dict[str, Any] | None:
         """Pass the live declaration in process. Only the CLI needs serialized inputs."""
         if getattr(self.client, "transport", "subprocess") == "native":
@@ -2528,9 +2592,15 @@ class LazyFrame:
         """Return a lazy plan with an added filter predicate."""
 
         value = _normalize_raw_or_typed_predicate("filter predicate", predicate)
-        if self._can_append_having():
-            return self._append(WorkflowOperation("having", (value,), _predicate_sources(predicate), resource_limits=_predicate_limits(predicate)))
-        return self._append(WorkflowOperation("filter", (value,), _predicate_sources(predicate), resource_limits=_predicate_limits(predicate)))
+        kind = "having" if self._can_append_having() else "filter"
+        operation = WorkflowOperation(
+            kind, (value,), _predicate_sources(predicate), resource_limits=_predicate_limits(predicate)
+        )
+        if kind == "filter" and isinstance(predicate, (PredicateExpression, ColumnExpression)):
+            child = predicate._declaration
+            if child is not None and not child.aliased:
+                _deferred.attach(operation, (child,))
+        return self._append(operation)
 
     def where(self, predicate: object) -> "LazyFrame":
         """Alias for `filter(...)` using familiar SQL/DataFrame naming."""
@@ -2567,10 +2637,27 @@ class LazyFrame:
     def select(self, *columns: object) -> "LazyFrame":
         """Return a lazy plan with an added projection."""
 
-        return self._append(WorkflowOperation(
-            "select", _normalize_columns(columns), _predicate_sources(columns),
+        items = _column_items(columns)
+        operation = WorkflowOperation(
+            "select", tuple(text for text, _ in items), _predicate_sources(columns),
             resource_limits=_predicate_limits(columns),
-        ))
+        )
+        declarations = []
+        for text, item in items:
+            if isinstance(item, ColumnExpression):
+                child = item._declaration
+            elif isinstance(item, str) and _plain_column_name(text):
+                child = _deferred.column(text)
+            else:
+                child = None
+            if child is None or child.name is None:
+                # A wildcard, scoped expression or raw SQL item can change the
+                # meaning and names of its siblings. Bind that list together.
+                break
+            declarations.append(child)
+        else:
+            _deferred.attach(operation, tuple(declarations))
+        return self._append(operation)
 
     def project(self, *columns: object) -> "LazyFrame":
         """Alias for `select(...)` using familiar DataFrame/project naming."""
@@ -4171,7 +4258,7 @@ class LazyFrame:
         Result | UnsupportedWorkflowOperationReport
     ):
         """Declare COUNT over this complete input; native planning selects its strategy."""
-        if getattr(self.client, "transport", "subprocess") != "native" and self._relation_statement() is None:
+        if not self._can_pass_relation():
             return self._unsupported_operation("count", check=check)
         return self._append(WorkflowOperation("aggregate", ("COUNT(*) AS count",))).collect(
             check=check, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill)
@@ -5772,7 +5859,7 @@ class LazyFrame:
             return False
         if len(set(columns)) != len(columns):
             return False
-        if self._relation_statement() is not None:
+        if self._can_pass_relation():
             return True
         if any(operation.kind == "limit" for operation in self.operations):
             return False
@@ -5798,7 +5885,7 @@ class LazyFrame:
         return True
 
     def _can_append_having(self) -> bool:
-        if self._relation_statement() is not None:
+        if self._can_pass_relation():
             return bool(self.operations and self.operations[-1].kind == "aggregate")
         if not _is_declared_local_source(self.source) and self.source.source_format != "vortex":
             return False
@@ -7147,7 +7234,8 @@ def fixture_double_i64(column: object) -> ColumnExpression:
 def col(name: object) -> ColumnExpression:
     """Return a scoped column expression for local ShardLoom predicates."""
 
-    return ColumnExpression(_normalize_expression_column(name))
+    name = _normalize_expression_column(name)
+    return _deferred.attach(ColumnExpression(name), _deferred.column(name))
 
 
 def outer(column: object) -> ColumnExpression:
@@ -9090,15 +9178,21 @@ def _normalize_engine_mode(engine_mode: str) -> str:
     return normalized
 
 
-def _normalize_columns(columns: Sequence[object]) -> tuple[str, ...]:
+def _plain_column_name(text: str) -> bool:
+    return _is_sql_identifier(text) and text.lower() not in {"true", "false", "null"}
+
+
+def _column_items(columns: Sequence[object]) -> tuple[tuple[str, object], ...]:
     if len(columns) == 1 and _is_non_string_sequence(columns[0]):
-        values = [str(column).strip() for column in columns[0]]
-    else:
-        values = [str(column).strip() for column in columns]
-    values = [value for value in values if value]
-    if not values:
+        columns = cast(Sequence[object], columns[0])
+    items = tuple((text, column) for column in columns if (text := str(column).strip()))
+    if not items:
         raise ValueError("select columns must not be empty")
-    return tuple(values)
+    return items
+
+
+def _normalize_columns(columns: Sequence[object]) -> tuple[str, ...]:
+    return tuple(text for text, _ in _column_items(columns))
 
 
 def _normalize_named_projection_items(

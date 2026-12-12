@@ -254,7 +254,7 @@ Current autonomous execution order:
 ### Current execution
 
 The December 11 [whole-engine design review](native-execution-design-review-2026-12-11.md)
-sets the next local implementation order inside **item 20**, under RFC 0044.
+defines the shared execution work inside **item 20**, under RFC 0044.
 The workboard reads this checklist and the completed ledger. Items 19 and 20
 and [CG-1 through CG-23](#competitive-engine-track) remain open. Shared
 incorporation merged in #1699 and the bounded traversal checkpoint in #1711
@@ -262,7 +262,7 @@ keeps public depth limits unchanged. Further depth expansion retains its
 Foundry dependency. Portable host and Foundry proofs proceed when their
 environments are available. Other item 20 obligations remain below.
 
-- [ ] **Shared execution from source to result (item 20)**
+- [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the
     [analytical program](#everyday-analytical-completion). First close differences
     in supported operations, then advance capabilities through the same owners.
@@ -301,32 +301,104 @@ environments are available. Other item 20 obligations remain below.
       peak active workers. Preserve the prior advisory ingest decision.
     - [x] Correct constant-only projection cardinality in the benchmark-only
       Polars adapter. Keep the original observation and failed rows intact.
-    - [ ] Converge declaration, route, preparation and action for the same
-      request across the five interfaces. Retire duplicate decisions after
-      parity and denial tests (PERF-02, PERF-10, CG-11, CG-12, CG-21).
-    - [ ] Extend the mixed report with generation changes, matched wide
-      controls and shifted key distributions. Verify preserved validation
-      with the same physical requirements (CG-1, CG-2, CG-7, CG-13, CG-15).
-    - [ ] Complete the owner audit across operators and delivery under shared
-      pressure. Include reuse invalidation, explicit preparation and cancellation
-      after a partial commit (CG-3, CG-4, CG-8, CG-14, CG-16, CG-17, CG-19).
-    - [ ] Apply the Order 6 layout and Order 7 scheduling decision tests only
-      where the preceding evidence establishes removable work. Record each
-      retain, drop or deferral and remove losing runtime changes.
-    - [ ] Validate held-out complete workflows and installed interfaces, then
-      evaluate a separately authorized comparable baseline (PERF-12, CG-5, CG-6).
-  - Next outcome and implementation scope: follow the
-    [deletion plan](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions)
-    through Python, typed native, embedded workflow and CLI callers. Remove
-    the duplicate decision for each proved family and update its public contract.
-  - Verification: use the [local checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
-    and owner-specific gates below. Link completed evidence in the ledger
-    after integration. No new benchmark run, external effects or distribution
-    changes are implied.
+    - [x] Use one syntax decision for source discovery and declaration. Track
+      lexical dependencies, captured parameters, transitive replay and schema
+      admission. Compare first diagnostics across the five public interfaces
+      (PERF-02, PERF-10, CG-11, CG-12, CG-21).
+    - [x] Compare the mixed report's bound tree, grant and actual operators
+      on all five interfaces. Eliminate extra naming projections, preserve
+      masked validation and test both physical widths, changed generations,
+      shifted keys and restored demand (CG-1, CG-2, CG-7, CG-13, CG-15).
+    - [x] Trace [both dimension orders](native-execution-design-review-2026-12-11.md#when-a-later-join-may-filter-an-earlier-one).
+      Reuse the held Vortex file's exact finite-domain proof to admit safe
+      later probes. Preserve duplicate multiplicity and earlier errors under
+      missing facts, generation changes and nonfinite values.
+    - [x] Trace sparse count state, bounded ordering, join and window pressure,
+      explicit preparation, reuse invalidation, cancellation between commits
+      and real Vortex payload readback in a fresh process. See the
+      [owner checks](native-execution-design-review-2026-12-11.md#december-12-shared-execution-checks)
+      (CG-3, CG-4, CG-8, CG-14, CG-16, CG-17, CG-19).
+    - [x] Record the [Order 6 and 7 decisions](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
+      Retain the grant correction. Defer layout and scheduling changes until
+      attributable repeated reads or worker constraints justify them.
+    - [x] Remove separate writer validation for explicit primitive options.
+      Reject incomplete payloads alongside SQL before inference. Verify that
+      advisory text cannot change selection, bound a collect or drop the
+      replay grant for a three-output write (CG-11, CG-12, CG-21).
+    - [x] Verify installed interfaces and held-out complete workflows, including
+      unsupported inputs and release after failure. The [installed wheel checks](native-execution-design-review-2026-12-11.md#reproducing-the-local-checks)
+      passed all 521 cases on macOS with Python 3.13.
+    - [x] Check structured SQL sort and aggregate payloads against the typed
+      declaration. Preserve the authorized spill policy and SQL limit. Deny
+      conflicting order, offset, limit, measure or alias before input.
+    - [x] Compose typed selection, filtering, ordering and range stages on
+      their bound parent. Keep SQL syntax where name resolution requires
+      the grammar. Compare complete schemas, first errors, physical plans
+      and hidden-field demand on the [same actions](native-execution-design-review-2026-12-11.md#how-typed-stages-and-results-share-ownership).
+      Resolve joined fields before pruning. Preserve unique suffixes,
+      ambiguous-key errors and renamed fields across branches and pivots.
+    - [x] Use one prepared result for primitive collection, export and replay.
+      Check metadata counts, filters, projections, tie order, state pressure,
+      delivery failure and real Vortex readback.
+    - [x] Treat [each collection as one input](native-execution-design-review-2026-12-11.md#one-collection-one-prepared-action).
+      Bind the member order once per action, reject lossy names, validate
+      before narrowing and release the listing and file handles. Check footer
+      sums against native scans and deny value access when only cardinality
+      is available.
+      Require both finite bounds for a strict floating extremum and retain
+      validation of hidden fields during set alignment. For
+      [constant table projections](native-execution-design-review-2026-12-11.md#when-a-table-needs-no-physical-field),
+      preserve positions, physical overrides and hidden delete keys without
+      reading an unrelated column (CG-1, CG-8).
+    - [x] Preserve both failed observations. Leave new comparisons paused.
+      Keep engine time and the public `collect()` call separate for a future
+      evaluation. No missing engine clock may be inferred (PERF-12, CG-5, CG-6).
+  - Scope after this batch: the [ownership review](native-execution-design-review-2026-12-11.md#where-to-remove-parallel-decisions)
+    records the retired routes. Keep delivery, transport and file rules at
+    the edges. Any further capability should use the same binder, operator
+    compiler, admission and result delivery, including previous validation
+    and multiplicity controls.
+  - The [December 12 ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+    records local acceptance of this checklist. [PR #1733](https://github.com/depsilon/shardloom/pull/1733)
+    tracks hosted integration. No new benchmark run, external effect or
+    distribution change is implied.
   - Acceptance: follow the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`. A placeholder
     path cannot satisfy CG-3. No gate or release closes here.
+  - Research follow-up in evaluation order. The [December 12 review](native-execution-structural-research-2026-12-12.md)
+    records dated sources, the dictionary and table repairs and the operator
+    checks. Evaluate candidates inside the owners below. Each needs identical
+    results, schema, first error, generation, cancellation and memory evidence.
+    Keep the existing input and output adapters. A smaller work counter admits
+    a later experiment only. Preserve the separate competitive gates and timing hold.
+    1. **Carry row selections without an index when possible** (CG-2, CG-7).
+       In `LocalSelection`, use the extent for a proven full or empty mask.
+       Follow the producer through its next consumer. Require zero ordinal
+       writes and capacity at both ends. Check 0, 65,536 and 65,537 rows,
+       NULLs, one missing position and the nonidentity gather `[1,1,0]`.
+       Check original positions when pruning removes a middle Parquet group.
+       In set alignment, test an identity range in place of the U64 index.
+       Keep the existing casts, hidden validation and ownership guarantees.
+    2. **Reuse a complete session buffer on a scan hit** (CG-4, CG-14).
+       On the [repeated-filter fixture](native-execution-structural-research-2026-12-12.md#when-a-cache-hit-still-copies-the-data)
+       two session hits supplied 240 bytes. The scan copied all 240 again.
+       Match generation, segment, byte range, alignment and allocation.
+       Require zero copies on those hits, one live charge, both capacity
+       limits and no extra reads. Check eviction, held slices, cancellation,
+       replacement and final release. Preserve first-call publication and
+       the bounded copy for a slice with unknown backing capacity.
+    3. **Avoid gathering unchanged join columns** (CG-2, CG-13).
+       Start inside the existing integer join after build completion. Exact
+       membership and uniqueness are enough for a probe-only decision when
+       residuals and build payloads are absent. Forward a probe column only
+       with a complete identity mapping. A duplicate and a miss can cancel
+       in the row count. Check order, NULLs, hidden errors and pinned bytes.
+    - Secondary candidates include exact inverse predicates for widening casts,
+      sparse dictionary gathers, skipping provably empty manifests and
+      retirement of ordered state. Keep the failure and uncertainty controls
+      in the review. New layouts, adaptive scheduling and atomic publication
+      across independent destinations still need their own evidence and authority.
 
 The direct Parquet aggregation concurrency, durable aggregate-state lifetime,
 and early key-first runtime-filter propagation follow-on
@@ -342,7 +414,9 @@ Orders 1–5 locally retained (covering `.vortex` `FileKernel` projection unwrap
 flat-buffer gate, `RowSet` `EpochDomainMap` & `RowIndex::entry_hash` reuse,
 borrowed `DistinctMeasureRows` & `canonical_slots`/`numeric_reuse`, and the
 shared source/operator worker controller, lock-free `SealedJoin` parallel probe,
-and multi-measure `join_aggregate`), with Orders 6–7 queued inside item 20. This
+and multi-measure `join_aggregate`).
+[Orders 6 and 7](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real)
+have December 12 decisions to defer further changes pending evidence. This
 scoped work leaves November 16 retired campaigns, Chrysalis (`PR #1699`), closed
 Resonance, deferred finite `PulseWeave` feedback, and separate
 portable-serverless/Foundry acceptance unchanged.
@@ -2430,7 +2504,7 @@ visible and independent; this implementation does not automatically close them.
       Chrysalis/Resonance/`PulseWeave`/portable-serverless/Foundry dispositions
       remain unchanged.
   - **Source-aware engine performance program (`2026-11-26`, Orders 1–5
-    locally retained; Orders 6–7 queued):** anchored against
+    locally retained, further layout and scheduling changes deferred):** anchored against
     `04ad4b6d1ea1f12200b6bbd9bdb82e5ad5827bf3` (`PR #1722`; see
     [architecture note](native-source-aware-engine-2026-11-26.md) and
     [benchmark record](../benchmarks/native-source-aware-engine-2026-11-26.md)):
@@ -2471,11 +2545,11 @@ visible and independent; this implementation does not automatically close them.
       `-21.33%`; warm resident `1.893275s -> 1.553449s`, `-17.95%`; Python
       embedded smoke `4/4` passed; isolated installed-wheel suite `494/494`
       passed with `0` failures, `0` errors, and `0` skipped).
-    - **Queued remaining orders inside item 20:** **Order 6** (operator-guided
-      layout and encoding feedback across prepared `.vortex` and adaptive
-      columnar layouts) and **Order 7** (adaptive skewed/selective runtime join
-      and multi-stage pipeline scheduling); November 16 retired campaigns and
-      all external dispositions remain unchanged.
+    - **December 12 review of Orders 6 and 7.** Retain the grant correction.
+      Reopen writer layout only for attributable repeated reads. Reopen
+      scheduling only for measured contention in an admitted pipeline.
+      The [decision record](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real)
+      preserves the earlier experiments and the external requirements.
   - **Exact DISTINCT and aggregate follow-through (`2026-11-26`, scoped performance acceptance):**
     the maintainer's four-query 5M-row feedback motivates a bounded extension of
     the merged source-aware owners at `9074900d6`; see the
@@ -2518,7 +2592,7 @@ visible and independent; this implementation does not automatically close them.
       769 MB) within the admitted 2 GiB grant; CPU cost also rises. Every case
       regression remains recorded, including the +2.38% Vortex subtotal and
       +6.60% Parquet string `SELECT DISTINCT`. This does not reproduce or close
-      the supplied four-query competitor gap. Orders 6–7 remain queued, and
+      the supplied four-query competitor gap. The December 12 decision on Orders 6 and 7 stands.
       CG-1 through CG-23 retain their existing status.
     Historically, the October 29 maintainer ordering was to finish
     the active recursive/materialized composition unit and its acceptance, then

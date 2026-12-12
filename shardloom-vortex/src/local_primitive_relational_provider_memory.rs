@@ -147,6 +147,7 @@ impl Size {
                 view::Kind::Aggregate { input, .. }
                 | view::Kind::Sort { input, .. }
                 | view::Kind::Limit { input, .. } => input,
+                view::Kind::UnionAll { left, .. } => left,
                 view::Kind::Unsupported => return Ok(false),
             };
         }
@@ -185,6 +186,9 @@ pub(super) fn retained(request: &Request, output: &[String], names: &[String]) -
         size.name(name)?;
     }
     let order = if let Some(aggregate) = &request.simple_aggregate {
+        if let Some(spill) = &aggregate.spill {
+            size.add(spill.workspace.capacity())?;
+        }
         for column in &aggregate.group_by {
             size.name(column.as_str())?;
         }
@@ -215,6 +219,13 @@ pub(super) fn retained(request: &Request, output: &[String], names: &[String]) -
         }
         aggregate.order_by.as_slice()
     } else {
+        if let Some(spill) = request
+            .sort_rows
+            .as_ref()
+            .and_then(|sort| sort.spill.as_ref())
+        {
+            size.add(spill.workspace.capacity())?;
+        }
         request
             .sort_rows
             .as_ref()

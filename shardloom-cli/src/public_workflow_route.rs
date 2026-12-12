@@ -52,6 +52,8 @@ struct PublicWorkflowRouteRequest {
     source_bindings: std::collections::BTreeMap<String, PublicSourceBinding>,
     raw_source_bindings: Option<String>,
     sql_statement: Option<String>,
+    // Kept for the request report only. No planner or sink reads this field.
+    advisory_sql: Option<String>,
     plan_summary: Option<String>,
     requested_output: String,
     output_ref: Option<String>,
@@ -234,12 +236,8 @@ mod resident_sql;
 mod resident_count_where;
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
-#[path = "public_resident_aggregate.rs"]
-mod resident_aggregate;
-
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-#[path = "public_resident_unary.rs"]
-mod resident_unary;
+#[path = "public_resident_primitive.rs"]
+mod resident_primitive;
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "public_resident_relational.rs"]
@@ -273,36 +271,7 @@ pub(crate) struct PublicExecutionSession {
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     prepared_sources: Vec<CachedPreparedSource>,
     #[cfg(all(feature = "vortex-local-primitives", unix))]
-    collect: Option<PreparedPublicCollect>,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    count: Option<PreparedPublicCount>,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    count_where: Option<PreparedPublicCountWhere>,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    aggregate: Option<resident_aggregate::PreparedPublicAggregate>,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    unary: Option<resident_unary::PreparedPublicUnary>,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     relational: Option<resident_relational::PreparedPublicRelational>,
-}
-
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-struct PreparedPublicCollect {
-    request: PublicWorkflowRouteRequest,
-    operation: shardloom_vortex::local_primitives::collect::PreparedVortexCollect,
-}
-
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-struct PreparedPublicCount {
-    request: PublicWorkflowRouteRequest,
-    operation: shardloom_vortex::resident_session::PreparedVortexCount,
-    session: shardloom_vortex::resident_session::ResidentVortexSession,
-}
-
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-struct PreparedPublicCountWhere {
-    request: PublicWorkflowRouteRequest,
-    operation: shardloom_vortex::local_primitives::prepared_count::PreparedVortexCountWhere,
 }
 
 impl PublicExecutionSession {
@@ -316,11 +285,6 @@ impl PublicExecutionSession {
         // immutable file sources owned by the current native session.
         #[cfg(all(feature = "vortex-local-primitives", unix))]
         {
-            self.collect = None;
-            self.count = None;
-            self.count_where = None;
-            self.aggregate = None;
-            self.unary = None;
             self.relational = None;
         }
     }
@@ -408,17 +372,11 @@ impl PublicExecutionSession {
         let _ = uri;
     }
 
-    #[cfg_attr(
-        not(all(feature = "vortex-local-primitives", unix)),
-        allow(clippy::unused_self)
-    )]
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     fn evict_prepared_binding(&mut self, binding: &NativeVortexInputBinding) {
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
         for source in &binding.sources {
             self.evict_prepared_uri(source);
         }
-        #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-        let _ = binding;
     }
 
     #[cfg_attr(
@@ -602,29 +560,9 @@ impl PublicExecutionSession {
             .map(|prepared| prepared.request);
         let retained = prepared.as_ref().unwrap_or(request);
         if self
-            .collect
+            .relational
             .as_ref()
             .is_some_and(|entry| &entry.request != retained)
-            || self
-                .count
-                .as_ref()
-                .is_some_and(|entry| &entry.request != retained)
-            || self
-                .count_where
-                .as_ref()
-                .is_some_and(|entry| &entry.request != retained)
-            || self
-                .aggregate
-                .as_ref()
-                .is_some_and(|entry| &entry.request != retained)
-            || self
-                .unary
-                .as_ref()
-                .is_some_and(|entry| &entry.request != retained)
-            || self
-                .relational
-                .as_ref()
-                .is_some_and(|entry| &entry.request != retained)
         {
             self.clear_operation_slots();
         }
@@ -859,30 +797,32 @@ fn execute_native_vortex_primitive_row_export_run(
         plan,
         format,
         Vec::new(),
+        &PublicSourcePreparations::default(),
         admission,
     )
 }
 
+#[cfg(not(all(feature = "vortex-local-primitives", unix)))]
+fn execute_native_vortex_primitive_row_export_run_with_extra(
+    request: &PublicWorkflowRouteRequest,
+    _plan: &PublicWorkflowRoutePlan,
+    format: OutputFormat,
+    _extra_fields: Vec<(String, String)>,
+    _preparations: &PublicSourcePreparations,
+    _admission: &CommandAdmission<'_>,
+) -> ExitCode {
+    emit_blocked_facade("run", format, request, &shared_native_owner_required())
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn execute_native_vortex_primitive_row_export_run_with_extra(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
     extra_fields: Vec<(String, String)>,
+    preparations: &PublicSourcePreparations,
     admission: &CommandAdmission<'_>,
 ) -> ExitCode {
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    let mut extra_fields = extra_fields;
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    if let Some(exit) = resident_sql::write_if_needed(
-        request,
-        plan,
-        format,
-        &mut extra_fields,
-        PublicSourcePreparations::default(),
-        admission,
-    ) {
-        return exit;
-    }
     let Some(input_uri) = request.input_uri.clone() else {
         let blocked = input_not_declared_route();
         return emit_blocked_facade("run", format, request, &blocked);
@@ -908,7 +848,11 @@ fn execute_native_vortex_primitive_row_export_run_with_extra(
             }
         };
     let written = match execute_native_vortex_primitive_row_export_reports(
-        request, &targets, &execution, admission,
+        request,
+        &targets,
+        &execution,
+        preparations,
+        admission,
     ) {
         Ok(reports) => reports,
         Err(error) => {
@@ -920,26 +864,19 @@ fn execute_native_vortex_primitive_row_export_run_with_extra(
             );
         }
     };
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    resident_relational::append_output_replay_fields(&mut extra_fields, written.replay.as_ref());
-    emit_native_vortex_primitive_row_export(
-        request,
-        plan,
-        format,
-        extra_fields,
-        &targets,
-        &written.reports,
-    )
+    emit_native_vortex_primitive_row_export(request, plan, format, extra_fields, &targets, &written)
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn emit_native_vortex_primitive_row_export(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
     mut extra_fields: Vec<(String, String)>,
     targets: &[NativeVortexPrimitiveRowExportTarget],
-    reports: &[shardloom_vortex::VortexLocalPrimitiveRowExportReport],
+    written: &NativeVortexPrimitiveRowExports,
 ) -> ExitCode {
+    let reports = &written.outputs;
     let mut fields = execution_attachment_fields("run", request, plan);
     fields.append(&mut extra_fields);
     let primary_report = reports
@@ -947,6 +884,13 @@ fn emit_native_vortex_primitive_row_export(
         .expect("native Vortex primitive row export has a primary target");
     append_native_vortex_primitive_row_export_fields(&mut fields, primary_report);
     append_native_vortex_primitive_row_export_target_fields(&mut fields, targets, reports);
+    resident_relational::append_execution(
+        &mut fields,
+        &written.execution,
+        resident_relational::HandleUse::ONCE,
+    );
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    resident_relational::append_output_replay_fields(&mut fields, written.replay.as_ref());
     let has_errors = reports
         .iter()
         .any(shardloom_vortex::VortexLocalPrimitiveRowExportReport::has_errors);
@@ -980,106 +924,49 @@ fn emit_native_vortex_primitive_row_export(
     }
 }
 
-struct NativeVortexPrimitiveRowExportExecution {
-    primitive_request: shardloom_vortex::VortexQueryPrimitiveRequest,
-    policy: shardloom_vortex::VortexLocalPrimitiveExecutionPolicy,
-}
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+type NativeVortexPrimitiveRowExports =
+    shardloom_vortex::local_primitives::output_fanout::WrittenVortexRelationalFanout;
 
-struct NativeVortexPrimitiveRowExports {
-    reports: Vec<shardloom_vortex::VortexLocalPrimitiveRowExportReport>,
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    replay: Option<
-        shardloom_vortex::local_primitives::prepared_relational::VortexRelationalOutputReplay,
-    >,
-}
-
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn native_vortex_primitive_row_export_execution(
     request: &PublicWorkflowRouteRequest,
     input_uri: String,
     primitive: PublicVortexPrimitive,
-) -> Result<NativeVortexPrimitiveRowExportExecution, ShardLoomError> {
+) -> Result<shardloom_vortex::VortexQueryPrimitiveRequest, ShardLoomError> {
     let uri = shardloom_core::DatasetUri::new(input_uri)?;
-    let (primitive_request, _) = native_vortex_request_and_arg(request, primitive, uri)?;
-    let policy = native_vortex_materializing_policy(request)?;
-    Ok(NativeVortexPrimitiveRowExportExecution {
-        primitive_request,
-        policy,
-    })
+    native_vortex_request_and_arg(request, primitive, uri).map(|(request, _)| request)
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn execute_native_vortex_primitive_row_export_reports(
     request: &PublicWorkflowRouteRequest,
     targets: &[NativeVortexPrimitiveRowExportTarget],
-    execution: &NativeVortexPrimitiveRowExportExecution,
+    primitive: &shardloom_vortex::VortexQueryPrimitiveRequest,
+    preparations: &PublicSourcePreparations,
     admission: &CommandAdmission<'_>,
 ) -> Result<NativeVortexPrimitiveRowExports, ShardLoomError> {
     admission.check()?;
-    if targets.len() > 1 {
-        return execute_native_vortex_primitive_row_export_reports_staged(
-            request, targets, execution, admission,
-        );
-    }
-    targets
-        .iter()
-        .map(|target| {
-            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-            {
-                shardloom_vortex::local_primitives::execution::export_in_session(
-                    &execution.primitive_request,
-                    &target.path,
-                    target.format,
-                    request.allow_overwrite,
-                    execution.policy,
-                    admission.native_session()?,
-                    &admission.cancellation(),
-                )
-            }
-            #[cfg(not(all(feature = "vortex-local-primitives", feature = "vortex-write", unix)))]
-            shardloom_vortex::execute_vortex_local_primitive_row_export_with_policy(
-                &execution.primitive_request,
-                &target.path,
-                target.format,
-                request.allow_overwrite,
-                execution.policy,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|reports| NativeVortexPrimitiveRowExports {
-            reports,
-            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-            replay: None,
-        })
-}
-
-fn execute_native_vortex_primitive_row_export_reports_staged(
-    request: &PublicWorkflowRouteRequest,
-    targets: &[NativeVortexPrimitiveRowExportTarget],
-    execution: &NativeVortexPrimitiveRowExportExecution,
-    admission: &CommandAdmission<'_>,
-) -> Result<NativeVortexPrimitiveRowExports, ShardLoomError> {
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    {
-        shardloom_vortex::local_primitives::output_fanout::write_primitive_with_replay_in_session(
-            &execution.primitive_request,
-            &targets
-                .iter()
-                .map(|target| (target.path.clone(), target.format))
-                .collect::<Vec<_>>(),
-            request.allow_overwrite,
-            execution.policy,
-            admission.native_session()?,
-            &admission.cancellation(),
-        )
-        .map(|written| NativeVortexPrimitiveRowExports {
-            reports: written.outputs,
-            replay: written.replay,
-        })
-    }
-    #[cfg(not(all(feature = "vortex-local-primitives", feature = "vortex-write", unix)))]
-    {
-        let _ = (request, targets, execution, admission);
-        Err(ShardLoomError::InvalidOperation("native output fanout requires the native writer features; no fallback execution was attempted".into()))
-    }
+    let cancellation = admission.cancellation();
+    let (operation, _, _) = resident_relational::prepare_declared_primitive(
+        request,
+        primitive,
+        None,
+        preparations.clone(),
+        admission.native_session()?,
+        &cancellation,
+        None,
+    )?;
+    shardloom_vortex::local_primitives::output_fanout::write_prepared_primitive(
+        &operation,
+        primitive,
+        &targets
+            .iter()
+            .map(|target| (target.path.clone(), target.format))
+            .collect::<Vec<_>>(),
+        request.allow_overwrite,
+        &cancellation,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1205,7 +1092,12 @@ fn native_vortex_preflight_row_export_targets(
             return Err(native_vortex_row_export_fanout_blocked_route(
                 "py-vortex-route-unify-1.native_vortex_fanout_duplicate_output",
                 "native Vortex primitive row-export fanout output path is duplicated",
-                format!("duplicate_output_path={}", target.path.display()),
+                format!(
+                    "duplicate_output_path={} role={} format={}",
+                    target.path.display(),
+                    target.role,
+                    target.format.as_str()
+                ),
                 "choose distinct primary and fanout output paths",
             ));
         }
@@ -1396,6 +1288,7 @@ fn native_vortex_primitive_arg_for_request(
 
 // Computed unary payloads describe the operation, not the source predicate.
 // Preserve the separate public predicate before computation and LIMIT.
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn attach_native_unary_source_predicate(
     request: &PublicWorkflowRouteRequest,
     primitive_request: &mut shardloom_vortex::VortexQueryPrimitiveRequest,
@@ -1447,6 +1340,7 @@ fn json_payload_with_columns(
 }
 
 #[allow(clippy::too_many_lines)]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_primitive_row_export_fields(
     fields: &mut Vec<(String, String)>,
     report: &shardloom_vortex::VortexLocalPrimitiveRowExportReport,
@@ -1585,6 +1479,7 @@ fn append_native_vortex_primitive_row_export_fields(
     push_field(fields, "claim_gate_status", "not_claim_grade");
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_array_sink_fields(
     fields: &mut Vec<(String, String)>,
     evidence: &shardloom_vortex::VortexNativeArraySinkEvidence,
@@ -1670,6 +1565,7 @@ fn append_native_array_sink_fields(
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_columnar_compatibility_sink_fields(
     fields: &mut Vec<(String, String)>,
     evidence: &shardloom_vortex::VortexColumnarCompatibilitySinkEvidence,
@@ -1714,6 +1610,7 @@ fn append_columnar_compatibility_sink_fields(
 }
 
 #[allow(clippy::too_many_lines)]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_local_primitive_resource_envelope_fields(
     fields: &mut Vec<(String, String)>,
     resource_envelope: &shardloom_vortex::VortexLocalPrimitiveResourceEnvelope,
@@ -1809,6 +1706,7 @@ fn append_local_primitive_resource_envelope_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_local_primitive_physical_policy_fields(
     fields: &mut Vec<(String, String)>,
     physical_policy: &shardloom_vortex::VortexLocalPrimitivePhysicalPolicyReport,
@@ -1893,6 +1791,7 @@ fn append_local_primitive_physical_policy_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_local_primitive_state_budget_fields(
     fields: &mut Vec<(String, String)>,
     state_budget: &shardloom_vortex::VortexLocalPrimitiveStateBudgetReport,
@@ -1995,6 +1894,7 @@ fn append_local_primitive_state_budget_fields(
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_sort_spill_fields(
     fields: &mut Vec<(String, String)>,
     spill: &shardloom_vortex::VortexSortSpillReport,
@@ -2030,6 +1930,7 @@ fn append_native_sort_spill_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_weighted_count_spill_fields(
     fields: &mut Vec<(String, String)>,
     spill: &shardloom_vortex::VortexWeightedCountSpillReport,
@@ -2095,6 +1996,7 @@ fn append_native_weighted_count_spill_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_aggregate_spill_fields(
     fields: &mut Vec<(String, String)>,
     spill: &shardloom_vortex::VortexAggregateSpillReport,
@@ -2140,6 +2042,7 @@ fn append_native_aggregate_spill_fields(
 }
 
 #[allow(clippy::too_many_lines)]
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_local_primitive_memory_admission_fields(
     fields: &mut Vec<(String, String)>,
     resource_envelope: &shardloom_vortex::VortexLocalPrimitiveResourceEnvelope,
@@ -2313,6 +2216,7 @@ fn append_local_primitive_memory_admission_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_local_primitive_memory_admission_error_fields(
     fields: &mut Vec<(String, String)>,
     status: &str,
@@ -2342,6 +2246,7 @@ fn append_local_primitive_memory_admission_error_fields(
     push_bool_field(fields, "local_primitive_memory_fallback_attempted", false);
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn local_primitive_memory_reservation_request_bytes(
     state_budget: &shardloom_vortex::VortexLocalPrimitiveStateBudgetReport,
 ) -> u64 {
@@ -2365,6 +2270,7 @@ fn local_primitive_memory_reservation_request_bytes(
     item_count.saturating_mul(128)
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn local_primitive_memory_owner_class(state_family: &str) -> shardloom_exec::OperatorMemoryClass {
     if state_family.contains("aggregate") || state_family.contains("group") {
         shardloom_exec::OperatorMemoryClass::Aggregate
@@ -2382,6 +2288,7 @@ fn local_primitive_memory_owner_class(state_family: &str) -> shardloom_exec::Ope
 }
 
 #[allow(clippy::too_many_lines)]
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn append_local_primitive_embedded_layout_fields(
     fields: &mut Vec<(String, String)>,
     embedded_layout: &shardloom_vortex::VortexLocalPrimitiveEmbeddedLayoutReport,
@@ -2582,6 +2489,7 @@ fn append_local_primitive_embedded_layout_fields(
     );
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn local_primitive_metadata_elimination_outcome(
     embedded_layout: &shardloom_vortex::VortexLocalPrimitiveEmbeddedLayoutReport,
 ) -> &'static str {
@@ -2606,6 +2514,7 @@ fn local_primitive_metadata_elimination_outcome(
     "metadata_recorded_for_operator_selection"
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn native_vortex_primitive_row_export_typed_sink_contract(output_format: &str) -> &'static str {
     match output_format {
         "vortex" => "native_vortex_structured_row_stream_to_vortex_sink",
@@ -2618,6 +2527,7 @@ fn native_vortex_primitive_row_export_typed_sink_contract(output_format: &str) -
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_primitive_row_export_target_fields(
     fields: &mut Vec<(String, String)>,
     targets: &[NativeVortexPrimitiveRowExportTarget],
@@ -2636,6 +2546,7 @@ fn append_native_vortex_primitive_row_export_target_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_primitive_row_export_target_fields_with_execution(
     fields: &mut Vec<(String, String)>,
     targets: &[NativeVortexPrimitiveRowExportTarget],
@@ -2653,6 +2564,7 @@ fn append_native_vortex_primitive_row_export_target_fields_with_execution(
     append_native_vortex_primitive_row_export_target_commit_fields(fields, targets, reports);
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_primitive_row_export_target_summary_fields(
     fields: &mut Vec<(String, String)>,
     targets: &[NativeVortexPrimitiveRowExportTarget],
@@ -2723,6 +2635,7 @@ fn append_native_vortex_primitive_row_export_target_summary_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_primitive_row_export_target_commit_fields(
     fields: &mut Vec<(String, String)>,
     targets: &[NativeVortexPrimitiveRowExportTarget],
@@ -2818,6 +2731,7 @@ fn append_native_vortex_primitive_row_export_target_commit_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn row_export_target_report_evidence_field(
     targets: &[NativeVortexPrimitiveRowExportTarget],
     reports: &[shardloom_vortex::VortexLocalPrimitiveRowExportReport],
@@ -2837,6 +2751,7 @@ fn row_export_target_report_evidence_field(
         .join(",")
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn native_vortex_row_export_fidelity_status(output_format: &str) -> &'static str {
     match output_format {
         "vortex" => "native_vortex_logical_types_preserved_physical_fidelity_reported",
@@ -2859,14 +2774,18 @@ fn execute_native_vortex_primitive_run(
         format,
         Vec::new(),
         execution_session,
+        &PublicSourcePreparations::default(),
         admission,
     )
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 #[path = "native_vortex_input_binding.rs"]
 mod input_binding;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 use input_binding::NativeVortexInputBinding;
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn native_vortex_input_binding_for_request(
     request: &PublicWorkflowRouteRequest,
     admission: &CommandAdmission<'_>,
@@ -2877,6 +2796,7 @@ fn native_vortex_input_binding_for_request(
     native_vortex_input_binding_for_uri(input_uri, admission, &admission.cancellation())
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn native_vortex_input_binding_for_uri(
     input_uri: &str,
     memory: &shardloom_exec::live_memory::LiveMemoryPool,
@@ -2903,30 +2823,48 @@ fn native_vortex_primitive_materializes(primitive: PublicVortexPrimitive) -> boo
     )
 }
 
-#[allow(clippy::too_many_lines)]
+#[cfg(not(all(feature = "vortex-local-primitives", unix)))]
+fn execute_native_vortex_primitive_run_with_extra(
+    request: &PublicWorkflowRouteRequest,
+    _plan: &PublicWorkflowRoutePlan,
+    format: OutputFormat,
+    _extra_fields: Vec<(String, String)>,
+    execution_session: &mut PublicExecutionSession,
+    _preparations: &PublicSourcePreparations,
+    _admission: &CommandAdmission<'_>,
+) -> ExitCode {
+    execution_session.clear_operation_slots();
+    emit_blocked_facade("run", format, request, &shared_native_owner_required())
+}
+
+#[cfg(not(all(feature = "vortex-local-primitives", unix)))]
+fn shared_native_owner_required() -> PublicWorkflowRoutePlan {
+    blocked_route(
+        "cg21.route.native_execution_unavailable",
+        "the shared native execution owner is unavailable in this build",
+        Diagnostic::new(
+            DiagnosticCode::NotImplemented,
+            DiagnosticSeverity::Error,
+            DiagnosticCategory::UnsupportedFeature,
+            "native collection and export require the shared Vortex execution owner",
+            Some("native_vortex_resource_admission".into()),
+            Some("the native execution owner requires Unix and vortex-local-primitives".into()),
+            Some("use a Unix release-user-surfaces build for native Vortex execution".into()),
+            FallbackStatus::disabled_by_policy(),
+        ),
+    )
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn execute_native_vortex_primitive_run_with_extra(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
-    mut extra_fields: Vec<(String, String)>,
+    extra_fields: Vec<(String, String)>,
     execution_session: &mut PublicExecutionSession,
+    preparations: &PublicSourcePreparations,
     admission: &CommandAdmission<'_>,
 ) -> ExitCode {
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if let Some(exit) = resident_sql::run_if_needed(
-        request,
-        plan,
-        format,
-        &mut extra_fields,
-        execution_session,
-        PublicSourcePreparations::default(),
-        admission,
-    ) {
-        return exit;
-    }
-    if request.requested_output != "collect" {
-        execution_session.clear_operation_slots();
-    }
     let Some(primitive) = normalized_vortex_primitive(request) else {
         let blocked = native_vortex_payload_blocked_route(
             "public_workflow_route.vortex_primitive",
@@ -2935,15 +2873,19 @@ fn execute_native_vortex_primitive_run_with_extra(
         );
         return emit_blocked_facade("run", format, request, &blocked);
     };
-    if native_vortex_primitive_materializes(primitive) {
-        return execute_native_vortex_materializing_with_session(
-            request,
-            plan,
+    if native_vortex_primitive_materializes(primitive)
+        && request.materialization_policy == "zero_decode"
+    {
+        execution_session.clear_operation_slots();
+        let reason = if primitive == PublicVortexPrimitive::Aggregate {
+            "aggregate compute requires admitted native array decoding and typed materialization; use --materialization-policy bounded or the metadata-only count primitive; no fallback execution was attempted"
+        } else {
+            "native row computation and collection require admitted materialization; use --materialization-policy bounded; no fallback execution was attempted"
+        };
+        return native_vortex_materializing_error(
             format,
-            extra_fields,
-            execution_session,
             primitive,
-            admission,
+            &ShardLoomError::InvalidOperation(reason.into()),
         );
     }
     let binding = match native_vortex_input_binding_for_request(request, admission) {
@@ -2959,234 +2901,26 @@ fn execute_native_vortex_primitive_run_with_extra(
             );
         }
     };
-    if binding.mode != "single_file" {
-        execution_session.clear_operation_slots();
-        execution_session.evict_prepared_request_inputs(request);
-        execution_session.evict_prepared_binding(&binding);
-        return execute_native_vortex_bound_primitive_run_with_extra(
-            request,
-            plan,
-            format,
-            extra_fields,
-            primitive,
-            &binding,
-            admission,
-        );
-    }
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if request.requested_output == "collect" && primitive == PublicVortexPrimitive::Count {
-        return resident_count::execute_native_vortex_resident_count(
-            request,
-            plan,
-            format,
-            extra_fields,
-            &binding,
-            execution_session,
-            admission,
-        );
-    }
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if request.requested_output == "collect" && primitive == PublicVortexPrimitive::CountWhere {
-        return resident_count_where::run(
-            request,
-            plan,
-            format,
-            extra_fields,
-            &binding,
-            execution_session,
-            admission,
-        );
-    }
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if request.requested_output == "collect"
-        && matches!(
-            primitive,
-            PublicVortexPrimitive::Filter
-                | PublicVortexPrimitive::Project
-                | PublicVortexPrimitive::FilterProject
-        )
-    {
-        return execute_native_vortex_owned_collect(
-            request,
-            plan,
-            format,
-            extra_fields,
-            primitive,
-            &binding,
-            execution_session,
-            admission,
-        );
-    }
-    let runtime_args = match native_vortex_primitive_runtime_args(request, primitive) {
-        Ok(args) => args,
-        Err(error) => {
-            return emit_error("run", format, "public native Vortex run failed", &error);
-        }
-    };
-    let mut attachment_fields = execution_attachment_fields("run", request, plan);
-    attachment_fields.append(&mut extra_fields);
-    execute_native_vortex_single_primitive_run(
-        primitive,
-        runtime_args,
-        format,
-        attachment_fields,
-        admission,
-    )
-}
-
-fn execute_native_vortex_materializing_with_session(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    extra_fields: Vec<(String, String)>,
-    execution_session: &mut PublicExecutionSession,
-    primitive: PublicVortexPrimitive,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if request.requested_output == "collect" {
-        if primitive == PublicVortexPrimitive::Aggregate {
-            return resident_aggregate::run(
-                request,
-                plan,
-                format,
-                extra_fields,
-                execution_session,
-                admission,
-            );
-        }
-        if primitive != PublicVortexPrimitive::SortRows {
-            return resident_unary::run(
-                request,
-                plan,
-                format,
-                extra_fields,
-                execution_session,
-                primitive,
-                admission,
-            );
-        }
-    }
-    execution_session.clear_operation_slots();
-    execute_native_vortex_materializing_primitive_run_with_extra_and_session(
+    resident_primitive::run(
         request,
         plan,
         format,
         extra_fields,
-        Some(execution_session),
-        primitive,
-        admission,
-    )
-}
-
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-#[allow(clippy::too_many_arguments)] // The existing collect facade now borrows the complete command admission.
-fn execute_native_vortex_owned_collect(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    extra_fields: Vec<(String, String)>,
-    primitive: PublicVortexPrimitive,
-    binding: &NativeVortexInputBinding,
-    execution_session: &mut PublicExecutionSession,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    execute_native_vortex_owned_collect_with_source(
-        request,
-        plan,
-        format,
-        extra_fields,
-        primitive,
-        binding,
+        &binding,
         execution_session,
-        None,
+        preparations,
         admission,
     )
 }
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn execute_native_vortex_owned_collect_with_source(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
+fn emit_owned_collect(
     format: OutputFormat,
-    mut extra_fields: Vec<(String, String)>,
+    mut fields: Vec<(String, String)>,
     primitive: PublicVortexPrimitive,
-    binding: &NativeVortexInputBinding,
-    execution_session: &mut PublicExecutionSession,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
-    admission: &CommandAdmission<'_>,
+    result: shardloom_vortex::local_primitives::collect::CollectedVortexRows,
 ) -> ExitCode {
-    let result = (|| {
-        admission.check()?;
-        if request.materialization_policy == "zero_decode" {
-            return Err(ShardLoomError::InvalidOperation(
-                "JSON collect requires scalar decoding at its sink; use --materialization-policy bounded or the native Rust array result API; no fallback execution was attempted".to_string(),
-            ));
-        }
-        let (primitive_request, _, _) =
-            native_vortex_bound_request_and_arg(request, primitive, binding)?;
-        native_vortex_materializing_policy(request)?;
-        if !execution_session
-            .collect
-            .as_ref()
-            .is_some_and(|entry| entry.request == *request)
-        {
-            // Release the previous reader/runtime before admitting the next budget.
-            execution_session.clear_operation_slots();
-            let native_session = admission.native_session()?;
-            let cancellation = admission.cancellation();
-            let operation = if let Some(source) = source {
-                shardloom_vortex::local_primitives::collect::prepare_rows_from_source_controlled(
-                    &primitive_request,
-                    source,
-                    &cancellation,
-                )?
-            } else if let Some(uri) = primitive_request.source_uri.as_ref()
-                && let Some((source, _)) = execution_session.get_or_prepare_uri_source(
-                    uri,
-                    native_session,
-                    &cancellation,
-                )?
-            {
-                shardloom_vortex::local_primitives::collect::prepare_rows_from_source_controlled(
-                    &primitive_request,
-                    source,
-                    &cancellation,
-                )?
-            } else {
-                shardloom_vortex::local_primitives::collect::prepare_rows_in_session_controlled(
-                    &primitive_request,
-                    native_session,
-                    &cancellation,
-                )?
-            };
-            execution_session.collect = Some(PreparedPublicCollect {
-                request: request.clone(),
-                operation,
-            });
-        }
-        execution_session
-            .collect
-            .as_ref()
-            .ok_or_else(|| {
-                ShardLoomError::InvalidOperation("prepared collect was not admitted".to_string())
-            })?
-            .operation
-            .execute_with_cancellation(&admission.cancellation())
-    })();
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            execution_session.clear_operation_slots();
-            execution_session.evict_prepared_request_inputs(request);
-            execution_session.evict_prepared_binding(binding);
-            return native_vortex_materializing_error(format, primitive, &error);
-        }
-    };
-    let mut fields = execution_attachment_fields("run", request, plan);
-    fields.append(&mut extra_fields);
-    fields.extend(binding.evidence_fields());
+    let effects = &result.native_io_certificate.side_effects;
     append_owned_collect_fields(&mut fields, primitive, &result);
     crate::execution_resources::append_query_timing_fields(&mut fields, result.timing);
     let (schema, _schema_ownership) = result.result_schema_json.into_parts();
@@ -3199,10 +2933,13 @@ fn execute_native_vortex_owned_collect_with_source(
         ("output_row_count".to_string(), result.rows.to_string()),
         ("fallback_attempted".to_string(), "false".to_string()),
         ("external_engine_invoked".to_string(), "false".to_string()),
-        ("data_read".to_string(), "true".to_string()),
-        ("data_decoded".to_string(), "true".to_string()),
-        ("data_materialized".to_string(), "true".to_string()),
-        ("row_read".to_string(), "true".to_string()),
+        ("data_read".to_string(), effects.data_read.to_string()),
+        ("data_decoded".to_string(), effects.data_decoded.to_string()),
+        (
+            "data_materialized".to_string(),
+            effects.data_materialized.to_string(),
+        ),
+        ("row_read".to_string(), effects.row_read.to_string()),
         (
             "local_primitive_no_query_answer_cache".to_string(),
             "true".to_string(),
@@ -3292,9 +3029,30 @@ fn append_owned_collect_fields(
             "source_order_limit_applied",
             result.source_order_limit.is_some().to_string(),
         ),
-        ("data_read", "true".into()),
-        ("data_decoded", (result.rows > 0).to_string()),
-        ("data_materialized", (result.rows > 0).to_string()),
+        (
+            "data_read",
+            result
+                .native_io_certificate
+                .side_effects
+                .data_read
+                .to_string(),
+        ),
+        (
+            "data_decoded",
+            result
+                .native_io_certificate
+                .side_effects
+                .data_decoded
+                .to_string(),
+        ),
+        (
+            "data_materialized",
+            result
+                .native_io_certificate
+                .side_effects
+                .data_materialized
+                .to_string(),
+        ),
         ("fallback_attempted", "false".into()),
         ("external_engine_invoked", "false".into()),
     ] {
@@ -3310,496 +3068,7 @@ fn append_owned_collect_fields(
     );
 }
 
-fn execute_native_vortex_single_primitive_run(
-    primitive: PublicVortexPrimitive,
-    runtime_args: Vec<String>,
-    format: OutputFormat,
-    attachment_fields: Vec<(String, String)>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    if let Err(error) = admission.check() {
-        return native_vortex_materializing_error(format, primitive, &error);
-    }
-    match primitive {
-        PublicVortexPrimitive::Count => vortex_primitive_execution::handle_vortex_run_with_facade(
-            runtime_args.into_iter(),
-            format,
-            "run",
-            attachment_fields,
-            admission,
-        ),
-        PublicVortexPrimitive::CountWhere => {
-            vortex_primitive_execution::handle_vortex_count_where_with_facade(
-                runtime_args.into_iter(),
-                format,
-                "run",
-                attachment_fields,
-                admission,
-            )
-        }
-        PublicVortexPrimitive::Filter => {
-            vortex_primitive_execution::handle_vortex_filter_with_facade(
-                runtime_args.into_iter(),
-                format,
-                "run",
-                attachment_fields,
-                admission,
-            )
-        }
-        PublicVortexPrimitive::Project => {
-            vortex_primitive_execution::handle_vortex_project_with_facade(
-                runtime_args.into_iter(),
-                format,
-                "run",
-                attachment_fields,
-                admission,
-            )
-        }
-        PublicVortexPrimitive::FilterProject => {
-            vortex_primitive_execution::handle_vortex_filter_project_with_facade(
-                runtime_args.into_iter(),
-                format,
-                "run",
-                attachment_fields,
-                admission,
-            )
-        }
-        PublicVortexPrimitive::Distinct
-        | PublicVortexPrimitive::DropDuplicates
-        | PublicVortexPrimitive::DuplicateMask
-        | PublicVortexPrimitive::Tail
-        | PublicVortexPrimitive::Sample
-        | PublicVortexPrimitive::ExpressionProject
-        | PublicVortexPrimitive::Melt
-        | PublicVortexPrimitive::Explode
-        | PublicVortexPrimitive::Pivot
-        | PublicVortexPrimitive::RollingWindow
-        | PublicVortexPrimitive::Aggregate
-        | PublicVortexPrimitive::SortRows => {
-            unreachable!("handled before runtime args")
-        }
-    }
-}
-
-fn execute_admitted_native_primitive(
-    request: &shardloom_vortex::VortexQueryPrimitiveRequest,
-    sources: Option<&[shardloom_core::DatasetUri]>,
-    policy: shardloom_vortex::VortexLocalPrimitiveExecutionPolicy,
-    admission: &CommandAdmission<'_>,
-) -> Result<shardloom_vortex::VortexLocalPrimitiveExecutionReport, ShardLoomError> {
-    admission.check()?;
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    {
-        let session = admission.native_session()?;
-        let cancellation = admission.cancellation();
-        match sources {
-            Some(sources) => {
-                shardloom_vortex::local_primitives::execution::execute_partitioned_in_session(
-                    request,
-                    sources,
-                    policy,
-                    session,
-                    &cancellation,
-                )
-            }
-            None => shardloom_vortex::local_primitives::execution::execute_in_session(
-                request,
-                policy,
-                session,
-                &cancellation,
-            ),
-        }
-    }
-    #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-    match sources {
-        Some(sources) => shardloom_vortex::execute_vortex_local_partitioned_primitive_with_policy(
-            request, sources, policy,
-        ),
-        None => shardloom_vortex::execute_vortex_local_primitive_with_policy(request, policy),
-    }
-}
-
-fn execute_native_vortex_bound_primitive_run_with_extra(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    mut extra_fields: Vec<(String, String)>,
-    primitive: PublicVortexPrimitive,
-    binding: &NativeVortexInputBinding,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    if let Err(error) = admission.check() {
-        return native_vortex_materializing_error(format, primitive, &error);
-    }
-    let (primitive_request, primitive_arg, source_uris) =
-        match native_vortex_bound_request_and_arg(request, primitive, binding) {
-            Ok(value) => value,
-            Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-        };
-    let policy = match native_vortex_materializing_policy(request) {
-        Ok(policy) => policy,
-        Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-    };
-    let report = match execute_admitted_native_primitive(
-        &primitive_request,
-        Some(&source_uris),
-        policy,
-        admission,
-    ) {
-        Ok(report) => report,
-        Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-    };
-    let native_io_certificate =
-        shardloom_vortex::local_primitive_native_io_certificate(&primitive_request, &report).ok();
-    let execution_certificate =
-        native_vortex_materializing_execution_certificate(&primitive_request, &report);
-    let mut fields = execution_attachment_fields("run", request, plan);
-    fields.append(&mut extra_fields);
-    fields.extend(binding.evidence_fields());
-    append_native_vortex_materializing_primitive_fields(
-        &mut fields,
-        &report,
-        &primitive_arg,
-        native_io_certificate.as_ref(),
-        execution_certificate.as_ref(),
-    );
-    emit(
-        "run",
-        format,
-        if report.has_errors() {
-            CommandStatus::Unsupported
-        } else {
-            CommandStatus::Success
-        },
-        format!("native Vortex {} primitive", primitive.as_str()),
-        report.to_human_text(),
-        report.diagnostics.clone(),
-        fields,
-    );
-    if report.has_errors() {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
 #[cfg(all(feature = "vortex-local-primitives", unix))]
-#[allow(clippy::too_many_arguments)]
-fn execute_native_vortex_sort_collect(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    mut extra_fields: Vec<(String, String)>,
-    primitive_request: &shardloom_vortex::VortexQueryPrimitiveRequest,
-    binding: &NativeVortexInputBinding,
-    execution_session: Option<&mut PublicExecutionSession>,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    use shardloom_vortex::local_primitives::{prepared_dispatch, prepared_relational};
-    let mut execution_session = execution_session;
-    let result = (|| {
-        admission.check()?;
-        let policy = native_vortex_materializing_policy(request)?;
-        let native_session = admission.native_session()?;
-        let cancellation = admission.cancellation();
-        prepared_relational::validate_session_policy(policy, native_session)?;
-        let source = match source {
-            Some(source) => source,
-            None => {
-                if let (Some(session), Some(uri)) = (
-                    execution_session.as_deref_mut(),
-                    primitive_request.source_uri.as_ref(),
-                ) && let Some((cached, _)) =
-                    session.get_or_prepare_uri_source(uri, native_session, &cancellation)?
-                {
-                    cached
-                } else {
-                    prepared_dispatch::prepare_source_in_session(
-                        primitive_request,
-                        policy,
-                        native_session,
-                        &cancellation,
-                    )?
-                }
-            }
-        };
-        prepared_dispatch::collect_sort_controlled(
-            primitive_request,
-            policy,
-            &source,
-            &cancellation,
-        )
-    })();
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(session) = execution_session {
-                session.clear_operation_slots();
-                session.evict_prepared_request_inputs(request);
-                session.evict_prepared_binding(binding);
-            }
-            return native_vortex_materializing_error(
-                format,
-                PublicVortexPrimitive::SortRows,
-                &error,
-            );
-        }
-    };
-    let mut fields = execution_attachment_fields("run", request, plan);
-    fields.append(&mut extra_fields);
-    fields.extend(binding.evidence_fields());
-    append_native_vortex_materializing_primitive_fields(
-        &mut fields,
-        &result.report,
-        "sort_rows",
-        Some(&result.native_io_certificate),
-        None,
-    );
-    crate::execution_resources::append_query_timing_fields(&mut fields, Some(result.timing));
-    let (jsonl, _json_ownership) = result.result_jsonl.into_parts();
-    let (schema, _schema_ownership) = result.result_schema_json.into_parts();
-    append_native_result_schema_fields(&mut fields, schema);
-    fields.extend([
-        ("result_jsonl".into(), jsonl),
-        ("result_payload_complete".into(), "true".into()),
-    ]);
-    emit(
-        "run",
-        format,
-        CommandStatus::Success,
-        "native Vortex sorted rows".into(),
-        "complete bounded native sort result".into(),
-        Vec::new(),
-        fields,
-    );
-    ExitCode::SUCCESS
-}
-
-#[cfg(all(feature = "vortex-local-primitives", unix))]
-fn execute_native_vortex_materializing_primitive_run_with_extra(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    extra_fields: Vec<(String, String)>,
-    primitive: PublicVortexPrimitive,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    execute_native_vortex_materializing_primitive_run_with_extra_and_session(
-        request,
-        plan,
-        format,
-        extra_fields,
-        None,
-        primitive,
-        admission,
-    )
-}
-
-fn execute_native_vortex_materializing_primitive_run_with_extra_and_session(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    extra_fields: Vec<(String, String)>,
-    execution_session: Option<&mut PublicExecutionSession>,
-    primitive: PublicVortexPrimitive,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    execute_native_vortex_materializing_with_source_and_session(
-        request,
-        plan,
-        format,
-        extra_fields,
-        execution_session,
-        primitive,
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
-        None,
-        admission,
-    )
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Keep feature-gated source dispatch and its certificate emission together.
-fn execute_native_vortex_materializing_with_source_and_session(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    mut extra_fields: Vec<(String, String)>,
-    mut execution_session: Option<&mut PublicExecutionSession>,
-    primitive: PublicVortexPrimitive,
-    #[cfg(all(feature = "vortex-local-primitives", unix))] source: Option<
-        shardloom_vortex::resident_session::PreparedVortexSource,
-    >,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-    let _ = &mut execution_session;
-    if let Err(error) = admission.check() {
-        return native_vortex_materializing_error(format, primitive, &error);
-    }
-    if primitive == PublicVortexPrimitive::Aggregate
-        && request.materialization_policy == "zero_decode"
-    {
-        return native_vortex_materializing_error(format, primitive, &ShardLoomError::InvalidOperation(
-            "aggregate compute requires admitted native array decoding and typed materialization; use --materialization-policy bounded or the metadata-only count primitive; no fallback execution was attempted".to_string(),
-        ));
-    }
-    if native_vortex_primitive_materializes(primitive)
-        && request.materialization_policy == "zero_decode"
-    {
-        return native_vortex_materializing_error(format, primitive, &ShardLoomError::InvalidOperation(
-            "native row computation and collection require admitted materialization; use --materialization-policy bounded; no fallback execution was attempted".to_string(),
-        ));
-    }
-    let binding = match native_vortex_input_binding_for_request(request, admission) {
-        Ok(binding) => binding,
-        Err(error) => {
-            if let Some(session) = execution_session {
-                session.clear_operation_slots();
-                session.evict_prepared_request_inputs(request);
-            }
-            return native_vortex_materializing_error(format, primitive, &error);
-        }
-    };
-    if binding.mode != "single_file"
-        && let Some(session) = execution_session.as_deref_mut()
-    {
-        session.clear_operation_slots();
-        session.evict_prepared_request_inputs(request);
-        session.evict_prepared_binding(&binding);
-    }
-    let (primitive_request, primitive_arg, source_uris) =
-        match native_vortex_bound_request_and_arg(request, primitive, &binding) {
-            Ok(value) => value,
-            Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-        };
-    let policy = match native_vortex_materializing_policy(request) {
-        Ok(policy) => policy,
-        Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-    };
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if primitive == PublicVortexPrimitive::SortRows
-        && request.requested_output == "collect"
-        && binding.mode == "single_file"
-    {
-        return execute_native_vortex_sort_collect(
-            request,
-            plan,
-            format,
-            extra_fields,
-            &primitive_request,
-            &binding,
-            execution_session,
-            source,
-            admission,
-        );
-    }
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    let resolved_sort_source = if primitive == PublicVortexPrimitive::SortRows
-        && binding.mode == "single_file"
-        && source.is_none()
-        && let (Some(session), Some(uri)) = (
-            execution_session.as_deref_mut(),
-            primitive_request.source_uri.as_ref(),
-        ) {
-        let native_session = match admission.native_session() {
-            Ok(s) => s,
-            Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-        };
-        if let Err(error) =
-            shardloom_vortex::local_primitives::prepared_relational::validate_session_policy(
-                policy,
-                native_session,
-            )
-        {
-            return native_vortex_materializing_error(format, primitive, &error);
-        }
-        match session.get_or_prepare_uri_source(uri, native_session, &admission.cancellation()) {
-            Ok(opt) => opt.map(|(s, _)| s),
-            Err(error) => {
-                session.clear_operation_slots();
-                session.evict_prepared_request_inputs(request);
-                session.evict_prepared_binding(&binding);
-                return native_vortex_materializing_error(format, primitive, &error);
-            }
-        }
-    } else {
-        source
-    };
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    let prepared = resolved_sort_source.map(|source| {
-        shardloom_vortex::local_primitives::prepared_dispatch::execute_sort_controlled(
-            &primitive_request,
-            policy,
-            &source,
-            &admission.cancellation(),
-        )
-    });
-    #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-    let prepared: Option<
-        Result<shardloom_vortex::VortexLocalPrimitiveExecutionReport, ShardLoomError>,
-    > = None;
-    let report = if let Some(report) = prepared {
-        match report {
-            Ok(report) => report,
-            Err(error) => {
-                if let Some(session) = execution_session {
-                    session.clear_operation_slots();
-                    session.evict_prepared_request_inputs(request);
-                    session.evict_prepared_binding(&binding);
-                }
-                return native_vortex_materializing_error(format, primitive, &error);
-            }
-        }
-    } else if binding.mode == "single_file" {
-        match execute_admitted_native_primitive(&primitive_request, None, policy, admission) {
-            Ok(report) => report,
-            Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-        }
-    } else {
-        match execute_admitted_native_primitive(
-            &primitive_request,
-            Some(&source_uris),
-            policy,
-            admission,
-        ) {
-            Ok(report) => report,
-            Err(error) => return native_vortex_materializing_error(format, primitive, &error),
-        }
-    };
-    let native_io_certificate =
-        shardloom_vortex::local_primitive_native_io_certificate(&primitive_request, &report).ok();
-    let execution_certificate =
-        native_vortex_materializing_execution_certificate(&primitive_request, &report);
-    let mut fields = execution_attachment_fields("run", request, plan);
-    fields.append(&mut extra_fields);
-    fields.extend(binding.evidence_fields());
-    append_native_vortex_materializing_primitive_fields(
-        &mut fields,
-        &report,
-        &primitive_arg,
-        native_io_certificate.as_ref(),
-        execution_certificate.as_ref(),
-    );
-    emit(
-        "run",
-        format,
-        if report.has_errors() {
-            CommandStatus::Unsupported
-        } else {
-            CommandStatus::Success
-        },
-        format!("native Vortex {} primitive", primitive.as_str()),
-        report.to_human_text(),
-        report.diagnostics.clone(),
-        fields,
-    );
-    if report.has_errors() {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
 fn native_vortex_materializing_error(
     format: OutputFormat,
     primitive: PublicVortexPrimitive,
@@ -3809,35 +3078,7 @@ fn native_vortex_materializing_error(
     emit_error("run", format, &summary, error)
 }
 
-fn native_vortex_bound_request_and_arg(
-    request: &PublicWorkflowRouteRequest,
-    primitive: PublicVortexPrimitive,
-    binding: &NativeVortexInputBinding,
-) -> Result<
-    (
-        shardloom_vortex::VortexQueryPrimitiveRequest,
-        String,
-        Vec<DatasetUri>,
-    ),
-    ShardLoomError,
-> {
-    let input_uri = binding.sources.first().ok_or_else(|| {
-        ShardLoomError::InvalidOperation(format!(
-            "public native Vortex {} requires --input",
-            primitive.as_str()
-        ))
-    })?;
-    let uri = DatasetUri::new(input_uri.clone())?;
-    let source_uris = binding
-        .sources
-        .iter()
-        .map(|source| DatasetUri::new(source.clone()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (primitive_request, primitive_arg) =
-        native_vortex_request_and_arg(request, primitive, uri)?;
-    Ok((primitive_request, primitive_arg, source_uris))
-}
-
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn native_vortex_request_and_arg(
     request: &PublicWorkflowRouteRequest,
     primitive: PublicVortexPrimitive,
@@ -3877,6 +3118,7 @@ fn native_vortex_request_and_arg(
     Ok((primitive_request, primitive_arg))
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn native_vortex_materializing_policy(
     request: &PublicWorkflowRouteRequest,
 ) -> Result<shardloom_vortex::VortexLocalPrimitiveExecutionPolicy, ShardLoomError> {
@@ -3912,20 +3154,7 @@ fn public_workflow_dynamic_parallelism_floor_applied(
     false
 }
 
-fn native_vortex_materializing_execution_certificate(
-    primitive_request: &shardloom_vortex::VortexQueryPrimitiveRequest,
-    report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
-) -> Option<shardloom_core::ExecutionCertificate> {
-    vortex_primitive_execution::local_primitive_correctness_fixture_for_request(
-        primitive_request,
-        report,
-    )
-    .and_then(|fixture| {
-        shardloom_vortex::local_primitive_execution_certificate(&fixture, primitive_request, report)
-            .ok()
-    })
-}
-
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_materializing_primitive_fields(
     fields: &mut Vec<(String, String)>,
     report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
@@ -3976,6 +3205,7 @@ fn append_native_vortex_materializing_primitive_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_materializing_identity_fields(
     fields: &mut Vec<(String, String)>,
     report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
@@ -4010,6 +3240,7 @@ fn append_native_vortex_materializing_identity_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn native_vortex_materializing_public_primitive_name(
     kind: shardloom_vortex::VortexQueryPrimitiveKind,
 ) -> &'static str {
@@ -4030,6 +3261,7 @@ fn native_vortex_materializing_public_primitive_name(
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_materializing_row_fields(
     fields: &mut Vec<(String, String)>,
     report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
@@ -4114,6 +3346,7 @@ fn append_native_vortex_materializing_row_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_materializing_side_effect_fields(
     fields: &mut Vec<(String, String)>,
     report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
@@ -4148,28 +3381,40 @@ fn append_native_vortex_materializing_side_effect_fields(
     );
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_native_vortex_materializing_limit_fields(
     fields: &mut Vec<(String, String)>,
     report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
 ) {
+    append_primitive_limit_fields(
+        fields,
+        report.source_order_limit_requested,
+        report.source_order_limit_applied,
+        report.source_order_limit_rows_output,
+    );
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+fn append_primitive_limit_fields(
+    fields: &mut Vec<(String, String)>,
+    requested: Option<u64>,
+    applied: bool,
+    output: Option<u64>,
+) {
     push_field(
         fields,
         "local_primitive_source_order_limit_requested",
-        report
-            .source_order_limit_requested
-            .map_or_else(|| "none".to_string(), |limit| limit.to_string()),
+        requested.map_or_else(|| "none".to_string(), |limit| limit.to_string()),
     );
     push_bool_field(
         fields,
         "local_primitive_source_order_limit_applied",
-        report.source_order_limit_applied,
+        applied,
     );
     push_field(
         fields,
         "local_primitive_source_order_limit_rows_output",
-        report
-            .source_order_limit_rows_output
-            .map_or_else(|| "none".to_string(), |rows| rows.to_string()),
+        output.map_or_else(|| "none".to_string(), |rows| rows.to_string()),
     );
 }
 
@@ -4932,6 +4177,17 @@ struct PublicSourcePreparations {
 
 impl PublicSourcePreparations {
     #[cfg(all(feature = "vortex-local-primitives", unix))]
+    fn is_empty(&self) -> bool {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        return self.sources.is_empty();
+        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+        {
+            let _ = self;
+            true
+        }
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     #[cfg_attr(
         not(all(feature = "vortex-write", feature = "universal-format-io")),
         allow(clippy::unused_self, unused_variables)
@@ -5107,47 +4363,17 @@ fn execute_prepared_local_native_route(
     preparations: &PublicSourcePreparations,
     admission: &CommandAdmission<'_>,
 ) -> ExitCode {
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    let mut extra_fields = extra_fields;
-    #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-    let _ = preparations;
-    // Resolve the same strategy with the original preparation owners attached.
-    // Native source/plan owners carry them through final writer commit checks.
-    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
-    if is_write_request(request)
-        && let Some(exit) = resident_sql::write_if_needed(
-            request,
-            native_plan,
-            format,
-            &mut extra_fields,
-            preparations.clone(),
-            admission,
-        )
-    {
-        return exit;
-    }
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    if let Some(exit) = resident_sql::run_if_needed(
-        request,
-        native_plan,
-        format,
-        &mut extra_fields,
-        execution_session,
-        preparations.clone(),
-        admission,
-    ) {
-        return exit;
-    }
+    // Preparation changes the source generations, not the selected operation.
+    // Keep its identities through delivery and the final publication checks.
     match native_plan.route_id {
         #[cfg(all(feature = "vortex-local-primitives", unix))]
         "native_vortex_relational_collect" | "native_vortex_relational_write" => {
-            resident_relational::run_with_source(
+            resident_relational::run_with_preparations(
                 request,
                 native_plan,
                 format,
                 execution_session,
                 extra_fields,
-                None,
                 preparations.clone(),
                 admission,
             )
@@ -5174,6 +4400,7 @@ fn execute_prepared_local_native_route(
             format,
             extra_fields,
             execution_session,
+            preparations,
             admission,
         ),
         "native_vortex_user_profile" => execute_native_vortex_profile_run_with_extra(
@@ -5189,6 +4416,7 @@ fn execute_prepared_local_native_route(
                 native_plan,
                 format,
                 extra_fields,
+                preparations,
                 admission,
             )
         }
@@ -6184,14 +5412,15 @@ impl PublicWorkflowRouteRequest {
         };
         let surface = normalize_surface(&surface)?;
         let mut request = Self::new(surface);
-        let mut native_operator_options = false;
+        let mut primitive_options = 0_usize;
 
         while let Some(flag) = args.next() {
-            native_operator_options |= flag.starts_with("--vortex-")
-                || flag.starts_with("--native-vortex-")
-                || matches!(flag.as_str(), "--operation-family" | "--right-input");
+            primitive_options += usize::from(flag.starts_with("--vortex-"));
             request.parse_flag(&flag, &mut args)?;
         }
+        let native_operator_options = primitive_options != 0
+            || request.native_vortex_operation_family.is_some()
+            || request.native_vortex_right_input.is_some();
         request.native_operator_options = if native_operator_options {
             NativeOperatorOptions::Explicit
         } else {
@@ -6245,7 +5474,85 @@ impl PublicWorkflowRouteRequest {
                 "--source-schema is supported only for compatibility input; native Vortex does not accept source schema hints; no fallback execution was attempted".into(),
             ));
         }
+        // Preserve source shorthand and explicit binding validation above.
+        // Once the source is bound, only the declared operation can authorize
+        // bounded collection, select providers or grant replay spill.
+        if primitive_options != 0 && request.sql_statement.is_some() {
+            if normalized_vortex_primitive(&request).is_none() {
+                request.bind_sql_operation_payload(primitive_options)?;
+            }
+            request.advisory_sql = request.sql_statement.take();
+        }
+        request.infer_bounded();
         Ok(request)
+    }
+
+    /// Older clients attach a sort or aggregate payload with spill permission
+    /// to the same SQL operation. Admit that spelling only when the typed
+    /// operations agree. Never merge arbitrary flags into an inferred query.
+    fn bind_sql_operation_payload(&mut self, option_count: usize) -> Result<(), ShardLoomError> {
+        let invalid = || {
+            ShardLoomError::InvalidOperation(
+                "explicit Vortex options conflict with --sql. Supply a matching complete primitive declaration \
+                 with --vortex-primitive or express the operation in SQL alone. No fallback execution was attempted."
+                    .into(),
+            )
+        };
+        if option_count != 1 || self.vortex_primitive.is_some() {
+            return Err(invalid());
+        }
+        let inferred = infer_native_vortex_sql_payload(self).ok_or_else(invalid)?;
+        let (prefix, expected, supplied) = match (
+            inferred
+                .aggregate
+                .as_ref()
+                .zip(self.vortex_aggregate.as_ref()),
+            inferred
+                .sort_rows
+                .as_ref()
+                .zip(self.vortex_sort_rows.as_ref()),
+        ) {
+            (Some((expected, supplied)), None) => ("aggregate", expected, supplied),
+            (None, Some((expected, supplied))) => ("sort-rows", expected, supplied),
+            _ => return Err(invalid()),
+        };
+        let uri = DatasetUri::new(self.input_uri.as_deref().ok_or_else(invalid)?)?;
+        let parse = |payload: &str| {
+            vortex_primitive_execution::parse_vortex_primitive_request(
+                uri.clone(),
+                &format!("{prefix}:{payload}"),
+            )
+            .map_err(|_| invalid())
+        };
+        let expected = parse(expected)?;
+        let mut actual = parse(supplied)?;
+        // SQL supplies the bound. The standalone sort parser defaults an
+        // omitted limit to one. Never let it mask a conflicting explicit limit.
+        let fields = serde_json::from_str::<serde_json::Value>(supplied).map_err(|_| invalid())?;
+        let bound = inferred
+            .source_order_limit
+            .as_deref()
+            .and_then(|n| n.parse::<u64>().ok());
+        for key in ["limit", "source_order_limit"] {
+            if let Some(value) = fields.get(key)
+                && Some(value.as_u64().ok_or_else(invalid)?) != bound
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(sort) = &mut actual.sort_rows {
+            actual.source_order_limit = expected.source_order_limit;
+            sort.spill = None;
+        }
+        if let Some(aggregate) = &mut actual.simple_aggregate {
+            aggregate.spill = None;
+        }
+        if actual != expected {
+            return Err(invalid());
+        }
+        self.bounded |= inferred.source_order_limit.is_some();
+        inferred.apply(self);
+        Ok(())
     }
 
     /// Reuse a single flat SQL declaration as the existing normalization input.
@@ -6299,6 +5606,7 @@ impl PublicWorkflowRouteRequest {
             source_bindings: std::collections::BTreeMap::new(),
             raw_source_bindings: None,
             sql_statement: None,
+            advisory_sql: None,
             plan_summary: None,
             requested_output: "collect".to_string(),
             output_ref: None,
@@ -6512,6 +5820,9 @@ impl PublicWorkflowRouteRequest {
             });
         }
         self.bind_single_source_alias();
+    }
+
+    fn infer_bounded(&mut self) {
         if !self.bounded {
             self.bounded = self
                 .sql_statement
@@ -6560,7 +5871,42 @@ impl PublicWorkflowRouteRequest {
 }
 
 fn plan_public_workflow_route(request: &PublicWorkflowRouteRequest) -> PublicWorkflowRoutePlan {
-    spill::validate_route(request, plan_public_workflow_route_inner(request))
+    let plan = spill::validate_route(request, plan_public_workflow_route_inner(request));
+    if plan.status == CommandStatus::Success
+        && matches!(
+            request.requested_output.as_str(),
+            "route" | "explain" | "evidence"
+        )
+    {
+        return blocked_route(
+            "cg21.route.inspection_only",
+            "an inspection request cannot run a native data operation",
+            Diagnostic::unsupported(
+                DiagnosticCode::NotImplemented,
+                "public_workflow_route.request",
+                "inspection requests cannot execute data operations",
+                Some("use shardloom route with the intended collect or write request for side-effect-free inspection".to_string()),
+            ),
+        );
+    }
+    plan
+}
+
+fn validate_source_materialization(
+    request: &PublicWorkflowRouteRequest,
+    format: &str,
+) -> Result<(), ShardLoomError> {
+    if request.materialization_policy == "zero_decode"
+        && format != "vortex"
+        && !(matches!(format, "parquet" | "orc")
+            && request.execution_policy == "vortex_middle"
+            && request.requested_output != "prepare")
+    {
+        return Err(ShardLoomError::InvalidOperation(
+            "zero_decode requires a native Vortex input or direct Parquet or ORC metadata count; choose bounded materialization for conversion".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn plan_public_workflow_route_inner(
@@ -6574,6 +5920,19 @@ fn plan_public_workflow_route_inner(
         return unbounded_collect_blocked_route();
     }
 
+    if let Some(format) = request.input_format.as_deref()
+        && let Err(error) = validate_source_materialization(request, format)
+    {
+        return blocked_route(
+            "cg21.route.source_materialization_required",
+            "source needs materialization",
+            Diagnostic::materialization_required(
+                "public_workflow_route.materialization_policy",
+                error.to_string(),
+                "use bounded materialization or a metadata-capable source",
+            ),
+        );
+    }
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     if uses_source_demand(request)
         && let Some(plan) = resident_relational::route_admitted_statement(request)
@@ -7263,6 +6622,10 @@ fn native_vortex_route(request: &PublicWorkflowRouteRequest) -> PublicWorkflowRo
     if primitive.requires_local_primitives_feature() && !cfg!(feature = "vortex-local-primitives") {
         return native_vortex_materializing_primitive_feature_gated_route();
     }
+    #[cfg(not(unix))]
+    if cfg!(feature = "vortex-local-primitives") {
+        return shared_native_owner_required();
+    }
     admitted_route(
         primitive.route_id(),
         primitive.resolved_internal_command(),
@@ -7291,6 +6654,32 @@ fn native_vortex_primitive_payload_blocker(
             "public_workflow_route.vortex_columns",
             "native Vortex primitive requires a projection payload",
             "pass --vortex-columns with comma-separated projected columns",
+        ));
+    }
+    if request.vortex_predicate.is_some()
+        && matches!(
+            primitive,
+            PublicVortexPrimitive::Count | PublicVortexPrimitive::Project
+        )
+    {
+        return Some(native_vortex_payload_blocked_route(
+            "public_workflow_route.vortex_predicate",
+            "the declared primitive does not consume a predicate",
+            "use count_where for a filtered count or filter_project for a filtered projection",
+        ));
+    }
+    if request.vortex_columns.is_some()
+        && matches!(
+            primitive,
+            PublicVortexPrimitive::Count
+                | PublicVortexPrimitive::CountWhere
+                | PublicVortexPrimitive::Filter
+        )
+    {
+        return Some(native_vortex_payload_blocked_route(
+            "public_workflow_route.vortex_columns",
+            "the declared primitive does not consume a projection",
+            "remove --vortex-columns for a count or use filter_project for a filtered projection",
         ));
     }
     if primitive.requires_deduplicate_key_columns()
@@ -7556,6 +6945,10 @@ fn native_vortex_primitive_row_export_route(
     if !cfg!(feature = "vortex-local-primitives") {
         return native_vortex_primitive_row_export_feature_gated_route();
     }
+    #[cfg(not(unix))]
+    if cfg!(feature = "vortex-local-primitives") {
+        return shared_native_owner_required();
+    }
     if !matches!(
         request.requested_output.as_str(),
         "write_vortex"
@@ -7610,7 +7003,7 @@ fn native_vortex_primitive_row_export_route(
     {
         return native_vortex_operation_blocked_route(operation_family);
     }
-    if let Some(plan) = native_vortex_primitive_row_export_payload_blocker(request, primitive) {
+    if let Some(plan) = native_vortex_primitive_payload_blocker(request, primitive) {
         return plan;
     }
     admitted_route(
@@ -7622,273 +7015,6 @@ fn native_vortex_primitive_row_export_route(
         false,
         true,
     )
-}
-
-#[allow(clippy::too_many_lines)]
-fn native_vortex_primitive_row_export_payload_blocker(
-    request: &PublicWorkflowRouteRequest,
-    primitive: PublicVortexPrimitive,
-) -> Option<PublicWorkflowRoutePlan> {
-    if primitive.requires_predicate() && request.vortex_predicate.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_predicate",
-            "native Vortex primitive row export requires a predicate payload",
-            "pass --vortex-predicate with the scoped tiny predicate expression",
-        ));
-    }
-    if primitive.requires_columns() && request.vortex_columns.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_columns",
-            "native Vortex primitive row export requires a projection payload",
-            "pass --vortex-columns with comma-separated projected columns",
-        ));
-    }
-    if primitive.requires_expression_projection() && request.vortex_expression_projection.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_expression_projection",
-            "native Vortex expression-project row export requires an expression projection payload",
-            "pass --vortex-expression-projection with the scoped typed rewrite JSON",
-        ));
-    }
-    if primitive.requires_melt_projection() && request.vortex_melt_projection.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_melt_projection",
-            "native Vortex melt row export requires a melt projection payload",
-            "pass --vortex-melt-projection with the scoped typed melt JSON",
-        ));
-    }
-    if primitive.requires_explode_projection() && request.vortex_explode_projection.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_explode_projection",
-            "native Vortex explode row export requires an explode projection payload",
-            "pass --vortex-explode-projection with the scoped list explode JSON",
-        ));
-    }
-    if primitive.requires_pivot_projection() && request.vortex_pivot_projection.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_pivot_projection",
-            "native Vortex pivot row export requires a pivot projection payload",
-            "pass --vortex-pivot-projection with the scoped wide-reshape JSON",
-        ));
-    }
-    if primitive.requires_rolling_window() && request.vortex_rolling_window.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_rolling_window",
-            "native Vortex rolling-window row export requires a rolling-window payload",
-            "pass --vortex-rolling-window with the scoped source-order rolling JSON",
-        ));
-    }
-    if primitive.requires_aggregate() && request.vortex_aggregate.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_aggregate",
-            "native Vortex aggregate row export requires an aggregate payload",
-            "pass --vortex-aggregate with the scoped scalar aggregate JSON",
-        ));
-    }
-    if primitive.requires_sort_rows() && request.vortex_sort_rows.is_none() {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sort_rows",
-            "native Vortex sort-row export requires a sort payload",
-            "pass --vortex-sort-rows with the scoped order_by JSON",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::Tail)
-        && request.vortex_source_order_limit.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_source_order_limit",
-            "native Vortex primitive row export requires a bounded tail row count",
-            "pass --vortex-source-order-limit with the requested tail row count",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::Sample)
-        && request.vortex_source_order_limit.is_none()
-        && request.vortex_sample_fraction.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_shape",
-            "native Vortex sample row export requires a row count or fraction",
-            "pass --vortex-source-order-limit for sample(n=...) or --vortex-sample-fraction for sample(frac=...)",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::Sample)
-        && request.vortex_source_order_limit.is_some()
-        && request.vortex_sample_fraction.is_some()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_shape",
-            "native Vortex sample row export accepts either row count or fraction, not both",
-            "pass only one of --vortex-source-order-limit or --vortex-sample-fraction",
-        ));
-    }
-    if request.vortex_sample_seed.is_some() && !matches!(primitive, PublicVortexPrimitive::Sample) {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_seed",
-            "native Vortex sample seed is only valid for sample row export",
-            "use --vortex-sample-seed only with --vortex-primitive sample",
-        ));
-    }
-    if let Some(seed) = request.vortex_sample_seed.as_ref()
-        && non_negative_u64_arg("sample seed", seed).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_seed",
-            "native Vortex sample seed must be a non-negative integer",
-            "pass --vortex-sample-seed with an unsigned integer seed",
-        ));
-    }
-    if request.vortex_sample_fraction.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Sample)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_fraction",
-            "native Vortex sample fraction is only valid for sample row export",
-            "use --vortex-sample-fraction only with --vortex-primitive sample",
-        ));
-    }
-    if request.vortex_sample_replacement && !matches!(primitive, PublicVortexPrimitive::Sample) {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_replacement",
-            "native Vortex sample replacement is only valid for sample row export",
-            "use --vortex-sample-replacement only with --vortex-primitive sample",
-        ));
-    }
-    if request.vortex_sample_weight_column.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Sample)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_weight_column",
-            "native Vortex sample weights are only valid for sample row export",
-            "use --vortex-sample-weight-column only with --vortex-primitive sample",
-        ));
-    }
-    if let Some(column) = request.vortex_sample_weight_column.as_ref()
-        && shardloom_core::ColumnRef::new(column).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_weight_column",
-            "native Vortex sample weight column must be a valid column name",
-            "pass --vortex-sample-weight-column with one scoped numeric column name",
-        ));
-    }
-    if request.vortex_duplicate_keep.is_some()
-        && !matches!(
-            primitive,
-            PublicVortexPrimitive::DuplicateMask | PublicVortexPrimitive::DropDuplicates
-        )
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_duplicate_keep",
-            "native Vortex duplicate keep policy is only valid for duplicate-mask or drop-duplicates row export",
-            "use --vortex-duplicate-keep only with --vortex-primitive duplicate_mask or drop_duplicates",
-        ));
-    }
-    if request.vortex_deduplicate_key_columns.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::DropDuplicates)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_deduplicate_key_columns",
-            "native Vortex deduplicate key columns are only valid for drop-duplicates row export",
-            "use --vortex-deduplicate-key-columns only with --vortex-primitive drop_duplicates",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::DropDuplicates)
-        && request.vortex_deduplicate_key_columns.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_deduplicate_key_columns",
-            "native Vortex drop_duplicates row export requires explicit row-key columns",
-            "pass --vortex-deduplicate-key-columns with comma-separated key columns",
-        ));
-    }
-    if let Some(columns) = request.vortex_deduplicate_key_columns.as_ref()
-        && vortex_primitive_execution::parse_projection_columns(columns).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_deduplicate_key_columns",
-            "native Vortex drop_duplicates key columns must be a valid projection list",
-            "pass --vortex-deduplicate-key-columns with comma-separated scoped column names",
-        ));
-    }
-    if request.vortex_expression_projection.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::ExpressionProject)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_expression_projection",
-            "native Vortex expression projection is only valid for expression-project row export",
-            "use --vortex-expression-projection only with --vortex-primitive expression_project",
-        ));
-    }
-    if request.vortex_melt_projection.is_some() && !matches!(primitive, PublicVortexPrimitive::Melt)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_melt_projection",
-            "native Vortex melt projection is only valid for melt row export",
-            "use --vortex-melt-projection only with --vortex-primitive melt",
-        ));
-    }
-    if request.vortex_explode_projection.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Explode)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_explode_projection",
-            "native Vortex explode projection is only valid for explode row export",
-            "use --vortex-explode-projection only with --vortex-primitive explode",
-        ));
-    }
-    if request.vortex_pivot_projection.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::Pivot)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_pivot_projection",
-            "native Vortex pivot projection is only valid for pivot row export",
-            "use --vortex-pivot-projection only with --vortex-primitive pivot",
-        ));
-    }
-    if request.vortex_rolling_window.is_some()
-        && !matches!(primitive, PublicVortexPrimitive::RollingWindow)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_rolling_window",
-            "native Vortex rolling-window payload is only valid for rolling-window row export",
-            "use --vortex-rolling-window only with --vortex-primitive rolling_window",
-        ));
-    }
-    if request.vortex_aggregate.is_some() && !matches!(primitive, PublicVortexPrimitive::Aggregate)
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_aggregate",
-            "native Vortex aggregate payload is only valid for aggregate primitives",
-            "use --vortex-aggregate only with --vortex-primitive aggregate",
-        ));
-    }
-    if request.vortex_sort_rows.is_some() && !matches!(primitive, PublicVortexPrimitive::SortRows) {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sort_rows",
-            "native Vortex sort-row payload is only valid for sort-row export",
-            "use --vortex-sort-rows only with --vortex-primitive sort_rows",
-        ));
-    }
-    if matches!(primitive, PublicVortexPrimitive::SortRows)
-        && request.vortex_source_order_limit.is_none()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_source_order_limit",
-            "native Vortex sort-row export requires a bounded row count",
-            "pass --vortex-source-order-limit with the requested top row count",
-        ));
-    }
-    if let Some(fraction) = request.vortex_sample_fraction.as_ref()
-        && sample_fraction_arg("sample fraction", fraction).is_err()
-    {
-        return Some(native_vortex_payload_blocked_route(
-            "public_workflow_route.vortex_sample_fraction",
-            "native Vortex sample fraction must be finite and in the range (0, 1]",
-            "pass --vortex-sample-fraction with a decimal value greater than 0 and no greater than 1",
-        ));
-    }
-    native_vortex_resource_hint_blocker(request)
 }
 
 fn native_vortex_primitive_row_export_feature_gated_route() -> PublicWorkflowRoutePlan {
@@ -8232,7 +7358,6 @@ fn uses_source_demand(request: &PublicWorkflowRouteRequest) -> bool {
     if request.sql_statement.is_some()
         && request.native_operator_options == NativeOperatorOptions::Automatic
         && request.input_format.as_deref() == Some("vortex")
-        && request.execution_policy != "direct"
         && request.requested_output != "prepare"
     {
         return true;
@@ -8343,7 +7468,9 @@ fn infer_native_vortex_sql_primitive_payload(
     ) {
         return None;
     }
-    let projection = compact_ascii_lower(&shape.projection);
+    // Keep the SQL alias on the declaration. It does not turn a footer
+    // count into a materializing aggregate at policy admission.
+    let projection = compact_ascii_lower(strip_sql_alias(&shape.projection));
     // Every result boundary consumes the same metadata/encoded count producer.
     if projection == "count(*)"
         && shape.group_by.is_none()
@@ -11228,16 +10355,16 @@ fn add_route_request_fields(
             .clone()
             .unwrap_or_else(|| "not_declared".to_string()),
     );
+    let declared_sql = request
+        .sql_statement
+        .as_ref()
+        .or(request.advisory_sql.as_ref());
     push_field(
         fields,
         "sql_statement_present",
-        request.sql_statement.is_some().to_string(),
+        declared_sql.is_some().to_string(),
     );
-    push_field(
-        fields,
-        "sql_statement",
-        optional_or_none(request.sql_statement.as_ref()),
-    );
+    push_field(fields, "sql_statement", optional_or_none(declared_sql));
     push_field(
         fields,
         "plan_summary",
@@ -12328,6 +11455,7 @@ fn push_field(
     fields.push((key.into(), value.into()));
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn push_bool_field(fields: &mut Vec<(String, String)>, key: impl Into<String>, value: bool) {
     push_field(fields, key, value.to_string());
 }
@@ -12772,6 +11900,7 @@ fn public_workflow_timing_claim_boundary(
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 fn append_hot_runtime_timing_surface_fields(fields: &mut Vec<(String, String)>) {
     push_field(fields, "timing_surface", "hot_runtime");
     push_field(fields, "actual_evidence_tier", "metadata_sink");
@@ -12801,71 +11930,6 @@ fn append_declared_local_input_format_args(
     {
         args.extend(["--input-format".to_string(), input_format.to_string()]);
     }
-}
-
-fn native_vortex_primitive_runtime_args(
-    request: &PublicWorkflowRouteRequest,
-    primitive: PublicVortexPrimitive,
-) -> Result<Vec<String>, ShardLoomError> {
-    let input_uri = request.input_uri.clone().ok_or_else(|| {
-        ShardLoomError::InvalidOperation(
-            "public native Vortex run requires --input with a Vortex dataset".to_string(),
-        )
-    })?;
-    let resources = request.resources.resolve()?;
-    let mut args = match primitive {
-        PublicVortexPrimitive::Count => vec![input_uri, "count".to_string()],
-        PublicVortexPrimitive::CountWhere => vec![
-            input_uri,
-            required_native_vortex_payload(request.vortex_predicate.as_ref(), "vortex predicate")?,
-            "--execute-local-primitive".to_string(),
-        ],
-        PublicVortexPrimitive::Filter => vec![
-            input_uri,
-            required_native_vortex_payload(request.vortex_predicate.as_ref(), "vortex predicate")?,
-        ],
-        PublicVortexPrimitive::Project => vec![
-            input_uri,
-            required_native_vortex_payload(request.vortex_columns.as_ref(), "vortex columns")?,
-        ],
-        PublicVortexPrimitive::FilterProject => vec![
-            input_uri,
-            required_native_vortex_payload(request.vortex_predicate.as_ref(), "vortex predicate")?,
-            required_native_vortex_payload(request.vortex_columns.as_ref(), "vortex columns")?,
-        ],
-        PublicVortexPrimitive::Distinct
-        | PublicVortexPrimitive::DropDuplicates
-        | PublicVortexPrimitive::DuplicateMask
-        | PublicVortexPrimitive::Tail
-        | PublicVortexPrimitive::Sample
-        | PublicVortexPrimitive::ExpressionProject
-        | PublicVortexPrimitive::Melt
-        | PublicVortexPrimitive::Explode
-        | PublicVortexPrimitive::Pivot
-        | PublicVortexPrimitive::RollingWindow
-        | PublicVortexPrimitive::Aggregate
-        | PublicVortexPrimitive::SortRows => {
-            return Err(ShardLoomError::InvalidOperation(
-                "public native Vortex materializing primitives use direct local primitive execution; fallback execution was not attempted".to_string(),
-            ));
-        }
-    };
-    if primitive.allows_source_order_limit()
-        && let Some(limit) = request.vortex_source_order_limit.as_ref()
-    {
-        args.extend([
-            "--limit".to_string(),
-            positive_usize_arg("source-order limit", limit)?.to_string(),
-        ]);
-    }
-    if !matches!(
-        primitive,
-        PublicVortexPrimitive::Count | PublicVortexPrimitive::CountWhere
-    ) {
-        args.push("--execute-local-primitive".to_string());
-    }
-    args.extend(crate::execution_resources::command_args(resources));
-    Ok(args)
 }
 
 fn required_native_vortex_payload(
@@ -12912,6 +11976,7 @@ fn normalize_duplicate_keep(value: &str) -> Result<String, ShardLoomError> {
     }
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn duplicate_keep_policy_arg(
     value: Option<&str>,
 ) -> Result<shardloom_vortex::VortexDuplicateKeepPolicy, ShardLoomError> {
@@ -12925,6 +11990,7 @@ fn duplicate_keep_policy_arg(
     }
 }
 
+#[cfg(any(test, all(feature = "vortex-local-primitives", unix)))]
 fn positive_usize_arg(label: &str, value: &str) -> Result<usize, ShardLoomError> {
     let parsed = value.parse::<usize>().map_err(|_| {
         ShardLoomError::InvalidOperation(format!("{label} must be an unsigned integer"))
