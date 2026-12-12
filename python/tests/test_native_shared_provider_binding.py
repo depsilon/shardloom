@@ -1164,6 +1164,58 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     with self.assertRaises((TypeError, ValueError)):
                         left.join_asof(right, **kwargs)
 
+    def test_widened_filter_and_ranked_payload_share_one_plan_across_all_surfaces(self):
+        import random
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        pa, expr = self.pa, self.native.Expression
+        schema = pa.schema([
+            pa.field("id", pa.int64(), nullable=False), pa.field("n", pa.int16()),
+            pa.field("amount", pa.int64()), pa.field("label", pa.string()),
+        ])
+        rng = random.Random(120226)
+        rows = []
+        for index in range(8193):
+            # Two interior groups can be pruned. The second sort key is
+            # implicit source order, including ties that span those gaps.
+            if index // 1025 in (1, 4):
+                n = -32000
+            else:
+                n = None if index % 13 == 0 else rng.choice([-32768, -1, 0, 7, 8, 44, 100, 32767])
+            amount = None if index % 11 == 0 else rng.randrange(-37, 38)
+            label = None if index % 5 == 3 else rng.choice(["", "s", "wt", "ß", "🚀", "x" * 180])
+            rows.append({"id": index, "n": n, "amount": amount, "label": label})
+
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            path = Path(directory) / "orders.parquet"
+            parquet.write_table(pa.Table.from_pylist(rows, schema=schema), path,
+                                row_group_size=1025, use_dictionary=["n", "label"])
+            # Only a literal representable in the narrow input can remove
+            # the cast. Out-of-domain literals retain the extra evaluation.
+            for bound, offset, count, invocations in [
+                (-32768, 0, 11, 3), (8, 101, 1027, 3), (32767, 615, 64, 3),
+                (32768, 1, 1, 4), (-32769, 1, 11, 4), (0, 0, 0, 2),
+            ]:
+                with self.subTest(bound=bound, offset=offset, count=count):
+                    selected = (row for row in rows if row["n"] is not None and row["n"] >= bound)
+                    ordered = sorted(selected, key=lambda row: (row["amount"] is None, row["amount"] or 0))
+                    expected = ordered[offset:offset + count]
+                    frame = ctx.read_parquet(path).filter(sl.col("n").cast("int64") >= bound)
+                    source = self.native.Relation.scan(str(path))
+                    relation = source.filter(expr.column("n").cast("int64") >= expr.literal(bound))
+                    statement = (f"SELECT * FROM '{path}' WHERE {bound} <= CAST(n AS BIGINT) "
+                                 f"ORDER BY amount NULLS LAST LIMIT {count} OFFSET {offset}")
+                    shape = f"limit{offset}+{count}/sortalSome({offset + count})/filter/batch4"
+                    for result in self.all_surfaces(
+                            frame.sort("amount", nulls="last").limit(count, offset=offset),
+                            relation.sort([("amount", False, "last")]).limit(count, offset=offset),
+                            statement, report_check=lambda get: self.assert_execution_shape(
+                                get, invocations, shape, shape)):
+                        self.assertTrue(result.schema.equals(schema, check_metadata=False))
+                        self.assertEqual(result.to_pylist(), expected)
+
     def test_rich_bounded_ordering_preserves_values_and_schema_on_all_five_surfaces(self):
         from decimal import Decimal
         import shardloom as sl
