@@ -186,10 +186,8 @@ impl DictReader {
     }
 
     fn values_eval(&self, expr: BoundExpression) -> SharedArrayFuture {
-        // This is unsound since we cannot be sure that all the values are referenced in the query
-        // after applying the filter, so if the expression is fallible this might fail when it
-        // shouldn't.
-        // TODO(joe): fixme
+        // The filter checks the whole expression for fallibility and the code
+        // stream for nullability before sharing a value-domain evaluation.
 
         let key = ExactBoundExpr(expr.clone());
 
@@ -833,10 +831,23 @@ mod tests {
     }
 
     // Writers may omit the optional reference fact. Model an incoming layout
-    // where the complete file truthfully declares both dictionary entries used.
+    // where the complete file truthfully declares every dictionary entry used.
     async fn complete_domain_reader(session: &VortexSession) -> crate::LayoutReaderRef {
         use vortex_array::arrays::PrimitiveArray;
 
+        dict_reader(
+            session,
+            PrimitiveArray::from_iter([0_i32, 7]).into_array(),
+            PrimitiveArray::from_iter([0_u8, 1, 1, 1, 1, 1, 1, 1]).into_array(),
+        )
+        .await
+    }
+
+    async fn dict_reader(
+        session: &VortexSession,
+        values: ArrayRef,
+        codes: ArrayRef,
+    ) -> crate::LayoutReaderRef {
         let segments = Arc::new(TestSegments::default());
         let child = async |input: ArrayRef| {
             let (start, end) = SequenceId::root().split();
@@ -855,14 +866,61 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let values = child(PrimitiveArray::from_iter([0_i32, 7]).into_array()).await;
-        let codes =
-            child(PrimitiveArray::from_iter([0_u8, 1, 1, 1, 1, 1, 1, 1]).into_array()).await;
+        let values = child(values).await;
+        let codes = child(codes).await;
         let complete =
             super::DictLayout::new_with_all_values_referenced(values, codes, true).into_layout();
         complete
             .new_reader("numbers".into(), segments, session, &Default::default())
             .unwrap()
+    }
+
+    #[test]
+    fn dict_selection_null_codes_and_null_values_recover_their_original_positions() {
+        use vortex_array::arrays::PrimitiveArray;
+        use vortex_array::expr::is_null;
+        use vortex_mask::Mask;
+
+        block_on(|handle| async move {
+            let session = session_with_handle(handle);
+            let values = PrimitiveArray::from_option_iter([Some(0_i32), Some(7), None]);
+            let codes = PrimitiveArray::from_option_iter([
+                Some(0_u8),
+                None,
+                Some(1),
+                Some(2),
+                None,
+                Some(0),
+                Some(1),
+                None,
+            ]);
+            let reader = dict_reader(&session, values.into_array(), codes.into_array()).await;
+            let expression = is_null(root()).bind(reader.dtype()).unwrap();
+            // Select physical positions 1, 2, 3, 6 and 7. Positions 1 and 7
+            // have null codes. Position 3 has a valid code for a null value.
+            // The null at position 4 is not live and must never reappear.
+            let selected = MaskFuture::new(7, async {
+                Ok(Mask::from_iter([
+                    true, true, true, false, false, true, true,
+                ]))
+            });
+            let filtered = reader
+                .filter_evaluation(&(1..8), &expression, selected.clone())
+                .unwrap()
+                .await
+                .unwrap();
+            assert_eq!(
+                filtered,
+                Mask::from_iter([true, false, true, false, false, false, true])
+            );
+            let projected = reader
+                .projection_evaluation(&(1..8), &expression, selected)
+                .unwrap()
+                .await
+                .unwrap();
+            let expected = BoolArray::from_iter([true, false, true, false, true]);
+            assert_arrays_eq!(projected, expected, &mut session.create_execution_ctx());
+        });
     }
 
     #[test]

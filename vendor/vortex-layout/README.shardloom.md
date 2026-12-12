@@ -131,6 +131,9 @@ The regression fixture represents an incoming file with a truthful
 `all_values_referenced` declaration. Its full minimum is zero. Both a
 slice and a delayed mask exclude zero and must return seven. Division by
 an excluded zero must succeed, then fail when the zero is selected again.
+The nullable fixture applies `IS NULL` over a masked range beginning at row
+one. The filter and projection must agree on null codes and codes that point
+to null values. The filter must preserve the positions within the range.
 
 This is a local correction on the reviewed 0.93.0 provider. The upstream
 [selection issue](https://github.com/vortex-data/vortex/pull/12053) and
