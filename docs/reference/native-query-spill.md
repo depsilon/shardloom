@@ -18,17 +18,23 @@ shardloom run dataframe \
 
 The same explicit sort payload can accompany an equivalent `run sql` request.
 The Python client's `public_workflow_run` accepts it through `vortex_sort_rows`.
-`route` inspection does not create or probe the workspace. Execution requires an
-existing real directory, at least 1 MiB of operator memory within the query's
-memory request, and at least 32 KiB of disk quota for ownership metadata.
+Inspection never probes or creates the workspace. Supply an existing real
+directory using an absolute path. The explicit sort policy requires at least
+1 MiB of operator memory inside the query grant and a positive disk quota.
+The aggregate policy requires at least 2 MiB and 32 KiB respectively. A
+valid quota can still be too small for a run. Execution fails and releases
+its reservations if the actual bytes would exceed that quota.
 
-The admitted shape is one local file, one nonnullable Int64 or UInt64 sort key,
-no predicate, an explicit bounded output count, and first/last tie ordering.
-For this specialized row-reference strategy, string/float/nullable keys, multiple
-keys, tie expansion and partitioned inputs fail explicitly. Admitted completed
-results can stream through all eight local writers under the
-[native result contract](resident-native-results.md). Supplying this spill policy
-does not enable other engine families or external execution.
+For the example above, the native compiler can order by row reference when
+the complete input needs only one local file, one nonnullable Int64 or
+UInt64 key, no predicate, a bounded count and first or last tie ordering.
+It must also prove that selecting the winning rows first preserves payload
+validation. With a projected text column outside the sort key, for example,
+an invalid value can occur on a losing row. That case uses the
+[full-row operator](#composed-relational-ordering) under the same grant.
+Operator selection finishes before execution. A failure is terminal.
+The same completed result can feed all eight local writers under the
+[native result contract](resident-native-results.md).
 
 The operator retains bounded key/row-ordinal candidates, writes sorted native runs,
 and performs balanced merges before materializing the selected final rows. Each
@@ -41,8 +47,9 @@ the signed integer range and signed integer extremes.
 Public query and writer envelopes expose this existing report through
 `local_primitive_native_sort_spill_*` fields, including `runs_written`,
 `runs_validated`, `merge_passes`, `peak_reserved_bytes`, `peak_disk_bytes` and
-`owned_cleanup_completed`. Ordinary SQL output preserves the specialized sort
-provider and its resource contract.
+`owned_cleanup_completed`. The full-row operator reports `relational_spill_*`.
+Check the selected strategy and actual runs in the report. A spill grant
+alone never forces a metadata count to read the source rows.
 
 Run leaves contain 256 to 1,024 rows, chosen within the existing merge reservation.
 At 4 MiB the operator uses 1,024-row leaves and up to eight input runs; at 1 MiB

@@ -290,9 +290,16 @@ pub(in crate::local_primitives::native_payload::copying::tests) fn copy<const RE
                 depth + 1,
             );
         }
+        return result_batch::copy_variant_constant::<RETAIN>(
+            scalar,
+            dtype,
+            rows,
+            allocator,
+            context.memory(),
+        );
     }
     Err(failed(
-        "Variant payload requires admitted Parquet Variant storage",
+        "Variant payload requires admitted Parquet Variant storage or a native scalar",
     ))
 }
 

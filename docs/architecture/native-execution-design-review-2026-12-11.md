@@ -149,11 +149,11 @@ operators on the common path. Preserve compatible public spellings at the edges.
 | --- | --- | --- |
 | [LazyFrame actions](../../python/src/shardloom/query.py) used to send a complete SQL string and CLI bindings alongside the live frame. [NativeBackend](../../python/src/shardloom/_native_backend.py) discarded them. | The live frame and its bound dependencies in process. Serialize at the process boundary. | **Removed here for action submission.** Collect, count, stream, run, write and fanout use the frame. Check source conflicts in the binder. Keep the test that rejects CLI serialization of a bound parameterized query. The binder can still render SQL internally. |
 | [Python session](../../shardloom-python/src/session.rs) and [plan](../../shardloom-python/src/plan.rs) formerly reselected text preparation at depth 12 and 256 KiB. | [NativeRelationDeclaration](../../shardloom-cli/src/native_runtime_plan.rs) and [native preparation](../../shardloom-cli/src/public_relational_native_declaration.rs) | **Removed for Python relations.** Admit the declaration before any producer. Bind aggregate names to their output positions using retained file metadata. The alias pass no longer builds a second SQL statement, reader or relation. |
-| [Route and run](../../shardloom-cli/src/public_workflow_route.rs), [embedded workflows](../../shardloom-cli/src/native_runtime_workflow.rs) and [connected actions](../../python/src/shardloom/_native_backend.py) formerly made independent choices. | Bound relation and action, one source resolver and one native operator pipeline | **Consolidated for connected actions and command preparation.** Python passes the live relation and action. Command transports use the parser's explicit-option decision and share registration of portable memory, file and table bindings. Continue removing legacy dispatch where the remaining primitive options have equivalent names, error order, cancellation and delivery. |
-| [DataFrame stages](../../python/src/shardloom/_relational_sql.py) and [connected binding](../../python/src/shardloom/_connected.py) previously selected a complete SQL statement for short chains. | Native relation composition and typed expressions | **Removed the eight-operation cutoff.** All native chains now use bound inputs. A group, measures and optional HAVING form one stage. SQL expression lowering still uses per-stage syntax. Migrate those producers to existing typed constructors where complete expression, name and denial parity can be shown. The process boundary still needs portable spelling. |
+| [Route and run](../../shardloom-cli/src/public_workflow_route.rs), [embedded workflows](../../shardloom-cli/src/native_runtime_workflow.rs) and [connected actions](../../python/src/shardloom/_native_backend.py) formerly made independent choices. | Bound relation and action, one source resolver and one native operator pipeline | **Consolidated for connected actions and command preparation.** Python passes the live relation and action. Command transports use the parser's explicit-option decision and share registration of portable memory, file and table bindings. A complete file statement keeps its selected preparation through collect and write. An explicit primitive with advisory SQL keeps its declared operation and quota. |
+| [DataFrame stages](../../python/src/shardloom/_relational_sql.py) and [connected binding](../../python/src/shardloom/_connected.py) previously selected a complete SQL statement for short chains. | Native relation composition and typed expressions | **Removed the chain-length decision and typed stage rendering.** Contiguous typed projection, filter, simple sort and limit operations use native constructors. A group, measures and optional HAVING share one SQL stage when they use SQL syntax. The process boundary keeps its portable spelling. |
 | [SQL classification](../../shardloom-cli/src/sql_native_relational.rs) and [native declarations](../../shardloom-cli/src/sql_native_relation_declaration.rs) previously chose grammar by the presence of names. | One syntax choice before source admission, then the existing typed native plan | **Unified for discovery, inspection and preparation.** Named windows, CTEs and set operations use the same syntax decision as file queries. The [dependency graph](../../shardloom-cli/src/sql_canonical_dependencies.rs) tracks actual lexical references. A referenced input that captures an outer row requires the deferred parameter operator. An unused registration cannot change this decision. Authoritative denials are terminal. |
-| [File provider](../../shardloom-vortex/src/local_primitive_relational_provider.rs) and [relational execution](../../shardloom-vortex/src/local_primitive_prepared_relational.rs) can express the same operation. | One operator contract with Vortex implementations | Keep per-kernel alternatives where encoding, exactness or memory requires them. Remove whole-query special cases once the common operator can invoke the same provider and prove equivalent NULLs, precision, validation and output. Keep explicit decline reasons. Never retry a failed action via another evaluator. |
-| [Primitive producer](../../shardloom-vortex/src/local_primitive_output_fanout_producer.rs) and [relational fanout](../../shardloom-vortex/src/local_primitive_relational_writer_fanout.rs) already share replay infrastructure. | One producer, credited replay and staged publication | Make every writer consume the common result owner. Preserve destination validation, target ordering and truthful partial publication. Delete row-export execution branches once each target proves identical results, failure semantics and fidelity. Keep row conversion only at an explicit consumer boundary. |
+| [File provider](../../shardloom-vortex/src/local_primitive_relational_provider.rs) and [relational execution](../../shardloom-vortex/src/local_primitive_prepared_relational.rs) can express the same operation. | One operator contract with Vortex implementations | **Removed the second whole-query decision.** The compiler selects file operators within the bound tree after checking types, NULLs, precision, grant and validation. The observation tests distinguish the selected operator from its logical declaration. Failure ends the action. |
+| [Primitive producer](../../shardloom-vortex/src/local_primitive_output_fanout_producer.rs) and [relational fanout](../../shardloom-vortex/src/local_primitive_relational_writer_fanout.rs) already share replay infrastructure. | One producer, credited replay and staged publication | **Removed per-sink producer selection.** One prepared relation supplies the bounded collector, streaming writer or credited multi-output replay. Destination validation, ordered commits, partial publication evidence and format-specific conversion remain at delivery. The production row exporter has no separate query loop. |
 
 **Regression cases now covered.** The [native action tests](../../python/tests/test_native_analytical_workflows_binding.py)
 exercise both former failures with real bindings and files.
@@ -185,37 +185,50 @@ exercise both former failures with real bindings and files.
    outputs reopen without the original files and a fresh query consumes
    the Vortex result with a different worker count.
 
-### What still prevents deletion
+### How typed stages and results share ownership
 
-1. **Keep typed DataFrame operations intact from construction.** The
-   [Python builder](../../python/src/shardloom/query.py) stores normalized
-   strings in `WorkflowOperation.values`. By the time
-   [connected binding](../../python/src/shardloom/_connected.py) sees a
-   select or filter, a raw fragment and a typed expression can have the
-   same spelling. Preserve the original typed declaration at construction.
-   Lower raw SQL through the existing binder. Do not parse strings a second
-   time in Python or select an evaluator by chain length.
-2. **Keep ownership when composing a stage.** The
-   [typed relation](../../shardloom-python/src/relation.rs) can compose a
-   project or filter on a retained child. The [bound plan](../../shardloom-python/src/plan.rs)
-   also retains the parent's source owners, session and spill permission.
-   Preserve those through composition as it already does for observations.
-   Use a one-shot batch source, a registered parameterized input, a missing
-   column, duplicate names, replaced bindings and a failing hidden field.
-   Delete the select and filter calls to the stage renderer together when
-   values, first errors, bound inputs and actual reader work agree. Keep the
-   renderer at the process boundary for portable statements.
-3. **Bind the producer once for collection and writing.** The
-   [primitive producer](../../shardloom-vortex/src/local_primitive_output_fanout_producer.rs)
-   already calls shared projection replay. Other cases construct count,
-   filtered count, aggregate, sort or unary producers at delivery. Move that
-   selection to preparation. Use the same admitted producer for a single
-   sink, three outputs, retained rows and a slow batch consumer. Start with
-   the count and projection families. Check zero payload reads for footer
-   count, validation of filtered rows, one producer on fanout, first-error
-   parity, replacement of a prepared file, terminal cancellation, quota
-   refund and a successful fresh retry. Keep provider-specific evidence on
-   the result when deleting the old dispatch.
+1. **Preserve a typed expression at construction.** The
+   [builder](../../python/src/shardloom/query.py) keeps the portable spelling
+   and an immutable [typed declaration](../../python/src/shardloom/_deferred_expression.py).
+   Binding walks the declaration iteratively and calls native constructors.
+   It evaluates no rows in Python. An alias survives, a mutable binary literal
+   becomes a snapshot and replacing a public operation cannot reuse stale
+   private metadata. Raw SQL, wildcards, qualified references and computed
+   fields whose names depend on SQL binding keep their original grammar.
+2. **Compose on the retained parent.** The [connected binder](../../python/src/shardloom/_connected.py)
+   builds contiguous typed projections, predicates, simple ordering and
+   ranges over the same relation. The [bound plan](../../shardloom-python/src/plan.rs)
+   keeps dependencies, parameters, session and spill permission. It checks
+   resource admission before pulling a one-shot producer. [Composition tests](../../python/tests/test_connected_programming.py)
+   change a catalog registration after binding, deny a small grant and
+   exercise raw and typed expressions in one chain. SQL-only stages enter
+   the native binder with the retained parent as an input. The process
+   boundary can still render a complete statement.
+3. **Prepare once and deliver the same result.** A [primitive declaration](../../shardloom-vortex/src/local_primitive_relational_request_plan.rs)
+   lowers to native operators. The [command adapter](../../shardloom-cli/src/public_resident_primitive.rs)
+   selects count delivery, bounded rows or a JSON Lines result. The
+   [writer adapter](../../shardloom-vortex/src/local_primitive_output_fanout_producer.rs)
+   uses the same preparation and staged result infrastructure. No count
+   is turned into a new in-memory query to write it. The [delivery tests](../../shardloom-vortex/src/local_primitive_fanout_family_tests.rs)
+   exercise repeated use of a preparation, a slow consumer, destination
+   conflicts, caller cancellation, quota refund, replaced inputs, a fresh
+   retry and independent reopen. Fanout runs the producer once per action.
+   Reading a second time from a reusable preparation is a new action.
+4. **Make policy follow the bound operator.** A spill grant can change
+   ordering and grouping state. A metadata count retains its footer reader,
+   including inside a join or a deferred declaration. A positive limit with
+   zero offset preserves the single count row. A nonzero offset can suppress
+   it. [Public cases](../../shardloom-cli/tests/public_workflow_route.rs)
+   distinguish these reads from a scan and check the alias, the actual
+   grant and an empty spill directory. For an ordering with a non-key text
+   column, validation of losing rows can require the [full-row strategy](../reference/native-query-spill.md#composed-relational-ordering).
+   It retains the original quota and cancellation owner.
+
+The [December 12 structural review](native-execution-structural-research-2026-12-12.md)
+connects these requirements to recent work on file readers, operator state,
+storage and scheduling. It also describes a dictionary selection defect in
+the pinned Vortex reader. The correction and its tests live at the provider
+boundary. The research proposals require independent evidence before adoption.
 
 ### December 12 shared execution checks
 
@@ -237,9 +250,12 @@ operators on the original, narrow and shifted distributions. The
 records the bound tree before consumption. It covers two scans with a pushed
 filter, an inner join, a grouped sum, an ordered framed sum, a row number,
 prefix ordering and the limit. Operator invocations count runtime calls.
-A pushed filter can be part of a scan. The observation keeps direct
-projections visible, omits identifiers and expression values and declines
-unsupported or oversized trees. It cannot establish arbitrary expression
+A pushed filter can be part of a scan. The observation pairs the logical tree with the actual compiled operators.
+The mixed report selects a file projection. An aliased count has one
+footer operator. Replacing the projection with its validation-only
+reference in a test changes the physical observation with the same bound
+tree. Both observations omit identifiers and expression values, share a
+1,024-byte limit and decline unsupported or oversized trees. It cannot establish arbitrary expression
 equivalence. The tests independently check typed results, order, admission,
 source work and failures.
 
@@ -318,11 +334,13 @@ generation replacement and credit release. This evidence concerns delivered
 rows on the fixture. It establishes neither storage byte savings nor a timing
 gain on the original workload.
 
-**Next deletion boundary.** Extend these checks to the remaining specialized
-SQL grammar and legacy primitive options. Remove an option-specific decision
-only when the same action has matching typed results, validation order,
-ownership and delivery. Do not generalize the daily report to every SQL
-expression, source type or remote deployment.
+**Where the remaining variation belongs.** SQL grammar, typed constructors,
+portable command spelling and live Python objects have different input
+contracts. They converge before source admission and operator selection.
+The public request can select a sink and a grant. It cannot select an
+alternate evaluator after execution begins. These cases cover admitted
+local workflows. Remote deployment and other SQL expressions require
+their own capability evidence.
 
 Inspection without I/O can promise only declared facts. A route awaiting
 metadata should state what is unresolved. A cost estimate needs a known basis,

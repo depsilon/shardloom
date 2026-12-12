@@ -5,6 +5,7 @@ use super::{
     ShardLoomError, Sources, failed, native_relational, native_vortex_materializing_policy,
 };
 use shardloom_vortex::{
+    VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest,
     local_primitives::prepared_relational::{
         VortexRelationalPreparation, prepare_relational_with_dynamic_inputs_in_session_controlled,
         prepare_relational_with_schema_in_session_controlled, validate_session_policy,
@@ -42,22 +43,25 @@ fn seed_cached_vortex_sources(
     sources: &Sources,
     request: &PublicWorkflowRouteRequest,
     preparations: &super::PublicSourcePreparations,
-    already_seeded: &mut BTreeSet<PathBuf>,
     schemas: &mut VortexRelationalPreparation<'_>,
     cache: &mut Option<SourceCacheFn<'_>>,
 ) -> Result<()> {
     let Some(resolve) = cache.as_deref_mut() else {
         return Ok(());
     };
-    if !preparations.sources.is_empty()
-        || !sources.preparations.is_empty()
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    if !sources.preparations.is_empty() {
+        return Ok(());
+    }
+    if !preparations.is_empty()
         || sources.has_collections
         || request.execution_policy == "prepare_once"
     {
         return Ok(());
     }
+    let mut already_seeded = BTreeSet::new();
     for uri in &sources.single_file_vortex_uris {
-        if !mark_seeded_uri(already_seeded, uri)? {
+        if !mark_seeded_uri(&mut already_seeded, uri)? {
             continue;
         }
         if let Some(cached) = resolve(uri)? {
@@ -68,16 +72,14 @@ fn seed_cached_vortex_sources(
 }
 
 /// Primitive payloads share the same source resolver and native plan owner.
-pub(crate) fn prepare_primitive_in_session_with_cache(
+pub(super) fn prepare_primitive_in_session_with_cache(
     request: &PublicWorkflowRouteRequest,
+    preparations: super::PublicSourcePreparations,
     session: &ResidentVortexSession,
     cancellation: &CancellationToken,
-    mut cache: Option<SourceCacheFn<'_>>,
+    cache: Option<SourceCacheFn<'_>>,
 ) -> Result<(PreparedVortexRelational, bool, usize)> {
-    use shardloom_vortex::{
-        VortexQueryPrimitiveKind as Kind,
-        relational_query::{VortexRelationalPlan, VortexRelationalScan},
-    };
+    use shardloom_vortex::local_primitives::prepared_dispatch::primitive_scan;
     let workflow = request;
     let uri = DatasetUri::new(
         request
@@ -87,24 +89,8 @@ pub(crate) fn prepare_primitive_in_session_with_cache(
     )?;
     let primitive = super::super::super::normalized_vortex_primitive(request)
         .ok_or_else(|| failed("primitive declaration is absent"))?;
-    let (request, _) =
-        super::super::super::native_vortex_request_and_arg(request, primitive, uri.clone())?;
-    let declaration = crate::native::NativeRelationDeclaration::new(VortexRelationalPlan::Scan(
-        VortexRelationalScan {
-            source_uri: uri,
-            projection: if matches!(
-                request.kind,
-                Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject
-            ) {
-                request.projection.clone()
-            } else {
-                shardloom_plan::ProjectionRequest::All
-            },
-            predicate: request.predicate.clone(),
-        },
-    ))?;
-    let policy = native_vortex_materializing_policy(workflow)?;
-    validate_session_policy(policy, session)?;
+    let (request, _) = super::super::super::native_vortex_request_and_arg(request, primitive, uri)?;
+    let declaration = crate::native::NativeRelationDeclaration::new(primitive_scan(&request)?)?;
     let declaration_bytes = declaration
         .metadata_bytes
         .checked_add(
@@ -114,51 +100,21 @@ pub(crate) fn prepare_primitive_in_session_with_cache(
                 .ok_or_else(|| failed("primitive metadata overflow"))?,
         )
         .ok_or_else(|| failed("primitive metadata overflow"))?;
-    let mut metadata = session.reserve_input_scratch(declaration_bytes as u64)?;
-    let resolved = resolve_sources(
+    let metadata = session.reserve_input_scratch(declaration_bytes as u64)?;
+    prepare_native_with_sources_and_cache(
         &declaration,
         workflow,
         session,
+        |_| Ok(()),
         cancellation,
-        &mut metadata,
-        None,
-    )?;
-    let sources = resolved.sources;
-    let uris = resolved
-        .uses
-        .values()
-        .map(|(uri, _)| uri.clone())
-        .collect::<Vec<_>>();
-    let mut request = request;
-    request.source_uri = uris.first().cloned();
-    let empty_preparations = super::PublicSourcePreparations::default();
-    let mut already_seeded = BTreeSet::new();
-    let operation = prepare_relational_with_dynamic_inputs_in_session_controlled(
-        &uris,
-        policy,
-        session,
-        usize::try_from(metadata.bytes()).map_err(|_| failed("primitive metadata overflow"))?,
-        |schemas| {
-            register_local_sources(&sources, schemas)?;
-            seed_cached_vortex_sources(
-                &sources,
-                workflow,
-                &empty_preparations,
-                &mut already_seeded,
-                schemas,
-                &mut cache,
-            )
+        metadata,
+        BindingOptions {
+            primitive: Some(&request),
+            preparations,
+            cache,
+            ..BindingOptions::default()
         },
-        move |schemas| {
-            let token = schemas.cancellation_token();
-            let scan = declaration.lower(schemas, &resolved.resolved, &token)?.plan;
-            let mut plan = schemas.primitive_plan(&request, scan)?;
-            native_relational::prune_bound_plan(&mut plan, schemas, &token)?;
-            Ok(plan)
-        },
-        cancellation,
-    )?;
-    finish_source_preparation(operation, sources, workflow, empty_preparations)
+    )
 }
 
 pub(crate) fn prepare_native_in_session(
@@ -180,15 +136,24 @@ pub(crate) fn prepare_native_in_session(
         inputs,
         cancellation,
         metadata,
-        schema_aliases,
-        super::PublicSourcePreparations::default(),
-        None,
-        None,
+        BindingOptions {
+            schema_aliases,
+            ..BindingOptions::default()
+        },
     )
     .map(|(operation, reusable, _)| (operation, reusable))
 }
 
-#[allow(clippy::too_many_arguments)] // Existing admission plus externally held preparation identities.
+/// Optional inputs from an edge adapter. They live only through binding,
+/// except for the identities and dynamic requests retained by the native plan.
+#[derive(Default)]
+pub(super) struct BindingOptions<'a, 'cache> {
+    pub(super) schema_aliases: Option<&'a BTreeMap<String, DatasetUri>>,
+    pub(super) preparations: super::PublicSourcePreparations,
+    pub(super) cache: Option<SourceCacheFn<'cache>>,
+    pub(super) primitive: Option<&'a VortexQueryPrimitiveRequest>,
+}
+
 pub(super) fn prepare_native_with_sources_and_cache(
     declaration: &crate::native::NativeRelationDeclaration,
     request: &PublicWorkflowRouteRequest,
@@ -196,10 +161,7 @@ pub(super) fn prepare_native_with_sources_and_cache(
     inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> Result<()>,
     cancellation: &CancellationToken,
     mut metadata: shardloom_exec::live_memory::MemoryLease,
-    schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
-    preparations: super::PublicSourcePreparations,
-    preseeded_uri: Option<&DatasetUri>,
-    mut cache: Option<SourceCacheFn<'_>>,
+    mut options: BindingOptions<'_, '_>,
 ) -> Result<(PreparedVortexRelational, bool, usize)> {
     cancellation.check()?;
     let policy = native_vortex_materializing_policy(request)?;
@@ -210,18 +172,20 @@ pub(super) fn prepare_native_with_sources_and_cache(
         inputs(schemas)
     };
     let mut sources = Sources::default();
-    let mut already_seeded = BTreeSet::new();
-    if let Some(uri) = preseeded_uri {
-        let _ = mark_seeded_uri(&mut already_seeded, uri)?;
-    }
-    let operation = if declaration.dynamic {
+    // Only value-dependent schemas wait for execution. A retained request
+    // cannot reopen inputs or choose a second plan at delivery.
+    let dynamic = declaration.dynamic
+        || options
+            .primitive
+            .is_some_and(|request| request.kind == VortexQueryPrimitiveKind::PivotRows);
+    let operation = if dynamic {
         let resolved = resolve_sources(
             declaration,
             request,
             session,
             cancellation,
             &mut metadata,
-            schema_aliases,
+            options.schema_aliases,
         )?;
         sources = resolved.sources;
         let uses = resolved.uses;
@@ -231,6 +195,7 @@ pub(super) fn prepare_native_with_sources_and_cache(
             .map(|(uri, _)| uri.clone())
             .collect::<Vec<_>>();
         let declaration = declaration.clone();
+        let primitive = options.primitive.cloned();
         prepare_relational_with_dynamic_inputs_in_session_controlled(
             &uris,
             policy,
@@ -242,10 +207,9 @@ pub(super) fn prepare_native_with_sources_and_cache(
                 seed_cached_vortex_sources(
                     &sources,
                     request,
-                    &preparations,
-                    &mut already_seeded,
+                    &options.preparations,
                     schemas,
-                    &mut cache,
+                    &mut options.cache,
                 )
             },
             move |schemas| {
@@ -255,9 +219,7 @@ pub(super) fn prepare_native_with_sources_and_cache(
                         schemas.declare_source_reuse(uri)?;
                     }
                 }
-                let mut lowered = declaration.lower(schemas, &resolved, &token)?;
-                native_relational::prune_bound_plan(&mut lowered.plan, schemas, &token)?;
-                Ok(lowered.plan)
+                lower_bound_plan(&declaration, primitive.as_ref(), schemas, &resolved, &token)
             },
             cancellation,
         )?
@@ -270,14 +232,21 @@ pub(super) fn prepare_native_with_sources_and_cache(
             initialize_inputs,
             cancellation,
             &mut metadata,
-            schema_aliases,
-            &preparations,
             &mut sources,
-            &mut already_seeded,
-            &mut cache,
+            &mut options,
         )?
     };
-    let result = finish_source_preparation(operation, sources, request, preparations)?;
+    // A primitive already owns the common or embedded grant, including
+    // its cancellation scope. Never mint a second quota from the flags.
+    #[cfg(feature = "vortex-write")]
+    let operation = if let Some(primitive) = options.primitive {
+        operation.with_primitive_spill(primitive)?
+    } else if let Some(spill) = &request.spill {
+        operation.with_spill(spill.relational()?)?
+    } else {
+        operation
+    };
+    let result = finish_source_preparation(operation, sources, request, options.preparations)?;
     cancellation.check()?;
     Ok(result)
 }
@@ -309,11 +278,8 @@ fn prepare_static_native_operation(
     initialize_inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> Result<()>,
     cancellation: &CancellationToken,
     metadata: &mut shardloom_exec::live_memory::MemoryLease,
-    schema_aliases: Option<&BTreeMap<String, DatasetUri>>,
-    preparations: &super::PublicSourcePreparations,
     sources: &mut Sources,
-    already_seeded: &mut BTreeSet<PathBuf>,
-    cache: &mut Option<SourceCacheFn<'_>>,
+    options: &mut BindingOptions<'_, '_>,
 ) -> Result<PreparedVortexRelational> {
     prepare_relational_with_schema_in_session_controlled(
         policy,
@@ -330,7 +296,7 @@ fn prepare_static_native_operation(
                 session,
                 cancellation,
                 metadata,
-                schema_aliases,
+                options.schema_aliases,
             )?;
             *sources = resolved.sources;
             register_local_sources(sources, schemas)?;
@@ -338,17 +304,45 @@ fn prepare_static_native_operation(
             seed_cached_vortex_sources(
                 sources,
                 request,
-                preparations,
-                already_seeded,
+                &options.preparations,
                 schemas,
-                cache,
+                &mut options.cache,
             )?;
-            let mut lowered = declaration.lower(schemas, &resolved, cancellation)?;
-            native_relational::prune_bound_plan(&mut lowered.plan, schemas, cancellation)?;
-            Ok(lowered.plan)
+            lower_bound_plan(
+                declaration,
+                options.primitive,
+                schemas,
+                &resolved,
+                cancellation,
+            )
         },
         cancellation,
     )
+}
+
+fn lower_bound_plan(
+    declaration: &crate::native::NativeRelationDeclaration,
+    primitive: Option<&VortexQueryPrimitiveRequest>,
+    schemas: &mut VortexRelationalPreparation<'_>,
+    resolved: &Arc<native_relational::ResolvedSources>,
+    cancellation: &CancellationToken,
+) -> Result<shardloom_vortex::relational_query::VortexRelationalPlan> {
+    let mut plan = declaration.lower(schemas, resolved, cancellation)?.plan;
+    if let Some(request) = primitive {
+        let source = resolved
+            .uris
+            .values()
+            .flatten()
+            .next()
+            .ok_or_else(|| failed("primitive has no bound source"))?;
+        let mut bound = std::borrow::Cow::Borrowed(request);
+        if request.source_uri.as_ref() != Some(source) {
+            bound.to_mut().source_uri = Some(source.clone());
+        }
+        plan = schemas.primitive_plan(&bound, plan)?;
+    }
+    native_relational::prune_bound_plan(&mut plan, schemas, cancellation)?;
+    Ok(plan)
 }
 
 fn validate_admission(
@@ -372,11 +366,14 @@ fn validate_admission(
 }
 
 fn finish_source_preparation(
-    operation: PreparedVortexRelational,
+    mut operation: PreparedVortexRelational,
     sources: Sources,
     request: &PublicWorkflowRouteRequest,
     preparations: super::PublicSourcePreparations,
 ) -> Result<(PreparedVortexRelational, bool, usize)> {
+    if request.materialization_policy == "zero_decode" {
+        operation.require_metadata_count()?;
+    }
     let normalized = sources.normalized
         + request
             .source_bindings
@@ -391,12 +388,6 @@ fn finish_source_preparation(
     };
     #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
     let _ = preparations;
-    #[cfg(feature = "vortex-write")]
-    let operation = if let Some(spill) = &request.spill {
-        operation.with_spill(spill.relational()?)?
-    } else {
-        operation
-    };
     Ok((operation, !sources.has_collections, normalized))
 }
 
@@ -441,6 +432,7 @@ fn resolve_sources(
     }
     let mut sources = Sources {
         cancellation: cancellation.clone(),
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         float_policy: session.float_policy(),
         ..Sources::default()
     };

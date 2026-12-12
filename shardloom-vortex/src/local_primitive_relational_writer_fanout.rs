@@ -123,6 +123,7 @@ impl PreparedVortexRelational {
         input: Option<batch_input::Provider<'_>>,
         prepare_reports: impl FnOnce(&ExecutedVortexRelational) -> Result<T>,
     ) -> Result<(WrittenVortexRelationalFanout, T)> {
+        let cancellation = &super::super::BoundSpill::token(self.spill.as_ref(), cancellation);
         let sampling = self.sampling_failure_guard();
         self.validate_batch_provider(input.is_some())?;
         cancellation.check()?;
@@ -213,14 +214,16 @@ impl PreparedVortexRelational {
                             Ok((staged, report))
                         },
                     )?;
-                    Ok((execution.finish_file_evidence(context)?, completed))
+                    let (staged, mut replay) = completed;
+                    replay.shared_spill_peak_disk_bytes = metrics.spill.as_ref()
+                        .map(|spill| spill.shared_quota_snapshot().map(|quota| quota.peak_live_bytes))
+                        .transpose()?;
+                    Ok((execution.finish_file_evidence(context)?, (staged, replay)))
                 })
             },
         )?;
         execution.runtime = self.snapshot();
         replay.spill.clone_from(&execution.spill);
-        replay.shared_spill_peak_disk_bytes =
-            execution.spill.as_ref().map(|spill| spill.peak_disk_bytes);
         let reports = prepare_reports(&execution)?;
         let mut outputs =
             staged.publish(|path| self.validate_writer_destination(path, cancellation))?;

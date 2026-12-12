@@ -3,6 +3,8 @@
 //! and selected endpoints only, independent of the number of input rows.
 
 use super::{Function, GroupOrdinals, Measure, Spec, failed};
+#[cfg(feature = "vortex-write")]
+use crate::local_primitives::vortex_error;
 use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
@@ -10,12 +12,12 @@ use crate::{
         native_quantile::{self, Position},
         native_relational_keys::{Cell, KeyColumn},
         result_batch::Value,
-        vortex_error,
     },
     resident_session::NativeExecutionContext,
 };
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
+#[cfg(feature = "vortex-write")]
 use std::ops::Range;
 
 #[derive(Clone, Copy)]

@@ -148,18 +148,7 @@ impl PreparedVortexUnary {
             .source_order_limit_input_rows
             .unwrap_or(report.rows_written);
         if let Some(evidence) = report.evidence.native_array_sink.as_mut() {
-            evidence.pre_limit_result_row_count_exact =
-                self.bound.request.source_order_limit.is_none()
-                    || matches!(
-                        self.bound.request.kind,
-                        super::VortexQueryPrimitiveKind::TailRows
-                            | super::VortexQueryPrimitiveKind::SampleRows
-                            | super::VortexQueryPrimitiveKind::PivotRows
-                    )
-                    || (self.bound.request.kind
-                        == super::VortexQueryPrimitiveKind::DropDuplicateRows
-                        && self.bound.request.duplicate_keep
-                            != super::super::VortexDuplicateKeepPolicy::First);
+            evidence.pre_limit_result_row_count_exact = self.bound.exact_count();
         }
         report.state_budget = execution.state_budget;
         report.physical_policy = execution.physical_policy;

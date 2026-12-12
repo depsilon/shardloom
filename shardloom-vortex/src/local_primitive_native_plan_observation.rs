@@ -9,10 +9,12 @@ use crate::relational_query::{
 use std::fmt::{self, Write as _};
 
 /// A partial shape must never look like an observed complete tree.
-pub(super) fn observe(root: &Node) -> Option<String> {
-    let mut output = String::new();
-    describe(root, &mut output, &mut 64).ok()?;
-    (output.len() <= 1024).then_some(output)
+pub(super) fn observe(root: &Node) -> Option<(String, String)> {
+    let mut semantic = String::new();
+    let mut physical = String::new();
+    describe::<false>(root, &mut semantic, &mut 64).ok()?;
+    describe::<true>(root, &mut physical, &mut 64).ok()?;
+    (semantic.len() + physical.len() <= 1024).then_some((semantic, physical))
 }
 
 fn direction(output: &mut String, descending: bool, nulls: Option<Nulls>) {
@@ -63,12 +65,49 @@ fn window(out: &mut String, spec: &super::native_relational_window::Spec) -> fmt
     Ok(())
 }
 
+fn project(
+    out: &mut String,
+    expressions: &[super::native_relational_expression::Expression],
+) -> fmt::Result {
+    use super::native_relational_expression::Kind;
+    write!(out, "project{}", expressions.len())?;
+    if !column_projection(expressions) {
+        if expressions.len() > 32 {
+            return Err(fmt::Error);
+        }
+        for expr in expressions {
+            out.push_str(match &expr.kind {
+                Kind::Column(_) => ".col",
+                Kind::Cast {
+                    input,
+                    tolerant,
+                    temporal: None,
+                } if matches!(input.kind, Kind::Column(_)) => {
+                    if *tolerant {
+                        ".try_cast"
+                    } else {
+                        ".cast"
+                    }
+                }
+                _ => return Err(fmt::Error),
+            });
+        }
+    }
+    out.push('/');
+    Ok(())
+}
+
 // Prefix order. A join has two children. A scan is a leaf. Unpack fused
 // stages and include even direct projections so extra invocations are visible.
-fn describe(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
+fn describe<const PHYSICAL: bool>(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
     *budget = budget.checked_sub(1).ok_or(fmt::Error)?;
     if out.len() > 1024 {
         return Err(fmt::Error);
+    }
+    // A file kernel owns its complete declaration. Counting its semantic
+    // children as physical operators would invent work the engine never ran.
+    if PHYSICAL && let NodeKind::FileKernel(kernel) = &node.kind {
+        return out.write_str(kernel.operation.observed_kind());
     }
     let child = match node.semantic_kind() {
         NodeKind::Scan {
@@ -86,12 +125,13 @@ fn describe(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
             );
         }
         NodeKind::Pipeline { input, stages } => {
+            if PHYSICAL {
+                write!(out, "pipeline{}.", stages.len())?;
+            }
             for stage in stages.iter().rev() {
                 *budget = budget.checked_sub(1).ok_or(fmt::Error)?;
                 match &stage.kind {
-                    PipelineKind::Project(exprs) if column_projection(exprs) => {
-                        write!(out, "project{}/", exprs.len())?;
-                    }
+                    PipelineKind::Project(exprs) => project(out, exprs)?,
                     PipelineKind::Filter(_) => out.push_str("filter/"),
                     PipelineKind::Limit { offset, count } => write!(out, "limit{offset}+{count}/")?,
                     _ => return Err(fmt::Error),
@@ -99,8 +139,8 @@ fn describe(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
             }
             input
         }
-        NodeKind::Project { input, expressions } if column_projection(expressions) => {
-            write!(out, "project{}/", expressions.len())?;
+        NodeKind::Project { input, expressions } => {
+            project(out, expressions)?;
             input
         }
         NodeKind::Limit {
@@ -149,13 +189,13 @@ fn describe(node: &Node, out: &mut String, budget: &mut u8) -> fmt::Result {
                 .filter(|&index| spec.retains(index))
                 .count();
             write!(out, "{:?}{}.{retained}(", spec.kind, spec.left_keys.len())?;
-            describe(left, out, budget)?;
+            describe::<PHYSICAL>(left, out, budget)?;
             out.push(',');
-            describe(right, out, budget)?;
+            describe::<PHYSICAL>(right, out, budget)?;
             out.push(')');
             return Ok(());
         }
         _ => return Err(fmt::Error),
     };
-    describe(child, out, budget)
+    describe::<PHYSICAL>(child, out, budget)
 }

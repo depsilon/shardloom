@@ -626,7 +626,7 @@ pub(super) fn write_stream(
     )
 }
 
-#[cfg(all(feature = "vortex-write", unix))]
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_stream_admitted(
     plan: super::native_sink::NativeSinkPlan,
@@ -651,8 +651,9 @@ pub(super) fn write_stream_admitted(
 }
 
 /// Admit every adapter before consuming a single-use source or creating outputs.
-#[cfg(all(feature = "vortex-write", unix))]
+#[cfg(unix)]
 pub(super) enum PreparedStreamWriter {
+    #[cfg(feature = "vortex-write")]
     Native(super::native_sink::NativeSinkPlan),
     Text(
         super::native_sink::NativeSinkPlan,
@@ -665,7 +666,7 @@ pub(super) enum PreparedStreamWriter {
     },
 }
 
-#[cfg(all(feature = "vortex-write", unix))]
+#[cfg(unix)]
 pub(super) fn prepare_stream(
     plan: super::native_sink::NativeSinkPlan,
     request: &VortexQueryPrimitiveRequest,
@@ -676,6 +677,7 @@ pub(super) fn prepare_stream(
     cancellation.check()?;
     #[cfg(not(feature = "universal-format-io"))]
     let _ = (request, policy);
+    #[cfg(feature = "vortex-write")]
     if format == super::VortexLocalPrimitiveRowExportFormat::Vortex {
         return Ok(PreparedStreamWriter::Native(plan));
     }
@@ -711,7 +713,7 @@ pub(super) fn prepare_stream(
     Err(failed("result stream format is not admitted"))
 }
 
-#[cfg(all(feature = "vortex-write", unix))]
+#[cfg(unix)]
 impl PreparedStreamWriter {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn write(
@@ -725,6 +727,7 @@ impl PreparedStreamWriter {
         admitted: Option<&crate::resident_session::NativeExecutionContext<'_>>,
     ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
         match self {
+            #[cfg(feature = "vortex-write")]
             Self::Native(plan) => plan.write_produced(
                 request,
                 path,
@@ -840,170 +843,4 @@ pub(super) fn write_plan_controlled(
     }
     #[cfg(not(feature = "universal-format-io"))]
     Err(failed("compatibility output requires universal-format-io"))
-}
-
-#[cfg(all(feature = "vortex-write", unix))]
-pub(super) fn export_sort(
-    request: &VortexQueryPrimitiveRequest,
-    output: &std::path::Path,
-    format: super::VortexLocalPrimitiveRowExportFormat,
-    overwrite: bool,
-    policy: super::VortexLocalPrimitiveExecutionPolicy,
-) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    super::required_sort_rows(request)?;
-    let source = super::prepared_dispatch::prepare_source(request, policy)?;
-    export_sort_from_source(request, output, format, overwrite, policy, &source)
-}
-
-#[cfg(all(feature = "vortex-write", unix))]
-pub(super) fn export_sort_from_source(
-    request: &VortexQueryPrimitiveRequest,
-    output: &std::path::Path,
-    format: super::VortexLocalPrimitiveRowExportFormat,
-    overwrite: bool,
-    policy: super::VortexLocalPrimitiveExecutionPolicy,
-    source: &crate::resident_session::PreparedVortexSource,
-) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    export_sort_from_source_controlled(
-        request,
-        output,
-        format,
-        overwrite,
-        policy,
-        source,
-        &CancellationToken::default(),
-    )
-}
-
-#[cfg(all(feature = "vortex-write", unix))]
-pub(super) fn export_sort_from_source_controlled(
-    request: &VortexQueryPrimitiveRequest,
-    output: &std::path::Path,
-    format: super::VortexLocalPrimitiveRowExportFormat,
-    overwrite: bool,
-    policy: super::VortexLocalPrimitiveExecutionPolicy,
-    source: &crate::resident_session::PreparedVortexSource,
-    parent_cancellation: &CancellationToken,
-) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    parent_cancellation.check()?;
-    let sort = super::required_sort_rows(request)?;
-    let cancellation = sort.spill.as_ref().map_or_else(
-        || parent_cancellation.clone(),
-        |spill| {
-            CancellationToken::from_shared_flag_with_parent(
-                std::sync::Arc::clone(&spill.cancellation),
-                parent_cancellation,
-            )
-        },
-    );
-    cancellation.check()?;
-    let uri = request
-        .source_uri
-        .as_ref()
-        .ok_or_else(|| failed("sort source is absent"))?;
-    let path = super::local_vortex_path(uri, request.kind)?
-        .ok_or_else(|| failed("sort requires local Vortex"))?;
-    let session = super::prepared_dispatch::source_session(source, request, Some(policy))?;
-    let columns = super::projected_column_names(source.dtype(), &request.projection, request.kind)?;
-    let fields: Vec<(String, DType)> = columns
-        .iter()
-        .map(|name| Ok((name.clone(), source_field(source.dtype(), name)?)))
-        .collect::<Result<_>>()?;
-    // Validate shape before opening a staged output, without constructing results.
-    drop(CompletedRows::new(fields.clone(), session.memory())?);
-    let upper_rows = if sort.tie_policy == super::VortexSortTiePolicy::All {
-        source.file().row_count()
-    } else {
-        source
-            .file()
-            .row_count()
-            .min(request.source_order_limit.unwrap_or(usize::MAX) as u64)
-    };
-    let plan = super::native_sink::NativeSinkPlan::produced(
-        session.clone(),
-        DType::struct_(fields.clone(), Nullability::NonNullable),
-        upper_rows,
-        Some(std::fs::canonicalize(&path).map_err(vortex_error)?),
-        Some(source.clone()),
-    )?;
-    let mut completed = None;
-    let mut producer = |context: &crate::resident_session::NativeExecutionContext<'_>,
-                        batch_rows,
-                        consume: &mut dyn FnMut(ArrayRef) -> Result<bool>| {
-        source.with_admitted_native_execution(context, |file, context| {
-            context.register_native_file_scan_source(source)?;
-            let generation = sort
-                .spill
-                .as_ref()
-                .map(|_| {
-                    super::sort_spill::SortSourceGeneration::capture(&path).map(std::sync::Arc::new)
-                })
-                .transpose()?;
-            let mut accept = |array| {
-                if !consume(array)? {
-                    return Err(failed("ordered result consumer stopped before completion"));
-                }
-                Ok(())
-            };
-            let mut result = CompletedRows::streaming(
-                fields.clone(),
-                context.memory(),
-                batch_rows,
-                context.cancellation().clone(),
-                &mut accept,
-            )?;
-            completed = Some(super::read_opened_local_vortex_sort_rows_scan_with_output(
-                uri,
-                request,
-                policy,
-                Some(&mut result),
-                file,
-                context.native_session(),
-                context.runtime(),
-                generation.as_ref(),
-                Some(context),
-                None,
-            )?);
-            Ok(())
-        })
-    };
-    let report = write_stream(
-        plan,
-        request,
-        output,
-        format,
-        overwrite,
-        policy,
-        &mut producer,
-        &cancellation,
-    )?;
-    let scan = completed.ok_or_else(|| failed("ordered result did not complete"))?;
-    finish_sort_report(request, &scan, report)
-}
-
-#[cfg(all(feature = "vortex-write", unix))]
-fn finish_sort_report(
-    request: &VortexQueryPrimitiveRequest,
-    scan: &super::LocalVortexRowsScan,
-    mut report: super::VortexLocalPrimitiveRowExportReport,
-) -> Result<super::VortexLocalPrimitiveRowExportReport> {
-    report.rows_scanned = scan.scan.source_row_count;
-    report.pre_limit_result_row_count = super::usize_to_u64(scan.scan.pre_limit_result_row_count)?;
-    report.arrays_read_count = scan.scan.arrays_read_count;
-    report.max_chunk_rows = scan.scan.max_chunk_rows;
-    report.state_budget = super::sort_rows_report(request, scan)?.state_budget;
-    report.evidence.upstream_scan_called = scan.scan.arrays_read_count > 0;
-    report.evidence.side_effects.data_read |= report.evidence.upstream_scan_called;
-    report.evidence.side_effects.data_decoded |= report.evidence.upstream_scan_called;
-    report.evidence.side_effects.data_materialized |= report.evidence.upstream_scan_called;
-    report.evidence.side_effects.row_read |= report.evidence.upstream_scan_called;
-    if let Some(evidence) = report.evidence.native_array_sink.as_mut() {
-        evidence.pre_limit_result_row_count = report.pre_limit_result_row_count;
-    }
-    report.evidence.pushdown = super::VortexLocalPrimitiveRowExportPushdownEvidence {
-        filter_pushdown_applied: scan.scan.filter_pushdown_applied,
-        projection_pushdown_applied: scan.scan.projection_pushdown_applied,
-        source_order_limit_applied: scan.scan.source_order_limit.is_some(),
-    };
-    Ok(report)
 }

@@ -146,7 +146,8 @@ impl AggregateOutput<'_> {
     pub(super) fn finish_scalar(
         &mut self,
         states: &super::SimpleAggregateStates,
-        having: &[super::VortexAggregateHavingExpr],
+        aggregate: &super::VortexSimpleAggregateRequest,
+        limit: Option<usize>,
     ) -> Result<(usize, String)> {
         let Self::General(output) = self else {
             return Err(failed("scalar output requires general finalization"));
@@ -154,7 +155,11 @@ impl AggregateOutput<'_> {
         // HAVING evaluation itself materializes measure values, so reserve even
         // when that evaluation will ultimately reject the scalar row.
         let _finalization = output.reserve_finalization(1, scalar_output_max_utf8_len(states))?;
-        let rows = states.result_row_count(having)?;
+        let rows = usize::from(
+            states
+                .selected_scalar(&aggregate.having, aggregate.offset, limit)?
+                .is_some(),
+        );
         let columns = states
             .states
             .iter()

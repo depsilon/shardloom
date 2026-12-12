@@ -651,7 +651,7 @@ impl CompletedPivot {
         }
     }
 
-    fn pre_limit_rows(&self) -> usize {
+    pub(in crate::local_primitives) fn pre_limit_rows(&self) -> usize {
         match self {
             Self::Resident(result) => result.pre_limit_rows,
             #[cfg(all(feature = "vortex-write", unix))]

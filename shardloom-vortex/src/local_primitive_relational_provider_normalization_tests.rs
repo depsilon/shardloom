@@ -65,6 +65,24 @@ fn count_provider_reports_exact_footer_proof_without_column_inventory() {
 }
 
 #[test]
+fn count_provider_cannot_drop_an_offset_that_suppresses_the_only_row() {
+    let fixture = fixture();
+    for (offset, expected) in [(0, vec![serde_json::json!({"rows": 5})]), (1, vec![])] {
+        let plan = range(
+            aggregate(fixture.scan(), &[], vec![measure("count", None, "rows")]),
+            1,
+            offset,
+        );
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        assert_eq!(prepared.is_file_metadata_count(), offset == 0);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+    }
+}
+
+#[test]
 fn projection_provider_preserves_aliases_nulls_filter_order_and_limit() {
     let fixture = fixture();
     let plans = [
@@ -105,6 +123,39 @@ fn projection_provider_preserves_aliases_nulls_filter_order_and_limit() {
             let actual = prepared
                 .collect_jsonl(&CancellationToken::default())
                 .unwrap();
+            #[cfg(feature = "native-plan-observation")]
+            {
+                let shapes = |proof: &str| {
+                    let extract = |key: &str| {
+                        proof
+                            .split_whitespace()
+                            .find_map(|field| field.strip_prefix(key))
+                            .unwrap()
+                            .to_owned()
+                    };
+                    (
+                        extract("native_bound_shape_v1="),
+                        extract("native_physical_shape_v1="),
+                    )
+                };
+                let (bound, selected) = shapes(
+                    &actual
+                        .execution
+                        .native_io_certificate
+                        .source_pushdown_report
+                        .proof_basis,
+                );
+                let (reference, ordinary) = shapes(
+                    &expected
+                        .execution
+                        .native_io_certificate
+                        .source_pushdown_report
+                        .proof_basis,
+                );
+                assert_eq!(bound, reference);
+                assert_eq!(selected, "file_projection");
+                assert_ne!(selected, ordinary);
+            }
             assert_eq!(json_rows(&actual), json_rows(&expected));
             assert_eq!(
                 actual.result_schema_json.value(),
@@ -213,6 +264,7 @@ fn provider_admission_uses_its_own_capacity_and_releases_it_on_drop() {
         memory,
         shardloom_core::FloatPolicy::Strict,
         None,
+        native_pipeline::FileKernels::Equivalent(None),
     )
     .unwrap();
     assert!(
@@ -231,6 +283,7 @@ fn provider_admission_uses_its_own_capacity_and_releases_it_on_drop() {
             memory,
             shardloom_core::FloatPolicy::Strict,
             None,
+            native_pipeline::FileKernels::Equivalent(None),
         )
         .unwrap()
         .provider

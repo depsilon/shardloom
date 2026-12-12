@@ -73,10 +73,9 @@ use super::super::{
 };
 
 #[cfg(test)]
-fn prepare_with_source(
+fn prepare_workflow(
     statement: &str,
     request: &PublicWorkflowRouteRequest,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
 ) -> Result<(PreparedVortexRelational, usize), ShardLoomError> {
     let policy = native_vortex_materializing_policy(request)?;
@@ -88,7 +87,6 @@ fn prepare_with_source(
     request.sql_statement = Some(statement.into());
     prepare_workflow_in_session(
         &request,
-        source,
         preparations,
         &session,
         &CancellationToken::default(),
@@ -159,11 +157,9 @@ fn prepare_sql_in_session(
         cancellation,
         preparations,
         None,
-        None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_sql_in_session_with_cache(
     statement: &str,
     request: &PublicWorkflowRouteRequest,
@@ -175,7 +171,6 @@ fn prepare_sql_in_session_with_cache(
     ) -> Result<(), ShardLoomError>,
     cancellation: &CancellationToken,
     preparations: PublicSourcePreparations,
-    preseeded_uri: Option<&DatasetUri>,
     cache: Option<SourceCacheFn<'_>>,
 ) -> Result<(PreparedVortexRelational, bool, usize), ShardLoomError> {
     cancellation.check()?;
@@ -195,10 +190,11 @@ fn prepare_sql_in_session_with_cache(
         inputs,
         cancellation,
         metadata,
-        None,
-        preparations,
-        preseeded_uri,
-        cache,
+        typed::BindingOptions {
+            preparations,
+            cache,
+            ..typed::BindingOptions::default()
+        },
     )
 }
 
@@ -206,7 +202,6 @@ fn prepare_sql_in_session_with_cache(
 /// cache and explicit primitive payloads under the admitted session.
 pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
     request: &PublicWorkflowRouteRequest,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
     cancellation: &CancellationToken,
@@ -216,6 +211,7 @@ pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
     if super::super::uses_primitive_source_demand(request) {
         return typed::prepare_primitive_in_session_with_cache(
             request,
+            preparations,
             session,
             cancellation,
             cache,
@@ -225,24 +221,11 @@ pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
         .sql_statement
         .as_deref()
         .ok_or_else(|| failed("complete SQL declaration is absent"))?;
-    let preseeded_uri = if source.is_some() {
-        let uri = request
-            .input_uri
-            .as_ref()
-            .ok_or_else(|| failed("source URI is absent"))?;
-        Some(DatasetUri::new(uri)?)
-    } else {
-        None
-    };
-    let seeded_in_inputs = preseeded_uri.clone();
     prepare_sql_in_session_with_cache(
         statement,
         request,
         session,
         |schemas| {
-            if let (Some(source), Some(uri)) = (source, seeded_in_inputs.as_ref()) {
-                schemas.register_prepared_source(uri, source)?;
-            }
             register_memory_inputs(schemas, request, &mut |_, input, owner| {
                 cancellation.check()?;
                 let result = input.build(owner)?;
@@ -252,7 +235,6 @@ pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
         },
         cancellation,
         preparations,
-        preseeded_uri.as_ref(),
         cache,
     )
 }
@@ -439,6 +421,7 @@ pub(in crate::public_workflow_route) fn source_kinds<'a>(
             .ok_or_else(|| failed("source paths must be UTF8"))?;
         let format = declared_format(raw, request)
             .ok_or_else(|| failed("source format is not declared or recognized"))?;
+        super::super::validate_source_materialization(request, format)?;
         match format {
             "memory" => kinds.memory = true,
             "vortex" => kinds.vortex = true,
@@ -525,6 +508,7 @@ struct Sources {
     normalized: usize,
     has_collections: bool,
     cancellation: CancellationToken,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     float_policy: shardloom_core::FloatPolicy,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     local: Vec<(
@@ -561,6 +545,7 @@ impl Sources {
             .ok_or_else(|| failed("source paths must be UTF8"))?;
         let format = declared_format(raw, request)
             .ok_or_else(|| failed("source format is not declared or recognized"))?;
+        super::super::validate_source_materialization(request, format)?;
         let uris = if format == "vortex" {
             let binding = native_vortex_input_binding_for_uri(raw, memory, &self.cancellation)?;
             self.has_collections |= binding.mode != "single_file";
@@ -981,7 +966,7 @@ mod tests {
         assert_eq!(memory.snapshot().reserved_bytes, 0);
 
         let (operation, normalized) =
-            prepare_with_source(&sql, &request, None, PublicSourcePreparations::default()).unwrap();
+            prepare_workflow(&sql, &request, PublicSourcePreparations::default()).unwrap();
         assert_eq!(normalized, 2);
         assert_eq!(operation.snapshot().memory.limit_bytes, 8 << 20);
         let result = operation
@@ -1212,8 +1197,7 @@ mod tests {
             validate_bindings(sql, &request).unwrap();
             assert!(!normalization_required(sql, &request).unwrap());
             let (operation, normalized) =
-                prepare_with_source(sql, &request, None, PublicSourcePreparations::default())
-                    .unwrap();
+                prepare_workflow(sql, &request, PublicSourcePreparations::default()).unwrap();
             assert_eq!(normalized, 1);
             for _ in 0..2 {
                 let result = operation

@@ -594,7 +594,9 @@ impl<'a> Binder<'a> {
         self.charge_named_fields(operation.fields())?;
         for (name, dtype) in operation.fields() {
             validate_name(name)?;
-            if unary.request.kind == VortexQueryPrimitiveKind::ExplodeRows {
+            if unary.request.kind == VortexQueryPrimitiveKind::ExplodeRows
+                || operation.synthesizes_variant()
+            {
                 validate_payload(dtype, self.schema_scope())?;
             } else {
                 validate_key(dtype, self.schema_scope())?;

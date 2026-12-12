@@ -34,7 +34,6 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
 };
-#[cfg(all(test, feature = "vortex-write"))]
 use vortex::array::VortexSessionExecute as _;
 use vortex::array::{
     ArrayRef,
@@ -56,7 +55,7 @@ mod join_aggregate;
 #[path = "local_primitive_relational_batch_replay.rs"]
 mod replay;
 #[path = "local_primitive_relational_request_plan.rs"]
-mod request_plan;
+pub(super) mod request_plan;
 #[path = "local_primitive_relational_retained.rs"]
 mod retained;
 pub use batch_input::{
@@ -107,13 +106,17 @@ mod transform;
 
 #[path = "local_primitive_relational_payload_policy.rs"]
 mod payload_policy;
-#[cfg(feature = "vortex-write")]
 #[path = "local_primitive_relational_writer.rs"]
 mod writer;
 #[cfg(feature = "vortex-write")]
 pub use writer::{
     VortexRelationalOutputReplay, WrittenVortexRelational, WrittenVortexRelationalFanout,
 };
+#[cfg(feature = "vortex-write")]
+#[path = "local_primitive_relational_spill_policy.rs"]
+mod spill_policy;
+#[cfg(feature = "vortex-write")]
+use spill_policy::BoundSpill;
 #[cfg(feature = "vortex-write")]
 #[path = "local_primitive_produced_fanout.rs"]
 mod produced_fanout;
@@ -154,6 +157,7 @@ pub struct ExecutedVortexRelational {
     /// Composed plans, projections, memory and streaming inputs use the complete
     /// pipeline certificate; nested kernels contribute their own evidence there.
     pub primitive_execution: Option<super::VortexLocalPrimitiveExecutionReport>,
+    pub(super) unary_completion: Option<super::prepared_unary::Completion>,
     /// Legacy field retained for report compatibility. Identifies the unified
     /// native operator pipeline; it is not a performance attribution.
     pub provider_selection_reason: &'static str,
@@ -317,10 +321,101 @@ pub struct ExecutedOwnedVortexRelational {
     pub result: OwnedVortexResultBatch,
 }
 
+impl ExecutedOwnedVortexRelational {
+    pub(super) fn into_projection_result(self) -> OwnedVortexResultBatch {
+        let ExecutedVortexRelational {
+            native_io_certificate,
+            _file_scan_metadata: metadata,
+            ..
+        } = self.execution;
+        self.result
+            .with_file_scan_evidence(native_io_certificate.file_scans, metadata)
+    }
+}
+
+impl ExecutedVortexRelational {
+    /// Admitted state of a root unary operation, when one produced this result.
+    #[must_use]
+    pub fn unary_state_budget(&self) -> Option<&super::VortexLocalPrimitiveStateBudgetReport> {
+        self.unary_completion
+            .as_ref()
+            .map(|completed| &completed.state)
+    }
+
+    /// The legacy projection API returns the certificate alongside its JSON
+    /// schema. Move the evidence leases with that result on report teardown.
+    pub(super) fn into_collected_rows(
+        self,
+        values_json: Budgeted<String>,
+        schema: Budgeted<String>,
+        source_order_limit: Option<usize>,
+        timing: super::query_timing::QueryTiming,
+        runtime: ResidentSessionSnapshot,
+    ) -> Result<super::collect::CollectedVortexRows> {
+        let Self {
+            output_columns,
+            output_rows,
+            mut native_io_certificate,
+            _metadata: mut metadata,
+            _file_scan_metadata: scan,
+            _pipeline_metadata: pipeline,
+            ..
+        } = self;
+        let (schema, mut ownership) = schema.into_parts();
+        ownership.absorb(&mut metadata)?;
+        for mut lease in pipeline.into_iter().flatten().chain(scan) {
+            ownership.absorb(&mut lease)?;
+        }
+        super::collect::certify_json_delivery(
+            &mut native_io_certificate,
+            output_rows,
+            super::collect::JsonDelivery::Array,
+        )?;
+        Ok(super::collect::CollectedVortexRows {
+            timing: Some(timing),
+            rows: output_rows,
+            projected_columns: output_columns,
+            source_order_limit,
+            values_json,
+            result_schema_json: Budgeted::new(schema, ownership),
+            runtime,
+            native_io_certificate,
+        })
+    }
+}
+
+/// Only a root primitive can expose a specialized public row encoding.
+/// Never infer this from the name of a projected column or an inner limit.
+#[derive(Clone, Copy)]
+enum PrimitiveDelivery {
+    CountAll,
+    CountWhere,
+    Projection { source_order_limit: Option<usize> },
+}
+
+impl PrimitiveDelivery {
+    fn for_request(request: &VortexQueryPrimitiveRequest) -> Option<Self> {
+        use VortexQueryPrimitiveKind as Kind;
+        match request.kind {
+            Kind::CountAll => Some(Self::CountAll),
+            Kind::CountWhere => Some(Self::CountWhere),
+            Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject => {
+                Some(Self::Projection {
+                    source_order_limit: request.source_order_limit,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Source identities and schemas are retained; operator populations are fresh.
 /// An admitted immutable sampling root may retain credited scalar calibration.
 pub struct PreparedVortexRelational {
     session: ResidentVortexSession,
+    primitive_delivery: Option<PrimitiveDelivery>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    metadata_count_required: bool,
     sources: Vec<PreparedVortexSource>,
     memory_sources: Vec<(shardloom_core::DatasetUri, ResidentMemorySource)>,
     #[cfg(feature = "vortex-write")]
@@ -341,9 +436,7 @@ pub struct PreparedVortexRelational {
     )]
     binding_metadata: MemoryLease,
     #[cfg(feature = "vortex-write")]
-    spill: Option<crate::relational_query::VortexRelationalSpillPolicy>,
-    #[cfg(feature = "vortex-write")]
-    spill_metadata: Option<MemoryLease>,
+    spill: Option<BoundSpill>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     preparation_sources:
         Vec<std::sync::Arc<crate::prepared_source_binding::LocalPreparationIdentity>>,
@@ -876,27 +969,45 @@ pub fn prepare_relational_from_source_controlled(
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexRelational> {
     cancellation.check()?;
-    let request =
-        VortexQueryPrimitiveRequest::project(uri.clone(), shardloom_plan::ProjectionRequest::All);
-    let session = super::prepared_dispatch::source_session(&source, &request, Some(policy))?;
-    prepare_relational_with_owner(policy, session, Some((uri, source)), lower, cancellation)
+    let session = source.retained_session();
+    prepare_relational_with_owner(
+        policy,
+        session,
+        None,
+        move |schemas| {
+            schemas.register_prepared_source(&uri, source)?;
+            lower(schemas)
+        },
+        cancellation,
+    )
 }
 
-fn prepare_relational_with_owner(
+pub(super) fn prepare_relational_with_owner(
     policy: VortexLocalPrimitiveExecutionPolicy,
     session: ResidentVortexSession,
-    source: Option<(shardloom_core::DatasetUri, PreparedVortexSource)>,
+    primitive: Option<&VortexQueryPrimitiveRequest>,
     lower: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> Result<VortexRelationalPlan>,
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexRelational> {
     cancellation.check()?;
     validate_session_policy(policy, &session)?;
+    #[cfg(feature = "vortex-write")]
+    let spill = primitive
+        .map(|request| BoundSpill::from_request(request, &session))
+        .transpose()?
+        .flatten();
+    #[cfg(feature = "vortex-write")]
+    let cancellation = &BoundSpill::token(spill.as_ref(), cancellation);
+    cancellation.check()?;
     let mut preparation = VortexRelationalPreparation {
         binding: bind::Binder::new_with_cancellation(&session, cancellation)?,
     };
-    if let Some((uri, source)) = source {
-        preparation.binding.seed_source(&uri, source)?;
-    }
+    #[cfg(feature = "vortex-write")]
+    let spill_request = spill.as_ref().and(primitive);
+    #[cfg(not(feature = "vortex-write"))]
+    let spill_request = None;
+    let file_kernels = native_pipeline::FileKernels::Equivalent(spill_request);
+    let primitive_delivery = primitive.and_then(PrimitiveDelivery::for_request);
     let plan = lower(&mut preparation)?;
     cancellation.check()?;
     preparation.binding.validate_batch_plan(&plan)?;
@@ -920,8 +1031,23 @@ fn prepare_relational_with_owner(
     {
         root.admit_sampling_preparation(session.memory())?;
     }
-    native_pipeline::compile(&mut root, &sources, &session, policy, true, cancellation)?;
+    native_pipeline::compile(
+        &mut root,
+        &sources,
+        &session,
+        policy,
+        file_kernels,
+        cancellation,
+    )?;
+    if matches!(primitive_delivery, Some(PrimitiveDelivery::CountAll))
+        && !matches!(&root.kind, NodeKind::FileKernel(kernel) if kernel.operation.is_metadata_count())
+    {
+        return Err(failed("count-all requires an admitted metadata provider"));
+    }
     Ok(PreparedVortexRelational {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        metadata_count_required: false,
+        primitive_delivery,
         session,
         sources,
         memory_sources,
@@ -933,9 +1059,7 @@ fn prepare_relational_with_owner(
         policy,
         binding_metadata: metadata,
         #[cfg(feature = "vortex-write")]
-        spill: None,
-        #[cfg(feature = "vortex-write")]
-        spill_metadata: None,
+        spill,
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         preparation_sources: Vec::new(),
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -978,10 +1102,13 @@ pub fn prepare_relational_in_session(
         &sources,
         session,
         policy,
-        true,
+        native_pipeline::FileKernels::Equivalent(None),
         &CancellationToken::default(),
     )?;
     Ok(PreparedVortexRelational {
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        metadata_count_required: false,
+        primitive_delivery: None,
         session: session.clone(),
         sources,
         memory_sources,
@@ -994,8 +1121,6 @@ pub fn prepare_relational_in_session(
         binding_metadata: metadata,
         #[cfg(feature = "vortex-write")]
         spill: None,
-        #[cfg(feature = "vortex-write")]
-        spill_metadata: None,
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         preparation_sources: Vec::new(),
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -1046,6 +1171,7 @@ struct Metrics<'a> {
     file_scan_batching: Cell<FileScanBatching>,
     residual_batches: Cell<u64>,
     unary_stages: Cell<u64>,
+    last_unary: Cell<Option<(super::prepared_unary::StateUsage, usize)>>,
     unary_state_items: Cell<u64>,
     unary_population_retention: Cell<u64>,
     schema_discovery_stages: Cell<u64>,
@@ -1244,33 +1370,55 @@ fn add(counter: &Cell<u64>, value: u64) -> Result<()> {
 }
 
 impl PreparedVortexRelational {
+    const EXECUTION_METADATA_BASE: u64 = 65_536;
+
+    /// Check the fixed cost of completing a relation before consuming a
+    /// non-replayable input during preparation. The input adapter can release
+    /// scratch before execution, so this reservation does not span both
+    /// phases. The actual result still pays for all sources and fields.
+    /// # Errors
+    /// Returns the session's admission error if even the fixed cost cannot fit.
+    pub fn preflight_resident_input(session: &ResidentVortexSession) -> Result<()> {
+        drop(session.memory().reserve(Self::EXECUTION_METADATA_BASE)?);
+        Ok(())
+    }
+
     /// Permit native ordering, aggregate, join and analytic window runs in the existing grant.
     /// This validates configuration only; execution validates the workspace.
     /// # Errors
     /// Rejects invalid configuration and a buffer threshold beyond the query grant.
     #[cfg(feature = "vortex-write")]
     pub fn with_spill(
-        mut self,
+        self,
         policy: crate::relational_query::VortexRelationalSpillPolicy,
     ) -> Result<Self> {
-        let policy = crate::relational_query::VortexRelationalSpillPolicy::new(
-            policy.workspace,
-            policy.quota_bytes,
-            policy.buffer_bytes,
-        )?;
-        if policy.buffer_bytes > self.policy.resource_envelope.memory_budget_bytes {
+        self.bind_spill(|session| BoundSpill::relational(session, policy).map(Some))
+    }
+
+    /// Retain an explicit sort or aggregate grant when its source requires
+    /// dynamic binding. The operator and all destinations share the original
+    /// quota and cancellation. A declaration without spill confers no permission.
+    /// # Errors
+    /// Rejects a conflicting or invalid grant before execution.
+    #[cfg(feature = "vortex-write")]
+    pub fn with_primitive_spill(self, request: &VortexQueryPrimitiveRequest) -> Result<Self> {
+        self.bind_spill(|session| BoundSpill::from_request(request, session))
+    }
+
+    #[cfg(feature = "vortex-write")]
+    fn bind_spill(
+        mut self,
+        bind: impl FnOnce(&ResidentVortexSession) -> Result<Option<BoundSpill>>,
+    ) -> Result<Self> {
+        if self.spill.as_ref().is_some_and(BoundSpill::is_primitive) {
             return Err(failed(
-                "spill buffer threshold exceeds the query memory grant",
+                "a bound primitive already owns its spill quota and cancellation",
             ));
         }
-        self.spill_metadata = Some(
-            self.session.memory().reserve(
-                (policy.workspace.capacity() as u64)
-                    .checked_add(1024)
-                    .ok_or_else(|| failed("spill configuration capacity overflow"))?,
-            )?,
-        );
-        self.spill = Some(policy);
+        let Some(spill) = bind(&self.session)? else {
+            return Ok(self);
+        };
+        self.spill = Some(spill);
         // Select spill-capable operators in the same plan before execution.
         // No failed kernel can retry through a different executor.
         if let PreparedRoot::Bound(root) = &mut self.root {
@@ -1279,7 +1427,7 @@ impl PreparedVortexRelational {
                 &self.sources,
                 &self.session,
                 self.policy,
-                false,
+                native_pipeline::FileKernels::MetadataOnly,
                 &CancellationToken::default(),
             )?;
         }
@@ -1411,6 +1559,8 @@ impl PreparedVortexRelational {
         initialize: impl FnOnce() -> Result<()>,
         mut consume: impl FnMut(ArrayRef, &NativeExecutionContext<'_>) -> Result<()>,
     ) -> Result<ExecutedVortexRelational> {
+        #[cfg(feature = "vortex-write")]
+        let cancellation = &BoundSpill::token(self.spill.as_ref(), cancellation);
         let sampling = self.begin_sampling_call()?;
         #[cfg(feature = "output-window-observation")]
         let mut observed_engine = crate::output_window_observation::engine_scope();
@@ -1505,7 +1655,7 @@ impl PreparedVortexRelational {
         super::collect::certify_json_delivery(
             &mut execution.native_io_certificate,
             execution.output_rows,
-            true,
+            super::collect::JsonDelivery::Batches,
         )?;
         execution
             .native_io_certificate
@@ -1559,14 +1709,15 @@ impl PreparedVortexRelational {
     ) -> Result<(ExecutedVortexRelational, T)> {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         self.validate_preparation_sources(context.cancellation())?;
-        let metadata_bytes =
-            65_536 + self.sources.len() as u64 * 4096 + root.fields.len() as u64 * 1024;
+        let metadata_bytes = Self::EXECUTION_METADATA_BASE
+            + self.sources.len() as u64 * 4096
+            + root.fields.len() as u64 * 1024;
         #[cfg(feature = "vortex-write")]
         let metadata_bytes = metadata_bytes
             .checked_add(
                 self.spill
                     .as_ref()
-                    .map_or(0, |policy| policy.workspace.as_os_str().len() as u64),
+                    .map_or(0, |spill| spill.policy.workspace.as_os_str().len() as u64),
             )
             .ok_or_else(|| failed("spill report metadata capacity overflow"))?;
         let metadata = context.memory().reserve(metadata_bytes)?;
@@ -1656,6 +1807,13 @@ impl PreparedVortexRelational {
             emit(array)?;
         }
         context.check_cancelled()?;
+        let unary_completion = match (&root.kind, metrics.last_unary.get()) {
+            (
+                NodeKind::Unary { operation, .. } | NodeKind::CompletedPivot { operation, .. },
+                Some((usage, before_limit)),
+            ) => Some(operation.completion(usage, before_limit, rows)?),
+            _ => None,
+        };
         let completed = complete()?;
         context.check_cancelled()?;
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -1708,10 +1866,12 @@ impl PreparedVortexRelational {
         application::append_certificate(&mut certificate, metrics)?;
         let pipeline_metadata = metrics.pipeline.append_certificate(&mut certificate);
         #[cfg(feature = "native-plan-observation")]
-        if let Some(shape) = observed_shape {
+        if let Some((shape, physical)) = observed_shape {
             let proof = &mut certificate.source_pushdown_report.proof_basis;
             proof.push_str(" native_bound_shape_v1=");
             proof.push_str(&shape);
+            proof.push_str(" native_physical_shape_v1=");
+            proof.push_str(&physical);
         }
         let (observations, observation_metadata) =
             metrics.observations.borrow_mut().take().map_or_else(
@@ -1730,6 +1890,7 @@ impl PreparedVortexRelational {
                 _pipeline_metadata: pipeline_metadata,
                 _file_scan_metadata: None,
                 primitive_execution,
+                unary_completion,
                 provider_selection_reason: native_pipeline::NAME,
                 resources: self.policy.resource_envelope.declared_resources,
                 float_policy: context.float_policy(),
@@ -2043,6 +2204,9 @@ impl PreparedVortexRelational {
                     .borrow_mut()
                     .take()
                     .ok_or_else(|| failed("dynamic pivot result was consumed twice"))?;
+                metrics
+                    .last_unary
+                    .set(Some((result.usage(), result.pre_limit_rows())));
                 let report = result.emit_report(
                     operation,
                     context,
@@ -2189,13 +2353,14 @@ impl PreparedVortexRelational {
             add(&metrics.spillable_unary_lookup_blocks, report.lookup_blocks)?;
             return add(&metrics.spillable_unary_reader_opens, report.reader_opens);
         }
-        let usage = operation.consume_relation(
+        let (usage, before_limit) = operation.consume_relation(
             context,
             input.upper_rows(&self.sources),
             batch_rows,
             |accept| self.run(input, context, metrics, batch_rows, parameter, accept),
             consume,
         )?;
+        metrics.last_unary.set(Some((usage, before_limit)));
         metrics.record_unary(usage.items, usage.all_input_retained)
     }
 
@@ -2223,6 +2388,12 @@ impl PreparedVortexRelational {
                 native_relational_aggregate::Aggregate::new(spec, context.memory())?;
             aggregate.add_metadata_count(rows, context)?;
             return aggregate.finish(context, batch_rows, consume);
+        }
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if self.metadata_count_required {
+            return Err(failed(
+                "zero_decode count requires exact held source metadata; choose bounded materialization",
+            ));
         }
         let produce = |accept: &mut dyn FnMut(ArrayRef) -> Result<()>| {
             grouping::produce(
@@ -2775,11 +2946,147 @@ impl PreparedVortexRelational {
         })
     }
 
+    /// Deliver the single native count scalar and its bounded public encoding.
+    /// The source is consumed once. A footer count never reads any data pages.
+    ///
+    /// # Errors
+    /// Rejects anything other than one `UInt64` count, changed source generations,
+    /// cancellation or an insufficient grant. Returns no partial result.
+    pub fn collect_count_rows(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<(u64, CollectedVortexRelational)> {
+        use vortex::array::dtype::PType;
+        if !matches!(
+            self.primitive_delivery,
+            Some(PrimitiveDelivery::CountAll | PrimitiveDelivery::CountWhere)
+        ) {
+            return Err(failed("count delivery requires a prepared count primitive"));
+        }
+        let started = std::time::Instant::now();
+        let mut completed = None;
+        let mut execution = self.for_each_batch(cancellation, |array, context| {
+            if completed.is_some()
+                || array.len() != 1
+                || array
+                    .dtype()
+                    .as_struct_fields_opt()
+                    .is_none_or(|fields| fields.nfields() != 1)
+            {
+                return Err(failed("count delivery requires a single native scalar"));
+            }
+            let field = super::logical_field_from_native_array(&array, "count_all")?;
+            if !matches!(field.dtype(), DType::Primitive(PType::U64, _)) {
+                return Err(failed("count delivery requires a UInt64 field"));
+            }
+            let mut ctx = context.native_session().create_execution_ctx();
+            let count = field
+                .execute_scalar(0, &mut ctx)
+                .map_err(vortex_error)?
+                .as_primitive()
+                .as_::<u64>()
+                .ok_or_else(|| failed("count scalar is null"))?;
+            // Charge and render inside the terminal consumer. A refusal must
+            // precede final generation validation and successful completion.
+            completed = Some((
+                count,
+                super::collect::render_count_rows(count, &self.session)?,
+            ));
+            Ok(())
+        })?;
+        let (count, mut rows) = completed.ok_or_else(|| failed("count result is absent"))?;
+        rows.timing.execution = started
+            .elapsed()
+            .saturating_sub(rows.timing.result_serialization);
+        if execution
+            .primitive_execution
+            .as_ref()
+            .is_some_and(|report| report.primitive_kind == VortexQueryPrimitiveKind::CountWhere)
+        {
+            execution.runtime.provider_background_workers =
+                usize::try_from(execution.source_workers.saturating_sub(1))
+                    .map_err(vortex_error)?;
+        }
+        Ok((
+            count,
+            CollectedVortexRelational {
+                timing: rows.timing,
+                execution,
+                result_jsonl: rows.result_jsonl,
+                result_schema_json: rows.result_schema_json,
+            },
+        ))
+    }
+
+    /// Deliver a complete bounded JSON array from this prepared operation.
+    /// Native ownership, generation checks and the result grant span serialization.
+    ///
+    /// # Errors
+    /// Rejects cancellation, source mutation, unsupported JSON fields or a
+    /// result above the row, retained-buffer or serialized-output limit.
+    pub fn collect_bounded_rows(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<super::collect::CollectedVortexRows> {
+        self.complete_json_array(cancellation, || {})
+    }
+
+    pub(super) fn complete_json_array(
+        &self,
+        cancellation: &CancellationToken,
+        after_scan: impl FnOnce(),
+    ) -> Result<super::collect::CollectedVortexRows> {
+        use std::time::Instant;
+        let Some(PrimitiveDelivery::Projection { source_order_limit }) = self.primitive_delivery
+        else {
+            return Err(failed(
+                "projection delivery requires a prepared projection or filter",
+            ));
+        };
+        let started = Instant::now();
+        let completed = self.retain_projection(cancellation)?;
+        after_scan();
+        cancellation.check()?;
+        let serialization = Instant::now();
+        let values = completed.result.render_admitted_json_controlled(
+            &completed.execution.output_columns,
+            super::collect::MAX_JSON_BYTES,
+            cancellation,
+        )?;
+        let schema = super::collect::serialize_result_schema(
+            completed.result.dtype(),
+            (self.session.memory(), cancellation),
+        )?;
+        let elapsed = serialization.elapsed();
+        drop(completed.result);
+        cancellation.check()?;
+        for source in &self.sources {
+            source.validate_generation()?;
+        }
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        self.validate_preparation_sources(cancellation)?;
+        cancellation.check()?;
+        completed.execution.into_collected_rows(
+            values,
+            schema,
+            source_order_limit,
+            super::query_timing::QueryTiming::from_elapsed(started.elapsed(), elapsed),
+            self.snapshot(),
+        )
+    }
+
     /// Retain complete small native results; each final buffer owns its credits.
     /// # Errors
     /// Denies results above the small collection boundary; use streaming or a writer.
     pub fn execute_owned(&self) -> Result<ExecutedOwnedVortexRelational> {
-        self.retain_complete_result(&CancellationToken::default(), true, None)
+        self.retain_complete_result(&CancellationToken::default(), None, |rows, bytes| {
+            if rows > 65_536 || bytes > 8 * 1024 * 1024 {
+                return Err(failed(
+                    "small collection exceeds 65536 rows or 8 MiB; use streaming output",
+                ));
+            }
+            Ok(())
+        })
     }
 
     /// Retain complete native batches under the existing shared allocation.
@@ -2794,14 +3101,21 @@ impl PreparedVortexRelational {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<ExecutedOwnedVortexRelational> {
-        self.retain_complete_result(cancellation, false, None)
+        self.retain_complete_result(cancellation, None, |_, _| Ok(()))
+    }
+
+    pub(super) fn retain_projection(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<ExecutedOwnedVortexRelational> {
+        self.retain_complete_result(cancellation, None, super::collect::check_projection_result)
     }
 
     fn retain_complete_result(
         &self,
         cancellation: &CancellationToken,
-        small_collection: bool,
         input: Option<batch_input::Provider<'_>>,
+        check: fn(usize, u64) -> Result<()>,
     ) -> Result<ExecutedOwnedVortexRelational> {
         let sampling = self.sampling_failure_guard();
         let mut arrays = ReservedVec::new(self.session.memory())?;
@@ -2819,11 +3133,7 @@ impl PreparedVortexRelational {
                 bytes = bytes
                     .checked_add(array.nbytes())
                     .ok_or_else(|| failed("collection byte overflow"))?;
-                if small_collection && (rows > 65_536 || bytes > 8 * 1024 * 1024) {
-                    return Err(failed(
-                        "small collection exceeds 65536 rows or 8 MiB; use streaming output",
-                    ));
-                }
+                check(rows, bytes)?;
                 arrays.push(array)
             },
         )?;

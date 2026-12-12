@@ -1,6 +1,7 @@
 //! Native file strategies shared by typed and SQL relational declarations.
 //! Selection is metadata-only, after the ordinary complete-tree type binder.
 
+use super::native_pipeline::FileKernels;
 use super::{
     Metrics, NativeExecutionContext, Node, Result, VortexLocalPrimitiveExecutionPolicy, add, failed,
 };
@@ -11,7 +12,7 @@ use crate::{
     },
     resident_session::{PreparedVortexProjection, PreparedVortexSource},
 };
-use shardloom_core::NativeIoCertificate;
+use shardloom_core::{NativeIoCertificate, NativeIoRepresentationTransition, RepresentationState};
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 use vortex::array::{
     ArrayRef, IntoArray as _,
@@ -91,6 +92,63 @@ fn needs_group_state(request: &Request) -> bool {
     })
 }
 
+/// Transfer only the caller's run permission. Expressions, names and
+/// ordering come from the checked bound declaration, including in a spill.
+fn admit_file_kernel(
+    bound: &mut Request,
+    admitted: FileKernels<'_>,
+) -> Result<Option<&'static str>> {
+    let original = match admitted {
+        FileKernels::Disabled => return Ok(Some("file_kernels_disabled")),
+        #[cfg(feature = "vortex-write")]
+        FileKernels::MetadataOnly => {
+            return Ok(
+                (bound.kind != Kind::CountAll).then_some("spill_requires_shared_relational_state")
+            );
+        }
+        FileKernels::Equivalent(None) => return Ok(None),
+        FileKernels::Equivalent(Some(original)) => original,
+    };
+    match (bound.kind, original.kind) {
+        (Kind::SortRows, Kind::SortRows) => {
+            let sort = bound
+                .sort_rows
+                .as_mut()
+                .ok_or_else(|| failed("missing bound sort"))?;
+            sort.spill
+                .clone_from(&native::required_sort_rows(original)?.spill);
+        }
+        (Kind::SimpleAggregate, Kind::SimpleAggregate) => {
+            let aggregate = bound
+                .simple_aggregate
+                .as_mut()
+                .ok_or_else(|| failed("missing bound aggregate"))?;
+            aggregate
+                .spill
+                .clone_from(&native::required_simple_aggregate(original)?.spill);
+        }
+        _ => return Ok(Some("spill_requires_complete_bound_operator")),
+    }
+    Ok(None)
+}
+
+fn typed_execution_requirement(
+    root: &Node,
+    request: &Request,
+    float_policy: shardloom_core::FloatPolicy,
+) -> Option<&'static str> {
+    if float_policy == shardloom_core::FloatPolicy::Extended && request.kind != Kind::CountAll {
+        return Some("extended_float_policy_requires_shared_relational_execution");
+    }
+    if request.kind == Kind::SortRows && plan::sort_requires_payload_validation(root) {
+        return Some("sort_payload_validation_requires_shared_relational_execution");
+    }
+    if needs_group_state(request) {
+        return Some("grouped_column_counts_require_shared_relational_state");
+    }
+    None
+}
+
 pub(super) fn prepare(
     root: &Node,
     source: &PreparedVortexSource,
@@ -98,12 +156,8 @@ pub(super) fn prepare(
     memory: &LiveMemoryPool,
     float_policy: shardloom_core::FloatPolicy,
     context: Option<&NativeExecutionContext<'_>>,
+    admitted: FileKernels<'_>,
 ) -> Result<Selection> {
-    if float_policy == shardloom_core::FloatPolicy::Extended {
-        return Ok(Selection::declined(
-            "extended_float_policy_requires_shared_relational_execution",
-        ));
-    }
     let Some(bytes) = memory::scratch(root)? else {
         return Ok(Selection::declined(
             "bound_operation_requires_relational_execution",
@@ -121,20 +175,16 @@ pub(super) fn prepare(
         .iter()
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
-    let Some(lowered) = plan::lower(root, source.dtype(), &names) else {
+    let Some(mut lowered) = plan::lower(root, source.dtype(), &names) else {
         return Ok(Selection::declined(
             "bound_semantics_have_no_equivalent_file_provider",
         ));
     };
-    if lowered.request.kind == Kind::SortRows && plan::sort_requires_payload_validation(root) {
-        return Ok(Selection::declined(
-            "sort_payload_validation_requires_shared_relational_execution",
-        ));
+    if let Some(reason) = typed_execution_requirement(root, &lowered.request, float_policy) {
+        return Ok(Selection::declined(reason));
     }
-    if needs_group_state(&lowered.request) {
-        return Ok(Selection::declined(
-            "grouped_column_counts_require_shared_relational_state",
-        ));
+    if let Some(reason) = admit_file_kernel(&mut lowered.request, admitted)? {
+        return Ok(Selection::declined(reason));
     }
     let bytes = memory::retained(&lowered.request, &lowered.output, &names)?;
     let capacity = memory.snapshot();
@@ -418,6 +468,21 @@ fn provider_fields(request: &Request, source: &DType) -> Result<Vec<(String, DTy
 }
 
 impl Prepared {
+    #[cfg(feature = "native-plan-observation")]
+    pub(super) fn observed_kind(&self) -> &'static str {
+        match self.strategy {
+            Strategy::Count { .. } => "file_count",
+            Strategy::CountWhere(_) => "file_count_where",
+            Strategy::Aggregate(_) => "file_aggregate",
+            Strategy::Sort { .. } => "file_sort",
+            Strategy::Projection { .. } => "file_projection",
+        }
+    }
+
+    pub(super) fn is_metadata_count(&self) -> bool {
+        matches!(self.strategy, Strategy::Count { .. })
+    }
+
     pub(super) fn is_projection(&self) -> bool {
         matches!(self.strategy, Strategy::Projection { .. })
     }
@@ -465,14 +530,16 @@ impl Prepared {
         };
         if let Strategy::Projection { source, operation } = &self.strategy {
             add(&metrics.scans_started, 1)?;
-            if source.file().row_count() > 0 {
-                add(&metrics.data_scans, 1)?;
-            }
-            operation.consume_in_context(context, &mut |array| {
+            let (_, _, pruned) = operation.consume_in_context(context, &mut |array| {
                 add(&metrics.scan_rows, array.len() as u64)?;
                 add(&metrics.scan_batches, 1)?;
                 emit(array)
             })?;
+            if pruned {
+                add(&metrics.scans_pruned, 1)?;
+            } else if source.file().row_count() > 0 {
+                add(&metrics.data_scans, 1)?;
+            }
             metrics
                 .source_workers
                 .set(metrics.source_workers.get().max(1));
@@ -504,11 +571,9 @@ impl Prepared {
             Strategy::CountWhere(operation) => {
                 let execution = operation.execute_in_context(context)?;
                 emit_count(execution.count, context, &mut emit)?;
-                let src_w = if execution.report.data_read {
-                    execution.report.scan_concurrency_per_worker.max(1) as u64
-                } else {
-                    1
-                };
+                // The temporary drivers are granted only for an actual scan.
+                // A pruned predicate uses the calling lane alone.
+                let src_w = 1 + execution.runtime.provider_background_workers as u64;
                 metrics
                     .source_workers
                     .set(metrics.source_workers.get().max(src_w));
@@ -613,7 +678,23 @@ fn consume_count(
     let (policy, physical) = policy.with_physical_policy_for_request(request);
     let report =
         native::count_all_held_metadata_report(file, count, policy).with_physical_policy(physical);
-    let certificate = native::local_primitive_native_io_certificate(request, &report)?;
+    let mut certificate = native::local_primitive_native_io_certificate(request, &report)?;
+    if !certificate.is_certified() {
+        return Err(failed("retained footer count could not be certified"));
+    }
+    // Only this kernel holds the generation proof. Keep its scan evidence,
+    // side effects and decisions on the certificate used by every consumer.
+    certificate.source_pushdown_report.guarantee = "exact_retained_footer_row_count".into();
+    certificate.source_pushdown_report.proof_basis.push_str(
+        ";provider=VortexFile::row_count;source_generation_validation=before_and_after_native_footer_count;no_query_answer_cache=true;no_scan_decode_or_row_materialization"
+    );
+    certificate.representation_transitions = vec![NativeIoRepresentationTransition::new(
+        RepresentationState::MetadataOnly,
+        RepresentationState::MetadataOnly,
+        false,
+    )];
+    certificate.sink_requirement_report.backpressure_policy =
+        "single_exact_u64_footer_count_no_row_stream".into();
     Ok((report, certificate))
 }
 

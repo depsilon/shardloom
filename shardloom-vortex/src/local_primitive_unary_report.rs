@@ -52,9 +52,20 @@ impl PreparedVortexUnary {
         if provider_work && let Some(summary) = &mut report.result_summary {
             summary.push_str(" scan_side_effect_scope=provider_filter_may_read_decode_materialize_not_observed_bytes");
         }
-        if self.bound.request.kind != Kind::TailRows {
-            let family = match self.bound.request.kind {
-                Kind::SampleRows if self.bound.request.sample_with_replacement => {
+        usage.annotate(&self.bound.request, &mut report.state_budget)?;
+        Ok(report)
+    }
+}
+
+impl StateUsage {
+    fn annotate(
+        self,
+        request: &super::VortexQueryPrimitiveRequest,
+        budget: &mut super::super::VortexLocalPrimitiveStateBudgetReport,
+    ) -> Result<()> {
+        if request.kind != Kind::TailRows {
+            let family = match request.kind {
+                Kind::SampleRows if request.sample_with_replacement => {
                     "sample_replacement_population"
                 }
                 Kind::SampleRows => "bounded_top_k_sample_state",
@@ -62,16 +73,56 @@ impl PreparedVortexUnary {
                 Kind::MeltRows => "bounded_melt_row_references",
                 Kind::ExplodeRows => "bounded_explode_row_references",
                 Kind::PivotRows => "reserved_sparse_pivot_state",
-                _ => &report.state_budget.state_family,
+                _ => &budget.state_family,
             }
             .to_owned();
-            report.state_budget = reserved_state_budget(family, &report.state_budget, usage)?;
-            report.state_budget.state_budget_status = "reserved_within_operator_budget".into();
-            report.state_budget.state_pressure_class = "reserved_within_operator_budget".into();
-            report.state_budget.diagnostic_code = "none".into();
-            report.state_budget.next_action = "none".into();
+            *budget = reserved_state_budget(family, budget, self)?;
+            budget.state_budget_status = "reserved_within_operator_budget".into();
+            budget.state_pressure_class = "reserved_within_operator_budget".into();
+            budget.diagnostic_code = "none".into();
+            budget.next_action = "none".into();
         }
-        Ok(report)
+        Ok(())
+    }
+}
+
+/// Evidence from the root state machine, recorded before the final consumer
+/// commits. A child state machine cannot describe a composed result.
+#[derive(Clone)]
+pub(in crate::local_primitives) struct Completion {
+    pub(in crate::local_primitives) before_limit: u64,
+    pub(in crate::local_primitives) exact: bool,
+    pub(in crate::local_primitives) state: super::super::VortexLocalPrimitiveStateBudgetReport,
+}
+
+impl super::BoundUnary {
+    pub(in crate::local_primitives) fn exact_count(&self) -> bool {
+        self.request.source_order_limit.is_none()
+            || matches!(
+                self.request.kind,
+                Kind::TailRows | Kind::SampleRows | Kind::PivotRows
+            )
+            || (self.request.kind == Kind::DropDuplicateRows
+                && self.request.duplicate_keep != super::super::VortexDuplicateKeepPolicy::First)
+    }
+
+    pub(in crate::local_primitives) fn completion(
+        &self,
+        usage: StateUsage,
+        before_limit: usize,
+        output: u64,
+    ) -> Result<Completion> {
+        let mut state = super::super::row_export_state_budget_report(
+            &self.request,
+            before_limit,
+            usize::try_from(output).map_err(vortex_error)?,
+        )?;
+        usage.annotate(&self.request, &mut state)?;
+        Ok(Completion {
+            before_limit: super::super::usize_to_u64(before_limit)?,
+            exact: self.exact_count(),
+            state,
+        })
     }
 }
 

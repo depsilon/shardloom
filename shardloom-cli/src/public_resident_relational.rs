@@ -25,15 +25,44 @@ mod batches;
 mod sources;
 pub(super) use batches::run as run_batches;
 pub(super) use sources::{
-    has_file_collection, prepare_in_session, prepare_in_session_with_reuse,
-    prepare_native_in_session, prepare_workflow_in_session, source_kinds,
+    has_file_collection, prepare_in_session, prepare_native_in_session, source_kinds,
 };
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use sources::{prepare_in_session_with_reuse, prepare_workflow_in_session};
 
 pub(super) struct PreparedPublicRelational {
     pub(super) request: PublicWorkflowRouteRequest,
-    operation: PreparedVortexRelational,
+    pub(super) operation: PreparedVortexRelational,
+    /// An explicit primitive can carry advisory SQL in the same request.
+    /// Preserve which declaration produced this handle when checking reuse.
+    pub(super) primitive_source: Option<shardloom_core::DatasetUri>,
     prepared_sources: usize,
     preparations: PublicSourcePreparations,
+}
+
+impl PreparedPublicRelational {
+    pub(super) fn primitive(
+        request: &PublicWorkflowRouteRequest,
+        uri: shardloom_core::DatasetUri,
+        operation: PreparedVortexRelational,
+        preparations: PublicSourcePreparations,
+    ) -> Self {
+        Self {
+            request: request.clone(),
+            operation,
+            primitive_source: Some(uri),
+            prepared_sources: 1,
+            preparations,
+        }
+    }
+
+    pub(super) fn matches(
+        &self,
+        request: &PublicWorkflowRouteRequest,
+        preparations: &PublicSourcePreparations,
+    ) -> bool {
+        self.request == *request && self.preparations.same_generations(preparations)
+    }
 }
 
 pub(super) fn route(request: &PublicWorkflowRouteRequest) -> Option<PublicWorkflowRoutePlan> {
@@ -105,7 +134,16 @@ fn route_for_sources(
             "relational compatibility normalization requires vortex-write and universal-format-io",
         );
     }
-    if request.execution_policy == "direct" {
+    // A native file already satisfies the direct policy. A compatibility
+    // input or a registered relation still needs ordinary source admission.
+    if request.execution_policy == "direct"
+        && (normalization_required
+            || request.input_format.as_deref() != Some("vortex")
+            || request
+                .source_bindings
+                .values()
+                .any(|binding| binding.input_format != "vortex"))
+    {
         return denied("relational execution requires native Vortex normalization");
     }
     if request.materialization_policy == "zero_decode"
@@ -168,26 +206,23 @@ pub(super) fn run(
     session: &mut PublicExecutionSession,
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> ExitCode {
-    run_with_source(
+    run_with_preparations(
         request,
         plan,
         format,
         session,
         Vec::new(),
-        None,
         PublicSourcePreparations::default(),
         admission,
     )
 }
 
-#[allow(clippy::too_many_arguments)] // Preserve the shared route/report contract and its caller-owned admission.
-pub(super) fn run_with_source(
+pub(super) fn run_with_preparations(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
     session: &mut PublicExecutionSession,
     extra_fields: Vec<(String, String)>,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> ExitCode {
@@ -197,7 +232,6 @@ pub(super) fn run_with_source(
         format,
         session,
         extra_fields,
-        source,
         preparations,
         admission,
     ) {
@@ -210,20 +244,18 @@ pub(super) fn run_with_source(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Reuse the route's prepared source, result cache and admission together.
 fn execute(
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
     session: &mut PublicExecutionSession,
     extra_fields: Vec<(String, String)>,
-    source: Option<shardloom_vortex::resident_session::PreparedVortexSource>,
     preparations: PublicSourcePreparations,
     admission: &crate::command_context::CommandAdmission<'_>,
 ) -> Result<(), ShardLoomError> {
     admission.check()?;
     let reused = session.relational.as_ref().is_some_and(|entry| {
-        entry.request == *request && entry.preparations.same_generations(&preparations)
+        entry.primitive_source.is_none() && entry.matches(request, &preparations)
     }) && !sources::has_file_collection(
         &sources::source_statement(request)?,
         request,
@@ -235,8 +267,7 @@ fn execute(
         session.clear_operation_slots();
         let native_session = admission.native_session()?.clone();
         let cancellation = admission.cancellation();
-        let cache_enabled =
-            preparations.sources.is_empty() && request.execution_policy != "prepare_once";
+        let cache_enabled = preparations.is_empty() && request.execution_policy != "prepare_once";
         let mut cache_lookup = |uri: &shardloom_core::DatasetUri| {
             if !cache_enabled {
                 return Ok(None);
@@ -247,13 +278,13 @@ fn execute(
         };
         let (operation, _, prepared_sources) = sources::prepare_workflow_in_session(
             request,
-            source,
             preparations.clone(),
             &native_session,
             &cancellation,
             Some(&mut cache_lookup),
         )?;
         session.relational = Some(PreparedPublicRelational {
+            primitive_source: None,
             request: request.clone(),
             operation,
             prepared_sources,
@@ -650,7 +681,7 @@ pub(super) fn append_execution(
 }
 
 #[allow(clippy::too_many_lines)]
-fn append_execution_with_footer_open(
+pub(super) fn append_execution_with_footer_open(
     fields: &mut Vec<(String, String)>,
     result: &ExecutedVortexRelational,
     reused: bool,
@@ -766,7 +797,15 @@ fn append_execution_with_footer_open(
         ("runtime_execution".into(), "true".into()),
         (
             "execution".into(),
-            "native_vortex_relational_performed".into(),
+            if fields
+                .iter()
+                .any(|(key, value)| key == "mode" && value == "native_vortex_primitive_row_export")
+            {
+                "native_vortex_primitive_row_export_performed"
+            } else {
+                "native_vortex_relational_performed"
+            }
+            .into(),
         ),
         (
             "source_io_performed".into(),

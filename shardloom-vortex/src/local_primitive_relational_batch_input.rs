@@ -1517,7 +1517,7 @@ impl VortexRelationalBatchInput<'_, '_> {
         cancellation: &CancellationToken,
     ) -> Result<super::ExecutedOwnedVortexRelational> {
         self.prepared
-            .retain_complete_result(cancellation, false, Some(self.input))
+            .retain_complete_result(cancellation, Some(self.input), |_, _| Ok(()))
     }
 
     /// Deliver Arrow batches incrementally from the same admitted native query.

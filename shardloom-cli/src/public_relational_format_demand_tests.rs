@@ -68,10 +68,9 @@ impl Fixture {
     fn prepare(
         request: &PublicWorkflowRouteRequest,
     ) -> Result<PreparedVortexRelational, ShardLoomError> {
-        prepare_with_source(
+        prepare_workflow(
             request.sql_statement.as_ref().unwrap(),
             request,
-            None,
             PublicSourcePreparations::default(),
         )
         .map(|(operation, _)| operation)

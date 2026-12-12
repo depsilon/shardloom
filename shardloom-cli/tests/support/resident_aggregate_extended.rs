@@ -22,12 +22,13 @@ fn worker_retains_wide_and_derived_aggregates_through_complete_public_calls() {
         .collect();
     let aggregate = json!({"measures":measures}).to_string();
     for execution in 1..=3 {
-        completed(
+        completed_by_typed_pipeline(
             &worker.aggregate(&path, &aggregate, None, None, "1", "2"),
             &Value::Object(expected.clone()),
             "1",
             &execution.to_string(),
             execution == 1,
+            execution > 1,
         );
     }
     let aggregate = json!({"group_by":["value"],
@@ -35,7 +36,7 @@ fn worker_retains_wide_and_derived_aggregates_through_complete_public_calls() {
         "measures":[{"function":"count","alias":"frequency"}],
         "order_by":[{"column":"value","descending":true}]}).to_string();
     for execution in 1..=3 {
-        completed_with_footer(
+        completed_by_typed_pipeline(
             &worker.aggregate(&path, &aggregate, None, Some("2"), "1", "2"),
             &json!([{"value":5,"prior":4,"frequency":1},{"value":4,"prior":3,"frequency":1}]),
             "1",

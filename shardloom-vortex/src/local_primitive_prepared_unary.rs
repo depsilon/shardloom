@@ -49,6 +49,7 @@ mod memory;
 mod pivot;
 #[path = "local_primitive_unary_report.rs"]
 mod report;
+pub(super) use report::{Completion, StateUsage};
 #[path = "local_primitive_unary_rolling.rs"]
 mod rolling;
 #[path = "local_primitive_unary_sample.rs"]
@@ -143,7 +144,11 @@ pub(super) fn supports(kind: VortexQueryPrimitiveKind) -> bool {
     )
 }
 
-fn canonical(request: &VortexQueryPrimitiveRequest, file_source: bool) -> Result<()> {
+pub(super) fn declaration_bytes(request: &VortexQueryPrimitiveRequest) -> Result<usize> {
+    usize::try_from(memory::request_bytes(request)?).map_err(vortex_error)
+}
+
+pub(super) fn canonical(request: &VortexQueryPrimitiveRequest, file_source: bool) -> Result<()> {
     if !supports(request.kind)
         || request.source_order_limit == Some(0)
         || request.diagnostics.iter().any(|d| {
@@ -610,17 +615,13 @@ impl BoundUnary {
                 "composed unary state does not admit its selected input types",
             ));
         }
-        let bound = Self::bind(request, dtype, &plan, scope, metadata)?;
-        if bound
-            .melt
+        Self::bind(request, dtype, &plan, scope, metadata)
+    }
+
+    pub(super) fn synthesizes_variant(&self) -> bool {
+        self.melt
             .as_ref()
             .is_some_and(melt::Plan::synthesizes_variant)
-        {
-            return Err(ShardLoomError::NotImplemented(
-                "prepared native unary: composed melt does not synthesize mixed scalar Variant values; no fallback execution was attempted".into(),
-            ));
-        }
-        Ok(bound)
     }
 
     pub(super) fn fields(&self) -> &[(String, DType)] {
@@ -750,7 +751,7 @@ impl BoundUnary {
         batch_rows: usize,
         produce: impl FnOnce(&mut dyn FnMut(ArrayRef) -> Result<()>) -> Result<()>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<report::StateUsage> {
+    ) -> Result<(report::StateUsage, usize)> {
         let rows = super::completed_result::CompletedRows::streaming_native(
             self.fields.clone(),
             context.memory(),
@@ -775,9 +776,9 @@ impl BoundUnary {
             Ok(())
         })?;
         let usage = state.usage();
-        state.finish(self, context, &mut output)?;
+        let before_limit = state.finish(self, context, &mut output)?;
         output.finish(context)?;
-        Ok(usage)
+        Ok((usage, before_limit))
     }
 
     fn bind(

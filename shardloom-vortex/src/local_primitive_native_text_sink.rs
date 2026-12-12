@@ -296,7 +296,7 @@ pub(super) fn write(
         plan.source.is_source() && !plan.metadata_pruned && plan.row_count > 0;
     evidence.side_effects.data_read = evidence.upstream_scan_called;
     evidence.side_effects.data_decoded = evidence.upstream_scan_called;
-    evidence.side_effects.row_read = evidence.upstream_scan_called && scalars_materialized > 0;
+    evidence.side_effects.row_read = scalars_materialized > 0;
     evidence.side_effects.write_io = true;
     evidence.side_effects.data_materialized = rows > 0;
     evidence.materialization_boundary_reported = true;

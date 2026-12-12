@@ -1,6 +1,6 @@
 """Connected SQL/DataFrame binding through the actual native execution owner."""
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import gc
 from pathlib import Path
@@ -120,6 +120,85 @@ class ConnectedProgrammingTests(unittest.TestCase):
         self.assertEqual(result.to_rows(), ({"expression_1": "count(*) AS rows",
             "expression_2": "sum(metric) AS total_metric", "expression_3": "WHERE metric >= 0",
             "expression_4": "GROUP BY group_key"},))
+
+    def test_typed_stages_keep_parameterized_snapshot_and_one_shot_owners(self):
+        from shardloom import functions as f
+
+        context = self.context(128 << 20)
+        opened = []
+
+        def batches():
+            opened.append(True)
+            yield [{"value": n, "tag": t} for n, t in
+                   [(0, "zero"), (1, "  ok "), (2, None), (3, "other"), (4, "Ship")]]
+
+        source = context.from_batches(batches, schema={"value": "int64", "tag": "utf8"}, streaming=True)
+        context.register("numbers", source)
+        parent = context.sql("SELECT value,tag FROM numbers WHERE value >= :start", parameters={"start": 1})
+        context.register("numbers", context.sql("SELECT 99 AS value, 'new' AS tag"), replace=True)
+        context.drop_view("numbers")
+        del source
+        gc.collect()
+        with patch("shardloom._relational_sql._render_stages", side_effect=AssertionError("rendered typed stage")):
+            number, tag = f.col("value"), f.col("tag")
+            frame = (parent.filter((number >= 0) & (~(number == 3) | tag.is_null()))
+                     .select(["value", (number * f.lit(2) + 1).alias("cost"),
+                              tag.trim().upper().alias("tag"), tag.is_not_null().alias("known")])
+                     .sort("cost", descending=True, nulls="last").limit(3, offset=1))
+            self.assertEqual(frame.explain(check=True).field("source_count"), "1")
+            self.assertEqual([(name, dtype.name) for name, dtype in frame.schema()],
+                             [("value", "int64"), ("cost", "int64"), ("tag", "utf8"), ("known", "bool")])
+            with self.assertRaisesRegex(self.sl.ShardLoomCommandError, "memory reservation denied"):
+                frame.collect(memory_bytes=1024, max_parallelism=1)
+            self.assertEqual(opened, [])
+            result = frame.collect(check=True)
+            self.assertEqual(opened, [True])
+            self.assertEqual(result.to_rows(), (
+                {"value": 2, "cost": 5, "tag": None, "known": False},
+                {"value": 1, "cost": 3, "tag": "OK", "known": True},
+            ))
+            self.assertFalse(result.envelope.fallback.attempted)
+
+    def test_resident_input_checks_result_admission_before_consuming_and_can_retry(self):
+        context = self.context()
+        opened = []
+
+        def batches():
+            opened.append(True)
+            yield [{"id": 7}]
+
+        frame = context.from_batches(batches, schema={"id": "int64"})
+        with self.assertRaisesRegex(self.sl.ShardLoomCommandError, "memory reservation denied"):
+            frame.collect(memory_bytes=64 << 10, max_parallelism=1)
+        self.assertEqual(opened, [])
+        self.assertEqual(frame.collect().to_rows(), ({"id": 7},))
+        self.assertEqual(opened, [True])
+
+    def test_typed_literal_snapshots_preserve_public_text_and_raw_sql_scope(self):
+        from dataclasses import replace
+        from shardloom import functions as f
+
+        context = self.context()
+        payload = bytearray(b"original")
+        instant = datetime(2026, 1, 2, 0, 0, 0, 123, tzinfo=timezone(timedelta(hours=2)))
+        with patch("shardloom._relational_sql._render_stages", side_effect=AssertionError("rendered typed stage")):
+            source = context.range(0, 3, column="n")
+            result = source.select(
+                f.col("n").alias("number"), f.lit(instant).alias("instant"),
+                f.lit(Decimal("1.230")).alias("amount"), f.lit(payload).alias("payload"),
+                (f.col("n") > 0).alias("positive"),
+            ).filter(f.col("number") == 1)
+            payload[:] = b"changed"
+            self.assertEqual(result.collect().to_rows(), ({
+                "number": 1, "instant": datetime(2026, 1, 1, 22, 0, 0, 123),
+                "amount": Decimal("1.230"), "payload": b"original", "positive": True,
+            },))
+        self.assertIn("n AS number", result.statement)
+        # A manually constructed SQL expression can have the same spelling
+        # as a typed one. Replacing its text must never reuse stale operands.
+        raw = replace((f.col("n") + 1).alias("shift"), sql="n + 4 AS shift")
+        mixed = source.select(raw, f.col("n").alias("original")).filter("shift > 5")
+        self.assertEqual(mixed.collect().to_rows(), ({"shift": 6, "original": 2},))
 
     def test_deep_mixed_pipeline_preserves_domains_and_preflight_before_producer(self):
         context = self.context(256 << 20)

@@ -316,18 +316,30 @@ fn native_relational_sql_explode_repeats_over_ordered_renamed_nested_payloads() 
 fn native_relational_sql_unary_mixed_melt_does_not_widen_scalar_admission() {
     let path = fixture();
     let payload = r#"{"id_columns":[],"value_columns":["value","metric"],"variable_column":"field","value_column":"amount"}"#;
+    let statement = format!("SELECT * FROM MELT((SELECT * FROM '{path}'), '{payload}') AS u");
+    let expected = (1..=5)
+        .flat_map(|value| {
+            [
+                json!({"field": "value", "amount": value}),
+                json!({"field": "metric", "amount": 10 * value}),
+            ]
+        })
+        .collect::<Vec<_>>();
+    verify(&statement, &json!(expected));
+
+    // Mixed values can be carried and delivered, never compared as scalar keys.
     let error = prepare(
-        &format!("SELECT * FROM MELT((SELECT * FROM '{path}'), '{payload}') AS u"),
+        &format!("{statement} ORDER BY amount"),
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
         |leaf| DatasetUri::new(leaf.path.to_string_lossy().into_owned()),
     )
     .err()
-    .expect("mixed scalar domains produce Variant, outside this composition contract");
-    assert!(matches!(error, ShardLoomError::NotImplemented(_)));
+    .expect("mixed scalar domains cannot supply an ordering key");
+    assert!(matches!(error, ShardLoomError::InvalidOperation(_)));
     let message = error.to_string();
     assert!(
-        message.contains("composed melt does not synthesize mixed scalar Variant values"),
+        message.contains("Variant values are payload-only"),
         "{message}"
     );
     assert!(message.contains("no fallback execution was attempted"));

@@ -48,6 +48,7 @@ impl ExecutedVortexRelational {
             _file_scan_metadata: file_scan_metadata,
             _pipeline_metadata: pipeline_metadata,
             primitive_execution: self.primitive_execution.clone(),
+            unary_completion: self.unary_completion.clone(),
             provider_selection_reason: self.provider_selection_reason,
             resources: self.resources,
             float_policy: self.float_policy,

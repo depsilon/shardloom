@@ -1,16 +1,11 @@
 //! Structured primitive declarations use the existing native expression plan.
 //! Vortex arrays and every writer retain the admitted source's session.
 
-use super::{CancellationToken, PreparedVortexSource, Result, VortexLocalPrimitiveExecutionPolicy};
+use super::Result;
 use crate::{
     VortexStructuredProjectionExpr,
-    local_primitives::prepared_relational::{
-        PreparedVortexRelational, prepare_relational_from_source_controlled,
-    },
     query_primitive::VortexQueryPrimitiveRequest,
-    relational_query::{
-        VortexRelationalLimit, VortexRelationalPlan, VortexRelationalProject, VortexRelationalScan,
-    },
+    relational_query::{VortexRelationalLimit, VortexRelationalPlan, VortexRelationalProject},
 };
 use shardloom_core::{ExprId, Expression, ExpressionKind};
 
@@ -41,35 +36,6 @@ pub(super) fn annotate_report(
                 .is_none_or(|limit| report.rows_written < limit);
     }
     Ok(())
-}
-
-pub(super) fn prepare(
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    source: PreparedVortexSource,
-    cancellation: &CancellationToken,
-) -> Result<PreparedVortexRelational> {
-    cancellation.check()?;
-    let uri = request
-        .source_uri
-        .clone()
-        .ok_or_else(|| super::failed("structured source URI is absent"))?;
-    prepare_relational_from_source_controlled(
-        uri.clone(),
-        source,
-        policy,
-        |_| {
-            plan(
-                request,
-                VortexRelationalPlan::Scan(VortexRelationalScan {
-                    source_uri: uri,
-                    projection: request.projection.clone(),
-                    predicate: request.predicate.clone(),
-                }),
-            )
-        },
-        cancellation,
-    )
 }
 
 pub(super) fn plan(

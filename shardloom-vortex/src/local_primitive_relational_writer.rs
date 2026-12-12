@@ -7,9 +7,12 @@ use super::{
 };
 use shardloom_core::{ColumnRef, DatasetUri};
 
+#[cfg(feature = "vortex-write")]
 #[path = "local_primitive_relational_writer_fanout.rs"]
 mod fanout;
+#[cfg(feature = "vortex-write")]
 pub use fanout::{VortexRelationalOutputReplay, WrittenVortexRelationalFanout};
+#[cfg(feature = "vortex-write")]
 #[path = "local_primitive_relational_writer_report.rs"]
 mod report_copy;
 
@@ -19,6 +22,7 @@ pub struct WrittenVortexRelational {
     pub output: VortexLocalPrimitiveRowExportReport,
 }
 
+#[cfg(feature = "vortex-write")]
 impl WrittenVortexRelational {
     /// Primitive frontends expose one complete report, so include the input
     /// execution's effects as well as the terminal adapter's work.
@@ -57,6 +61,7 @@ impl PreparedVortexRelational {
     /// original Rust API; its entries carry copies of the same execution report.
     /// # Errors
     /// Propagates query, adapter, destination, generation and publication errors.
+    #[cfg(feature = "vortex-write")]
     pub fn write_many(
         &self,
         targets: &[(std::path::PathBuf, VortexLocalPrimitiveRowExportFormat)],
@@ -68,6 +73,7 @@ impl PreparedVortexRelational {
     /// Use one cancellation owner for fanout execution and pre-publication validation.
     /// # Errors
     /// Propagates cancellation and the ordinary fanout/source/adapter failures.
+    #[cfg(feature = "vortex-write")]
     pub fn write_many_controlled(
         &self,
         targets: &[(std::path::PathBuf, VortexLocalPrimitiveRowExportFormat)],
@@ -94,6 +100,7 @@ impl PreparedVortexRelational {
     /// # Errors
     /// Rejects aliases of either input, unsupported output schemas, resource
     /// denial and changed source generations. Failure never publishes a prefix.
+    #[cfg(feature = "vortex-write")]
     pub fn write(
         &self,
         path: &std::path::Path,
@@ -124,6 +131,8 @@ impl PreparedVortexRelational {
         cancellation: &CancellationToken,
         input: Option<super::batch_input::Provider<'_>>,
     ) -> Result<WrittenVortexRelational> {
+        #[cfg(feature = "vortex-write")]
+        let cancellation = &super::BoundSpill::token(self.spill.as_ref(), cancellation);
         let sampling = self.begin_sampling_call()?;
         self.validate_batch_provider(input.is_some())?;
         let mut written =
@@ -200,6 +209,7 @@ impl PreparedVortexRelational {
         Ok(written)
     }
 
+    #[cfg(feature = "vortex-write")]
     fn validate_writer_destination(
         &self,
         path: &std::path::Path,
@@ -212,12 +222,12 @@ impl PreparedVortexRelational {
                 return Err(failed("source and output must be different files"));
             }
         }
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         for source in &self.preparation_sources {
             source.validate_generation()?;
             source.validate_destination(path)?;
         }
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         for source in &self.batch_sources {
             if let Some(source) = &source.local {
                 source.source.validate_destination(path)?;
@@ -259,7 +269,9 @@ impl PreparedVortexRelational {
             None,
             self.sources.clone(),
         )?;
-        #[cfg(feature = "universal-format-io")]
+        #[cfg(feature = "vortex-write")]
+        let plan = plan.with_file_projection(root.is_file_projection());
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         let plan = plan
             .with_preparation_sources(self.preparation_sources.clone())
             .with_columnar_sources(

@@ -74,7 +74,7 @@ fn consume(
     assert_eq!(session.snapshot().memory.reserved_bytes, baseline);
     drop(bound);
     assert_eq!(session.snapshot().memory.reserved_bytes, 0);
-    result.map(|usage| (rows, usage))
+    result.map(|(usage, _)| (rows, usage))
 }
 
 fn sample(fraction: bool) -> VortexQueryPrimitiveRequest {

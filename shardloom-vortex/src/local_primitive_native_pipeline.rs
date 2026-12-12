@@ -4,7 +4,6 @@
 //! pre-execution resource-policy changes. Execution never retries that declaration
 //! after a kernel error. There is no whole-query provider-or-general dispatcher.
 
-#[cfg(test)]
 use super::PreparedRoot;
 use super::{
     CancellationToken, Metrics, NativeExecutionContext, Node, NodeKind, PreparedVortexRelational,
@@ -59,13 +58,31 @@ impl Node {
     pub(super) fn has_file_kernel(&self) -> bool {
         matches!(self.kind, NodeKind::FileKernel(_))
     }
+
+    /// The whole result consists of bounded native file slices. A projection
+    /// somewhere below a join, sort or residual does not prove this property.
+    pub(super) fn is_file_projection(&self) -> bool {
+        matches!(&self.kind, NodeKind::FileKernel(kernel) if kernel.operation.is_projection())
+    }
+}
+
+/// A primitive's spill permission belongs only to the equivalent complete
+/// kernel. A child must never inherit a parent's run policy.
+#[derive(Clone, Copy)]
+pub(super) enum FileKernels<'a> {
+    Equivalent(Option<&'a crate::VortexQueryPrimitiveRequest>),
+    /// A relational spill grant changes stateful providers only. A footer
+    /// count needs neither a run buffer nor spill permissions.
+    #[cfg(feature = "vortex-write")]
+    MetadataOnly,
+    Disabled,
 }
 
 struct Compiler<'a> {
     sources: &'a [PreparedVortexSource],
     session: &'a ResidentVortexSession,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    file_kernels: bool,
+    file_kernels: FileKernels<'a>,
     cancellation: &'a CancellationToken,
     context: Option<&'a NativeExecutionContext<'a>>,
 }
@@ -76,7 +93,7 @@ pub(super) fn compile(
     sources: &[PreparedVortexSource],
     session: &ResidentVortexSession,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    file_kernels: bool,
+    file_kernels: FileKernels<'_>,
     cancellation: &CancellationToken,
 ) -> Result<()> {
     Compiler {
@@ -91,12 +108,19 @@ pub(super) fn compile(
 }
 
 impl Compiler<'_> {
-    fn node(&self, node: &mut Node) -> Result<()> {
+    fn node(&mut self, node: &mut Node) -> Result<()> {
         self.cancellation.check()?;
+        let admitted = self.file_kernels;
+        if matches!(admitted, FileKernels::Equivalent(Some(_))) {
+            self.file_kernels = FileKernels::Disabled;
+        }
         // This is policy compilation before execution, never failure recovery.
-        if matches!(node.kind, NodeKind::FileKernel(_)) {
-            if self.file_kernels {
-                return Ok(());
+        if let NodeKind::FileKernel(ref existing) = node.kind {
+            match (admitted, existing.operation.is_metadata_count()) {
+                (FileKernels::Equivalent(None), _) => return Ok(()),
+                #[cfg(feature = "vortex-write")]
+                (FileKernels::MetadataOnly, true) => return Ok(()),
+                _ => {}
             }
             let NodeKind::FileKernel(kernel) =
                 std::mem::replace(&mut node.kind, NodeKind::Unadmitted)
@@ -105,7 +129,7 @@ impl Compiler<'_> {
             };
             node.kind = *kernel.declaration;
         }
-        if self.file_kernels
+        if !matches!(admitted, FileKernels::Disabled)
             && let Some(index) = provider::single_file(node)
         {
             let source = self
@@ -119,6 +143,7 @@ impl Compiler<'_> {
                 self.session.memory(),
                 self.session.float_policy(),
                 self.context,
+                admitted,
             )?;
             if let Some(operation) = selection.provider {
                 let declaration = Box::new(std::mem::replace(&mut node.kind, NodeKind::Unadmitted));
@@ -138,6 +163,13 @@ impl Compiler<'_> {
                 "native_pipeline_missing_operator: no native implementation was admitted",
             )),
             NodeKind::FileKernel(_) => unreachable!("compiled kernel returned above"),
+            NodeKind::Scan {
+                source: super::ScanSource::File(_),
+                columns,
+                ..
+            } if columns.is_empty() && node.fields.is_empty() => Err(failed(
+                "column-free Vortex input requires an admitted metadata count",
+            )),
             NodeKind::Scan { .. }
             | NodeKind::Outer
             | NodeKind::RecursiveInput(_)
@@ -240,9 +272,13 @@ impl PreparedVortexRelational {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         #[cfg(feature = "vortex-write")]
-        let file_kernels = self.spill.is_none();
+        let file_kernels = if self.spill.is_none() {
+            FileKernels::Equivalent(None)
+        } else {
+            FileKernels::MetadataOnly
+        };
         #[cfg(not(feature = "vortex-write"))]
-        let file_kernels = true;
+        let file_kernels = FileKernels::Equivalent(None);
         Compiler {
             sources: &self.sources,
             session: &self.session,
@@ -252,6 +288,33 @@ impl PreparedVortexRelational {
             context: Some(context),
         }
         .node(node)
+    }
+
+    /// Enforce a metadata-only answer on a complete, statically bound count.
+    /// A held compatibility source must still certify its cardinality at use.
+    /// # Errors
+    /// Rejects deferred, computed and row-reading plans. If a source cannot
+    /// prove the answer during execution the operation fails before scanning.
+    pub fn require_metadata_count(&mut self) -> Result<()> {
+        if self.is_file_metadata_count() {
+            return Ok(());
+        }
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if let PreparedRoot::Bound(root) = &self.root
+            && super::metadata_count::eligible_root(root)
+        {
+            self.metadata_count_required = true;
+            return Ok(());
+        }
+        Err(failed(
+            "zero_decode requires an admitted metadata count; choose bounded materialization",
+        ))
+    }
+
+    pub(super) fn is_file_metadata_count(&self) -> bool {
+        matches!(&self.root, PreparedRoot::Bound(root)
+            if matches!(&root.kind, NodeKind::FileKernel(kernel)
+                if kernel.operation.is_metadata_count()))
     }
 
     #[cfg(test)]
@@ -268,7 +331,7 @@ impl PreparedVortexRelational {
                 &self.sources,
                 &self.session,
                 self.policy,
-                false,
+                FileKernels::Disabled,
                 &CancellationToken::default(),
             )?;
         }
@@ -291,6 +354,7 @@ pub(super) struct Evidence {
     // Summaries own credit even after a deferred operator has been released.
     summaries: RefCell<[Option<KernelSummary>; 4]>,
     keep_root_report: Cell<bool>,
+    pub(super) root_file_projection: Cell<bool>,
     last_kernel: RefCell<Option<provider::Executed>>,
 }
 
@@ -342,6 +406,7 @@ fn summary_bytes(
 impl Evidence {
     pub(super) fn begin_root(&self, root: &Node) {
         self.keep_root_report.set(root.has_file_kernel());
+        self.root_file_projection.set(root.is_file_projection());
     }
 
     pub(super) fn record(

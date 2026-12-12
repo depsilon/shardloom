@@ -382,7 +382,9 @@ fn lower_aggregate(
         return None;
     }
     let input = input(input_node, source)?;
-    let anchor = constant_group_anchor(&input, aggregate, source)?;
+    // COUNT(*) needs no row carrier. Resolve the optional constant
+    // anchor only when lowering a computed group expression.
+    let anchor = constant_group_anchor(&input, aggregate, source);
     let mut used = Vec::new();
     let mut groups = Vec::new();
     let mut expressions = Vec::new();
@@ -392,7 +394,7 @@ fn lower_aggregate(
         if value.column() == Some(key.as_str()) {
             groups.push(ColumnRef::new(key).ok()?);
         } else {
-            expressions.push(value.group(key.as_str(), anchor)?);
+            expressions.push(value.group(key.as_str(), anchor?)?);
         }
     }
     // Mixed raw/computed keys must preserve the bound declaration's ordering.
@@ -411,7 +413,7 @@ fn lower_aggregate(
         expressions = aggregate
             .groups
             .iter()
-            .map(|(name, _)| input.columns.get(name)?.group(name, anchor))
+            .map(|(name, _)| input.columns.get(name)?.group(name, anchor?))
             .collect::<Option<Vec<_>>>()?;
         groups.clear();
     }
@@ -442,14 +444,15 @@ fn lower_aggregate(
     if input.evaluated.iter().any(|value| !used.contains(&value)) {
         return None;
     }
-    // COUNT(*) has its own metadata/filtered-count provider. A range, HAVING,
-    // or ordering retains the aggregate path so those operators remain real.
+    // An ungrouped COUNT(*) always emits one row, even for an empty file.
+    // A positive LIMIT at offset zero preserves that row. Keep any range
+    // that could suppress it, HAVING and ordering on the aggregate path.
     if groups.is_empty()
         && expressions.is_empty()
         && measures.len() == 1
         && measures[0].function.eq_ignore_ascii_case("count")
         && measures[0].column.is_none()
-        && limit.is_none()
+        && limit.is_none_or(|(count, offset)| count > 0 && offset == 0)
         && order.is_none()
         && having.is_empty()
     {

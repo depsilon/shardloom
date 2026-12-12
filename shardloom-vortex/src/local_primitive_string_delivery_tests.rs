@@ -238,7 +238,7 @@ fn native_string_worker_fanout_computes_once_and_reopens_complete_native_output(
         &targets,
         false,
         policy(),
-        &source,
+        source.clone(),
         &CancellationToken::default(),
     )
     .unwrap();

@@ -249,6 +249,17 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             finally:
                 cli.close()
 
+    def assert_execution_shape(self, get, invocations, bound, physical):
+        proof = get("local_primitive_native_io_pushdown_proof_basis").split()
+        self.assertIn(f"native_pipeline_operator_invocations={invocations}", proof)
+        shapes = [field for field in proof if field.startswith(
+            ("native_bound_shape_v1=", "native_physical_shape_v1=")
+        )]
+        if shapes or os.environ.get("SHARDLOOM_REQUIRE_PLAN_OBSERVATION") == "1":
+            self.assertEqual(shapes, [
+                f"native_bound_shape_v1={bound}", f"native_physical_shape_v1={physical}",
+            ])
+
     def all_surfaces(self, frame, relation, statement, report_checks=None, *, file_binding=None,
                      execution_session=None, resources=(128 << 20, 2), report_check=None):
         """Execute complete declarations through five real public entry points."""
@@ -336,10 +347,56 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     items = [f"{column} AS total" for column in columns]
                     typed = self.native.Relation.scan(str(path)).project([
                         ("total", self.native.Expression.column(column)) for column in columns])
-                    self.refuse_all_surfaces(
-                        ctx.read_parquet(path).select(*items), typed, f"SELECT {', '.join(items)} FROM '{path}'",
-                        'column "absent" is not present' if len(items) == 1 else 'duplicate projected column name "total"',
-                        compare_first=True)
+                    for selection in (items, [sl.col(name).alias("total") for name in columns]):
+                        self.refuse_all_surfaces(
+                            ctx.read_parquet(path).select(*selection), typed, f"SELECT {', '.join(items)} FROM '{path}'",
+                            'column "absent" is not present' if len(items) == 1 else 'duplicate projected column name "total"',
+                            compare_first=True)
+
+    def test_typed_hidden_cast_validation_demand_and_shape_match_all_surfaces(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            path = Path(directory) / "orders.parquet"
+            parquet.write_table(self.pa.table({
+                "id": [0, 1, 2], "bad": ["1", "x", "3"], "unused": [3, 2, 1],
+            }), path, row_group_size=1)
+            frame = ctx.read_parquet(path)
+            source = self.native.Relation.scan(str(path))
+            col = self.native.Expression.column
+
+            # A failing computed field remains observable even when the outer
+            # projection drops it. Check the first error before the tolerant case.
+            self.refuse_all_surfaces(
+                frame.select(sl.col("id"), sl.col("bad").cast("int64").alias("hidden")).select(sl.col("id")),
+                source.project([("id", col("id")), ("hidden", col("bad").cast("int64"))]).project([("id", col("id"))]),
+                f"SELECT id FROM (SELECT id, CAST(bad AS BIGINT) AS hidden FROM '{path}') AS input",
+                "value cannot be converted to the bound scalar dtype", compare_first=True)
+
+            typed = source.project([("id", col("id")), ("hidden", col("bad").cast("int64", tolerant=True))])
+            typed = typed.filter(col("hidden").is_not_null()).project([("id", col("id"))])
+            selected = frame.select(sl.col("id"), sl.col("bad").try_cast("int64").alias("hidden"))
+            selected = selected.filter(sl.col("hidden").is_not_null()).select(sl.col("id"))
+            statement = (f"SELECT id FROM (SELECT id, TRY_CAST(bad AS BIGINT) AS hidden FROM '{path}') AS input "
+                         "WHERE hidden IS NOT NULL")
+            reads = []
+
+            def check(get):
+                shape = "project1/filter/project2.col.try_cast/batch2"
+                self.assert_execution_shape(get, 4, shape, shape)
+                reads.append(int(get("native_source_demand_data_read_bytes")))
+
+            tables = self.all_surfaces(selected, typed, statement, {
+                "native_source_demand_available_columns": "3",
+                "native_source_demand_projected_columns": "2",
+            }, report_check=check, file_binding=(path, "parquet"))
+            for table in tables:
+                self.assertEqual(table.schema, self.pa.schema([("id", self.pa.int64())]))
+                self.assertEqual(table.to_pylist(), [{"id": 0}, {"id": 2}])
+            # SQL and workflow share the typed session's exact source coverage.
+            self.assertGreater(reads[0], 0)
+            self.assertEqual(reads, [reads[0], reads[0], 0, 0, reads[0]])
 
     def test_expression_reuse_and_single_evaluation_match_all_five_surfaces(self):
         import datetime as dt
@@ -2413,7 +2470,7 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                                dict(k=9, region="south", active=0)]).write_vortex(customers, check=True)
                 # The native file comes first. Its format alone cannot determine
                 # whether this action needs a compatibility input adapter.
-                joined = ctx.read_vortex(customers).filter("active=1").join(
+                joined = ctx.read_vortex(customers).filter(f.col("active") == 1).join(
                     ctx.read_parquet(orders), on="k").select(
                         "f.region AS region", "d.day AS day", "d.amount AS amount")
                 daily = joined.group_by("region", "day").agg(daily=f.sum("amount"))
@@ -2447,14 +2504,11 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 def check_report(wanted, width):
                     reads = []
                     def record(get):
-                        proof = get("local_primitive_native_io_pushdown_proof_basis").split()
-                        self.assertIn("native_pipeline_operator_invocations=7", proof)
-                        shapes = [field for field in proof if field.startswith("native_bound_shape_v1=")]
-                        if shapes or os.environ.get("SHARDLOOM_REQUIRE_PLAN_OBSERVATION") == "1":
-                            self.assertEqual(shapes, [
-                                "native_bound_shape_v1=limit0+3/sorta_Some(3)/row_number0.d_d_d_/"
-                                "framed.Sum1.a_/group2.Sum/Inner1.3(filter/file3,batch3)"
-                            ])
+                        parent = ("limit0+3/sorta_Some(3)/row_number0.d_d_d_/"
+                                  "framed.Sum1.a_/group2.Sum/Inner1.3")
+                        self.assert_execution_shape(
+                            get, 7, parent + "(filter/file3,batch3)", parent + "(file_projection,batch3)",
+                        )
                         # SQL and workflow reuse the typed caller's session.
                         # The frame, typed caller and CLI each open a fresh generation.
                         reused = len(reads) in (2, 3)
@@ -2719,11 +2773,37 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     "local_primitive_scan_metadata_completed": "true",
                     "local_primitive_footer_dtype_summary": "not_required_for_exact_footer_count",
                     "local_primitive_embedded_layout_status": "footer_row_count_available",
-                })
+                }, report_check=lambda get: self.assert_execution_shape(
+                    get, 1, "group0.Count/file1", "file_count",
+                ))
                 for table in tables:
                     self.assertEqual(table.to_pylist(), [{"record_total": expected}])
                     self.assertEqual(table.schema.field("record_total").type, pa.uint64())
                     self.assertEqual(table.schema, tables[0].schema)
+
+    def test_scalar_aggregate_offset_preserves_empty_schema_on_every_surface(self):
+        import shardloom as sl
+
+        client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+        self.addCleanup(client.close)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "offset.vortex"
+            data = self.session.from_arrow(self.pa.table({"amount": [3, None, 7]}))
+            relation = self.native.Relation.scan("memory://input")
+            self.session.plan(relation, sources=[("memory://input", data)]).write(path, "write_vortex")
+            frame = sl.read_vortex(path, client=client).agg("COUNT(*) AS n", "SUM(amount) AS total")
+            typed = self.native.Relation.scan(str(path)).aggregate(
+                [], [("count", None, "n"), ("sum", "amount", "total")])
+            sql = f"SELECT COUNT(*) AS n, SUM(amount) AS total FROM '{path}'"
+            for offset, expected in ((0, [{"n": 3, "total": 10}]), (1, []), (2, [])):
+                with self.subTest(offset=offset):
+                    tables = self.all_surfaces(
+                        frame.limit(1, offset=offset), typed.limit(1, offset=offset),
+                        f"{sql} LIMIT 1 OFFSET {offset}")
+                    for table in tables:
+                        self.assertEqual(table.to_pylist(), expected)
+                        self.assertEqual(table.column_names, ["n", "total"])
+                        self.assertEqual(table.schema, tables[0].schema)
 
     def test_direct_parquet_metadata_count_all_five_surfaces_and_owned_outputs(self):
         if __package__:

@@ -127,6 +127,59 @@ fn completed_with_footer(
     footer_opened: bool,
     lowering_reused: bool,
 ) {
+    assert_eq!(field(result, "local_primitive_report_present"), "true");
+    completed_result(
+        result,
+        expected,
+        opens,
+        executions,
+        footer_opened,
+        lowering_reused,
+    );
+}
+
+// A transformed input can require the typed projection and checked arithmetic
+// stages. It must retain their real evidence, never a synthetic kernel report.
+fn completed_by_typed_pipeline(
+    result: &Value,
+    expected: &Value,
+    opens: &str,
+    executions: &str,
+    footer_opened: bool,
+    lowering_reused: bool,
+) {
+    assert_eq!(field(result, "local_primitive_report_present"), "false");
+    assert_eq!(field(result, "runtime_execution"), "true");
+    assert_eq!(
+        field(result, "relational_provider_selection_reason"),
+        "native_operator_pipeline"
+    );
+    assert_eq!(
+        field(result, "relational_schema_binding"),
+        "during_preparation"
+    );
+    assert_eq!(
+        field(result, "resident_relational_lowering_reused"),
+        lowering_reused.to_string()
+    );
+    completed_result(
+        result,
+        expected,
+        opens,
+        executions,
+        footer_opened,
+        lowering_reused,
+    );
+}
+
+fn completed_result(
+    result: &Value,
+    expected: &Value,
+    opens: &str,
+    executions: &str,
+    footer_opened: bool,
+    lowering_reused: bool,
+) {
     assert_eq!(result["status"], "success", "{result}");
     assert_eq!(
         values(result),
@@ -145,7 +198,6 @@ fn completed_with_footer(
         ("resident_source_opens", opens),
         ("resident_completed_executions", executions),
         ("resident_aggregate_handle_retained", "true"),
-        ("local_primitive_report_present", "true"),
         ("local_primitive_native_io_certificate_emitted", "true"),
         ("local_primitive_native_io_certified", "true"),
         ("local_primitive_execution_certificate_emitted", "false"),
@@ -270,6 +322,26 @@ fn worker_aggregate_source_replacement_fails_once_before_explicit_reprepare() {
 }
 
 #[test]
+fn worker_preserves_aggregate_alias_and_output_cardinality_over_the_count_kernel() {
+    let path = fixture();
+    let mut worker = Worker::new();
+    let aggregate = json!({"measures":[{"function":"count","alias":"shipment_count"}]}).to_string();
+    for (predicate, count) in [(None, 5), (Some("gt:value:3"), 2)] {
+        let result = worker.aggregate(&path, &aggregate, predicate, None, "1", "2");
+        assert_eq!(result["status"], "success", "{result}");
+        assert_eq!(field(&result, "primitive"), "aggregate");
+        assert_eq!(field(&result, "output_row_count"), "1");
+        assert_eq!(field(&result, "output_columns"), "shipment_count");
+        assert_eq!(values(&result), json!([{"shipment_count":count}]));
+        assert_eq!(
+            field(&result, "local_primitive_native_io_certified"),
+            "true"
+        );
+        assert_eq!(field(&result, "data_read"), predicate.is_some().to_string());
+    }
+}
+
+#[test]
 fn worker_reuses_transformed_aggregate_and_rebinds_changed_requests() {
     let path = fixture();
     let mut worker = Worker::new();
@@ -287,7 +359,7 @@ fn worker_reuses_transformed_aggregate_and_rebinds_changed_requests() {
         json!({"measures":[{"function":"avg","column":"metric","alias":"mean_alias","argument_offset":1}]}).to_string();
     for execution in 1..=2 {
         executions += 1;
-        completed_with_footer(
+        completed_by_typed_pipeline(
             &worker.aggregate(&path, &avg, None, None, "1", "2"),
             &json!({"mean_alias":31.0}),
             "1",

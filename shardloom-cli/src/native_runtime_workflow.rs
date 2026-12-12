@@ -72,7 +72,6 @@ impl NativeWorkflowDeclaration {
         }
         let (operation, reusable, _) = workflow::resident_relational::prepare_workflow_in_session(
             &request,
-            None,
             workflow::PublicSourcePreparations::default(),
             session,
             cancellation,

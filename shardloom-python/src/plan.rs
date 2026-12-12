@@ -9,6 +9,7 @@ use pyo3::{prelude::*, types::PyDict};
 use shardloom_core::{ExecutionResources, Result};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_runtime::native::{self, PreparedNativeOperation, SqlSource, SqlSourceBinding};
+use shardloom_vortex::local_primitives::prepared_relational::PreparedVortexRelational;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
@@ -181,6 +182,9 @@ impl PlanCore {
                             .push(reader)?;
                         SqlSource::ColumnarStream(schema)
                     } else {
+                        // Streaming readers stay lazy until the operator starts.
+                        // A resident producer is opened here, before execution.
+                        PreparedVortexRelational::preflight_resident_input(session)?;
                         SqlSource::Memory(reader.collect_resident()?)
                     };
                     bindings.push(SqlSourceBinding {

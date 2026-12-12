@@ -521,9 +521,11 @@ fn footer_aggregate_native_empty_all_null_and_missing_statistic_match_full_scan(
 #[allow(clippy::too_many_lines)] // One complete scalar contract across ordinary/prepared/HAVING/native text exports.
 fn footer_aggregate_native_aliases_having_and_text_exports_share_scalar_contract() {
     let fixture = Fixture::new(19, false);
-    for reject in [false, true] {
+    for (reject_having, offset) in [(false, 0), (true, 0), (false, 1), (true, 2)] {
+        let reject = reject_having || offset != 0;
         let mut request = fixture.request("complete");
         let aggregate = request.simple_aggregate.as_mut().unwrap();
+        aggregate.offset = offset;
         aggregate.measures = vec![
             measure("max", Some(UNSIGNED), "hi"),
             measure("count", None, "n"),
@@ -531,7 +533,7 @@ fn footer_aggregate_native_aliases_having_and_text_exports_share_scalar_contract
         aggregate.having = vec![VortexAggregateHavingExpr::new(
             "n",
             ComparisonOp::Gt,
-            if reject { "20" } else { "0" },
+            if reject_having { "20" } else { "0" },
         )];
         request.projection =
             shardloom_plan::ProjectionRequest::columns(aggregate.projected_columns());
@@ -545,6 +547,7 @@ fn footer_aggregate_native_aliases_having_and_text_exports_share_scalar_contract
             runtime::execute_vortex_local_primitive_with_policy(&request, policy).unwrap();
         assert_metadata(&ordinary, 19, 2);
         assert_eq!(payload(&ordinary)["values"], expected);
+        assert_eq!(ordinary.rows_projected, Some(u64::from(!reject)));
         let prepared = prepare_aggregate(&request, policy).unwrap();
         let result = prepared.execute().unwrap();
         assert_metadata(&result.report, 19, 2);
@@ -567,9 +570,10 @@ fn footer_aggregate_native_aliases_having_and_text_exports_share_scalar_contract
             runtime::VortexLocalPrimitiveRowExportFormat::Jsonl,
             runtime::VortexLocalPrimitiveRowExportFormat::Csv,
         ] {
-            let target = fixture
-                .directory
-                .join(format!("result-{reject}.{}", format.as_str()));
+            let target = fixture.directory.join(format!(
+                "result-{reject_having}-{offset}.{}",
+                format.as_str()
+            ));
             let report = runtime::execute_vortex_local_primitive_row_export_with_policy(
                 &request, &target, format, false, policy,
             )
@@ -1084,4 +1088,14 @@ fn footer_aggregate_native_partitioned_completion_handles_mixed_and_empty_partit
     );
     assert!(rep_s.arrays_read_count > 0);
     assert_eq!(payload(&rep_c)["values"], payload(&rep_s)["values"]);
+    for (mut request, uris) in [(complete_req, stats_uris), (scan_req, scan_uris)] {
+        request.simple_aggregate.as_mut().unwrap().offset = 1;
+        let skipped = runtime::execute_vortex_local_partitioned_primitive_with_policy(
+            &request, &uris, policy,
+        )
+        .unwrap();
+        assert_eq!(skipped.rows_projected, Some(0));
+        assert_eq!(payload(&skipped)["rows"], 0);
+        assert_eq!(payload(&skipped)["values"], json!({}));
+    }
 }

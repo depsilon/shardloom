@@ -609,8 +609,91 @@ mod columnar_compatibility {
     feature = "universal-format-io"
 ))]
 #[test]
-#[allow(clippy::too_many_lines)]
 fn public_numeric_sort_spill_sql_and_dataframe_return_complete_values_and_cleanup() {
+    verify_public_sort_spill(false);
+}
+
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io"
+))]
+#[test]
+fn public_sort_spill_preserves_text_payload_validation_in_collection_and_writers() {
+    verify_public_sort_spill(true);
+}
+
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io"
+))]
+fn assert_sort_spill(report: &serde_json::Value, text: bool) {
+    use complete_result::field_value;
+    let mut names = std::collections::BTreeSet::new();
+    for entry in report["fields"].as_array().unwrap() {
+        let name = entry["key"].as_str().unwrap();
+        assert!(names.insert(name), "duplicate spill report field {name}");
+    }
+    // Unselected non-key text must be validated before truncation. The
+    // bounded numeric kernel instead validates its complete key domain.
+    let prefix = if text {
+        assert_eq!(
+            field_value(report, "relational_spill_strategy"),
+            "stable_native_full_row_two_run_merge"
+        );
+        assert_eq!(field_value(report, "relational_spill_max_open_runs"), "2");
+        assert_eq!(
+            field_value(report, "relational_spill_buffer_bytes"),
+            "4194304"
+        );
+        assert_eq!(
+            field_value(report, "relational_spill_run_block_rows"),
+            "16384"
+        );
+        "relational_spill"
+    } else {
+        assert_eq!(
+            field_value(report, "local_primitive_native_sort_spill_merge_fan_in"),
+            "8"
+        );
+        assert_eq!(
+            field_value(report, "local_primitive_native_sort_spill_run_block_rows"),
+            "1024"
+        );
+        assert!(
+            field_value(
+                report,
+                "local_primitive_native_sort_spill_peak_reserved_bytes"
+            )
+            .parse::<u64>()
+            .unwrap()
+                <= 4_194_304
+        );
+        "local_primitive_native_sort_spill"
+    };
+    let number = |name: &str| {
+        field_value(report, &format!("{prefix}_{name}"))
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert!(number("runs_written") > 8);
+    assert_eq!(number("runs_written"), number("runs_validated"));
+    assert!(number("merge_passes") > 0);
+    assert!((1..=33_554_432).contains(&number("peak_disk_bytes")));
+    assert_eq!(
+        field_value(report, &format!("{prefix}_owned_cleanup_completed")),
+        "true"
+    );
+}
+
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io"
+))]
+#[allow(clippy::too_many_lines)]
+fn verify_public_sort_spill(text: bool) {
     use arrow_array::{Int64Array, RecordBatch, StringArray, UInt64Array};
     use arrow_schema::{DataType, Field, Schema};
     use std::sync::Arc;
@@ -631,13 +714,19 @@ fn public_numeric_sort_spill_sql_and_dataframe_return_complete_values_and_cleanu
     let keys = (0..ROWS)
         .map(|index| (1_i64 << 60) + i64::try_from((index * 37) % 997).unwrap())
         .collect::<Vec<_>>();
-    let labels = (0..ROWS)
-        .map(|index| format!("港-{index}-shipment"))
-        .collect::<Vec<_>>();
+    let destination: arrow_array::ArrayRef = if text {
+        Arc::new(StringArray::from_iter_values(
+            (0..ROWS).map(|index| format!("港-{index}-shipment")),
+        ))
+    } else {
+        Arc::new(UInt64Array::from_iter_values(
+            (0..u64::try_from(ROWS).unwrap()).map(|index| u64::MAX - index),
+        ))
+    };
     let schema = Arc::new(Schema::new(vec![
         Field::new("priority", DataType::Int64, false),
         Field::new("shipment_sequence", DataType::UInt64, false),
-        Field::new("destination", DataType::Utf8, false),
+        Field::new("destination", destination.data_type().clone(), false),
     ]));
     let batch = RecordBatch::try_new(
         Arc::clone(&schema),
@@ -646,7 +735,7 @@ fn public_numeric_sort_spill_sql_and_dataframe_return_complete_values_and_cleanu
             Arc::new(UInt64Array::from_iter_values(
                 0..u64::try_from(ROWS).unwrap(),
             )),
-            Arc::new(StringArray::from(labels.clone())),
+            destination,
         ],
     )
     .unwrap();
@@ -703,7 +792,10 @@ fn public_numeric_sort_spill_sql_and_dataframe_return_complete_values_and_cleanu
     order.sort_unstable_by(|left, right| {
         keys[*right].cmp(&keys[*left]).then_with(|| left.cmp(right))
     });
-    let expected = order[OFFSET..OFFSET + 7].iter().map(|index| serde_json::json!({"priority":keys[*index],"shipment_sequence":index,"destination":labels[*index]})).collect::<Vec<_>>();
+    let expected = order[OFFSET..OFFSET + 7].iter().map(|&index| {
+        let destination = if text { serde_json::json!(format!("港-{index}-shipment")) } else { serde_json::json!(u64::MAX-u64::try_from(index).unwrap()) };
+        serde_json::json!({"priority":keys[index],"shipment_sequence":index,"destination":destination})
+    }).collect::<Vec<_>>();
     for surface in ["sql", "dataframe"] {
         let mut args = vec![
             "run",
@@ -741,73 +833,7 @@ fn public_numeric_sort_spill_sql_and_dataframe_return_complete_values_and_cleanu
         assert!(ok, "{surface}: {stdout}");
         let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(complete_result::rows(&envelope), expected);
-        assert!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_runs_written"
-            )
-            .parse::<u64>()
-            .unwrap()
-                > 8
-        );
-        assert_eq!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_owned_cleanup_completed"
-            ),
-            "true"
-        );
-        assert!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_merge_passes"
-            )
-            .parse::<u64>()
-            .unwrap()
-                > 0
-        );
-        assert_eq!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_run_block_rows"
-            ),
-            "1024"
-        );
-        assert_eq!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_merge_fan_in"
-            ),
-            "8"
-        );
-        assert_eq!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_runs_written"
-            ),
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_runs_validated"
-            )
-        );
-        assert!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_peak_reserved_bytes"
-            )
-            .parse::<u64>()
-            .unwrap()
-                <= 4_194_304
-        );
-        assert!(
-            complete_result::field_value(
-                &envelope,
-                "local_primitive_native_sort_spill_peak_disk_bytes"
-            )
-            .parse::<u64>()
-            .unwrap()
-                <= 33_554_432
-        );
+        assert_sort_spill(&envelope, text);
         assert!(stdout.contains(&field("public_workflow_fallback_attempted", "false")));
         assert!(stdout.contains(&field("public_workflow_external_engine_invoked", "false")));
         assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
@@ -852,20 +878,7 @@ fn public_numeric_sort_spill_sql_and_dataframe_return_complete_values_and_cleanu
         assert!(stdout.contains(&field("public_workflow_fallback_attempted", "false")));
         assert!(stdout.contains(&field("public_workflow_external_engine_invoked", "false")));
         let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        let result_fields = envelope["fields"].as_array().unwrap();
-        let spill_runs = result_fields
-            .iter()
-            .find(|field| field["key"] == "local_primitive_native_sort_spill_runs_written")
-            .unwrap()["value"]
-            .as_str()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
-        assert!(spill_runs > 8, "{request}: {stdout}");
-        assert!(stdout.contains(&field(
-            "local_primitive_native_sort_spill_owned_cleanup_completed",
-            "true"
-        )));
+        assert_sort_spill(&envelope, text);
         assert!(output.is_file(), "{request}: {}", output.display());
         assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
         if format == "jsonl" {
@@ -974,6 +987,100 @@ fn unique_vortex_binding_dir_at(name: &str, nanos: u128) -> std::path::PathBuf {
         "shardloom-public-{name}-{}-{nanos}-{sequence}",
         std::process::id()
     ))
+}
+
+#[cfg(all(
+    unix,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io"
+))]
+#[test]
+fn prepared_and_direct_file_sql_execute_the_selected_plan_once() {
+    let dir = unique_vortex_binding_dir("shared-sql");
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("source.csv");
+    std::fs::write(&input, "value,metric\n1,10\n2,20\n3,30\n").unwrap();
+    let fixture = local_primitive_struct_fixture();
+    for (path, format, policy) in [
+        (input.to_str().unwrap(), "csv", "prepare_once"),
+        (fixture.as_str(), "vortex", "direct"),
+        (fixture.as_str(), "vortex", "native_vortex"),
+    ] {
+        let sql = format!("SELECT value FROM '{path}' LIMIT 2");
+        for (action, route) in [
+            ("collect", "native_vortex_relational_collect"),
+            ("write_jsonl", "native_vortex_relational_write"),
+        ] {
+            let target = dir.join(format!("{policy}.jsonl"));
+            let mut args = vec![
+                "run",
+                "sql",
+                "--input",
+                path,
+                "--input-format",
+                format,
+                "--sql",
+                &sql,
+                "--execution-policy",
+                policy,
+                "--request",
+                action,
+                "--bounded",
+                "true",
+                "--memory-gb",
+                "1",
+                "--max-parallelism",
+                "2",
+                "--format",
+                "json",
+            ];
+            if action != "collect" {
+                args.extend(["--output", target.to_str().unwrap()]);
+            }
+            let (ok, stdout) = run_facade(&args);
+            assert!(ok, "{action} {policy}: {stdout}");
+            let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert!(
+                stdout.contains(&field("public_workflow_route_id", route)),
+                "{action} {policy}"
+            );
+            assert!(
+                stdout.contains(&field(
+                    "relational_source_normalization",
+                    "all_source_leaves_resolved_during_native_binding"
+                )),
+                "{action} {policy}"
+            );
+            assert!(stdout.contains(&field("fallback_attempted", "false")));
+            assert!(stdout.contains(&field("external_engine_invoked", "false")));
+            assert!(stdout.contains(&field("resident_completed_executions", "1")));
+            assert!(stdout.contains(&field("resident_source_opens", "1")));
+            if policy == "prepare_once" {
+                assert!(stdout.contains(&field(
+                    "public_workflow_local_source_route_id",
+                    "local_file_prepare_once_first_query"
+                )));
+            }
+            let rows = if action == "collect" {
+                complete_result::rows(&report)
+            } else {
+                std::fs::read_to_string(&target)
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect()
+            };
+            assert_eq!(
+                rows,
+                [
+                    serde_json::json!({"value":1}),
+                    serde_json::json!({"value":2})
+                ]
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -3671,48 +3778,125 @@ fn zero_decode_aggregate_rejects_before_source_open_but_metadata_count_remains_a
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[test]
+fn file_count_rejects_conversion_before_reading_or_creating_a_preparation() {
+    let workspace = unique_vortex_binding_dir("unread-text");
+    std::fs::create_dir(&workspace).unwrap();
+    let input = workspace.join("missing.csv");
+    let statement = format!("SELECT COUNT(*) FROM '{}'", input.display());
+    for policy in ["vortex_middle", "prepare_once"] {
+        for action in ["route", "run"] {
+            let (success, stdout) = run_facade(&[
+                action,
+                "sql",
+                "--input",
+                input.to_str().unwrap(),
+                "--input-format",
+                "csv",
+                "--sql",
+                &statement,
+                "--execution-policy",
+                policy,
+                "--request",
+                "collect",
+                "--bounded",
+                "true",
+                "--materialization-policy",
+                "zero_decode",
+                "--memory-gb",
+                "1",
+                "--max-parallelism",
+                "1",
+                "--format",
+                "json",
+            ]);
+            assert_eq!(success, action == "route", "{stdout}");
+            assert!(stdout.contains("\"status\":\"unsupported\""), "{stdout}");
+            assert!(
+                stdout.contains("choose bounded materialization for conversion"),
+                "{stdout}"
+            );
+            assert!(!stdout.contains("failed to open"), "{stdout}");
+            assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
+        }
+    }
+    std::fs::remove_dir(workspace).unwrap();
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
 fn file_sql_metadata_count_uses_the_shared_pipeline_without_decoding() {
     let fixture = local_primitive_struct_fixture();
-    let statement = format!("SELECT COUNT(*) FROM '{fixture}'");
-    let (success, stdout) = run_facade(&[
-        "run",
-        "sql",
-        "--input",
-        &fixture,
-        "--input-format",
-        "vortex",
-        "--request",
-        "collect",
-        "--sql",
-        &statement,
-        "--bounded",
-        "true",
-        "--materialization-policy",
-        "zero_decode",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
-    assert!(success, "{stdout}");
-    assert!(
-        stdout.contains(&field(
-            "relational_provider_selection_reason",
-            "native_operator_pipeline"
-        )),
-        "{stdout}"
-    );
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(
-        complete_result::rows(&report),
-        vec![serde_json::json!({"count_all":5})]
-    );
-    assert!(
-        stdout.contains(&field("fallback_attempted", "false")),
-        "{stdout}"
-    );
+    let workspace = unique_vortex_binding_dir("metadata-spill");
+    std::fs::create_dir(&workspace).unwrap();
+    let spill = serde_json::json!({"workspace":workspace,"quota_bytes":33_554_432,"buffer_bytes":4_194_304}).to_string();
+    for (suffix, name, grant) in [
+        ("", "count_all", false),
+        (" AS n", "n", false),
+        ("", "count_all", true),
+        (" AS n", "n", true),
+    ] {
+        if grant && !cfg!(feature = "vortex-write") {
+            continue;
+        }
+        for range in ["", " LIMIT 1"] {
+            let statement = format!("SELECT COUNT(*){suffix} FROM '{fixture}'{range}");
+            let mut args = vec![
+                "run",
+                "sql",
+                "--input",
+                &fixture,
+                "--input-format",
+                "vortex",
+                "--request",
+                "collect",
+                "--sql",
+                &statement,
+                "--bounded",
+                "true",
+                "--materialization-policy",
+                "zero_decode",
+                "--memory-gb",
+                "4",
+                "--max-parallelism",
+                "2",
+                "--format",
+                "json",
+            ];
+            if grant {
+                args.extend(["--spill", spill.as_str()]);
+            }
+            let (success, stdout) = run_facade(&args);
+            assert!(success, "{statement}, spill={grant}: {stdout}");
+            let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(
+                complete_result::rows(&report),
+                vec![serde_json::json!({(name):5})]
+            );
+            for (key, value) in [
+                (
+                    "relational_provider_selection_reason",
+                    "native_operator_pipeline",
+                ),
+                ("relational_scan_rows_delivered", "0"),
+                ("local_primitive_arrays_read_count", "0"),
+                ("local_primitive_scan_metadata_completed", "true"),
+                ("fallback_attempted", "false"),
+            ] {
+                assert!(
+                    stdout.contains(&field(key, value)),
+                    "{statement}, spill={grant}, missing {key}={value}: {stdout}"
+                );
+            }
+            if grant {
+                assert!(
+                    stdout.contains(&field("relational_spill_requested", "true")),
+                    "{stdout}"
+                );
+            }
+            assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
+        }
+    }
+    std::fs::remove_dir(&workspace).unwrap();
 }
 
 #[cfg(feature = "vortex-local-primitives")]

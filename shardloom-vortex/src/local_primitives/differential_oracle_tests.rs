@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::VortexAggregateOrderExpr;
+#[cfg(feature = "vortex-write")]
 use crate::relational_query::VortexRelationalSpillPolicy;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_core::{ColumnRef, ComparisonOp, DatasetUri, PredicateExpr, Result, StatValue};
@@ -53,8 +54,10 @@ impl Drop for TempFileGuard {
     }
 }
 
+#[cfg(feature = "vortex-write")]
 struct TempDirGuard(PathBuf);
 
+#[cfg(feature = "vortex-write")]
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -726,81 +729,44 @@ fn build_relational_oracle_chunks(
 }
 
 fn assert_relational_oracle_matches(
-    unspilled_rows: &[RelationalGroupRow],
-    spilled_rows: &[RelationalGroupRow],
+    rows: &[RelationalGroupRow],
     oracle: &BTreeMap<i64, OracleStats>,
+    source: &str,
 ) {
-    assert_eq!(unspilled_rows.len(), oracle.len());
-    assert_eq!(spilled_rows.len(), oracle.len());
-    for ((u, s), (exp_grp, exp_stats)) in unspilled_rows
-        .iter()
-        .zip(spilled_rows.iter())
-        .zip(oracle.iter())
-    {
+    assert_eq!(rows.len(), oracle.len());
+    for (u, (exp_grp, exp_stats)) in rows.iter().zip(oracle) {
         assert_eq!(u.grp, *exp_grp);
-        assert_eq!(s.grp, *exp_grp);
         assert_eq!(u.count_star, exp_stats.rows);
-        assert_eq!(s.count_star, exp_stats.rows);
         assert_eq!(u.count_val, exp_stats.non_null);
-        assert_eq!(s.count_val, exp_stats.non_null);
         assert_eq!(u.min_val, exp_stats.min);
-        assert_eq!(s.min_val, exp_stats.min);
         assert_eq!(u.max_val, exp_stats.max);
-        assert_eq!(s.max_val, exp_stats.max);
         let exp_distinct = u64::try_from(exp_stats.distinct.len()).expect("len fits u64");
         assert_eq!(u.count_distinct_val, exp_distinct);
-        assert_eq!(s.count_distinct_val, exp_distinct);
         assert_float_close(
             u.sum_val,
             exp_stats.expected_sum_f64(),
             (exp_stats.non_null > 0).then_some(exp_stats.sum),
-            &format!("unspilled grp={exp_grp} sum"),
-        );
-        assert_float_close(
-            s.sum_val,
-            exp_stats.expected_sum_f64(),
-            (exp_stats.non_null > 0).then_some(exp_stats.sum),
-            &format!("spilled grp={exp_grp} sum"),
+            &format!("{source} grp={exp_grp} sum"),
         );
         assert_float_close(
             u.avg_val,
             exp_stats.expected_avg_f64(),
             None,
-            &format!("unspilled grp={exp_grp} avg"),
-        );
-        assert_float_close(
-            s.avg_val,
-            exp_stats.expected_avg_f64(),
-            None,
-            &format!("spilled grp={exp_grp} avg"),
+            &format!("{source} grp={exp_grp} avg"),
         );
     }
 }
 
 #[test]
-fn differential_relational_aggregate_unspilled_vs_forced_spill_matches_oracle() {
+fn differential_relational_aggregate_matches_oracle() {
     let chunk_count = 24_usize;
     let chunk_rows = 500_usize;
     let (chunks, oracle) = build_relational_oracle_chunks(chunk_count, chunk_rows);
 
     let spec = relational_spec();
-    let input_fields = vec![
-        (
-            "grp".into(),
-            DType::Primitive(PType::I64, Nullability::NonNullable),
-        ),
-        (
-            "val".into(),
-            DType::Primitive(PType::I64, Nullability::Nullable),
-        ),
-    ];
-
-    let workspace = unique_temp_spill_dir("diff-rel-agg-spill");
-    let _dir_guard = TempDirGuard(workspace.clone());
-
     let session = ResidentVortexSession::new(64 << 20, 1).expect("session");
     let memory = session.memory().clone();
-    let (unspilled_rows, spilled_rows) = session
+    session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut aggregate =
                 native_relational_aggregate::Aggregate::new(&spec, context.memory())?;
@@ -816,48 +782,66 @@ fn differential_relational_aggregate_unspilled_vs_forced_spill_matches_oracle() 
             let unspilled_decoded = decode_relational_batches(&unspilled_batches, context)?;
             drop(unspilled_batches);
 
-            let spill_policy = VortexRelationalSpillPolicy::new(&workspace, 64 << 20, 1 << 20)?;
-            let spill_state = native_relational_spill::State::new(&spill_policy, context)?;
-            let mut spilled_batches = Vec::new();
-            let agg_report = native_relational_aggregate_spill::run(
-                &spec,
-                &input_fields,
-                &spill_state,
-                context,
-                256,
-                |emit| {
-                    for chunk in &chunks {
-                        emit(chunk.clone())?;
-                    }
-                    Ok(())
-                },
-                &mut |batch| {
-                    spilled_batches.push(batch);
-                    Ok(())
-                },
-            )?;
-            assert_eq!(
-                agg_report.input_rows,
-                u64::try_from(chunk_count * chunk_rows).expect("rows")
-            );
-            let spill_report = spill_state.finish()?;
-            assert!(
-                spill_report.runs_written >= 1,
-                "expected at least one spilled run, got {}",
-                spill_report.runs_written
-            );
-            assert!(spill_report.owned_cleanup_completed);
-            let spilled_decoded = decode_relational_batches(&spilled_batches, context)?;
-            drop(spilled_batches);
-            Ok((unspilled_decoded, spilled_decoded))
+            assert_relational_oracle_matches(&unspilled_decoded, &oracle, "unspilled");
+            #[cfg(feature = "vortex-write")]
+            {
+                let input_fields = vec![
+                    (
+                        "grp".into(),
+                        DType::Primitive(PType::I64, Nullability::NonNullable),
+                    ),
+                    (
+                        "val".into(),
+                        DType::Primitive(PType::I64, Nullability::Nullable),
+                    ),
+                ];
+
+                let workspace = unique_temp_spill_dir("diff-rel-agg-spill");
+                let _dir_guard = TempDirGuard(workspace.clone());
+
+                let spill_policy = VortexRelationalSpillPolicy::new(&workspace, 64 << 20, 1 << 20)?;
+                let spill_state = native_relational_spill::State::new(&spill_policy, context)?;
+                let mut spilled_batches = Vec::new();
+                let agg_report = native_relational_aggregate_spill::run(
+                    &spec,
+                    &input_fields,
+                    &spill_state,
+                    context,
+                    256,
+                    |emit| {
+                        for chunk in &chunks {
+                            emit(chunk.clone())?;
+                        }
+                        Ok(())
+                    },
+                    &mut |batch| {
+                        spilled_batches.push(batch);
+                        Ok(())
+                    },
+                )?;
+                assert_eq!(
+                    agg_report.input_rows,
+                    u64::try_from(chunk_count * chunk_rows).expect("rows")
+                );
+                let spill_report = spill_state.finish()?;
+                assert!(
+                    spill_report.runs_written >= 1,
+                    "expected at least one spilled run, got {}",
+                    spill_report.runs_written
+                );
+                assert!(spill_report.owned_cleanup_completed);
+                let spilled_decoded = decode_relational_batches(&spilled_batches, context)?;
+                drop(spilled_batches);
+                assert_relational_oracle_matches(&spilled_decoded, &oracle, "spilled");
+            }
+            Ok(())
         })
         .expect("relational aggregate differential run");
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
-
-    assert_relational_oracle_matches(&unspilled_rows, &spilled_rows, &oracle);
 }
 
+#[cfg(feature = "vortex-write")]
 fn unique_temp_spill_dir(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

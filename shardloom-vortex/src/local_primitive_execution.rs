@@ -63,60 +63,17 @@ pub fn export_in_session(
     cancellation: &CancellationToken,
 ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
     cancellation.check()?;
-    let (policy, physical) = policy.with_writer_sink_physical_policy_for_request(request);
-    let source = super::prepared_dispatch::prepare_source_in_session(
+    let written = super::output_fanout::write_primitive_with_replay_in_session(
         request,
+        &[(output.to_path_buf(), format)],
+        overwrite,
         policy,
         session,
         cancellation,
     )?;
-    if let Some(report) = super::prepared_dispatch::try_write_source_controlled(
-        request,
-        output,
-        format,
-        overwrite,
-        policy,
-        source.clone(),
-        cancellation,
-    )? {
-        return Ok(report);
-    }
-    // The ordinary row-export path already selects the native relational scan
-    // for residual predicates that cannot bind the direct array sink. Preserve
-    // that strategy with the prepared source and its existing owner.
-    let uri = request.source_uri.clone().ok_or_else(|| {
-        super::ShardLoomError::InvalidOperation("native row export source URI is absent".into())
-    })?;
-    cancellation.check()?;
-    let prepared = super::prepared_relational::prepare_relational_from_source_controlled(
-        uri.clone(),
-        source,
-        policy,
-        |_| {
-            use crate::relational_query::{
-                VortexRelationalLimit, VortexRelationalPlan, VortexRelationalScan,
-            };
-            let scan = VortexRelationalPlan::Scan(VortexRelationalScan {
-                source_uri: uri,
-                projection: request.projection.clone(),
-                predicate: request.predicate.clone(),
-            });
-            Ok(match request.source_order_limit {
-                None => scan,
-                Some(count) => VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
-                    input: scan,
-                    offset: 0,
-                    count,
-                })),
-            })
-        },
-        cancellation,
-    )?;
-    let mut report = prepared
-        .write_controlled(output, format, overwrite, cancellation)?
-        .into_output_report();
-    report.primitive_kind = request.kind;
-    Ok(report.with_physical_policy(physical))
+    written.outputs.into_iter().next().ok_or_else(|| {
+        super::ShardLoomError::InvalidOperation("primitive writer produced no output".into())
+    })
 }
 
 pub(super) fn execute_single(
