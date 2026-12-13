@@ -792,9 +792,8 @@ pub(in crate::local_primitives::prepared_relational) fn run_parallel_parquet_agg
                         &mut counts,
                         plan_for_worker.batch_rows,
                         &mut |array| {
-                            super::super::scan_parallel::apply_parallel_transforms(
+                            super::super::scan_parallel::apply_worker_transforms(
                                 &plan_for_worker.transforms,
-                                0,
                                 array,
                                 wctx,
                                 &mut |final_batch| {
@@ -831,9 +830,8 @@ pub(in crate::local_primitives::prepared_relational) fn run_parallel_parquet_agg
                             &mut counts,
                             plan_for_worker.batch_rows,
                             &mut |array| {
-                                super::super::scan_parallel::apply_parallel_transforms(
+                                super::super::scan_parallel::apply_worker_transforms(
                                     &plan_for_worker.transforms,
-                                    0,
                                     array,
                                     wctx,
                                     &mut |final_batch| {
@@ -1002,7 +1000,7 @@ pub(in crate::local_primitives::prepared_relational) fn run_parallel_parquet_joi
     probe_filters: &[ProbeRuntimeFilter],
     columns: &[String],
     scan_fields: &[(String, vortex::array::dtype::DType)],
-    transforms: &Arc<Vec<super::super::scan_parallel::ParallelAggregateTransform>>,
+    transforms: &Arc<Vec<super::super::scan_parallel::WorkerTransform>>,
     sealed_join: &Arc<crate::local_primitives::native_relational_join::SealedJoin>,
     scan_rows: usize,
     batch_rows: usize,
@@ -1189,9 +1187,8 @@ pub(in crate::local_primitives::prepared_relational) fn run_parallel_parquet_joi
                                         &mut counts,
                                         batch_rows,
                                         &mut |array| {
-                                            super::super::scan_parallel::apply_parallel_transforms(
+                                            super::super::scan_parallel::apply_worker_transforms(
                                                 &range_transforms,
-                                                0,
                                                 array,
                                                 wctx,
                                                 &mut emit_probe,
@@ -1219,9 +1216,8 @@ pub(in crate::local_primitives::prepared_relational) fn run_parallel_parquet_joi
                                             &mut counts,
                                             batch_rows,
                                             &mut |array| {
-                                                super::super::scan_parallel::apply_parallel_transforms(
+                                                super::super::scan_parallel::apply_worker_transforms(
                                                     &range_transforms,
-                                                    0,
                                                     array,
                                                     wctx,
                                                     &mut emit_probe,

@@ -337,7 +337,8 @@ impl PreparedVortexRelational {
 #[derive(Default)]
 pub(super) struct Evidence {
     pub(super) operators: Cell<u64>,
-    pub(super) file_kernels: Cell<u64>,
+    file_kernels: Cell<u64>,
+    projection_scans: Cell<u64>,
     pub(super) finite_float_scans: Cell<u64>,
     pub(super) finite_join_filter: Cell<bool>,
     data_read: Cell<bool>,
@@ -401,6 +402,12 @@ impl Evidence {
     pub(super) fn begin_root(&self, root: &Node) {
         self.keep_root_report.set(root.has_file_kernel());
         self.root_file_projection.set(root.is_file_projection());
+    }
+
+    /// The scan executed the declaration in place of a prepared projection.
+    /// It owns the physical evidence and there is no provider call to record.
+    pub(super) fn record_projection_scan(&self) -> Result<()> {
+        add(&self.projection_scans, 1)
     }
 
     pub(super) fn record(
@@ -504,9 +511,10 @@ impl Evidence {
         use std::fmt::Write as _;
         write!(
             certificate.source_pushdown_report.proof_basis,
-            " native_execution_pipeline={NAME} native_pipeline_operator_invocations={} native_pipeline_file_kernel_invocations={} native_pipeline_catch_all_execution=false source_footer_finite_float_scan_invocations={}",
+            " native_execution_pipeline={NAME} native_pipeline_operator_invocations={} native_pipeline_file_kernel_invocations={} native_pipeline_projection_scans={} native_pipeline_catch_all_execution=false source_footer_finite_float_scan_invocations={}",
             self.operators.get(),
             self.file_kernels.get(),
+            self.projection_scans.get(),
             self.finite_float_scans.get(),
         )
         .expect("String writes cannot fail");

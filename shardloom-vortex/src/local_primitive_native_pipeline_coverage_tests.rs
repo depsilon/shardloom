@@ -219,6 +219,74 @@ fn native_pipeline_flat_projection_filter_and_limit_admit_one_file_kernel() {
 }
 
 #[test]
+fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases() {
+    use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
+    use shardloom_core::{PredicateExpr, StatValue};
+    use vortex::array::expr::stats::Stat;
+
+    let fixture = Fixture::with_strategy_statistics(
+        keyed(&[Some(1), Some(2), Some(1000)], &[1, 2, 3]),
+        3,
+        vec![],
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        vec![Stat::Min, Stat::Max, Stat::NullCount],
+    );
+    // The key is "entity" even when its final name collides with a different
+    // physical column. The broad range on the unseen alias is immaterial too.
+    for flat in [false, true] {
+        for (alias, high, selective) in
+            [("entity", 3, true), ("amount", 3, true), ("k", 1000, false)]
+        {
+            let plan = transforms(
+                fixture.scan(),
+                vec![
+                    Stage::Project(vec![("middle".into(), column("entity"))]),
+                    Stage::Project(vec![(alias.into(), column("middle"))]),
+                ],
+                flat,
+            );
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let PreparedRoot::Bound(root) = &prepared.root else {
+                panic!("bound plan")
+            };
+            let NodeKind::FileKernel(kernel) = &root.kind else {
+                panic!("projection kernel")
+            };
+            let range = ProbeRuntimeFilter {
+                probe_columns: vec![alias.into()],
+                empty_build: false,
+                key_predicate: Some(PredicateExpr::Compare {
+                    column: ColumnRef::new(alias).unwrap(),
+                    op: ComparisonOp::LtEq,
+                    value: StatValue::UInt64(high),
+                }),
+                bloom: None,
+            };
+            assert_eq!(
+                prepared.file_kernel_should_unwrap_for_probe_filters(
+                    &kernel.declaration,
+                    &root.fields,
+                    &[range]
+                ),
+                selective,
+                "flat={flat} alias={alias}"
+            );
+            let empty = ProbeRuntimeFilter {
+                probe_columns: vec![alias.into()],
+                empty_build: true,
+                key_predicate: None,
+                bloom: None,
+            };
+            assert!(prepared.file_kernel_should_unwrap_for_probe_filters(
+                &kernel.declaration,
+                &root.fields,
+                &[empty]
+            ));
+        }
+    }
+}
+
+#[test]
 fn native_pipeline_long_flat_alias_chain_is_lowered_without_rebuilding_a_tree() {
     let fixture = Fixture::new(keyed(&[Some(2), None, Some(1)], &[10, 20, 30]), 1);
     let mut name = "entity";

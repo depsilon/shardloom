@@ -18,6 +18,13 @@ use vortex::{io::runtime::BlockingRuntime as _, mask::Mask};
 
 pub(super) const SCAN_ROWS: usize = 8192;
 
+pub(super) fn scan_batch_rows(metrics: &Metrics<'_>, batch_rows: usize) -> usize {
+    match metrics.file_scan_batching.get() {
+        super::FileScanBatching::Native => SCAN_ROWS,
+        super::FileScanBatching::Output => batch_rows.min(SCAN_ROWS),
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub(super) struct ScanBatchCounts {
     pub(super) scan_rows: u64,
@@ -182,39 +189,34 @@ fn accept_scan_batch(
     result
 }
 
-pub(super) fn file_probe_filters_can_prune_or_narrow(
-    source_file: &PreparedVortexSource,
+pub(super) fn empty_probe(
+    dtype: &DType,
     residual_present: bool,
-    probe_filters: &[ProbeRuntimeFilter],
+    probes: &[ProbeRuntimeFilter],
 ) -> bool {
-    if !residual_present
-        && has_infallible_empty_build(probe_filters, &mut |name| {
-            source_file.dtype().as_struct_fields_opt()?.field(name)
+    !residual_present
+        && has_infallible_empty_build(probes, &mut |name| {
+            dtype.as_struct_fields_opt()?.field(name)
         })
-    {
-        return true;
-    }
-    if probe_filters.iter().any(|filter| filter.bloom.is_some()) {
-        return true;
-    }
-    if let Some(pred) = admitted_runtime_predicate(probe_filters, source_file.dtype()) {
-        return crate::local_primitives::file_pruning::runtime_predicate_is_selective_on_file(
-            source_file.file(),
-            &pred,
-        );
-    }
-    // If a filter's column was aliased upstream (not directly in file dtype),
-    // keep the conservative unwrap decision so selective filters still push down.
-    probe_filters.iter().any(|filter| {
-        filter.key_predicate.is_some()
-            && !filter.probe_columns.iter().all(|col| {
-                source_file
-                    .dtype()
-                    .as_struct_fields_opt()
-                    .and_then(|fields| fields.field(col.as_str()))
-                    .is_some()
-            })
+}
+
+pub(super) fn selective_file_predicate(
+    source: &PreparedVortexSource,
+    probes: &[ProbeRuntimeFilter],
+) -> Option<PredicateExpr> {
+    admitted_runtime_predicate(probes, source.dtype()).filter(|pred| {
+        super::super::file_pruning::runtime_predicate_is_selective_on_file(source.file(), pred)
     })
+}
+
+pub(super) fn file_probe_filters_can_prune_or_narrow(
+    source: &PreparedVortexSource,
+    residual_present: bool,
+    probes: &[ProbeRuntimeFilter],
+) -> bool {
+    empty_probe(source.dtype(), residual_present, probes)
+        || probes.iter().any(|probe| probe.bloom.is_some())
+        || selective_file_predicate(source, probes).is_some()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -248,47 +250,25 @@ pub(super) fn run(
             consume,
         )
     };
-    let scan_batches = match metrics.file_scan_batching.get() {
-        super::FileScanBatching::Native => SCAN_ROWS,
-        super::FileScanBatching::Output => batch_rows.min(SCAN_ROWS),
-    };
+    let scan_batches = scan_batch_rows(metrics, batch_rows);
     match source {
         ScanSource::File(index) => {
             let source_file = &files[*index];
-            if residual.is_none()
-                && has_infallible_empty_build(probe_filters, &mut |name| {
-                    source_file.dtype().as_struct_fields_opt()?.field(name)
-                })
-            {
-                prune_empty_file(source_file, plan, context, metrics)
-            } else if let Some(pred) =
-                admitted_runtime_predicate(probe_filters, source_file.dtype())
-                && crate::local_primitives::file_pruning::runtime_predicate_is_selective_on_file(
-                    source_file.file(),
-                    &pred,
-                )
-            {
-                let updated = plan_with_runtime_predicate(plan, pred, source_file.dtype())?;
-                run_file(
-                    source_file,
-                    &updated,
-                    fields,
-                    context,
-                    metrics,
-                    scan_batches,
-                    &mut accept,
-                )
-            } else {
-                run_file(
-                    source_file,
-                    plan,
-                    fields,
-                    context,
-                    metrics,
-                    scan_batches,
-                    &mut accept,
-                )
+            if empty_probe(source_file.dtype(), residual.is_some(), probe_filters) {
+                return prune_empty_file(source_file, plan, context, metrics);
             }
+            let updated = selective_file_predicate(source_file, probe_filters)
+                .map(|pred| plan_with_runtime_predicate(plan, pred, source_file.dtype()))
+                .transpose()?;
+            run_file(
+                source_file,
+                updated.as_ref().unwrap_or(plan),
+                fields,
+                context,
+                metrics,
+                scan_batches,
+                &mut accept,
+            )
         }
         ScanSource::Memory(projection) => run_memory_scan(
             projection,
@@ -308,7 +288,6 @@ pub(super) fn run(
                 residual.is_some(),
                 true,
                 probe_filters,
-                fields,
                 context,
                 metrics,
                 scan_batches,
@@ -586,45 +565,29 @@ fn run_owned_array_with_probe_filters(
     residual_present: bool,
     count_source_scan: bool,
     probe_filters: &[ProbeRuntimeFilter],
-    fields: &[(String, DType)],
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     scan_batches: usize,
     accept: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    let _ = fields;
-    if !residual_present
-        && has_infallible_empty_build(probe_filters, &mut |name| {
-            owned.dtype().as_struct_fields_opt()?.field(name)
-        })
-    {
+    if empty_probe(owned.dtype(), residual_present, probe_filters) {
         if count_source_scan {
             add(&metrics.scans_started, 1)?;
         }
         return Ok(());
     }
-    if let Some(pred) = admitted_runtime_predicate(probe_filters, owned.dtype()) {
-        let updated = plan_with_runtime_predicate(plan, pred, owned.dtype())?;
-        run_owned_array(
-            owned,
-            &updated,
-            count_source_scan,
-            context,
-            metrics,
-            scan_batches,
-            accept,
-        )
-    } else {
-        run_owned_array(
-            owned,
-            plan,
-            count_source_scan,
-            context,
-            metrics,
-            scan_batches,
-            accept,
-        )
-    }
+    let updated = admitted_runtime_predicate(probe_filters, owned.dtype())
+        .map(|pred| plan_with_runtime_predicate(plan, pred, owned.dtype()))
+        .transpose()?;
+    run_owned_array(
+        owned,
+        updated.as_ref().unwrap_or(plan),
+        count_source_scan,
+        context,
+        metrics,
+        scan_batches,
+        accept,
+    )
 }
 
 #[cfg(feature = "vortex-write")]
@@ -682,10 +645,7 @@ pub(super) fn run_owned_source_pushdown(
     if plan.pushdown_predicate.is_none() && probe_filters.is_empty() {
         return Ok(false);
     }
-    let scan_batches = match metrics.file_scan_batching.get() {
-        super::FileScanBatching::Native => SCAN_ROWS,
-        super::FileScanBatching::Output => batch_rows.min(SCAN_ROWS),
-    };
+    let scan_batches = scan_batch_rows(metrics, batch_rows);
     let mut accept = |array: ArrayRef| {
         if array.len() > SCAN_ROWS {
             return Err(failed("scan exceeded its admitted batch size"));
@@ -713,7 +673,6 @@ pub(super) fn run_owned_source_pushdown(
         !filter_satisfied,
         false,
         probe_filters,
-        fields,
         context,
         metrics,
         scan_batches,

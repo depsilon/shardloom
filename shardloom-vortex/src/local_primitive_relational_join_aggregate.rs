@@ -1,6 +1,7 @@
 //! A pure inner dimension chain can feed exact matches to its existing
 //! aggregate. Physical or uniqueness declines reuse every completed build.
 
+use super::source_path::{FactProbeFilterTarget, fact_probe_filter_target};
 use super::{Metrics, Node, NodeKind, PipelineKind, PreparedVortexRelational, transform};
 use crate::{
     local_primitives::{
@@ -202,8 +203,8 @@ impl<'a> Plan<'a> {
             dimensions.values.clear();
         }
         let mut fact_probe_filters = Vec::new();
-        let target = super::fact_probe_filter_target(&self.fact.kind);
-        if target != super::FactProbeFilterTarget::UnsupportedOrMemory {
+        let target = fact_probe_filter_target(self.fact);
+        if target != FactProbeFilterTarget::UnsupportedOrMemory {
             let mut used_footer = false;
             for (stage_idx, (join, stage)) in
                 joins.values.iter().zip(&self.stages.values).enumerate()
@@ -242,7 +243,7 @@ impl<'a> Plan<'a> {
                         if used_footer {
                             metrics.pipeline.finite_join_filter.set(true);
                         }
-                        if direct && target == super::FactProbeFilterTarget::FileOrRetained {
+                        if direct && target == FactProbeFilterTarget::FileOrRetained {
                             mapped.bloom = None;
                         }
                         fact_probe_filters.push(mapped);

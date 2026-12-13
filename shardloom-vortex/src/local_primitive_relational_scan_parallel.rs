@@ -4,10 +4,11 @@ use super::super::native_relational_aggregate::{Aggregate, Spec as AggregateSpec
 use super::super::native_relational_probe_filter::ProbeRuntimeFilter;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use super::batch_input;
+use super::source_path::{self, Probes, Step};
 use super::{
-    ArrayRef, DType, FileScanBatching, LocalVortexScanPlan, MaterializedPredicateEvaluator,
-    Metrics, NativeExecutionContext, Node, NodeKind, PipelineKind, PreparedVortexRelational,
-    PreparedVortexSource, Result, ScanSource, add, failed, scan, transform, vortex_error,
+    ArrayRef, DType, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
+    NativeExecutionContext, Node, NodeKind, PreparedVortexRelational, PreparedVortexSource, Result,
+    ScanSource, add, failed, scan, transform, vortex_error,
 };
 use crate::native_work_sizing::{Owner, Rows};
 use crate::resident_session::WorkerExecutionDelta;
@@ -38,14 +39,14 @@ const TASK_RESERVATION_BYTES: u64 = 4096;
 const BOUNDED_CHANNEL_DEPTH: usize = 2;
 const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
-pub(super) enum ParallelTransformKind {
+enum WorkerTransformKind {
     Project(Vec<super::native_relational_expression::Expression>),
     Filter(super::native_relational_expression::Expression),
 }
 
-pub(super) struct ParallelAggregateTransform {
-    pub(super) fields: Vec<(String, DType)>,
-    pub(super) kind: ParallelTransformKind,
+pub(super) struct WorkerTransform {
+    fields: Vec<(String, DType)>,
+    kind: WorkerTransformKind,
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -56,48 +57,12 @@ pub(super) struct ParallelAggregatePlan {
     pub(super) residual: Option<MaterializedPredicateEvaluator>,
     pub(super) columns: Vec<String>,
     pub(super) scan_fields: Vec<(String, DType)>,
-    pub(super) transforms: Vec<ParallelAggregateTransform>,
+    pub(super) transforms: Vec<WorkerTransform>,
     pub(super) spec: Arc<AggregateSpec>,
     pub(super) count_partial: bool,
     pub(super) batch_rows: usize,
     pub(super) scan_rows: usize,
     pub(super) finite_float_predicate: bool,
-}
-
-pub(super) enum ParallelScanTarget {
-    File {
-        source_index: usize,
-        plan: LocalVortexScanPlan,
-        columns: Vec<String>,
-        scan_fields: Vec<(String, DType)>,
-        residual: Option<MaterializedPredicateEvaluator>,
-        finite_float_predicate: bool,
-    },
-    #[cfg(feature = "vortex-write")]
-    OwnedArray {
-        source_index: usize,
-        plan: LocalVortexScanPlan,
-        columns: Vec<String>,
-        scan_fields: Vec<(String, DType)>,
-        residual: Option<MaterializedPredicateEvaluator>,
-        finite_float_predicate: bool,
-    },
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    Batch {
-        source_index: usize,
-        projection: Arc<super::PreparedMemoryProjection>,
-        mandatory_predicate: Option<(PredicateExpr, bool)>,
-        residual: Option<MaterializedPredicateEvaluator>,
-        columns: Vec<String>,
-        scan_fields: Vec<(String, DType)>,
-        finite_float_predicate: bool,
-    },
-}
-
-pub(super) struct ParallelSourceChain {
-    pub(super) target: ParallelScanTarget,
-    pub(super) transforms: Vec<ParallelAggregateTransform>,
-    pub(super) unwrapped_file_kernels: Vec<&'static str>,
 }
 
 type VortexParallelRangePlan = Option<(Arc<ComputePool>, usize, Vec<Range<u64>>)>;
@@ -113,301 +78,111 @@ pub(super) enum ParallelAggregateOutcome {
     NotAdmitted,
 }
 
-impl ParallelSourceChain {
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn build(input: &Node) -> Option<Self> {
-        let mut reversed = Vec::new();
-        let mut unwrapped_file_kernels = Vec::new();
-        let (mut current_fields, mut current_kind) = (input.fields.as_slice(), &input.kind);
-        loop {
-            match current_kind {
-                NodeKind::FileKernel(kernel) if kernel.operation.is_projection() => {
-                    unwrapped_file_kernels.push(kernel.admission_reason);
-                    current_kind = &kernel.declaration;
-                }
-                NodeKind::Project { input, expressions } => {
-                    let mut cloned = Vec::with_capacity(expressions.len());
-                    for expr in expressions {
-                        cloned.push(expr.try_clone_for_parallel()?);
-                    }
-                    reversed.push(ParallelAggregateTransform {
-                        fields: current_fields.to_vec(),
-                        kind: ParallelTransformKind::Project(cloned),
-                    });
-                    current_fields = input.fields.as_slice();
-                    current_kind = &input.kind;
-                }
-                NodeKind::Filter { input, predicate } => {
-                    reversed.push(ParallelAggregateTransform {
-                        fields: current_fields.to_vec(),
-                        kind: ParallelTransformKind::Filter(predicate.try_clone_for_parallel()?),
-                    });
-                    current_fields = input.fields.as_slice();
-                    current_kind = &input.kind;
-                }
-                NodeKind::Pipeline { input, stages } => {
-                    for stage in stages.iter().rev() {
-                        let kind = match &stage.kind {
-                            PipelineKind::Project(expressions) => {
-                                let mut cloned = Vec::with_capacity(expressions.len());
-                                for expr in expressions {
-                                    cloned.push(expr.try_clone_for_parallel()?);
-                                }
-                                ParallelTransformKind::Project(cloned)
-                            }
-                            PipelineKind::Filter(predicate) => {
-                                ParallelTransformKind::Filter(predicate.try_clone_for_parallel()?)
-                            }
-                            _ => return None,
-                        };
-                        reversed.push(ParallelAggregateTransform {
-                            fields: stage.fields.clone(),
-                            kind,
-                        });
-                    }
-                    current_fields = input.fields.as_slice();
-                    current_kind = &input.kind;
-                }
-                NodeKind::Scan {
-                    source,
-                    plan,
-                    columns,
-                    residual,
-                    finite_float_predicate,
-                    ..
-                } => {
-                    reversed.reverse();
-                    let scan_fields = current_fields.to_vec();
-                    let target = match source {
-                        ScanSource::File(index) => ParallelScanTarget::File {
-                            source_index: *index,
-                            plan: plan.clone(),
-                            columns: columns.clone(),
-                            scan_fields,
-                            residual: residual.clone(),
-                            finite_float_predicate: *finite_float_predicate,
-                        },
-                        #[cfg(feature = "vortex-write")]
-                        ScanSource::OwnedArray { index, .. } => ParallelScanTarget::OwnedArray {
-                            source_index: *index,
-                            plan: plan.clone(),
-                            columns: columns.clone(),
-                            scan_fields,
-                            residual: residual.clone(),
-                            finite_float_predicate: *finite_float_predicate,
-                        },
-                        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                        ScanSource::Batch { index, projection } => ParallelScanTarget::Batch {
-                            source_index: *index,
-                            projection: Arc::clone(projection),
-                            mandatory_predicate: plan
-                                .pushdown_predicate
-                                .as_ref()
-                                .map(|pred| (pred.clone(), residual.is_none())),
-                            residual: residual.clone(),
-                            columns: columns.clone(),
-                            scan_fields,
-                            finite_float_predicate: *finite_float_predicate,
-                        },
-                        _ => return None,
-                    };
-                    return Some(Self {
-                        target,
-                        transforms: reversed,
-                        unwrapped_file_kernels,
-                    });
-                }
-                _ => return None,
-            }
-        }
+struct SourceChain<'n, 'p> {
+    source: &'n ScanSource,
+    plan: &'n LocalVortexScanPlan,
+    columns: &'n [String],
+    fields: &'n [(String, DType)],
+    residual: Option<&'n MaterializedPredicateEvaluator>,
+    finite_float_predicate: bool,
+    steps: Vec<Step<'n>>,
+    probes: Probes<'p>,
+}
+
+impl<'n, 'p> SourceChain<'n, 'p> {
+    fn build(input: &'n Node, probes: &'p [ProbeRuntimeFilter]) -> Option<Self> {
+        let mut probes = Probes::Borrowed(probes);
+        let mut steps = Vec::new();
+        let source = source_path::walk(&input.kind, &input.fields, |step| {
+            step.propagate(&mut probes);
+            steps.push(step);
+            Some(())
+        })?;
+        let NodeKind::Scan {
+            source: target,
+            plan,
+            columns,
+            residual,
+            finite_float_predicate,
+            ..
+        } = source.kind
+        else {
+            return None;
+        };
+        Some(Self {
+            source: target,
+            plan,
+            columns,
+            fields: source.fields,
+            residual: residual.as_ref(),
+            finite_float_predicate: *finite_float_predicate,
+            steps,
+            probes,
+        })
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn build_for_join(
-        input: &Node,
-        probe_filters: &[ProbeRuntimeFilter],
-    ) -> Option<(Self, Vec<ProbeRuntimeFilter>)> {
-        let mut active_filters = probe_filters.to_vec();
-        let mut reversed = Vec::new();
-        let mut unwrapped_file_kernels = Vec::new();
-        let (mut current_fields, mut current_kind) = (input.fields.as_slice(), &input.kind);
-        loop {
-            match current_kind {
-                NodeKind::FileKernel(kernel) if kernel.operation.is_projection() => {
-                    unwrapped_file_kernels.push(kernel.admission_reason);
-                    current_kind = &kernel.declaration;
+    /// Only worker tasks need owned expressions. Keep scan plans, fields and
+    /// steps borrowed until the source and available resources admit workers.
+    fn worker_transforms(&self) -> Option<Vec<WorkerTransform>> {
+        let mut transforms = Vec::new();
+        for step in self.steps.iter().rev() {
+            let (fields, kind) = match *step {
+                Step::ProjectionKernel => continue,
+                Step::Project(fields, expressions) => {
+                    let cloned = expressions
+                        .iter()
+                        .map(
+                            super::native_relational_expression::Expression::try_clone_for_parallel,
+                        )
+                        .collect::<Option<Vec<_>>>()?;
+                    (fields, WorkerTransformKind::Project(cloned))
                 }
-                NodeKind::Project { input, expressions } => {
-                    let mut cloned = Vec::with_capacity(expressions.len());
-                    for expr in expressions {
-                        cloned.push(expr.try_clone_for_parallel()?);
-                    }
-                    if !active_filters.is_empty() {
-                        if transform::column_projection(expressions) {
-                            active_filters = active_filters
-                                .into_iter()
-                                .filter_map(|filter| {
-                                    filter.remap(|out_name| {
-                                        let pos = current_fields
-                                            .iter()
-                                            .position(|(name, _)| name == out_name)?;
-                                        match &expressions.get(pos)?.kind {
-                                            super::native_relational_expression::Kind::Column(
-                                                src_name,
-                                            ) => Some(src_name.clone()),
-                                            _ => None,
-                                        }
-                                    })
-                                })
-                                .collect();
-                        } else {
-                            active_filters.clear();
-                        }
-                    }
-                    reversed.push(ParallelAggregateTransform {
-                        fields: current_fields.to_vec(),
-                        kind: ParallelTransformKind::Project(cloned),
-                    });
-                    current_fields = input.fields.as_slice();
-                    current_kind = &input.kind;
-                }
-                NodeKind::Filter { input, predicate } => {
-                    if !predicate.is_infallible_for_join_pushdown(true) {
-                        active_filters.clear();
-                    }
-                    reversed.push(ParallelAggregateTransform {
-                        fields: current_fields.to_vec(),
-                        kind: ParallelTransformKind::Filter(predicate.try_clone_for_parallel()?),
-                    });
-                    current_fields = input.fields.as_slice();
-                    current_kind = &input.kind;
-                }
-                NodeKind::Pipeline { input, stages } => {
-                    for stage in stages.iter().rev() {
-                        let kind = match &stage.kind {
-                            PipelineKind::Project(expressions) => {
-                                let mut cloned = Vec::with_capacity(expressions.len());
-                                for expr in expressions {
-                                    cloned.push(expr.try_clone_for_parallel()?);
-                                }
-                                if !active_filters.is_empty() {
-                                    if transform::column_projection(expressions) {
-                                        let fields = &stage.fields;
-                                        active_filters = active_filters
-                                            .into_iter()
-                                            .filter_map(|filter| {
-                                                filter.remap(|out_name| {
-                                                    let pos = fields
-                                                        .iter()
-                                                        .position(|(name, _)| name == out_name)?;
-                                                    match &expressions.get(pos)?.kind {
-                                                        super::native_relational_expression::Kind::Column(src_name) => Some(src_name.clone()),
-                                                        _ => None,
-                                                    }
-                                                })
-                                            })
-                                            .collect();
-                                    } else {
-                                        active_filters.clear();
-                                    }
-                                }
-                                ParallelTransformKind::Project(cloned)
-                            }
-                            PipelineKind::Filter(predicate) => {
-                                if !predicate.is_infallible_for_join_pushdown(true) {
-                                    active_filters.clear();
-                                }
-                                ParallelTransformKind::Filter(predicate.try_clone_for_parallel()?)
-                            }
-                            _ => return None,
-                        };
-                        reversed.push(ParallelAggregateTransform {
-                            fields: stage.fields.clone(),
-                            kind,
-                        });
-                    }
-                    current_fields = input.fields.as_slice();
-                    current_kind = &input.kind;
-                }
-                NodeKind::Scan {
-                    source,
-                    plan,
-                    columns,
-                    residual,
-                    finite_float_predicate,
-                    ..
-                } => {
-                    reversed.reverse();
-                    let scan_fields = current_fields.to_vec();
-                    let target = match source {
-                        ScanSource::File(index) => ParallelScanTarget::File {
-                            source_index: *index,
-                            plan: plan.clone(),
-                            columns: columns.clone(),
-                            scan_fields,
-                            residual: residual.clone(),
-                            finite_float_predicate: *finite_float_predicate,
-                        },
-                        #[cfg(feature = "vortex-write")]
-                        ScanSource::OwnedArray { index, .. } => ParallelScanTarget::OwnedArray {
-                            source_index: *index,
-                            plan: plan.clone(),
-                            columns: columns.clone(),
-                            scan_fields,
-                            residual: residual.clone(),
-                            finite_float_predicate: *finite_float_predicate,
-                        },
-                        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                        ScanSource::Batch { index, projection } => ParallelScanTarget::Batch {
-                            source_index: *index,
-                            projection: Arc::clone(projection),
-                            mandatory_predicate: plan
-                                .pushdown_predicate
-                                .as_ref()
-                                .map(|pred| (pred.clone(), residual.is_none())),
-                            residual: residual.clone(),
-                            columns: columns.clone(),
-                            scan_fields,
-                            finite_float_predicate: *finite_float_predicate,
-                        },
-                        _ => return None,
-                    };
-                    return Some((
-                        Self {
-                            target,
-                            transforms: reversed,
-                            unwrapped_file_kernels,
-                        },
-                        active_filters,
-                    ));
-                }
-                _ => return None,
+                Step::Filter(fields, predicate) => (
+                    fields,
+                    WorkerTransformKind::Filter(predicate.try_clone_for_parallel()?),
+                ),
+            };
+            transforms.push(WorkerTransform {
+                fields: fields.to_vec(),
+                kind,
+            });
+        }
+        Some(transforms)
+    }
+
+    fn record_projections(&self, metrics: &Metrics<'_>) -> Result<()> {
+        for step in &self.steps {
+            if let Step::ProjectionKernel = step {
+                metrics.pipeline.record_projection_scan()?;
             }
         }
+        Ok(())
     }
 }
 
-pub(in crate::local_primitives::prepared_relational) fn apply_parallel_transforms(
-    transforms: &[ParallelAggregateTransform],
-    index: usize,
-    array: ArrayRef,
+pub(super) fn apply_worker_transforms(
+    transforms: &[WorkerTransform],
+    mut array: ArrayRef,
     context: &NativeExecutionContext<'_>,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    let Some(stage) = transforms.get(index) else {
-        return consume(array);
-    };
-    match &stage.kind {
-        ParallelTransformKind::Project(expressions) => {
-            let projected = transform::project_array(&stage.fields, expressions, &array, context)?;
-            apply_parallel_transforms(transforms, index + 1, projected, context, consume)
-        }
-        ParallelTransformKind::Filter(predicate) => {
-            transform::apply_filter(predicate, &stage.fields, &array, context, &mut |filtered| {
-                apply_parallel_transforms(transforms, index + 1, filtered, context, consume)
-            })
-        }
+    for stage in transforms {
+        context.check_cancelled()?;
+        array = match &stage.kind {
+            WorkerTransformKind::Project(expressions) => {
+                transform::project_array(&stage.fields, expressions, &array, context)?
+            }
+            WorkerTransformKind::Filter(predicate) => {
+                let Some(selected) =
+                    transform::filter_array(predicate, &stage.fields, &array, context)?
+                else {
+                    return Ok(());
+                };
+                selected
+            }
+        };
     }
+    consume(array)
 }
 
 fn admit_vortex_parallel(
@@ -462,12 +237,7 @@ fn resolve_file_plan(
     base_plan: &LocalVortexScanPlan,
     probe_filters: &[ProbeRuntimeFilter],
 ) -> Result<LocalVortexScanPlan> {
-    if let Some(pred) = scan::admitted_runtime_predicate(probe_filters, source_file.dtype())
-        && crate::local_primitives::file_pruning::runtime_predicate_is_selective_on_file(
-            source_file.file(),
-            &pred,
-        )
-    {
+    if let Some(pred) = scan::selective_file_predicate(source_file, probe_filters) {
         scan::plan_with_runtime_predicate(base_plan, pred, source_file.dtype())
     } else {
         Ok(base_plan.clone())
@@ -612,44 +382,45 @@ pub(super) fn run_parallel_aggregate(
     metrics: &Metrics<'_>,
     batch_rows: usize,
 ) -> Result<ParallelAggregateOutcome> {
-    let scan_rows = match metrics.file_scan_batching.get() {
-        FileScanBatching::Native => scan::SCAN_ROWS,
-        FileScanBatching::Output => batch_rows.min(scan::SCAN_ROWS),
-    };
-    let Some(chain) = ParallelSourceChain::build(input) else {
+    if context.cpu_lanes() <= 1 {
+        return Ok(ParallelAggregateOutcome::NotAdmitted);
+    }
+    let scan_rows = scan::scan_batch_rows(metrics, batch_rows);
+    let Some(chain) = SourceChain::build(input, &[]) else {
         return Ok(ParallelAggregateOutcome::NotAdmitted);
     };
-    let shared_spec = spec.try_clone_for_parallel_merge();
-    match &chain.target {
+    let plan = chain.plan;
+    match chain.source {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        ParallelScanTarget::Batch {
-            source_index,
+        ScanSource::Batch {
+            index: source_index,
             projection,
-            mandatory_predicate,
-            residual,
-            columns,
-            scan_fields,
-            finite_float_predicate,
         } => {
-            let Some(shared_spec) = shared_spec else {
+            let Some(shared_spec) = spec.try_clone_for_parallel_merge() else {
                 return Ok(ParallelAggregateOutcome::NotAdmitted);
             };
             let Some(input_provider) = metrics.input else {
                 return Ok(ParallelAggregateOutcome::NotAdmitted);
             };
+            let Some(transforms) = chain.worker_transforms() else {
+                return Ok(ParallelAggregateOutcome::NotAdmitted);
+            };
             let plan = Arc::new(ParallelAggregatePlan {
                 source_index: *source_index,
                 projection: Arc::clone(projection),
-                mandatory_predicate: mandatory_predicate.clone(),
-                residual: residual.clone(),
-                columns: columns.clone(),
-                scan_fields: scan_fields.clone(),
-                transforms: chain.transforms,
+                mandatory_predicate: plan
+                    .pushdown_predicate
+                    .as_ref()
+                    .map(|pred| (pred.clone(), chain.residual.is_none())),
+                residual: chain.residual.cloned(),
+                columns: chain.columns.to_vec(),
+                scan_fields: chain.fields.to_vec(),
+                transforms,
                 spec: shared_spec,
                 count_partial,
                 batch_rows,
                 scan_rows,
-                finite_float_predicate: *finite_float_predicate,
+                finite_float_predicate: chain.finite_float_predicate,
             });
             let mut completed = None;
             input_provider.with_execution(&mut |execution| {
@@ -663,32 +434,29 @@ pub(super) fn run_parallel_aggregate(
                 None => Ok(ParallelAggregateOutcome::NotAdmitted),
             }
         }
-        ParallelScanTarget::File {
-            source_index,
-            plan,
-            columns,
-            scan_fields,
-            residual,
-            finite_float_predicate,
-        } => {
+        ScanSource::File(source_index) => {
             let source_file = &prepared.sources[*source_index];
             let Some((pool, workers, ranges)) =
                 admit_vortex_parallel(source_file.file().row_count(), prepared, context)?
             else {
                 return Ok(ParallelAggregateOutcome::NotAdmitted);
             };
-            let transforms = Arc::new(chain.transforms);
-            let columns: Arc<[String]> = Arc::from(columns.as_slice());
-            let scan_fields: Arc<[(String, DType)]> = Arc::from(scan_fields.as_slice());
-            let residual = residual.clone();
-            let effective_plan = resolve_file_plan(source_file, plan, &[])?;
+            let Some(transforms) = chain.worker_transforms() else {
+                return Ok(ParallelAggregateOutcome::NotAdmitted);
+            };
+            let transforms = Arc::new(transforms);
+            let columns: Arc<[String]> = Arc::from(chain.columns);
+            let scan_fields: Arc<[(String, DType)]> = Arc::from(chain.fields);
+            let residual = chain.residual.cloned();
+            let shared_spec = spec.try_clone_for_parallel_merge();
+            let effective_plan = plan;
             if let Some(shared_spec) = shared_spec {
                 let merged =
                     source_file.with_admitted_native_execution(context, |file, context| {
                         let observation =
                             super::super::native_file_scan_evidence::Observation::plan(
                                 source_file,
-                                &effective_plan,
+                                effective_plan,
                                 NativeFileScanRoute::RelationalScan,
                                 context,
                             )?;
@@ -773,9 +541,8 @@ pub(super) fn run_parallel_aggregate(
                                                 wctx,
                                                 &mut counts,
                                                 &mut |array| {
-                                                    apply_parallel_transforms(
+                                                    apply_worker_transforms(
                                                         &task_transforms,
-                                                        0,
                                                         array,
                                                         wctx,
                                                         &mut |final_batch| {
@@ -823,7 +590,7 @@ pub(super) fn run_parallel_aggregate(
                             0,
                         )?;
                         merged_counts.merge_into(metrics)?;
-                        if *finite_float_predicate {
+                        if chain.finite_float_predicate {
                             add(&metrics.pipeline.finite_float_scans, 1)?;
                         }
                         metrics
@@ -834,14 +601,14 @@ pub(super) fn run_parallel_aggregate(
                             .set(metrics.operator_workers.get().max(workers as u64));
                         Ok(merged_agg)
                     })?;
-                record_unwrapped_file_kernels(&chain.unwrapped_file_kernels, metrics, context)?;
+                chain.record_projections(metrics)?;
                 Ok(ParallelAggregateOutcome::Completed(merged))
             } else {
                 // Float SUM/AVG or non-mergeable aggregate: ordered parallel source decode -> serial operator.
                 source_file.with_admitted_native_execution(context, |file, context| {
                     let observation = super::super::native_file_scan_evidence::Observation::plan(
                         source_file,
-                        &effective_plan,
+                        effective_plan,
                         NativeFileScanRoute::RelationalScan,
                         context,
                     )?;
@@ -889,7 +656,7 @@ pub(super) fn run_parallel_aggregate(
                     let mut total_delivered = 0_u64;
                     stream_vortex_file_ranges(
                         file,
-                        &effective_plan,
+                        effective_plan,
                         &pool,
                         workers,
                         ranges,
@@ -926,7 +693,7 @@ pub(super) fn run_parallel_aggregate(
                         0,
                     )?;
                     merged_counts.merge_into(metrics)?;
-                    if *finite_float_predicate {
+                    if chain.finite_float_predicate {
                         add(&metrics.pipeline.finite_float_scans, 1)?;
                     }
                     metrics
@@ -937,18 +704,14 @@ pub(super) fn run_parallel_aggregate(
                         .set(metrics.operator_workers.get().max(1));
                     Ok(())
                 })?;
-                record_unwrapped_file_kernels(&chain.unwrapped_file_kernels, metrics, context)?;
+                chain.record_projections(metrics)?;
                 Ok(ParallelAggregateOutcome::ConsumedIntoCaller)
             }
         }
         #[cfg(feature = "vortex-write")]
-        ParallelScanTarget::OwnedArray {
-            source_index,
-            plan,
-            columns,
-            scan_fields,
-            residual,
-            finite_float_predicate,
+        ScanSource::OwnedArray {
+            index: source_index,
+            ..
         } => {
             let owned = &prepared.owned_array_sources[*source_index].1;
             let Some((pool, workers, ranges)) =
@@ -956,10 +719,14 @@ pub(super) fn run_parallel_aggregate(
             else {
                 return Ok(ParallelAggregateOutcome::NotAdmitted);
             };
-            let transforms = Arc::new(chain.transforms);
-            let columns: Arc<[String]> = Arc::from(columns.as_slice());
-            let scan_fields: Arc<[(String, DType)]> = Arc::from(scan_fields.as_slice());
-            let residual = residual.clone();
+            let Some(transforms) = chain.worker_transforms() else {
+                return Ok(ParallelAggregateOutcome::NotAdmitted);
+            };
+            let transforms = Arc::new(transforms);
+            let columns: Arc<[String]> = Arc::from(chain.columns);
+            let scan_fields: Arc<[(String, DType)]> = Arc::from(chain.fields);
+            let residual = chain.residual.cloned();
+            let shared_spec = spec.try_clone_for_parallel_merge();
             add(&metrics.scans_started, 1)?;
             add(&metrics.data_scans, 1)?;
             if let Some(shared_spec) = shared_spec {
@@ -1003,9 +770,8 @@ pub(super) fn run_parallel_aggregate(
                                             wctx,
                                             &mut counts,
                                             &mut |array| {
-                                                apply_parallel_transforms(
+                                                apply_worker_transforms(
                                                     &task_transforms,
-                                                    0,
                                                     array,
                                                     wctx,
                                                     &mut |final_batch| {
@@ -1065,7 +831,7 @@ pub(super) fn run_parallel_aggregate(
                     )?;
                 }
                 merged_counts.merge_into(metrics)?;
-                if *finite_float_predicate {
+                if chain.finite_float_predicate {
                     add(&metrics.pipeline.finite_float_scans, 1)?;
                 }
                 metrics
@@ -1127,7 +893,7 @@ pub(super) fn run_parallel_aggregate(
                     )?;
                 }
                 merged_counts.merge_into(metrics)?;
-                if *finite_float_predicate {
+                if chain.finite_float_predicate {
                     add(&metrics.pipeline.finite_float_scans, 1)?;
                 }
                 metrics
@@ -1139,6 +905,7 @@ pub(super) fn run_parallel_aggregate(
                 Ok(ParallelAggregateOutcome::ConsumedIntoCaller)
             }
         }
+        _ => Ok(ParallelAggregateOutcome::NotAdmitted),
     }
 }
 
@@ -1362,7 +1129,7 @@ fn stream_vortex_file_ranges(
     residual: Option<&MaterializedPredicateEvaluator>,
     probe_filters: &[ProbeRuntimeFilter],
     scan_fields: &Arc<[(String, DType)]>,
-    transforms: &Arc<Vec<ParallelAggregateTransform>>,
+    transforms: &Arc<Vec<WorkerTransform>>,
     scan_rows: usize,
     batch_rows: usize,
     prepared: &PreparedVortexRelational,
@@ -1411,9 +1178,8 @@ fn stream_vortex_file_ranges(
                             wctx,
                             &mut counts,
                             &mut |array| {
-                                apply_parallel_transforms(
+                                apply_worker_transforms(
                                     &task_transforms,
-                                    0,
                                     array,
                                     wctx,
                                     &mut |final_batch| {
@@ -1464,7 +1230,7 @@ fn stream_owned_array_ranges(
     residual: Option<&MaterializedPredicateEvaluator>,
     probe_filters: &[ProbeRuntimeFilter],
     scan_fields: &Arc<[(String, DType)]>,
-    transforms: &Arc<Vec<ParallelAggregateTransform>>,
+    transforms: &Arc<Vec<WorkerTransform>>,
     scan_rows: usize,
     batch_rows: usize,
     prepared: &PreparedVortexRelational,
@@ -1513,9 +1279,8 @@ fn stream_owned_array_ranges(
                             wctx,
                             &mut counts,
                             &mut |array| {
-                                apply_parallel_transforms(
+                                apply_worker_transforms(
                                     &task_transforms,
-                                    0,
                                     array,
                                     wctx,
                                     &mut |final_batch| {
@@ -1569,43 +1334,42 @@ pub(super) fn try_run_parallel_join<'a>(
 
     type JoinStreamTask = StreamTask<(u64, Option<ReservedVec<bool>>)>;
 
-    enum AdmittedJoinPlan {
+    enum AdmittedJoinPlan<'a> {
         File {
+            source_file: &'a PreparedVortexSource,
             pool: Arc<ComputePool>,
             workers: usize,
             ranges: Vec<Range<u64>>,
         },
         #[cfg(feature = "vortex-write")]
         OwnedArray {
+            owned: &'a crate::owned_array_source::OwnedArraySource,
             pool: Arc<ComputePool>,
             workers: usize,
             ranges: Vec<Range<u64>>,
         },
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        Batch,
+        Batch {
+            source_index: usize,
+            projection: &'a Arc<super::PreparedMemoryProjection>,
+        },
     }
-
-    let scan_rows = match metrics.file_scan_batching.get() {
-        FileScanBatching::Native => scan::SCAN_ROWS,
-        FileScanBatching::Output => batch_rows.min(scan::SCAN_ROWS),
-    };
-    let Some((chain, scan_filters)) = ParallelSourceChain::build_for_join(left, left_filters)
-    else {
+    if context.cpu_lanes() <= 1 {
+        return Ok(Some(join));
+    }
+    let scan_rows = scan::scan_batch_rows(metrics, batch_rows);
+    let Some(chain) = SourceChain::build(left, left_filters) else {
         return Ok(Some(join));
     };
-    // Admit before sealing `Join` so non-parallel sources pay zero extra build/matched state.
-    let admitted_plan = match &chain.target {
-        ParallelScanTarget::File {
-            source_index,
-            residual,
-            ..
-        } => {
-            let source_file = &prepared.sources[*source_index];
-            if residual.is_none()
-                && scan::has_infallible_empty_build(&scan_filters, &mut |name| {
-                    source_file.dtype().as_struct_fields_opt()?.field(name)
-                })
-            {
+    let scan_filters = chain.probes.as_ref();
+    let plan = chain.plan;
+    let residual = chain.residual;
+    let finite_float_predicate = chain.finite_float_predicate;
+    // Admit before sealing so serial sources pay no second build or match cost.
+    let admitted_plan = match chain.source {
+        ScanSource::File(index) => {
+            let source_file = &prepared.sources[*index];
+            if scan::empty_probe(source_file.dtype(), residual.is_some(), scan_filters) {
                 return Ok(Some(join));
             }
             let Some((pool, workers, ranges)) =
@@ -1614,23 +1378,16 @@ pub(super) fn try_run_parallel_join<'a>(
                 return Ok(Some(join));
             };
             AdmittedJoinPlan::File {
+                source_file,
                 pool,
                 workers,
                 ranges,
             }
         }
         #[cfg(feature = "vortex-write")]
-        ParallelScanTarget::OwnedArray {
-            source_index,
-            residual,
-            ..
-        } => {
-            let owned = &prepared.owned_array_sources[*source_index].1;
-            if residual.is_none()
-                && scan::has_infallible_empty_build(&scan_filters, &mut |name| {
-                    owned.dtype().as_struct_fields_opt()?.field(name)
-                })
-            {
+        ScanSource::OwnedArray { index, .. } => {
+            let owned = &prepared.owned_array_sources[*index].1;
+            if scan::empty_probe(owned.dtype(), residual.is_some(), scan_filters) {
                 return Ok(Some(join));
             }
             let Some((pool, workers, ranges)) =
@@ -1639,30 +1396,27 @@ pub(super) fn try_run_parallel_join<'a>(
                 return Ok(Some(join));
             };
             AdmittedJoinPlan::OwnedArray {
+                owned,
                 pool,
                 workers,
                 ranges,
             }
         }
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        ParallelScanTarget::Batch {
-            source_index,
-            residual,
-            ..
+        ScanSource::Batch {
+            index: source_index,
+            projection,
         } => {
             let Some(input_provider) = metrics.input else {
                 return Ok(Some(join));
             };
-            if context.cpu_lanes() <= 1 {
-                return Ok(Some(join));
-            }
             let mut can_admit = false;
             input_provider.with_execution(&mut |execution| {
                 can_admit = batch_input::parallel::can_admit_parallel_parquet_join(
                     execution,
                     *source_index,
                     residual.is_none(),
-                    &scan_filters,
+                    scan_filters,
                     context,
                 )?;
                 Ok(())
@@ -1670,44 +1424,48 @@ pub(super) fn try_run_parallel_join<'a>(
             if !can_admit {
                 return Ok(Some(join));
             }
-            AdmittedJoinPlan::Batch
+            AdmittedJoinPlan::Batch {
+                source_index: *source_index,
+                projection,
+            }
         }
+        _ => return Ok(Some(join)),
     };
+
+    let Some(transforms) = chain.worker_transforms() else {
+        return Ok(Some(join));
+    };
+    let transforms = Arc::new(transforms);
 
     let mut sealed_join = match join.try_into_sealed_parallel(&left.fields, context)? {
         Ok(sealed) => Arc::new(sealed),
         Err(join) => return Ok(Some(join)),
     };
 
-    match (chain.target, admitted_plan) {
+    match admitted_plan {
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        (
-            ParallelScanTarget::Batch {
-                source_index,
-                projection,
-                mandatory_predicate,
-                residual,
-                columns,
-                scan_fields,
-                finite_float_predicate,
-            },
-            AdmittedJoinPlan::Batch,
-        ) => {
+        AdmittedJoinPlan::Batch {
+            source_index,
+            projection,
+        } => {
             let Some(input_provider) = metrics.input else {
                 unreachable!("verified above");
             };
-            let transforms = Arc::new(chain.transforms);
+            let mandatory_predicate = plan
+                .pushdown_predicate
+                .as_ref()
+                .map(|pred| (pred.clone(), residual.is_none()));
             let mut matched_vecs = None;
             input_provider.with_execution(&mut |execution| {
                 matched_vecs = batch_input::parallel::run_parallel_parquet_join(
                     execution,
                     source_index,
-                    &projection,
+                    projection,
                     mandatory_predicate.as_ref(),
-                    residual.as_ref(),
-                    &scan_filters,
-                    &columns,
-                    &scan_fields,
+                    residual,
+                    scan_filters,
+                    chain.columns,
+                    chain.fields,
                     &transforms,
                     &sealed_join,
                     scan_rows,
@@ -1748,27 +1506,17 @@ pub(super) fn try_run_parallel_join<'a>(
             context.record_native_join_work(&sealed_join.join_work()?)?;
             Ok(None)
         }
-        (
-            ParallelScanTarget::File {
-                source_index,
-                plan,
-                columns,
-                scan_fields,
-                residual,
-                finite_float_predicate,
-            },
-            AdmittedJoinPlan::File {
-                pool,
-                workers,
-                ranges,
-            },
-        ) => {
-            let source_file = &prepared.sources[source_index];
-            let transforms = Arc::new(chain.transforms);
-            let columns: Arc<[String]> = Arc::from(columns.as_slice());
-            let scan_fields: Arc<[(String, DType)]> = Arc::from(scan_fields.as_slice());
-            let shared_filters: Arc<[ProbeRuntimeFilter]> = Arc::from(scan_filters.as_slice());
-            let effective_plan = resolve_file_plan(source_file, &plan, &shared_filters)?;
+        AdmittedJoinPlan::File {
+            source_file,
+            pool,
+            workers,
+            ranges,
+        } => {
+            let columns: Arc<[String]> = Arc::from(chain.columns);
+            let scan_fields: Arc<[(String, DType)]> = Arc::from(chain.fields);
+            let shared_filters: Arc<[ProbeRuntimeFilter]> = Arc::from(scan_filters);
+            let residual = residual.cloned();
+            let effective_plan = resolve_file_plan(source_file, plan, &shared_filters)?;
 
             let matched_vecs: Vec<ReservedVec<bool>> = source_file.with_admitted_native_execution(
                 context,
@@ -1859,9 +1607,8 @@ pub(super) fn try_run_parallel_join<'a>(
                                                 wctx,
                                                 &mut counts,
                                                 &mut |array| {
-                                                    apply_parallel_transforms(
+                                                    apply_worker_transforms(
                                                         &task_transforms,
-                                                        0,
                                                         array,
                                                         wctx,
                                                         &mut |final_batch| {
@@ -1950,36 +1697,26 @@ pub(super) fn try_run_parallel_join<'a>(
             }
             sealed_join.finish(context, batch_rows, consume)?;
             context.record_native_join_work(&sealed_join.join_work()?)?;
-            record_unwrapped_file_kernels(&chain.unwrapped_file_kernels, metrics, context)?;
+            chain.record_projections(metrics)?;
             Ok(None)
         }
         #[cfg(feature = "vortex-write")]
-        (
-            ParallelScanTarget::OwnedArray {
-                source_index,
-                plan,
-                columns,
-                scan_fields,
-                residual,
-                finite_float_predicate,
-            },
-            AdmittedJoinPlan::OwnedArray {
-                pool,
-                workers,
-                ranges,
-            },
-        ) => {
-            let owned = &prepared.owned_array_sources[source_index].1;
-            let transforms = Arc::new(chain.transforms);
-            let columns: Arc<[String]> = Arc::from(columns.as_slice());
-            let scan_fields: Arc<[(String, DType)]> = Arc::from(scan_fields.as_slice());
-            let shared_filters: Arc<[ProbeRuntimeFilter]> = Arc::from(scan_filters.as_slice());
+        AdmittedJoinPlan::OwnedArray {
+            owned,
+            pool,
+            workers,
+            ranges,
+        } => {
+            let columns: Arc<[String]> = Arc::from(chain.columns);
+            let scan_fields: Arc<[(String, DType)]> = Arc::from(chain.fields);
+            let shared_filters: Arc<[ProbeRuntimeFilter]> = Arc::from(scan_filters);
+            let residual = residual.cloned();
             let effective_plan = if let Some(pred) =
                 scan::admitted_runtime_predicate(&shared_filters, owned.dtype())
             {
-                scan::plan_with_runtime_predicate(&plan, pred, owned.dtype())?
+                scan::plan_with_runtime_predicate(plan, pred, owned.dtype())?
             } else {
-                plan
+                plan.clone()
             };
             add(&metrics.scans_started, 1)?;
             add(&metrics.data_scans, 1)?;
@@ -2026,9 +1763,8 @@ pub(super) fn try_run_parallel_join<'a>(
                                         wctx,
                                         &mut counts,
                                         &mut |array| {
-                                            apply_parallel_transforms(
+                                            apply_worker_transforms(
                                                 &task_transforms,
-                                                0,
                                                 array,
                                                 wctx,
                                                 &mut |final_batch| {
@@ -2124,25 +1860,5 @@ pub(super) fn try_run_parallel_join<'a>(
             context.record_native_join_work(&sealed_join.join_work()?)?;
             Ok(None)
         }
-        #[cfg(feature = "vortex-write")]
-        _ => unreachable!("admitted join plan matches target variant"),
     }
-}
-
-fn record_unwrapped_file_kernels(
-    reasons: &[&'static str],
-    metrics: &Metrics<'_>,
-    context: &NativeExecutionContext<'_>,
-) -> Result<()> {
-    for &reason in reasons {
-        metrics.pipeline.record(
-            super::provider::Executed {
-                report: None,
-                certificate: None,
-            },
-            reason,
-            context,
-        )?;
-    }
-    Ok(())
 }

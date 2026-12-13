@@ -4,6 +4,70 @@ use super::*;
 use shardloom_core::native_file_scan::NativeFileScanRoute;
 
 #[test]
+fn native_file_scan_evidence_alias_probe_skips_the_fact_and_counts_only_executed_kernels() {
+    let fact = Fixture::new(keyed(&[Some(1), Some(2), None], &[10, 20, 30]), 1);
+    let dim = Fixture::new(keyed(&[None], &[99]), 1);
+    for flat in [false, true] {
+        let left = transforms(
+            fact.scan(),
+            vec![
+                Stage::Project(vec![("first".into(), column("entity"))]),
+                Stage::Project(vec![("renamed".into(), column("first"))]),
+            ],
+            flat,
+        );
+        let plan = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left,
+            right: dim.scan(),
+            kind: JoinKind::Inner,
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("renamed").unwrap(),
+                right: ColumnRef::new("entity").unwrap(),
+            }],
+            condition: None,
+            columns: vec![VortexRelationalJoinColumn {
+                side: Side::Left,
+                column: ColumnRef::new("renamed").unwrap(),
+                output_column: "k".into(),
+            }],
+        }));
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), Vec::<serde_json::Value>::new());
+            pipeline(&result.execution, 1);
+            let evidence = &result.execution.native_io_certificate;
+            assert!(
+                evidence
+                    .source_pushdown_report
+                    .proof_basis
+                    .contains("native_pipeline_projection_scans=1 ")
+            );
+            let report = &evidence.file_scans;
+            assert_eq!(report.contracts.len(), 2);
+            let fact = report
+                .contracts
+                .iter()
+                .find(|scan| scan.route == NativeFileScanRoute::RelationalScan)
+                .unwrap();
+            assert_eq!(fact.whole_file_exclusions, 1);
+            assert_eq!(fact.provider_scan_invocations, Some(0));
+            assert_eq!(fact.delivered_rows, 0);
+            assert_eq!(report.sources[fact.source].segment_requests, 0);
+            assert_eq!(report.sources[fact.source].completed_read_bytes, 0);
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        }
+    }
+}
+
+#[test]
 fn native_file_scan_evidence_adaptive_join_reports_actual_shared_owner_work() {
     let keys = (0..128)
         .map(Some)

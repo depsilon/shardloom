@@ -92,6 +92,8 @@ mod scan;
 mod scan_parallel;
 #[path = "local_primitive_relational_selection.rs"]
 mod selection;
+#[path = "local_primitive_relational_source_path.rs"]
+mod source_path;
 use selection::LocalSelection;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_metadata_count.rs"]
@@ -2250,7 +2252,11 @@ impl PreparedVortexRelational {
     ) -> Result<()> {
         if !probe_filters.is_empty()
             && kernel.operation.is_projection()
-            && self.file_kernel_should_unwrap_for_probe_filters(&kernel.declaration, probe_filters)
+            && self.file_kernel_should_unwrap_for_probe_filters(
+                &kernel.declaration,
+                fields,
+                probe_filters,
+            )
         {
             self.run_node_kind(
                 None,
@@ -2263,14 +2269,7 @@ impl PreparedVortexRelational {
                 probe_filters,
                 consume,
             )?;
-            return metrics.pipeline.record(
-                provider::Executed {
-                    report: None,
-                    certificate: None,
-                },
-                kernel.admission_reason,
-                context,
-            );
+            return metrics.pipeline.record_projection_scan();
         }
         let executed = kernel
             .operation
@@ -3255,129 +3254,6 @@ fn cast_batch(
     )
     .map_err(vortex_error)
     .map(vortex::array::IntoArray::into_array)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FactProbeFilterTarget {
-    ColumnarBatch,
-    FileOrRetained,
-    UnsupportedOrMemory,
-}
-
-fn fact_probe_filter_target(kind: &NodeKind) -> FactProbeFilterTarget {
-    match kind {
-        NodeKind::Scan {
-            source: ScanSource::Memory(_),
-            ..
-        } => FactProbeFilterTarget::UnsupportedOrMemory,
-        NodeKind::Scan {
-            source: ScanSource::Batch { .. },
-            ..
-        } => FactProbeFilterTarget::ColumnarBatch,
-        NodeKind::Scan { .. } => FactProbeFilterTarget::FileOrRetained,
-        NodeKind::FileKernel(kernel) => {
-            if kernel.operation.is_projection() {
-                fact_probe_filter_target(&kernel.declaration)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Project { input, expressions } => {
-            if transform::column_projection(expressions) {
-                fact_probe_filter_target(&input.kind)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Filter { input, predicate } => {
-            if predicate.is_infallible_for_join_pushdown(true) {
-                fact_probe_filter_target(&input.kind)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Pipeline { input, stages } => {
-            if stages.iter().all(|stage| match &stage.kind {
-                PipelineKind::Project(expressions) => transform::column_projection(expressions),
-                PipelineKind::Filter(predicate) => predicate.is_infallible_for_join_pushdown(true),
-                _ => false,
-            }) {
-                fact_probe_filter_target(&input.kind)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Retained(binding) => {
-            if binding.definition.recursive() {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            } else {
-                FactProbeFilterTarget::FileOrRetained
-            }
-        }
-        _ => FactProbeFilterTarget::UnsupportedOrMemory,
-    }
-}
-
-impl PreparedVortexRelational {
-    fn file_kernel_should_unwrap_for_probe_filters(
-        &self,
-        declaration: &NodeKind,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
-    ) -> bool {
-        if !declaration_accepts_probe_filters(declaration) {
-            return false;
-        }
-        let mut kind = declaration;
-        loop {
-            match kind {
-                NodeKind::Scan {
-                    source: ScanSource::File(index),
-                    residual,
-                    ..
-                } => {
-                    return self.sources.get(*index).is_some_and(|file| {
-                        scan::file_probe_filters_can_prune_or_narrow(
-                            file,
-                            residual.is_some(),
-                            probe_filters,
-                        )
-                    });
-                }
-                NodeKind::FileKernel(inner) => kind = &inner.declaration,
-                NodeKind::Project { input, .. }
-                | NodeKind::Filter { input, .. }
-                | NodeKind::Pipeline { input, .. } => kind = &input.kind,
-                _ => return true,
-            }
-        }
-    }
-}
-
-fn declaration_accepts_probe_filters(kind: &NodeKind) -> bool {
-    match kind {
-        NodeKind::Scan { .. } => true,
-        NodeKind::FileKernel(kernel) => {
-            kernel.operation.is_projection()
-                && declaration_accepts_probe_filters(&kernel.declaration)
-        }
-        NodeKind::Project { input, expressions } => {
-            transform::column_projection(expressions)
-                && declaration_accepts_probe_filters(&input.kind)
-        }
-        NodeKind::Filter { input, predicate } => {
-            predicate.is_infallible_for_join_pushdown(true)
-                && declaration_accepts_probe_filters(&input.kind)
-        }
-        NodeKind::Pipeline { input, stages } => {
-            stages.iter().all(|stage| match &stage.kind {
-                PipelineKind::Project(expressions) => transform::column_projection(expressions),
-                PipelineKind::Filter(predicate) => predicate.is_infallible_for_join_pushdown(true),
-                _ => false,
-            }) && declaration_accepts_probe_filters(&input.kind)
-        }
-        NodeKind::Retained(binding) => !binding.definition.recursive(),
-        _ => false,
-    }
 }
 
 fn remap_set_probe_filters(

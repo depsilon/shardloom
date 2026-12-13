@@ -1,6 +1,7 @@
 //! Streaming expression/projection/filter/range and retained native ordering.
 
 use super::super::native_relational_keys::Cell as KeyCell;
+use super::source_path::{self, Probes, Step};
 use super::{
     ArrayRef, FieldNames, LocalSelection, Metrics, NativeExecutionContext, Node, NodeKind,
     PipelineKind, PipelineStage, PreparedVortexRelational, ReservedVec, Result, StructArray,
@@ -22,58 +23,6 @@ pub(super) fn column_projection(expressions: &[native_relational_expression::Exp
             native_relational_expression::Kind::Column(_)
         )
     })
-}
-
-fn remap_probe_filters(
-    fields: &[(String, super::DType)],
-    expressions: &[native_relational_expression::Expression],
-    probe_filters: &[super::super::native_relational_probe_filter::ProbeRuntimeFilter],
-) -> Vec<super::super::native_relational_probe_filter::ProbeRuntimeFilter> {
-    if !column_projection(expressions) {
-        return Vec::new();
-    }
-    probe_filters
-        .iter()
-        .filter_map(|filter| {
-            filter.remap(|name| {
-                fields
-                    .iter()
-                    .zip(expressions)
-                    .find_map(|((out_name, _), expr)| {
-                        if out_name == name
-                            && let native_relational_expression::Kind::Column(source) = &expr.kind
-                        {
-                            Some(source.clone())
-                        } else {
-                            None
-                        }
-                    })
-            })
-        })
-        .collect()
-}
-
-fn pipeline_probe_filters(
-    stages: &[PipelineStage],
-    probe_filters: &[super::super::native_relational_probe_filter::ProbeRuntimeFilter],
-) -> Vec<super::super::native_relational_probe_filter::ProbeRuntimeFilter> {
-    let mut current = probe_filters.to_vec();
-    for stage in stages.iter().rev() {
-        if current.is_empty() {
-            break;
-        }
-        match &stage.kind {
-            PipelineKind::Project(expressions) => {
-                current = remap_probe_filters(&stage.fields, expressions, &current);
-            }
-            PipelineKind::Filter(predicate) if predicate.is_infallible_for_join_pushdown(true) => {}
-            _ => {
-                current.clear();
-                break;
-            }
-        }
-    }
-    current
 }
 
 struct PipelineState<'a> {
@@ -153,11 +102,8 @@ impl PreparedVortexRelational {
     ) -> Result<()> {
         match kind {
             NodeKind::Project { input, expressions } => {
-                let child_filters = if !probe_filters.is_empty() && column_projection(expressions) {
-                    remap_probe_filters(fields, expressions, probe_filters)
-                } else {
-                    Vec::new()
-                };
+                let mut child_filters = Probes::Borrowed(probe_filters);
+                Step::Project(fields, expressions).propagate(&mut child_filters);
                 self.run_with_probe_filters(
                     input,
                     context,
@@ -170,13 +116,8 @@ impl PreparedVortexRelational {
             }
             NodeKind::Filter { input, predicate } => {
                 let recipe = predicate.filter_recipe();
-                let child_filters = if !probe_filters.is_empty()
-                    && predicate.is_infallible_for_join_pushdown(true)
-                {
-                    probe_filters
-                } else {
-                    &[]
-                };
+                let mut child_filters = Probes::Borrowed(probe_filters);
+                Step::Filter(fields, predicate).propagate(&mut child_filters);
                 if let NodeKind::Retained(binding) = input.semantic_kind()
                     && !binding.definition.recursive()
                 {
@@ -187,7 +128,7 @@ impl PreparedVortexRelational {
                         context,
                         metrics,
                         batch_rows,
-                        child_filters,
+                        &child_filters,
                         consume,
                     );
                 }
@@ -197,7 +138,7 @@ impl PreparedVortexRelational {
                     metrics,
                     batch_rows,
                     parameter,
-                    child_filters,
+                    &child_filters,
                     &mut |array| {
                         let rows = filter_rows(predicate, recipe, &array, context)?;
                         rows.for_each_batch(&array, fields, array.len().max(1), context, consume)
@@ -262,7 +203,7 @@ impl PreparedVortexRelational {
         {
             return Ok(());
         }
-        let child_filters = pipeline_probe_filters(stages, probe_filters);
+        let child_filters = source_path::pipeline_probes(stages, probe_filters);
         let mut state = prepare_pipeline_state(stages, metrics, batch_rows, context)?;
         if let NodeKind::Retained(binding) = input.semantic_kind()
             && !binding.definition.recursive()
@@ -540,17 +481,16 @@ pub(super) fn apply_filter(
     rows.for_each_batch(array, fields, array.len().max(1), context, consume)
 }
 
-fn filter_array(
+pub(super) fn filter_array(
     predicate: &native_relational_expression::Expression,
     fields: &[(String, super::DType)],
     array: &ArrayRef,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
-    let rows = filter_rows(predicate, predicate.filter_recipe(), array, context)?;
     let mut selected = None;
     // Selection cannot produce more rows than this input. Use one native
     // selection batch, preserving its ownership.
-    rows.for_each_batch(array, fields, array.len().max(1), context, &mut |batch| {
+    apply_filter(predicate, fields, array, context, &mut |batch| {
         if selected.replace(batch).is_some() {
             return Err(failed("streaming selection exceeded its input batch"));
         }
