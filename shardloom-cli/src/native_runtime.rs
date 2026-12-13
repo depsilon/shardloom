@@ -83,6 +83,22 @@ pub enum SqlSource {
     ColumnarStream(arrow_schema::SchemaRef),
 }
 
+impl SqlSource {
+    /// Declare a compact integer input without opening a session or allocating values.
+    ///
+    /// # Errors
+    /// Refuses invalid fields, zero steps and row counts outside the platform index.
+    pub fn range(column: String, start: i64, end: i64, step: i64, inclusive: bool) -> Result<Self> {
+        let rows = crate::native_memory_input::range_len(&column, start, end, step, inclusive)?;
+        Ok(Self::Range {
+            column,
+            start,
+            step,
+            rows,
+        })
+    }
+}
+
 /// Invoke the existing command interface without launching a CLI process.
 /// Native data operations use retained plan/result APIs instead; this callable
 /// boundary preserves diagnostic, discovery and explicit command envelopes.

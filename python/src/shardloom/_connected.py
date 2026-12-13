@@ -171,7 +171,7 @@ class Catalog:
 
 
 def _input_arguments(sources, binding_for, *, relations=()):
-    from ._native_backend import _native_fields
+    from ._native_backend import _native_fields, _range_declaration
     from .client import _schema_command_arg
 
     files, tables, owners, batches, ranges = [], [], [], [], []
@@ -188,10 +188,7 @@ def _input_arguments(sources, binding_for, *, relations=()):
         elif source.memory_input:
             memory = dict(source.memory_input)
             if memory["kind"] == "range":
-                start, end, step = memory["start"], memory["end"], memory["step"]
-                if memory.get("inclusive"):
-                    end += 1 if step > 0 else -1
-                ranges.append((source.uri, memory["column"], start, step, len(range(start, end, step))))
+                ranges.append(_range_declaration(source.uri, memory))
             elif memory["kind"] == "batches":
                 producer = source.batch_input
                 batches.append((source.uri, producer, _native_fields(producer._types), memory.get("streaming", False)))

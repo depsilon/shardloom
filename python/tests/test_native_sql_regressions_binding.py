@@ -198,6 +198,95 @@ class NativeSqlRegressionTests(unittest.TestCase):
                         self.assertEqual(caught.exception.diagnostics[0].code, "SL_UNSUPPORTED_SQL")
                         self.assertFalse(caught.exception.envelope.fallback.attempted)
 
+    def test_range_bounds_and_size_errors_match_across_surfaces(self):
+        from shardloom.errors import ShardLoomCommandError
+
+        low, high = -(1 << 63), (1 << 63) - 1
+        cases = (
+            (5, -2, -2, [5, 3, 1, -1]),
+            (4, 4, 2, []),
+            (0, 3_000_009, 3, [0, 3, 6, 9]),
+            (low, high, high, [low, -1, high - 1]),
+            (high, low, low, [high, -1]),
+        )
+        for transport in ("native", "subprocess"):
+            with self.context(transport) as context:
+                for start, end, step, expected in cases:
+                    frames = (
+                        context.range(start, end, step=step).limit(4),
+                        context.sql(f"SELECT * FROM range({start}, {end}, {step}) LIMIT 4"),
+                    )
+                    for frame in frames:
+                        with self.subTest(transport=transport, bounds=(start, end, step)):
+                            self.assertEqual(
+                                frame.collect(check=True).to_rows(),
+                                tuple({"value": value} for value in expected),
+                            )
+                for frame in (
+                    context.range(low, high).limit(2),
+                    context.sequence(low, high).limit(2),
+                    context.sql(f"SELECT * FROM range({low}, {high}) LIMIT 2"),
+                ):
+                    with self.subTest(transport=transport):
+                        with self.assertRaises(ShardLoomCommandError) as caught:
+                            frame.collect(check=True)
+                        error = caught.exception
+                        self.assertEqual(error.diagnostics[0].code, "SL_INVALID_INPUT")
+                        self.assertIn("range logical byte count overflow", str(error))
+                        self.assertFalse(error.envelope.fallback.attempted)
+
+    def test_range_plan_is_inert_and_rebinds_on_endpoint_changes(self):
+        from shardloom._native_backend import NativePlanState, native_resources
+        from shardloom.errors import ShardLoomCommandError
+
+        with self.context("native") as context:
+            state = NativePlanState()
+            backend = context.client._native_backend_for(context.resources)
+            session = backend.session
+            ref = "memory://range"
+            statement = f"SELECT n FROM '{ref}'"
+            memory = dict(kind="range", column="n", start=1, end=5, step=2, inclusive=True)
+            request = dict(
+                surface="sql", sql_statement=statement, bounded=True, resources=context.resources,
+                source_bindings={ref: {"input_format": "memory", "memory_input": memory}},
+                _native_plan=state,
+            )
+            before = session.snapshot()
+            self.assertFalse(before["native_owner_initialized"])
+            plan = backend._plan(request, context.resources, inspect_only=True)
+            self.assertIs(plan, backend._plan(request, context.resources, inspect_only=True))
+            # The counted declaration used by direct Session callers stays supported.
+            counted = session.sql(statement, ranges=[(ref, "n", 1, 2, 3)])
+            self.assertEqual(session.snapshot(), before)
+
+            def rows():
+                result = context.client.public_workflow_run(**request)
+                return result.envelope._native_result.row_export()[0]
+
+            expected = [{"n": 1}, {"n": 3}, {"n": 5}]
+            self.assertEqual(rows(), expected)
+            self.assertIs(state.plan, plan)
+            for field, bad_value in (("start", True), ("inclusive", 1), ("end", 5.0)):
+                with self.subTest(field=field):
+                    previous = memory[field]
+                    memory[field] = bad_value
+                    with self.assertRaises(TypeError):
+                        rows()
+                    memory[field] = previous
+                    self.assertIs(state.plan, plan)
+            resources = native_resources(backend.module, context.resources)
+            self.assertEqual(counted.collect(resources=resources).row_export()[0], expected)
+            memory["inclusive"] = False
+            self.assertEqual(rows(), expected[:2])
+            self.assertIsNot(state.plan, plan)
+            memory.update(start=5, end=1, step=-2, inclusive=True)
+            self.assertEqual(rows(), expected[::-1])
+            memory["step"] = 0
+            with self.assertRaises(ShardLoomCommandError) as caught:
+                rows()
+            self.assertIn("step must be nonzero", str(caught.exception))
+            self.assertFalse(caught.exception.envelope.fallback.attempted)
+
     def context(self, transport):
         binary = os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY") if transport == "subprocess" else None
         return self.sl.context(transport=transport, binary=binary, memory_bytes=128 << 20, max_parallelism=2)

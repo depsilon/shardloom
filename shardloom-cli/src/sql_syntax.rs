@@ -1440,6 +1440,10 @@ fn simple_aggregate_name(
     }
 }
 
+fn unavailable_sql_feature(reason: &str) -> ShardLoomError {
+    ShardLoomError::NotImplemented(sql_error_message(reason))
+}
+
 impl AggregateFunction {
     fn native_name(self, distinct: bool) -> Result<&'static str, ShardLoomError> {
         if !distinct {

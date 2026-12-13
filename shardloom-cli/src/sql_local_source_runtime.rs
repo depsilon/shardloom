@@ -11652,10 +11652,6 @@ fn unsupported_sql_error(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(sql_error_message(reason))
 }
 
-fn unavailable_sql_feature(reason: &str) -> ShardLoomError {
-    ShardLoomError::NotImplemented(sql_error_message(reason))
-}
-
 #[cfg(test)]
 mod tsv_delimited_record_tests {
     use super::*;
