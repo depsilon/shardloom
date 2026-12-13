@@ -135,6 +135,40 @@ fn whole_row_maps_use_the_immediate_visible_schema() {
 }
 
 #[test]
+fn wide_boolean_filters_and_membership_keep_order_precedence_and_sql_nulls() {
+    let source = fixture();
+    let relation = format!("FROM '{source}' AS t");
+    let all = (0..64)
+        .map(|n| format!("t.value <> {}", n + 10))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let choices = (10..74)
+        .map(|n| format!("t.value = {n}"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let list = (10..74)
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for pred in [
+        format!("{all} AND t.value BETWEEN 2 AND 2 OR {choices}"),
+        format!("({choices} OR t.value = 2 OR t.value = 5) AND ({all}) AND t.value < 4"),
+        format!("t.value IN ({list},2,NULL)"),
+        format!("t.value NOT IN (1,{list}) AND t.value <= 2"),
+    ] {
+        let sql = format!("SELECT t.value AS n {relation} WHERE {pred}");
+        assert!(canonical::parse_canonical_plan(&sql).is_some(), "{sql}");
+        verify(&sql, &json!([{"n":2}]));
+    }
+    verify(
+        &format!("SELECT t.value AS n {relation} WHERE t.value NOT IN ({list},NULL)"),
+        &json!([]),
+    );
+    let invalid = format!("SELECT t.value {relation} WHERE t.value = 1 OR {choices} OR absent = 1");
+    assert!(try_prepare_file_sql(&invalid).is_err());
+}
+
+#[test]
 fn row_null_thresholds_bind_every_field_even_for_impossible_counts() {
     let source = fixture();
     let input = format!(

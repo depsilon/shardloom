@@ -4,6 +4,62 @@ use super::*;
 use crate::plan_ir::{PlanId, PlanLayer, PlanValidationStatus};
 
 #[test]
+fn flat_predicates_keep_term_order_without_linear_nesting() {
+    fn visit(expr: &LogicalExpr, depth: usize, names: &mut Vec<String>) {
+        assert!(depth <= 8, "a flat predicate acquired linear nesting");
+        if let LogicalExpr::Column { name, .. } = expr {
+            names.push(name.clone());
+        }
+        expr.for_each_child(|child| visit(child, depth + 1, names));
+    }
+
+    let names = (0..65).map(|i| format!("x{i}")).collect::<Vec<_>>();
+    for op in [" AND ", " OR "] {
+        let chain = names
+            .iter()
+            .map(|name| format!("{name} IS NOT NULL"))
+            .collect::<Vec<_>>()
+            .join(op);
+        let sql = format!("SELECT x0 FROM t WHERE {chain}");
+        let mut syntax = SqlRoutingSyntax::default();
+        let (bound, _) = bind_sql_for_route(&sql, Some(&mut syntax)).unwrap();
+        assert_eq!(
+            syntax.single_source.unwrap().where_clause.as_deref(),
+            Some(chain.as_str())
+        );
+        let LogicalRelation::Project { input, .. } = bound.root else {
+            panic!("project")
+        };
+        let LogicalRelation::Filter { predicate, .. } = input.as_ref() else {
+            panic!("filter")
+        };
+        let mut order = vec![];
+        visit(predicate, 0, &mut order);
+        assert_eq!(order, names);
+    }
+}
+
+#[test]
+fn unbounded_non_associative_arithmetic_is_rejected_during_binding() {
+    let limit = MAX_SQL_NESTING_DEPTH;
+    let admitted = format!("SELECT x{} AS result FROM t", " - 1".repeat(limit));
+    assert!(bind_sql_authoritative(&admitted).is_ok());
+    for expression in [
+        format!("x{}", " - 1".repeat(4096)),
+        format!("x{}", " IS NOT NULL".repeat(limit + 1)),
+        format!("CASE {} END", "WHEN x = 1 THEN 2 ".repeat(limit + 1)),
+        format!("abs(x{})", " - 1".repeat(limit)),
+    ] {
+        let sql = format!("SELECT {expression} AS result FROM t");
+        let Err(SqlBindErrorKind::AuthoritativeRejection(error)) = bind_sql_authoritative(&sql)
+        else {
+            panic!("a deep expression must be refused without reassociation");
+        };
+        assert!(error.to_string().contains("24 levels"), "{error}");
+    }
+}
+
+#[test]
 fn route_syntax_reuses_ast_offsets_and_never_survives_rejection() {
     let mut route = SqlRoutingSyntax::default();
     for (sql, sources, limit) in [

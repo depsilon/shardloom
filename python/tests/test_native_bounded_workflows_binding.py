@@ -39,13 +39,14 @@ class NativeBoundedWorkflows(unittest.TestCase):
             "id": [1, 2, 3, 4, 5, 6, 7],
             "label": ["ok", None, "bad", "bad", None, "ok", "unseen"],
         })
-        pq, ipc, vtx = [self.root / ("data." + suffix) for suffix in ("parquet", "arrow", "vortex")]
+        pq, ipc = self.root / "data.parquet", self.root / "data.arrow"
         parquet.write_table(entries, pq, row_group_size=2)
         with self.pa.OSFile(str(ipc), "wb") as output, self.pa.ipc.new_file(output, entries.schema) as writer:
             writer.write_table(entries, max_chunksize=3)
         source = self.ctx.read_parquet(pq)
-        source.write_vortex(vtx, check=True)
-        return (source, self.ctx.read_vortex(vtx), self.ctx.read_arrow_ipc(ipc),
+        outputs = {ext: self.root / f"data.{ext}" for ext in ("vortex", "avro", "orc", "json", "jsonl")}
+        source.fanout(outputs, check=True)
+        return (source, *(self.ctx.read(path) for path in outputs.values()), self.ctx.read_arrow_ipc(ipc),
                 self.ctx.from_rows(entries.to_pylist()),
                 self.ctx.sql("SELECT * FROM items", relations={"items": source}))
 
@@ -174,7 +175,7 @@ class ProcessBoundedWorkflows(unittest.TestCase):
             rows = [{"id": 2**54 + i, "label": label}
                     for i, label in enumerate(("ok", None, "ok", None, "unseen"))]
             source = root / "sample.parquet"
-            inspect = query.inspect_sample
+            inspect = query._inspect_sample
 
             def remove_after_collect(workflow, result):
                 sample = inspect(workflow, result)
@@ -188,7 +189,7 @@ class ProcessBoundedWorkflows(unittest.TestCase):
                          ctx.sql(f"SELECT * FROM '{source}'"))[index]
                 with self.subTest(index=index):
                     target = root / f"bad-{index}.vortex"
-                    with patch.object(query, "inspect_sample", side_effect=remove_after_collect) as audited:
+                    with patch.object(query, "_inspect_sample", side_effect=remove_after_collect) as audited:
                         report = frame.quarantine(target, "not_null:label", limit=2, check=True)
                     audited.assert_called_once()
                     self.assertEqual(report.rows, (rows[1],))

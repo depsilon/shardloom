@@ -123,6 +123,9 @@ pub(crate) struct Ticket {
 pub(crate) struct Hit {
     pub(crate) coverage: Arc<Coverage>,
     pub(crate) field: usize,
+    /// Charge the shared schema of each intersecting fragment on its first
+    /// demanded field. The entry may serve nonadjacent output positions.
+    pub(crate) first_for_entry: bool,
 }
 
 pub(crate) struct Acquisition {
@@ -178,8 +181,10 @@ impl Store {
         if hits.capacity() > fields.len() || missing.capacity() > fields.len() {
             return None;
         }
+        // The bounded entry positions are stable while we hold the store lock.
+        let mut seen = [false; MAX_RECORDS];
         for &field in fields {
-            let hit = state.entries.iter().find_map(|entry| {
+            let hit = state.entries.iter().enumerate().find_map(|(index, entry)| {
                 (entry.completed
                     && entry.operation != operation
                     && entry.data.matches(source, region))
@@ -188,6 +193,7 @@ impl Store {
                 .map(|field| Hit {
                     coverage: Arc::clone(&entry.data),
                     field,
+                    first_for_entry: !std::mem::replace(&mut seen[index], true),
                 })
             });
             if hit.is_none() {

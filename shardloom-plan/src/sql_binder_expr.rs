@@ -13,6 +13,10 @@ use sqlparser::ast::{
     FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget,
     TrimWhereField, UnaryOperator as SqlUnaryOp, Value as SqlValue, WindowFrameUnits, WindowType,
 };
+use sqlparser::{
+    keywords::Keyword,
+    parser::{Parser, ParserError},
+};
 
 use crate::sql_binder::{
     BindContext, LogicalRelation, LogicalSortKey, LogicalWindowFrame, LogicalWindowSpec,
@@ -325,7 +329,104 @@ impl LogicalExpr {
     }
 }
 
+pub(super) fn depth_error(diagnostics: &mut Vec<Diagnostic>) -> ShardLoomError {
+    let message = "recursive scalar expression exceeds 24 levels";
+    diagnostics.push(unsupported_diag("sql.expression_depth", message));
+    unsupported_sql_error(message)
+}
+
+// The parser limits nested calls, but extends a flat sequence in a loop.
+// Limit that left edge before the AST can be formatted, bound or dropped.
+fn infix_input(expr: &SqlExpr) -> Option<&SqlExpr> {
+    match expr {
+        SqlExpr::BinaryOp { left, .. }
+        | SqlExpr::AnyOp { left, .. }
+        | SqlExpr::AllOp { left, .. }
+        | SqlExpr::IsDistinctFrom(left, _)
+        | SqlExpr::IsNotDistinctFrom(left, _)
+        | SqlExpr::IsNull(left)
+        | SqlExpr::IsNotNull(left)
+        | SqlExpr::IsTrue(left)
+        | SqlExpr::IsNotTrue(left)
+        | SqlExpr::IsFalse(left)
+        | SqlExpr::IsNotFalse(left)
+        | SqlExpr::In { expr: left, .. }
+        | SqlExpr::Between { expr: left, .. }
+        | SqlExpr::Like { expr: left, .. }
+        | SqlExpr::ILike { expr: left, .. }
+        | SqlExpr::Cast { expr: left, .. } => Some(left),
+        _ => None,
+    }
+}
+
+/// Only combine adjacent occurrences of the same Boolean operator. The
+/// parser still owns precedence. An explicit group is a separate Nested node.
+pub(super) fn parse_infix(
+    parser: &mut Parser<'_>,
+    expr: &SqlExpr,
+    precedence: u8,
+) -> Option<std::result::Result<SqlExpr, ParserError>> {
+    if std::iter::successors(Some(expr), |node| infix_input(node))
+        .nth(super::MAX_SQL_NESTING_DEPTH)
+        .is_some()
+    {
+        return Some(Err(ParserError::RecursionLimitExceeded));
+    }
+    let SqlExpr::BinaryOp { left, op, right } = expr else {
+        return None;
+    };
+    let keyword = match op {
+        SqlBinaryOp::And => Keyword::AND,
+        SqlBinaryOp::Or => Keyword::OR,
+        _ => return None,
+    };
+    if !parser.parse_keyword(keyword) {
+        return None;
+    }
+    let mut terms = vec![left.clone(), right.clone()];
+    loop {
+        match parser.parse_subexpr(precedence) {
+            Ok(term) => terms.push(Box::new(term)),
+            Err(error) => return Some(Err(error)),
+        }
+        if !parser.parse_keyword(keyword) {
+            break;
+        }
+    }
+    let count = terms.len();
+    Some(Ok(*predicate_tree(op, &mut terms.into_iter(), count)))
+}
+
+fn predicate_tree(
+    op: &SqlBinaryOp,
+    terms: &mut impl Iterator<Item = Box<SqlExpr>>,
+    count: usize,
+) -> Box<SqlExpr> {
+    if count == 1 {
+        return terms.next().expect("counted predicate term");
+    }
+    Box::new(SqlExpr::BinaryOp {
+        left: predicate_tree(op, terms, count.div_ceil(2)),
+        op: op.clone(),
+        right: predicate_tree(op, terms, count / 2),
+    })
+}
+
 pub(crate) fn bind_ast_expr(
+    expr: &SqlExpr,
+    diagnostics: &mut Vec<Diagnostic>,
+    context: &mut BindContext,
+) -> Result<LogicalExpr> {
+    if context.expression_depth > super::MAX_SQL_NESTING_DEPTH {
+        return Err(depth_error(diagnostics));
+    }
+    context.expression_depth += 1;
+    let result = bind_expression_node(expr, diagnostics, context);
+    context.expression_depth -= 1;
+    result
+}
+
+fn bind_expression_node(
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
     context: &mut BindContext,
@@ -906,6 +1007,11 @@ fn bind_case(
     diagnostics: &mut Vec<Diagnostic>,
     context: &mut BindContext,
 ) -> Result<LogicalExpr> {
+    // Each ordered WHEN introduces a nested native conditional. Its
+    // first-match semantics do not permit balancing like AND or OR.
+    if conditions.len() > super::MAX_SQL_NESTING_DEPTH {
+        return Err(depth_error(diagnostics));
+    }
     let operand = operand
         .map(|expr| bind_ast_expr(expr, diagnostics, context).map(Box::new))
         .transpose()?;

@@ -33,16 +33,25 @@ class NativeSourceSchemaTests(unittest.TestCase):
             {"id": 3, "amount": 10, "hidden": "O'Brien"},
         ]
         table = pa.Table.from_pylist(cls.rows)
-        cls.files = [cls.root / f"data.{ext}" for ext in ("csv", "jsonl", "parquet", "arrow", "vortex")]
-        csv, lines, parquet, ipc, vortex = cls.files
-        csv.write_text("id,amount,hidden\n1,4,first\n2,7,東京\n3,10,O'Brien\n", encoding="utf-8")
-        lines.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in cls.rows),
-                         encoding="utf-8")
-        pq.write_table(table, parquet, row_group_size=2)
-        with pa.OSFile(str(ipc), "wb") as output, pa.ipc.new_file(output, table.schema) as writer:
+        files = {ext: cls.root / f"data.{ext}" for ext in (
+            "csv", "tsv", "json", "jsonl", "ndjson", "parquet", "arrow", "avro", "orc", "vortex",
+        )}
+        cls.files = tuple(files.values())
+        cls.vortex = files["vortex"]
+        for ext, sep in (("csv", ","), ("tsv", "\t")):
+            records = [sep.join(cls.rows[0]), *(sep.join(map(str, row.values())) for row in cls.rows)]
+            files[ext].write_text("\n".join(records) + "\n", encoding="utf-8")
+        files["json"].write_text(json.dumps(cls.rows, ensure_ascii=False), encoding="utf-8")
+        lines = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in cls.rows)
+        for ext in ("jsonl", "ndjson"):
+            files[ext].write_text(lines, encoding="utf-8")
+        pq.write_table(table, files["parquet"], row_group_size=2)
+        with pa.OSFile(str(files["arrow"]), "wb") as output, pa.ipc.new_file(output, table.schema) as writer:
             writer.write_table(table, max_chunksize=2)
         with cls.context("native") as ctx:
-            ctx.read_parquet(parquet).write_vortex(vortex, check=True)
+            ctx.read_parquet(files["parquet"]).fanout(
+                {ext: files[ext] for ext in ("vortex", "avro", "orc")}, check=True,
+            )
 
     @classmethod
     def context(cls, transport):
@@ -111,7 +120,7 @@ class NativeSourceSchemaTests(unittest.TestCase):
     def test_dropna_axis_and_stage_guards_do_not_depend_on_source_format(self):
         for transport in ("native", "subprocess"):
             with self.context(transport) as ctx:
-                for path in [self.files[0], self.files[-1]]:
+                for path in self.files:
                     with self.subTest(transport=transport, source=path.suffix):
                         frame = ctx.read(path, schema={"id": "int64"})
                         for result in (frame.dropna(subset=["id"], axis=1),
@@ -185,6 +194,40 @@ class NativeSourceSchemaTests(unittest.TestCase):
                     self.assertLess(len(kept.operations[-1].values[0]), 256)
                     self.assertEqual(kept.collect(check=True).to_rows(),
                                      (table.to_pylist()[0], table.to_pylist()[2]))
+                for source, subset in [(frame.select(*names), None), (frame, names)]:
+                    for how, expected in [("any", table.slice(0, 1)), ("all", table)]:
+                        with self.subTest(transport=transport, explicit=subset is not None, how=how):
+                            kept = source.dropna(subset=subset, how=how).collect(check=True)
+                            self.assertEqual(kept.to_rows(), tuple(expected.to_pylist()))
+
+    def test_wide_filters_share_the_same_source_and_memory_limit(self):
+        import pyarrow.parquet as parquet
+
+        for width in (128, 256):
+            names = [f"x{i}" for i in range(width)]
+            path = self.root / f"nullable-{width}.parquet"
+            # Only the last field distinguishes the first two rows. The
+            # middle row must survive OR even though its last value is null.
+            parquet.write_table(self.pa.table({
+                name: [i, None if i == width - 1 else i + 1, None]
+                for i, name in enumerate(names)
+            }), path)
+            sql_path = path.as_posix().replace("'", "''")
+            for transport in ("native", "subprocess"):
+                with self.context(transport) as ctx:
+                    source = ctx.read_parquet(path, schema={"x0": "int64"})
+                    for how, op, rows in [("any", "AND", ({"x0": 0},)),
+                                          ("all", "OR", ({"x0": 0}, {"x0": 1}))]:
+                        clause = f" {op} ".join(f"{name} IS NOT NULL" for name in names)
+                        requests = (
+                            source.dropna(subset=names, how=how).select("x0"),
+                            ctx.sql(f"SELECT x0 FROM '{sql_path}' WHERE {clause}"),
+                        )
+                        for surface, request in zip(("dataframe", "sql"), requests):
+                            with self.subTest(width=width, transport=transport, op=op, surface=surface):
+                                result = request.collect(check=True)
+                                self.assertEqual(result.to_rows(), rows)
+                                self.assertFalse(result.fallback_attempted)
 
     def test_melt_uses_every_remaining_value_field_from_the_preceding_stage(self):
         import pyarrow.parquet as parquet
@@ -265,6 +308,6 @@ class NativeSourceSchemaTests(unittest.TestCase):
 
         for transport in ("native", "subprocess"):
             with self.context(transport) as ctx:
-                source = ctx.read_vortex(self.files[-1], schema={"id": "int64"})
+                source = ctx.read_vortex(self.vortex, schema={"id": "int64"})
                 with self.assertRaises(ShardLoomCommandError):
                     source.rename({"id": "hidden"}).limit(0).collect(check=True)

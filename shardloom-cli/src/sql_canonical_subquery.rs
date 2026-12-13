@@ -60,13 +60,20 @@ fn split_and_conjuncts<'a>(expr: &'a LogicalExpr, out: &mut Vec<&'a LogicalExpr>
 }
 
 fn conjoin_logical(exprs: &[LogicalExpr]) -> Option<LogicalExpr> {
-    let mut iter = exprs.iter().cloned();
-    let first = iter.next()?;
-    Some(iter.fold(first, |acc, rhs| LogicalExpr::Binary {
-        left: Box::new(acc),
-        op: BinaryOp::And,
-        right: Box::new(rhs),
-    }))
+    // Decorrelation can split a balanced predicate around a subquery. Do
+    // not rebuild a left spine when restoring the adjacent scalar terms.
+    match exprs {
+        [] => None,
+        [expr] => Some(expr.clone()),
+        _ => {
+            let (left, right) = exprs.split_at(exprs.len().div_ceil(2));
+            Some(LogicalExpr::Binary {
+                left: Box::new(conjoin_logical(left)?),
+                op: BinaryOp::And,
+                right: Box::new(conjoin_logical(right)?),
+            })
+        }
+    }
 }
 
 fn scope_matches_column(entries: &[ScopeColumn], qualifier: Option<&str>, name: &str) -> bool {

@@ -162,8 +162,7 @@ impl<'a> RowTest<'a> {
                 ScalarValue::Boolean(count == 0),
             ));
         }
-        let mut terms = Vec::with_capacity(width);
-        for index in 0..width {
+        let reduced = ctx.balanced_expression(0..width, op, "canon.reduce", &|ctx, index| {
             let input = if whole {
                 Expression::column(
                     ctx.next_id("canon.col")?,
@@ -194,9 +193,8 @@ impl<'a> RowTest<'a> {
             } else {
                 is_set
             };
-            terms.push(term);
-        }
-        let reduced = reduce(ctx, op, &mut terms.into_iter(), width)?;
+            Ok(term)
+        })?;
         if op != BinaryOp::Add {
             return Ok(reduced);
         }
@@ -216,25 +214,31 @@ impl<'a> RowTest<'a> {
     }
 }
 
-fn reduce(
-    ctx: &mut CanonicalLowering<'_, '_, '_>,
-    op: BinaryOp,
-    terms: &mut impl Iterator<Item = Expression>,
-    width: usize,
-) -> NativeResult<Expression> {
-    if width <= 1 {
-        return terms
-            .next()
-            .ok_or_else(|| unsupported_sql_error("null test has no fields"));
+impl CanonicalLowering<'_, '_, '_> {
+    /// Visit leaves in source order without allocating a second list or
+    /// consuming one level of expression depth per field or IN value.
+    pub(super) fn balanced_expression(
+        &mut self,
+        range: std::ops::Range<usize>,
+        op: BinaryOp,
+        id: &str,
+        leaf: &impl Fn(&mut Self, usize) -> NativeResult<Expression>,
+    ) -> NativeResult<Expression> {
+        match range.len() {
+            0 => return Err(unsupported_sql_error("expected a nonempty expression list")),
+            1 => return leaf(self, range.start),
+            _ => {}
+        }
+        let middle = range.start + range.len().div_ceil(2);
+        let left = self.balanced_expression(range.start..middle, op, id, leaf)?;
+        let right = self.balanced_expression(middle..range.end, op, id, leaf)?;
+        Ok(Expression::new(
+            self.next_id(id)?,
+            ExpressionKind::Binary {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            },
+        ))
     }
-    let left = reduce(ctx, op, terms, width / 2)?;
-    let right = reduce(ctx, op, terms, width - width / 2)?;
-    Ok(Expression::new(
-        ctx.next_id("canon.reduce")?,
-        ExpressionKind::Binary {
-            left: Box::new(left),
-            op,
-            right: Box::new(right),
-        },
-    ))
 }

@@ -44,6 +44,15 @@ const MAX_SQL_NESTING_DEPTH: usize = 24;
 pub struct ShardLoomSqlDialect;
 
 impl Dialect for ShardLoomSqlDialect {
+    fn parse_infix(
+        &self,
+        parser: &mut Parser<'_>,
+        left: &SqlExpr,
+        precedence: u8,
+    ) -> Option<std::result::Result<SqlExpr, sqlparser::parser::ParserError>> {
+        expr::parse_infix(parser, left, precedence)
+    }
+
     fn is_identifier_start(&self, ch: char) -> bool {
         ch.is_alphabetic() || ch == '_'
     }
@@ -1518,6 +1527,7 @@ pub struct SqlProjectionSyntax {
 
 #[derive(Debug, Default)]
 pub(crate) struct BindContext {
+    expression_depth: usize,
     windows: WindowExclusions,
     projections: SqlProjectionSyntax,
     reduction_locations: Vec<Location>,
@@ -1585,9 +1595,10 @@ fn parse_single_ast_statement(
     let mut parser = Parser::new(&ShardLoomSqlDialect)
         .with_recursion_limit(MAX_SQL_NESTING_DEPTH)
         .with_tokens_with_locations(raw_for_parser);
-    let mut statements = parser
-        .parse_statements()
-        .map_err(|err| unsupported_sql_error(&format!("SQL syntax error: {err}")))?;
+    let mut statements = parser.parse_statements().map_err(|err| match err {
+        sqlparser::parser::ParserError::RecursionLimitExceeded => expr::depth_error(diagnostics),
+        _ => unsupported_sql_error(&format!("SQL syntax error: {err}")),
+    })?;
     if statements.is_empty() {
         return Err(unsupported_sql_error("SQL statement must not be empty"));
     }

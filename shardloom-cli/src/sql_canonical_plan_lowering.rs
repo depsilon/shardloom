@@ -2616,30 +2616,22 @@ impl CanonicalLowering<'_, '_, '_> {
                     ));
                 }
                 let lhs = self.lower_expr_with_resolver(expr, resolve_col)?;
-                let mut acc: Option<Expression> = None;
-                for item in list {
-                    let rhs = self.lower_expr_with_resolver(item, resolve_col)?;
-                    let eq = Expression::new(
-                        self.next_id("canon.in_eq")?,
-                        ExpressionKind::Compare {
-                            left: Box::new(lhs.clone()),
-                            op: ComparisonOp::Eq,
-                            right: Box::new(rhs),
-                        },
-                    );
-                    acc = Some(match acc {
-                        None => eq,
-                        Some(prev) => Expression::new(
-                            self.next_id("canon.in_or")?,
-                            ExpressionKind::Binary {
-                                left: Box::new(prev),
-                                op: BinaryOp::Or,
-                                right: Box::new(eq),
+                let disjunction = self.balanced_expression(
+                    0..list.len(),
+                    BinaryOp::Or,
+                    "canon.in_or",
+                    &|ctx, index| {
+                        let rhs = ctx.lower_expr_with_resolver(&list[index], resolve_col)?;
+                        Ok(Expression::new(
+                            ctx.next_id("canon.in_eq")?,
+                            ExpressionKind::Compare {
+                                left: Box::new(lhs.clone()),
+                                op: ComparisonOp::Eq,
+                                right: Box::new(rhs),
                             },
-                        ),
-                    });
-                }
-                let disjunction = acc.expect("non-empty IN list produces disjunction");
+                        ))
+                    },
+                )?;
                 if *negated {
                     Ok(Expression::new(
                         self.next_id("canon.not_in")?,

@@ -109,11 +109,7 @@ impl ReaderCoverage {
     }
 
     fn hit_fields(&self) -> usize {
-        self.acquired
-            .hits
-            .iter()
-            .filter(|hit| hit.is_some())
-            .count()
+        self.acquired.hits.len() - self.acquired.missing.len()
     }
 
     fn compose(
@@ -175,28 +171,37 @@ impl ReaderCoverage {
         end: u64,
         newly_read: Option<&ResidentMemorySource>,
     ) -> Result<u64> {
+        // Schema credit already includes every column and any variadic
+        // handles. Reserve it once per input batch, while each delivered
+        // fragment still needs independent wrapper and slice credit.
         let mut bytes = 0_u64;
-        let mut add = |source_metadata: u64| -> Result<()> {
+        let mut add = |source_metadata: u64, fields: u64| -> Result<()> {
             bytes = source_metadata
                 .checked_mul(4)
-                .and_then(|value| value.checked_add(4096))
+                .and_then(|value| value.checked_add(fields.checked_mul(4096)?))
                 .and_then(|value| bytes.checked_add(value))
                 .ok_or_else(|| failed("coverage composition metadata overflow"))?;
             Ok(())
         };
-        for hit in &self.acquired.hits {
-            if let Some(hit) = hit {
-                for fragment in &hit.coverage.fragments {
-                    if fragment.first_row < end
-                        && fragment.first_row + fragment.batch.rows() as u64 > first_row
-                    {
-                        add(fragment.batch.metadata_bytes())?;
-                    }
+        if !self.acquired.missing.is_empty() {
+            let batch = newly_read.ok_or_else(|| failed("missing coverage intake"))?;
+            add(
+                batch.columnar_metadata_bytes(),
+                self.acquired.missing.len() as u64,
+            )?;
+        }
+        for hit in self.acquired.hits.iter().flatten() {
+            for fragment in &hit.coverage.fragments {
+                if fragment.first_row < end
+                    && fragment.first_row + fragment.batch.rows() as u64 > first_row
+                {
+                    let schema = if hit.first_for_entry {
+                        fragment.batch.metadata_bytes()
+                    } else {
+                        0
+                    };
+                    add(schema, 1)?;
                 }
-            } else {
-                add(newly_read
-                    .ok_or_else(|| failed("missing coverage intake"))?
-                    .columnar_metadata_bytes())?;
             }
         }
         Ok(bytes)
