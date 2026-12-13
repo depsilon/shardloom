@@ -514,11 +514,13 @@ fn injected_provider_error(ctx: &ExecutionCtx) -> vortex::error::VortexResult<()
 #[path = "exact_distinct_pairs_tests.rs"]
 mod tests;
 
-#[cfg(feature = "vortex-write")]
+// Only the Unix query owner can construct the accumulator and its runs.
+// Workspace recovery uses the run store directly on every supported host.
+#[cfg(all(feature = "vortex-write", unix))]
 #[path = "exact_distinct_spill.rs"]
 mod spill;
 
-#[cfg(feature = "vortex-write")]
+#[cfg(all(feature = "vortex-write", unix))]
 #[path = "exact_distinct_spill_accumulator.rs"]
 pub(super) mod spill_accumulator;
 

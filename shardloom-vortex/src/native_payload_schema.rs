@@ -12,19 +12,21 @@ mod dtype;
 #[cfg(any(feature = "vortex-local-primitives", test))]
 #[path = "native_payload_schema_walk.rs"]
 mod walk;
-#[cfg(feature = "vortex-local-primitives")]
-pub(crate) use dtype::{
-    admitted_decimal, names_bytes, reserve_fields, reserve_names, reserve_serialization,
-};
 #[cfg(any(feature = "vortex-local-primitives", test))]
+pub(crate) use dtype::schema_bytes;
+#[cfg(feature = "vortex-local-primitives")]
+pub(crate) use dtype::{admitted_decimal, reserve_fields, reserve_names};
+#[cfg(any(all(feature = "vortex-local-primitives", unix), test))]
 pub(crate) use dtype::{
-    admitted_scalar, metadata_bytes, reserve_metadata, reserve_schema, schema_bytes, supported,
+    admitted_scalar, metadata_bytes, reserve_metadata, reserve_schema, supported,
 };
 #[cfg(any(
     test,
     all(feature = "vortex-local-primitives", feature = "vortex-write", unix)
 ))]
 pub(crate) use dtype::{encoded_schema_bytes, reserve_encoded_schema};
+#[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
+pub(crate) use dtype::{names_bytes, reserve_serialization};
 
 #[cfg(all(feature = "universal-format-io", any(feature = "vortex-write", test)))]
 #[path = "native_payload_schema_arrow.rs"]
@@ -35,14 +37,14 @@ pub(crate) use arrow::arrow_extension_metadata_bytes;
     feature = "universal-format-io",
     any(
         test,
-        all(feature = "vortex-write", feature = "vortex-local-primitives")
+        all(feature = "vortex-write", feature = "vortex-local-primitives", unix)
     )
 ))]
 pub(crate) use arrow::arrow_field_metadata_bytes;
 #[cfg(all(
     feature = "universal-format-io",
     feature = "vortex-write",
-    any(feature = "vortex-local-primitives", test)
+    any(all(feature = "vortex-local-primitives", unix), test)
 ))]
 pub(crate) use arrow::arrow_file_metadata_bytes;
 #[cfg(all(feature = "universal-format-io", test))]

@@ -25,6 +25,8 @@ use vortex::array::scalar_fn::fns::binary::observation::{CompareWork, CompareWor
 use vortex::encodings::fsst::matcher_reuse::{
     MatcherReuse, MatcherReuseScope, MatcherReuseSnapshot,
 };
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+use vortex::session::SessionExt as _;
 use vortex::{
     array::memory::{HostAllocator, HostBufferMut, HostMemoryReservation, WritableHostBuffer},
     buffer::{Alignment, ByteBuffer},
@@ -35,7 +37,7 @@ use vortex::{
     },
     io::runtime::BlockingRuntime as _,
     layout::segments::{SegmentFuture, SegmentId, SegmentSource, SharedSegmentSource},
-    session::{SessionExt as _, VortexSession},
+    session::VortexSession,
 };
 
 enum Gate<'a> {

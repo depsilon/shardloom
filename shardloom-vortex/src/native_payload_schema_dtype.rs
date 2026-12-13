@@ -129,7 +129,7 @@ pub(crate) fn schema_bytes<'a>(dtype: &DType, scope: impl Into<Scope<'a>>) -> Re
 /// payload domain. Keep its depth contract and exact wire bound separate from
 /// resource-admitted traversal scratch. Force lazy fields through fallible
 /// inspection before the provider's infallible serialization accessors run.
-#[cfg(feature = "vortex-local-primitives")]
+#[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
 pub(crate) fn reserve_serialization<'a>(
     dtype: &DType,
     scope: impl Into<Scope<'a>>,

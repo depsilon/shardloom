@@ -52,6 +52,7 @@ pub(crate) use crate::source_identity::SourceIdentity;
 pub(crate) mod columnar_coverage;
 #[path = "resident_execution_context.rs"]
 mod execution_context;
+#[cfg(unix)]
 pub(crate) use execution_context::WorkerExecutionDelta;
 #[path = "resident_io_ownership.rs"]
 mod io_ownership;

@@ -81,7 +81,7 @@ enum FinalDistinctStorage {
         rows: super::super::utf8_distinct_output::Rows,
         groups: usize,
     },
-    #[cfg(feature = "vortex-write")]
+    #[cfg(all(feature = "vortex-write", unix))]
     Spill(Arc<super::spill_accumulator::OwnedSpillResult>),
 }
 impl ExactDistinctResult {
@@ -113,7 +113,7 @@ impl ExactDistinctResult {
             0
         }
     }
-    #[cfg(feature = "vortex-write")]
+    #[cfg(all(feature = "vortex-write", unix))]
     pub(in super::super) fn from_spill(
         result: Arc<super::spill_accumulator::OwnedSpillResult>,
     ) -> Self {
@@ -132,7 +132,7 @@ impl ExactDistinctResult {
             FinalDistinctStorage::Utf8 { .. } => {
                 Err(failed("integer finalization received a UTF8 key domain"))
             }
-            #[cfg(feature = "vortex-write")]
+            #[cfg(all(feature = "vortex-write", unix))]
             FinalDistinctStorage::Spill(result) => result.result.visit(0, visit),
         }
     }
@@ -140,7 +140,7 @@ impl ExactDistinctResult {
         match &self.groups {
             FinalDistinctStorage::Memory(groups) => groups.group_count,
             FinalDistinctStorage::Utf8 { groups, .. } => *groups,
-            #[cfg(feature = "vortex-write")]
+            #[cfg(all(feature = "vortex-write", unix))]
             FinalDistinctStorage::Spill(result) => result.result.evidence.groups,
         }
     }
@@ -148,7 +148,7 @@ impl ExactDistinctResult {
         match &self.groups {
             FinalDistinctStorage::Memory(groups) => groups.retained_count(),
             FinalDistinctStorage::Utf8 { rows, .. } => rows.len(),
-            #[cfg(feature = "vortex-write")]
+            #[cfg(all(feature = "vortex-write", unix))]
             FinalDistinctStorage::Spill(result) => result.result.retained_count(),
         }
     }
@@ -156,7 +156,7 @@ impl ExactDistinctResult {
         match &self.groups {
             FinalDistinctStorage::Memory(groups) => groups.reserved_bytes(),
             FinalDistinctStorage::Utf8 { rows, .. } => rows.reserved_bytes(),
-            #[cfg(feature = "vortex-write")]
+            #[cfg(all(feature = "vortex-write", unix))]
             FinalDistinctStorage::Spill(result) => result.reserved_bytes(),
         }
     }
@@ -270,7 +270,7 @@ impl ExactDistinctResult {
             "values": rows,
             "aggregate_result_boundary": if scalar_output { "JSON_rows" } else if self.is_utf8() { "internal_complete_utf8_counts;public_owned_output_unadmitted" } else { "owned_native_integer_columns;no_JSON_or_StatValue_output_rows" },
         });
-        #[cfg(feature = "vortex-write")]
+        #[cfg(all(feature = "vortex-write", unix))]
         let payload = {
             let mut payload = payload;
             if let FinalDistinctStorage::Spill(result) = &self.groups {
