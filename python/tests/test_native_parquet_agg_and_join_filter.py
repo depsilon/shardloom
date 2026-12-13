@@ -395,6 +395,72 @@ class NativeParquetAggAndJoinFilterTests(unittest.TestCase):
             finally:
                 native_sess.close()
 
+    def test_aliased_join_reads_the_right_key_and_skips_an_empty_probe_on_both_surfaces(self) -> None:
+        import shardloom as sl
+
+        with tempfile.TemporaryDirectory(prefix="shardloom-probe-alias-") as tmpdir:
+            root = Path(tmpdir)
+            count = 16_385
+            keys = [3, 8192, count - 1]
+            parquet = root / "orders.parquet"
+            vortex = root / "orders.vortex"
+            self.pq.write_table(self.pa.table({
+                "account": list(range(count)),
+                "key_id": [-8] * count,
+                "cost": [n * 3 for n in range(count)],
+                "unused": ["hidden"] * count,
+            }), parquet, row_group_size=4096)
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=1) as writer:
+                writer.read_parquet(parquet).write_vortex(vortex, check=True)
+            for empty in (False, True):
+                dimension = root / f"lookup-{empty}.parquet"
+                values = [None] if empty else keys + [None]
+                self.pq.write_table(self.pa.table({
+                    "code": self.pa.array(values, type=self.pa.int64()),
+                }), dimension)
+                expected = [] if empty else [dict(id=k, cost=k * 3) for k in keys]
+                for lanes in (1, 4):
+                    for source in (vortex, parquet):
+                        with self.subTest(empty=empty, lanes=lanes, source=source.name), sl.context(
+                            transport="native", memory_bytes=128 << 20, max_parallelism=lanes,
+                        ) as ctx:
+                            sql = ctx.sql(
+                                "SELECT f.key_id AS id, f.cost AS cost "
+                                f"FROM (SELECT account AS key_id, cost FROM '{source}') AS f "
+                                f"INNER JOIN '{dimension}' AS d ON f.key_id = d.code ORDER BY id"
+                            )
+                            fact = ctx.read_vortex(source) if source == vortex else ctx.read_parquet(source)
+                            frame = (fact.select("account AS key_id", "cost")
+                                     .join(ctx.read_parquet(dimension), condition="f.key_id = d.code", how="inner")
+                                     .select("f.key_id AS id", "f.cost AS cost").sort("id"))
+                            for surface, request in (("sql", sql), ("frame", frame)):
+                                with self.subTest(surface=surface):
+                                    result = request.collect(check=True)
+                                    self.assertFalse(result.fallback_attempted)
+                                    self.assertEqual(result.to_arrow().to_pylist(), expected)
+                                    if not empty and lanes > 1:
+                                        self.assertGreaterEqual(result.source_workers, 2)
+                                        self.assertGreaterEqual(result.operator_workers, 2)
+                                    if source == vortex:
+                                        get = result.envelope.field
+                                        scans = json.loads(get("local_primitive_native_io_file_scans_json"))
+                                        contract, = scans["contracts"]
+                                        if empty:
+                                            self.assertEqual(contract["whole_file_exclusions"], 1)
+                                            self.assertEqual(contract["provider_scan_invocations"], 0)
+                                            self.assertEqual(scans["sources"][0]["segment_requests"], 0)
+                                            self.assertEqual(scans["sources"][0]["completed_read_bytes"], 0)
+                                        else:
+                                            self.assertIn("account", contract["pushed_predicate_columns"])
+                                            self.assertNotIn("key_id", contract["projected_columns"])
+                                            self.assertNotIn("unused", contract["projected_columns"])
+                                        proof = get("local_primitive_native_io_pushdown_proof_basis").split()
+                                        self.assertIn("native_pipeline_projection_scans=1", proof)
+                                        self.assertIn("native_pipeline_file_kernel_invocations=0", proof)
+                                    elif not empty:
+                                        self.assertGreater(result.parquet_key_filter_rows_decoded, 0)
+                                        self.assertLess(result.parquet_payload_rows_decoded, count)
+
     def test_star_join_orders_keep_validation_and_propagate_proven_filters(self) -> None:
         import shardloom as sl
 

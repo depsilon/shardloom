@@ -82,6 +82,8 @@ mod native_pipeline;
 mod plan_observation;
 #[path = "local_primitive_relational_provider.rs"]
 mod provider;
+#[path = "local_primitive_relational_ranges.rs"]
+mod ranges;
 #[path = "local_primitive_relational_report.rs"]
 mod report;
 #[path = "local_primitive_relational_sample_preparation.rs"]
@@ -2452,13 +2454,7 @@ impl PreparedVortexRelational {
                 scan_parallel::ParallelAggregateOutcome::NotAdmitted => {}
             }
         }
-        produce(&mut |array| {
-            if count_partial {
-                aggregate.consume_reordered_count(&array, context, batch_rows)
-            } else {
-                aggregate.consume(&array, context, batch_rows)
-            }
-        })?;
+        produce(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial))?;
         aggregate.finish(context, batch_rows, consume)
     }
 

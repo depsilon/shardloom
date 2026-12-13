@@ -35,6 +35,20 @@ pub(super) struct ScanBatchCounts {
 }
 
 impl ScanBatchCounts {
+    pub(super) fn merge(&mut self, other: Self) -> Result<()> {
+        fn credit(total: &mut u64, value: u64) -> Result<()> {
+            *total = total
+                .checked_add(value)
+                .ok_or_else(|| failed("scan counter overflow"))?;
+            Ok(())
+        }
+        credit(&mut self.scan_rows, other.scan_rows)?;
+        credit(&mut self.scan_batches, other.scan_batches)?;
+        credit(&mut self.scans_started, other.scans_started)?;
+        credit(&mut self.data_scans, other.data_scans)?;
+        credit(&mut self.residual_batches, other.residual_batches)
+    }
+
     pub(super) fn merge_into(&self, metrics: &Metrics<'_>) -> Result<()> {
         add(&metrics.scan_rows, self.scan_rows)?;
         add(&metrics.scan_batches, self.scan_batches)?;
@@ -44,57 +58,121 @@ impl ScanBatchCounts {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn accept_scan_batch_counts(
-    array: &ArrayRef,
-    columns: &[String],
-    residual: Option<&MaterializedPredicateEvaluator>,
-    probe_filters: &[ProbeRuntimeFilter],
-    fields: &[(String, DType)],
-    context: &NativeExecutionContext<'_>,
-    counts: &mut ScanBatchCounts,
-    batch_rows: usize,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<()> {
-    if array.len() > SCAN_ROWS {
-        return Err(failed("scan exceeded its admitted batch size"));
-    }
-    counts.scan_rows = counts
-        .scan_rows
-        .checked_add(array.len() as u64)
-        .ok_or_else(|| failed("scan row counter overflow"))?;
-    counts.scan_batches = counts
-        .scan_batches
-        .checked_add(1)
-        .ok_or_else(|| failed("scan batch counter overflow"))?;
-    let bloom_mask = if probe_filters.is_empty() {
-        None
-    } else {
-        apply_bloom_mask(array, probe_filters, context)?
-    };
-    if bloom_mask.as_ref().is_some_and(Mask::all_false) {
-        return Ok(());
-    }
-    let selection = if let Some(predicate) = residual {
-        counts.residual_batches = counts
-            .residual_batches
+/// The physical reader can discharge the original predicate and the probe
+/// separately. All consumers apply exactly the obligations still outstanding.
+#[derive(Clone, Copy)]
+pub(super) struct Delivery<'a> {
+    pub(super) fields: &'a [(String, DType)],
+    pub(super) columns: &'a [String],
+    pub(super) residual: Option<&'a MaterializedPredicateEvaluator>,
+    pub(super) probes: &'a [ProbeRuntimeFilter],
+    pub(super) batch_rows: usize,
+}
+
+impl Delivery<'_> {
+    pub(super) fn accept(
+        self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        counts: &mut ScanBatchCounts,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        let Self {
+            fields,
+            columns,
+            residual,
+            probes: probe_filters,
+            batch_rows,
+        } = self;
+        if array.len() > SCAN_ROWS {
+            return Err(failed("scan exceeded its admitted batch size"));
+        }
+        counts.scan_rows = counts
+            .scan_rows
+            .checked_add(array.len() as u64)
+            .ok_or_else(|| failed("scan row counter overflow"))?;
+        counts.scan_batches = counts
+            .scan_batches
             .checked_add(1)
-            .ok_or_else(|| failed("residual batch counter overflow"))?;
-        let mut values =
-            super::super::prepared_unary::values::NativeBatch::new(array, columns, context)?;
-        LocalSelection::from_predicate(array.len(), context, |row| {
-            if bloom_mask.as_ref().is_some_and(|mask| !mask.value(row)) {
-                return Ok(false);
-            }
-            predicate.matches_with(&mut |column| values.stat(column, row))
-        })?
-    } else {
-        LocalSelection::from_mask(
-            &bloom_mask.unwrap_or_else(|| Mask::new_true(array.len())),
-            context,
-        )?
-    };
-    selection.for_each_batch(array, fields, batch_rows, context, consume)
+            .ok_or_else(|| failed("scan batch counter overflow"))?;
+        let bloom_mask = if probe_filters.is_empty() {
+            None
+        } else {
+            apply_bloom_mask(array, probe_filters, context)?
+        };
+        if bloom_mask.as_ref().is_some_and(Mask::all_false) {
+            return Ok(());
+        }
+        let selection = if let Some(predicate) = residual {
+            counts.residual_batches = counts
+                .residual_batches
+                .checked_add(1)
+                .ok_or_else(|| failed("residual batch counter overflow"))?;
+            let mut values =
+                super::super::prepared_unary::values::NativeBatch::new(array, columns, context)?;
+            LocalSelection::from_predicate(array.len(), context, |row| {
+                if bloom_mask.as_ref().is_some_and(|mask| !mask.value(row)) {
+                    return Ok(false);
+                }
+                predicate.matches_with(&mut |column| values.stat(column, row))
+            })?
+        } else {
+            LocalSelection::from_mask(
+                &bloom_mask.unwrap_or_else(|| Mask::new_true(array.len())),
+                context,
+            )?
+        };
+        selection.for_each_batch(array, fields, batch_rows, context, consume)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn accept_input(
+        mut self,
+        projection: &crate::resident_memory_source::PreparedMemoryProjection,
+        status: super::batch_input::SourceFilterSatisfaction,
+        source: &ArrayRef,
+        sizing: &mut Rows,
+        context: &NativeExecutionContext<'_>,
+        counts: &mut ScanBatchCounts,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        if status.probe_filters_satisfied {
+            self.probes = &[];
+        }
+        if status.mandatory_predicate_satisfied {
+            self.residual = None;
+        }
+        let execute = |range: std::ops::Range<usize>,
+                       counts: &mut ScanBatchCounts,
+                       consume: &mut dyn FnMut(ArrayRef) -> Result<()>| {
+            let projected = if status.mandatory_predicate_satisfied {
+                projection.execute_batch_array_without_filter(source, range, context)?
+            } else {
+                projection.execute_batch_array(source, range, context)?
+            };
+            self.accept(&projected, context, counts, consume)
+        };
+        counts.scans_started = counts
+            .scans_started
+            .checked_add(1)
+            .ok_or_else(|| failed("scan counter overflow"))?;
+        if source.is_empty() {
+            return execute(0..0, counts, consume);
+        }
+        counts.data_scans = counts
+            .data_scans
+            .checked_add(1)
+            .ok_or_else(|| failed("data scan counter overflow"))?;
+        let mut start = 0;
+        while start < source.len() {
+            let selected = sizing.select((source.len() - start) as u64, context)?;
+            let end = start + selected.rows;
+            execute(start..end, counts, consume)?;
+            sizing.complete(selected, None, context);
+            start = end;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn has_infallible_empty_build(
@@ -161,34 +239,6 @@ pub(super) fn plan_with_runtime_predicate(
     Ok(updated)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn accept_scan_batch(
-    array: &ArrayRef,
-    columns: &[String],
-    residual: Option<&MaterializedPredicateEvaluator>,
-    probe_filters: &[ProbeRuntimeFilter],
-    fields: &[(String, DType)],
-    context: &NativeExecutionContext<'_>,
-    metrics: &Metrics<'_>,
-    batch_rows: usize,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<()> {
-    let mut counts = ScanBatchCounts::default();
-    let result = accept_scan_batch_counts(
-        array,
-        columns,
-        residual,
-        probe_filters,
-        fields,
-        context,
-        &mut counts,
-        batch_rows,
-        consume,
-    );
-    counts.merge_into(metrics)?;
-    result
-}
-
 pub(super) fn empty_probe(
     dtype: &DType,
     residual_present: bool,
@@ -219,6 +269,27 @@ pub(super) fn file_probe_filters_can_prune_or_narrow(
         || selective_file_predicate(source, probes).is_some()
 }
 
+pub(super) fn file_plan(
+    source: &PreparedVortexSource,
+    plan: &LocalVortexScanPlan,
+    probes: &[ProbeRuntimeFilter],
+) -> Result<Option<LocalVortexScanPlan>> {
+    selective_file_predicate(source, probes)
+        .map(|pred| plan_with_runtime_predicate(plan, pred, source.dtype()))
+        .transpose()
+}
+
+#[cfg(feature = "vortex-write")]
+pub(super) fn owned_plan(
+    source: &crate::owned_array_source::OwnedArraySource,
+    plan: &LocalVortexScanPlan,
+    probes: &[ProbeRuntimeFilter],
+) -> Result<Option<LocalVortexScanPlan>> {
+    admitted_runtime_predicate(probes, source.dtype())
+        .map(|pred| plan_with_runtime_predicate(plan, pred, source.dtype()))
+        .transpose()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     source: &ScanSource,
@@ -237,38 +308,39 @@ pub(super) fn run(
     batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
+    let delivery = Delivery {
+        fields,
+        columns,
+        residual,
+        probes: probe_filters,
+        batch_rows,
+    };
     let mut accept = |array: ArrayRef| {
-        accept_scan_batch(
-            &array,
-            columns,
-            residual,
-            probe_filters,
-            fields,
-            context,
-            metrics,
-            batch_rows,
-            consume,
-        )
+        let mut counts = ScanBatchCounts::default();
+        let result = delivery.accept(&array, context, &mut counts, consume);
+        counts.merge_into(metrics)?;
+        result
     };
     let scan_batches = scan_batch_rows(metrics, batch_rows);
     match source {
         ScanSource::File(index) => {
-            let source_file = &files[*index];
-            if empty_probe(source_file.dtype(), residual.is_some(), probe_filters) {
-                return prune_empty_file(source_file, plan, context, metrics);
+            let source = &files[*index];
+            if empty_probe(source.dtype(), residual.is_some(), probe_filters) {
+                return prune_empty_file(source, plan, context, metrics);
             }
-            let updated = selective_file_predicate(source_file, probe_filters)
-                .map(|pred| plan_with_runtime_predicate(plan, pred, source_file.dtype()))
-                .transpose()?;
-            run_file(
-                source_file,
-                updated.as_ref().unwrap_or(plan),
-                fields,
-                context,
-                metrics,
-                scan_batches,
-                &mut accept,
-            )
+            let updated = file_plan(source, plan, probe_filters)?;
+            let plan = updated.as_ref().unwrap_or(plan);
+            with_file(source, plan, context, metrics, |file, context| {
+                read_file_range(
+                    file,
+                    plan,
+                    fields,
+                    0..file.row_count(),
+                    context,
+                    scan_batches,
+                    &mut accept,
+                )
+            })
         }
         ScanSource::Memory(projection) => run_memory_scan(
             projection,
@@ -298,13 +370,9 @@ pub(super) fn run(
             *index,
             projection,
             plan.pushdown_predicate.as_ref(),
-            columns,
-            residual,
-            probe_filters,
-            fields,
+            delivery,
             context,
             metrics,
-            batch_rows,
             consume,
         ),
     }
@@ -349,81 +417,42 @@ fn run_batch_scan(
     index: usize,
     projection: &crate::resident_memory_source::PreparedMemoryProjection,
     pushdown_predicate: Option<&PredicateExpr>,
-    columns: &[String],
-    residual: Option<&MaterializedPredicateEvaluator>,
-    probe_filters: &[ProbeRuntimeFilter],
-    fields: &[(String, DType)],
+    delivery: Delivery<'_>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
-    batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
     let input = metrics
         .input
         .ok_or_else(|| super::batch_input::failed("streaming scan has no input provider"))?;
-    let mandatory = pushdown_predicate.map(|pred| (pred, residual.is_none()));
-    let mut sizing = Rows::from_fields(Owner::Scan, fields, SCAN_ROWS, 2, context)?;
+    let mandatory = pushdown_predicate.map(|pred| (pred, delivery.residual.is_none()));
+    let mut sizing = Rows::from_fields(
+        Owner::Scan,
+        delivery.fields,
+        scan_batch_rows(metrics, delivery.batch_rows),
+        2,
+        context,
+    )?;
     input.run_with_probe_filters(
         index,
         mandatory,
-        probe_filters,
-        residual.is_some(),
+        delivery.probes,
+        delivery.residual.is_some(),
         context,
         metrics,
-        &mut |filter_status, source| {
-            let active_filters: &[ProbeRuntimeFilter] = if filter_status.probe_filters_satisfied {
-                &[]
-            } else {
-                probe_filters
-            };
-            let active_residual = if filter_status.mandatory_predicate_satisfied {
-                None
-            } else {
-                residual
-            };
-            let execute_source = |source: &ArrayRef, range: std::ops::Range<usize>| {
-                if filter_status.mandatory_predicate_satisfied {
-                    projection.execute_batch_array_without_filter(source, range, context)
-                } else {
-                    projection.execute_batch_array(source, range, context)
-                }
-            };
-            add(&metrics.scans_started, 1)?;
-            if source.is_empty() {
-                let projected = execute_source(source, 0..0)?;
-                return accept_scan_batch(
-                    &projected,
-                    columns,
-                    active_residual,
-                    active_filters,
-                    fields,
-                    context,
-                    metrics,
-                    batch_rows,
-                    consume,
-                );
-            }
-            add(&metrics.data_scans, 1)?;
-            let mut start = 0;
-            while start < source.len() {
-                let selected = sizing.select((source.len() - start) as u64, context)?;
-                let end = start + selected.rows;
-                let projected = execute_source(source, start..end)?;
-                accept_scan_batch(
-                    &projected,
-                    columns,
-                    active_residual,
-                    active_filters,
-                    fields,
-                    context,
-                    metrics,
-                    batch_rows,
-                    consume,
-                )?;
-                sizing.complete(selected, None, context);
-                start = end;
-            }
-            Ok(())
+        &mut |status, source| {
+            let mut counts = ScanBatchCounts::default();
+            let result = delivery.accept_input(
+                projection,
+                status,
+                source,
+                &mut sizing,
+                context,
+                &mut counts,
+                consume,
+            );
+            counts.merge_into(metrics)?;
+            result
         },
     )
 }
@@ -457,14 +486,12 @@ pub(super) fn prune_empty_file(
     })
 }
 
-fn run_file(
+pub(super) fn with_file(
     source: &PreparedVortexSource,
     plan: &LocalVortexScanPlan,
-    fields: &[(String, DType)],
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
-    scan_rows: usize,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    read: impl FnOnce(&vortex::file::VortexFile, &NativeExecutionContext<'_>) -> Result<u64>,
 ) -> Result<()> {
     source.with_admitted_native_execution(context, |file, context| {
         let observation = super::super::native_file_scan_evidence::Observation::plan(
@@ -508,53 +535,66 @@ fn run_file(
             return observation.complete(source, context, 0, 0, pruning_checks, 0);
         }
         add(&metrics.data_scans, 1)?;
-        // Execution supplies one bounded range at a time. Retain only the two
-        // file endpoints instead of expanding a full-file split vector at the
-        // output batch size (which may be a single row).
-        let _split_metadata = context.memory().reserve(4096 + 2 * 16)?;
-        let mut scan = file
-            .scan()
-            .map_err(vortex_error)?
-            .with_ordered(true)
-            .with_concurrency(1)
-            .with_natural_splits([0, file.row_count()].into());
-        if let Some(filter) = &plan.filter {
-            scan = scan.with_filter(super::super::bind_vortex_scan_expr(file, filter)?);
-        }
-        if let Some(projection) = &plan.projection {
-            scan = scan.with_projection(super::super::bind_vortex_scan_expr(file, projection)?);
-        }
-        // Upstream stream concurrency is per host worker. Drive one task at a
-        // time instead, so retained order/join state cannot overlap with host-
-        // sized speculative reads. Bind once and execute bounded row ranges.
-        // Honor downstream batch demand before reading a wide source, rather
-        // than allocating an 8192-row range and only then splitting the output.
-        let scan = scan.prepare().map_err(vortex_error)?;
-        let mut sizing = Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?;
-        let mut start = 0;
-        let mut delivered = 0_u64;
-        while start < file.row_count() {
-            context.check_cancelled()?;
-            let selected = sizing.select(file.row_count() - start, context)?;
-            let end = start + selected.rows as u64;
-            let mut tasks = scan.execute(Some(start..end)).map_err(vortex_error)?;
-            if tasks.len() != 1 {
-                return Err(failed("native scan range changed its admitted task count"));
-            }
-            let task = tasks
-                .pop()
-                .ok_or_else(|| failed("native scan task is absent"))?;
-            if let Some(array) = context.runtime().block_on(task).map_err(vortex_error)? {
-                delivered = delivered
-                    .checked_add(array.len() as u64)
-                    .ok_or_else(|| failed("native scan delivered row count overflow"))?;
-                consume(array)?;
-            }
-            sizing.complete(selected, None, context);
-            start = end;
-        }
+        let delivered = read(file, context)?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
+}
+
+pub(super) fn read_file_range(
+    file: &vortex::file::VortexFile,
+    plan: &LocalVortexScanPlan,
+    fields: &[(String, DType)],
+    range: std::ops::Range<u64>,
+    context: &NativeExecutionContext<'_>,
+    scan_rows: usize,
+    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+) -> Result<u64> {
+    // Execution supplies one bounded range at a time. Retain only the two
+    // file endpoints instead of expanding a full-file split vector at the
+    // output batch size (which may be a single row).
+    let _split_metadata = context.memory().reserve(4096 + 2 * 16)?;
+    let mut scan = file
+        .scan()
+        .map_err(vortex_error)?
+        .with_ordered(true)
+        .with_concurrency(1)
+        .with_natural_splits([0, file.row_count()].into());
+    if let Some(filter) = &plan.filter {
+        scan = scan.with_filter(super::super::bind_vortex_scan_expr(file, filter)?);
+    }
+    if let Some(projection) = &plan.projection {
+        scan = scan.with_projection(super::super::bind_vortex_scan_expr(file, projection)?);
+    }
+    // Upstream stream concurrency is per host worker. Drive one task at a
+    // time instead, so retained order/join state cannot overlap with host-
+    // sized speculative reads. Bind once and execute bounded row ranges.
+    // Honor downstream batch demand before reading a wide source, rather
+    // than allocating an 8192-row range and only then splitting the output.
+    let scan = scan.prepare().map_err(vortex_error)?;
+    let mut sizing = Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?;
+    let mut start = range.start;
+    let mut delivered = 0_u64;
+    while start < range.end {
+        context.check_cancelled()?;
+        let selected = sizing.select(range.end - start, context)?;
+        let end = start + selected.rows as u64;
+        let mut tasks = scan.execute(Some(start..end)).map_err(vortex_error)?;
+        if tasks.len() != 1 {
+            return Err(failed("native scan range changed its admitted task count"));
+        }
+        let task = tasks
+            .pop()
+            .ok_or_else(|| failed("native scan task is absent"))?;
+        if let Some(array) = context.runtime().block_on(task).map_err(vortex_error)? {
+            delivered = delivered
+                .checked_add(array.len() as u64)
+                .ok_or_else(|| failed("native scan delivered row count overflow"))?;
+            consume(array)?;
+        }
+        sizing.complete(selected, None, context);
+        start = end;
+    }
+    Ok(delivered)
 }
 
 #[cfg(feature = "vortex-write")]
@@ -576,18 +616,18 @@ fn run_owned_array_with_probe_filters(
         }
         return Ok(());
     }
-    let updated = admitted_runtime_predicate(probe_filters, owned.dtype())
-        .map(|pred| plan_with_runtime_predicate(plan, pred, owned.dtype()))
-        .transpose()?;
-    run_owned_array(
-        owned,
-        updated.as_ref().unwrap_or(plan),
-        count_source_scan,
-        context,
-        metrics,
-        scan_batches,
-        accept,
-    )
+    let updated = owned_plan(owned, plan, probe_filters)?;
+    let plan = updated.as_ref().unwrap_or(plan);
+    with_owned(owned, plan, count_source_scan, context, metrics, || {
+        read_owned_range(
+            owned,
+            plan,
+            0..owned.row_count(),
+            context,
+            scan_batches,
+            accept,
+        )
+    })
 }
 
 #[cfg(feature = "vortex-write")]
@@ -682,27 +722,19 @@ pub(super) fn run_owned_source_pushdown(
 }
 
 #[cfg(feature = "vortex-write")]
-#[allow(clippy::too_many_arguments)]
-fn run_owned_array(
+pub(super) fn read_owned_range(
     source: &crate::owned_array_source::OwnedArraySource,
     plan: &LocalVortexScanPlan,
-    count_source_scan: bool,
+    range: std::ops::Range<u64>,
     context: &NativeExecutionContext<'_>,
-    metrics: &Metrics<'_>,
     scan_rows: usize,
     accept: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<()> {
+) -> Result<(u64, u64)> {
     use vortex::layout::scan::split_by::SplitBy;
-
-    if count_source_scan {
-        add(&metrics.scans_started, 1)?;
-    }
-    if source.row_count() == 0 {
-        return Ok(());
-    }
     let (mut scan, scan_stats) = source.scan_with_stats(context.native_session());
     scan = scan
         .with_ordered(true)
+        .with_row_range(range)
         .with_concurrency(1)
         .with_split_by(SplitBy::RowCount(scan_rows.max(1)));
     if let Some(filter) = &plan.filter {
@@ -733,7 +765,25 @@ fn run_owned_array(
             accept(array)?;
         }
     }
-    let pruned_splits = scan_stats.excluded_zones();
+    Ok((delivered, scan_stats.excluded_zones()))
+}
+
+#[cfg(feature = "vortex-write")]
+pub(super) fn with_owned(
+    source: &crate::owned_array_source::OwnedArraySource,
+    plan: &LocalVortexScanPlan,
+    count_source_scan: bool,
+    context: &NativeExecutionContext<'_>,
+    metrics: &Metrics<'_>,
+    read: impl FnOnce() -> Result<(u64, u64)>,
+) -> Result<()> {
+    if count_source_scan {
+        add(&metrics.scans_started, 1)?;
+    }
+    if source.row_count() == 0 {
+        return Ok(());
+    }
+    let (delivered, pruned_splits) = read()?;
     if plan.filter.is_some() && source.has_zone_maps() {
         let regions = source.row_count().div_ceil(8192);
         debug_assert!(pruned_splits <= regions);

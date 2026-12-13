@@ -817,6 +817,21 @@ impl<'a> Aggregate<'a> {
         self.consume_inner(array, context, batch_rows, true)
     }
 
+    /// Ordinary and range-local producers honor the same bound ordering proof.
+    pub(super) fn consume_batch(
+        &mut self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        count_partial: bool,
+    ) -> Result<()> {
+        if count_partial {
+            self.consume_reordered_count(array, context, batch_rows)
+        } else {
+            self.consume(array, context, batch_rows)
+        }
+    }
+
     /// Only an immediate total sort consumer may change first-seen group order.
     /// Spill and ordinary callers keep `consume` and its existing ordering.
     pub(super) fn consume_reordered_count(

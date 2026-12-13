@@ -1139,21 +1139,19 @@ impl Execution<'_, '_> {
                     state.usage.get(),
                     consumption,
                     &self.prepared.session,
+                    2,
                     context,
                 )?
             {
-                let probe_filters_arc = std::sync::Arc::from(probe_filters);
                 return parallel::run_streaming_ranges(
                     self,
-                    index,
                     declaration,
                     state,
                     prepared_parquet,
                     admission,
-                    mandatory_predicate.as_ref(),
-                    runtime_predicate.as_ref(),
-                    empty_short_circuit,
-                    &probe_filters_arc,
+                    mandatory_predicate,
+                    runtime_predicate,
+                    probe_filters,
                     residual_present,
                     context,
                     consume,
@@ -1375,10 +1373,7 @@ impl Input for Execution<'_, '_> {
             && let Some(source) = &declaration.local
         {
             let dtype = declaration.schema.dtype();
-            let empty = !residual_present
-                && super::scan::has_infallible_empty_build(probe_filters, &mut |name| {
-                    dtype.as_struct_fields_opt()?.field(name)
-                });
+            let empty = super::scan::empty_probe(dtype, residual_present, probe_filters);
             let runtime_pred = (!empty)
                 .then(|| super::scan::admitted_runtime_predicate(probe_filters, dtype))
                 .flatten();

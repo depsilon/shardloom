@@ -306,11 +306,7 @@ impl<'a> Plan<'a> {
                         context,
                         batch_rows,
                         &mut |array| {
-                            if count_partial {
-                                aggregate.consume_reordered_count(&array, context, batch_rows)
-                            } else {
-                                aggregate.consume(&array, context, batch_rows)
-                            }
+                            aggregate.consume_batch(&array, context, batch_rows, count_partial)
                         },
                     )
                 }
