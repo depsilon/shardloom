@@ -124,7 +124,7 @@ impl Binder<'_> {
                         })
                         .transpose()?;
                     plan.pushdown_predicate.clone_from(predicate);
-                    self.refresh_batch_projection(source, columns, plan)?;
+                    self.refresh_projection(source, columns, plan)?;
                 }
                 Ok(false)
             },

@@ -376,6 +376,104 @@ fn native_relational_memory_range_uses_shared_reductions_without_file_preparatio
 }
 
 #[test]
+fn native_relational_resident_demand_keeps_hidden_filters_and_drops_unused_columns() {
+    use crate::relational_query::{VortexRelationalFilter, VortexRelationalProject};
+    use shardloom_core::{ComparisonOp, ExprId, Expression, ExpressionKind, ScalarValue};
+    let column =
+        |name: &str| Expression::column(ExprId::new(name).unwrap(), ColumnRef::new(name).unwrap());
+    let uri = DatasetUri::new("memory://narrow").unwrap();
+    for compact in [false, true] {
+        let prepared = prepare_relational_with_schema(policy(), |schemas| {
+            schemas.register_memory_source(uri.clone(), |session| {
+                ResidentMemorySource::from_columns(
+                    session,
+                    &[
+                        MemoryColumn {
+                            name: "key",
+                            values: MemoryColumnValues::Int64(&[None, Some(4), Some(-1), Some(3)]),
+                        },
+                        MemoryColumn {
+                            name: "payload",
+                            values: MemoryColumnValues::Int64(&[
+                                Some(12),
+                                None,
+                                Some(99),
+                                Some(42),
+                            ]),
+                        },
+                        MemoryColumn {
+                            name: "unused",
+                            values: MemoryColumnValues::Int64(&[Some(0), None, None, Some(6)]),
+                        },
+                    ],
+                    MemorySourceBounds::default(),
+                )
+            })?;
+            let filtered = VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {
+                input: memory_scan(uri.clone()),
+                predicate: Expression::new(
+                    ExprId::new("positive")?,
+                    ExpressionKind::Compare {
+                        left: Box::new(column("key")),
+                        op: ComparisonOp::Gt,
+                        right: Box::new(Expression::literal(
+                            ExprId::new("zero")?,
+                            ScalarValue::Int64(0),
+                        )),
+                    },
+                ),
+            }));
+            let plan = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+                input: filtered,
+                expressions: vec![("out".into(), column("payload"))],
+            }));
+            Ok(if compact {
+                plan.compact_streaming()
+            } else {
+                plan
+            })
+        })
+        .unwrap();
+        let baseline = prepared.snapshot().memory.reserved_bytes;
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [
+                    serde_json::json!({"out":null}),
+                    serde_json::json!({"out":42})
+                ]
+            );
+            assert_eq!(result.execution.scan_rows_delivered, 2);
+            assert!(result.execution.native_io_certificate.is_certified());
+            drop(result);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+        }
+        let PreparedRoot::Bound(root) = &prepared.root else {
+            panic!("expected static binding")
+        };
+        let mut node: &Node = root;
+        loop {
+            node = match &node.kind {
+                NodeKind::Project { input, .. } | NodeKind::Pipeline { input, .. } => input,
+                NodeKind::Scan {
+                    source: ScanSource::Memory(projection),
+                    plan,
+                    ..
+                } => {
+                    assert!(plan.filter.is_some());
+                    assert_eq!(projection.projected_columns(), ["payload"]);
+                    break;
+                }
+                _ => panic!("expected a bound physical predicate"),
+            };
+        }
+    }
+}
+
+#[test]
 fn native_relational_memory_scan_preserves_nulls_empty_schema_and_native_predicates() {
     for values in [
         vec![Some(1_i64), None, Some(3), Some(3)],

@@ -677,6 +677,11 @@ pub struct PreparedMemoryProjection {
 }
 
 impl PreparedMemoryProjection {
+    #[cfg(feature = "vortex-local-primitives")]
+    pub(crate) fn source(&self) -> &ResidentMemorySource {
+        &self.source
+    }
+
     pub(crate) fn source_rows(&self) -> usize {
         self.source.row_count()
     }

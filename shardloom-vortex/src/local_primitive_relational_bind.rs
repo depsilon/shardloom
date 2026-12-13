@@ -736,13 +736,11 @@ impl<'a> Binder<'a> {
             .transpose()?;
         let source = match source {
             SourceIndex::File(index) => ScanSource::File(index),
-            SourceIndex::Memory(index) => ScanSource::Memory(Box::new(
-                self.memory_sources.values[index].1.prepare_projection(
-                    &columns.iter().map(String::as_str).collect::<Vec<_>>(),
-                    plan.filter.clone(),
-                    None,
-                )?,
-            )),
+            SourceIndex::Memory(index) => ScanSource::Memory(Box::new(scan::input_projection(
+                &self.memory_sources.values[index].1,
+                &columns,
+                &plan,
+            )?)),
             #[cfg(feature = "vortex-write")]
             SourceIndex::OwnedArray(index) => ScanSource::OwnedArray {
                 index,
@@ -750,13 +748,11 @@ impl<'a> Binder<'a> {
             },
             SourceIndex::Batch(index) => ScanSource::Batch {
                 index,
-                projection: std::sync::Arc::new(
-                    self.batch_sources.values[index].schema.prepare_projection(
-                        &columns.iter().map(String::as_str).collect::<Vec<_>>(),
-                        plan.filter.clone(),
-                        None,
-                    )?,
-                ),
+                projection: std::sync::Arc::new(scan::input_projection(
+                    &self.batch_sources.values[index].schema,
+                    &columns,
+                    &plan,
+                )?),
             },
         };
         for (_, dtype) in &fields {

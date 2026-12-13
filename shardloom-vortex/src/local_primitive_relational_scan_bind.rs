@@ -25,7 +25,7 @@ impl Binder<'_> {
         if matches!(input.kind, NodeKind::Join { .. }) {
             return self.narrow_join_outputs(input, needed);
         }
-        if !self.scan_accepts_source_demand(input) && !super::join_demand::prepared_path(input) {
+        if !self.scan_accepts_source_demand(input) && !super::join_demand::held_path(input) {
             return Ok(());
         }
         match &mut input.kind {
@@ -314,13 +314,8 @@ impl Binder<'_> {
         // fallible computations. Only narrow its input; do not remove or move
         // the computation across a predicate or range.
         let demanded =
-            self.scan_accepts_source_demand(input) || super::join_demand::prepared_path(input);
-        let pushdown_capable = matches!(
-            &input.kind,
-            NodeKind::Scan { source, .. }
-                if matches!(source, ScanSource::File(_) | ScanSource::Batch { .. })
-                    || is_owned_array_scan(source)
-        ) || matches!(input.kind, NodeKind::Join { .. });
+            self.scan_accepts_source_demand(input) || super::join_demand::held_path(input);
+        let pushdown_capable = matches!(input.kind, NodeKind::Scan { .. } | NodeKind::Join { .. });
         if !demanded && !pushdown_capable {
             return Ok(());
         }
@@ -371,10 +366,7 @@ impl Binder<'_> {
         else {
             return Ok(());
         };
-        if self.scan_dtype(source).is_none()
-            || residual.is_some()
-            || plan.source_order_limit.is_some()
-        {
+        if residual.is_some() || plan.source_order_limit.is_some() {
             return Ok(());
         }
         let bytes = (input.fields.len() as u64)
@@ -420,7 +412,7 @@ impl Binder<'_> {
             projected.push(ColumnRef::new(name)?);
         }
         let mut narrowed = native::projection_scan_plan(
-            self.scan_dtype(source).expect("supported scan source"),
+            self.scan_dtype(source),
             &ProjectionRequest::Columns(projected),
             native::VortexQueryPrimitiveKind::ProjectColumns,
         )?;
@@ -432,10 +424,7 @@ impl Binder<'_> {
                     // The original declaration and predicate were already
                     // validated. Only an owned source's value-free consumer
                     // can expose this required predicate field as its carrier.
-                    native::completed_result::source_field(
-                        self.scan_dtype(source).expect("supported scan source"),
-                        name,
-                    )?
+                    native::completed_result::source_field(self.scan_dtype(source), name)?
                 } else {
                     field(&input.fields, name)?.clone()
                 };
@@ -449,7 +438,7 @@ impl Binder<'_> {
         columns.clone_from(&narrowed.projected_columns);
         *plan = narrowed;
         input.fields = fields;
-        self.refresh_batch_projection(source, columns, plan)?;
+        self.refresh_projection(source, columns, plan)?;
         Ok(())
     }
 
@@ -608,10 +597,8 @@ impl Binder<'_> {
                     columns,
                     ..
                 } if residual.is_none() && plan.source_order_limit.is_none() => {
-                    let Some(dtype) = self.scan_dtype(source) else {
-                        return Ok(false);
-                    };
-                    let file = match source {
+                    let dtype = self.scan_dtype(source);
+                    let file = match &*source {
                         ScanSource::File(index) => Some(self.sources.values[*index].file()),
                         _ => None,
                     };
@@ -642,7 +629,7 @@ impl Binder<'_> {
                     *prior_predicate = Some(provider::conjoin(prior_predicate.take(), predicate));
                     plan.pushdown_predicate.clone_from(prior_predicate);
                     *finite_float_predicate |= used_facts;
-                    self.refresh_batch_projection(source, columns, plan)?;
+                    self.refresh_projection(source, columns, plan)?;
                     return Ok(true);
                 }
                 _ => return Ok(false),
@@ -650,39 +637,53 @@ impl Binder<'_> {
         }
     }
 
-    fn scan_dtype(&self, source: &ScanSource) -> Option<&vortex::array::dtype::DType> {
+    fn scan_dtype<'a>(&'a self, source: &'a ScanSource) -> &'a DType {
         match source {
-            ScanSource::File(index) => Some(self.sources.values[*index].dtype()),
-            ScanSource::Batch { index, .. } => {
-                Some(self.batch_sources.values[*index].schema.dtype())
-            }
+            ScanSource::File(index) => self.sources.values[*index].dtype(),
+            ScanSource::Memory(projection) => projection.source().dtype(),
+            ScanSource::Batch { index, .. } => self.batch_sources.values[*index].schema.dtype(),
             #[cfg(feature = "vortex-write")]
             ScanSource::OwnedArray { index, .. } => {
-                Some(self.owned_array_sources.values[*index].1.dtype())
+                self.owned_array_sources.values[*index].1.dtype()
             }
-            ScanSource::Memory(_) => None,
         }
     }
 
-    pub(super) fn refresh_batch_projection(
+    pub(super) fn refresh_projection(
         &self,
         source: &mut ScanSource,
         columns: &[String],
         plan: &native::LocalVortexScanPlan,
     ) -> Result<()> {
-        if let ScanSource::Batch { index, projection } = source {
-            *projection = std::sync::Arc::new(
-                self.batch_sources.values[*index]
-                    .schema
-                    .prepare_projection(
-                        &columns.iter().map(String::as_str).collect::<Vec<_>>(),
-                        plan.filter.clone(),
-                        None,
-                    )?,
-            );
+        match source {
+            ScanSource::Memory(projection) => {
+                **projection = input_projection(projection.source(), columns, plan)?;
+            }
+            ScanSource::Batch { index, projection } => {
+                *projection = std::sync::Arc::new(input_projection(
+                    &self.batch_sources.values[*index].schema,
+                    columns,
+                    plan,
+                )?);
+            }
+            ScanSource::File(_) => {}
+            #[cfg(feature = "vortex-write")]
+            ScanSource::OwnedArray { .. } => {}
         }
         Ok(())
     }
+}
+
+pub(super) fn input_projection(
+    source: &super::ResidentMemorySource,
+    columns: &[String],
+    plan: &native::LocalVortexScanPlan,
+) -> Result<crate::resident_memory_source::PreparedMemoryProjection> {
+    source.prepare_projection(
+        &columns.iter().map(String::as_str).collect::<Vec<_>>(),
+        plan.filter.clone(),
+        None,
+    )
 }
 
 fn join_pushdown_side(
@@ -869,30 +870,13 @@ fn alias_scan_width(mut node: &Node) -> Option<usize> {
                 input
             }
             NodeKind::Scan {
-                source,
                 plan,
-                residual,
+                residual: None,
                 ..
-            } if residual.is_none()
-                && plan.source_order_limit.is_none()
-                && (matches!(source, ScanSource::File(_) | ScanSource::Batch { .. })
-                    || is_owned_array_scan(source)) =>
-            {
+            } if plan.source_order_limit.is_none() => {
                 return Some(width);
             }
             _ => return None,
         };
-    }
-}
-
-const fn is_owned_array_scan(source: &ScanSource) -> bool {
-    #[cfg(feature = "vortex-write")]
-    {
-        matches!(source, ScanSource::OwnedArray { .. })
-    }
-    #[cfg(not(feature = "vortex-write"))]
-    {
-        let _ = source;
-        false
     }
 }

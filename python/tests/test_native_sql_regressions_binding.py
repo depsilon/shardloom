@@ -256,7 +256,8 @@ class NativeSqlRegressionTests(unittest.TestCase):
                 0,
                 [],
             ),
-            ("SELECT * FROM range(0, 40) WHERE value > 20 LIMIT 3 OFFSET 2", 40, [23, 24, 25]),
+            # The scan owns the predicate. OFFSET and LIMIT count matching rows.
+            ("SELECT * FROM range(0, 40) WHERE value > 20 LIMIT 3 OFFSET 2", 19, [23, 24, 25]),
             ("SELECT value FROM range(0, 40) ORDER BY value DESC LIMIT 3 OFFSET 2", 40, [37, 36, 35]),
             (
                 "SELECT value FROM (SELECT value FROM range(0, 40) UNION ALL "
@@ -287,6 +288,33 @@ class NativeSqlRegressionTests(unittest.TestCase):
                         check=True
                     )
                 self.assertFalse(caught.exception.envelope.fallback.attempted)
+
+    def test_hidden_resident_filters_survive_projection_and_aliases(self):
+        rows = [
+            {"key": key, "payload": payload, "unused": f"unused-{index}"}
+            for index, (key, payload) in enumerate(((None, 12), (4, None), (-1, 99), (3, 42)))
+        ]
+        for transport in ("native", "subprocess"):
+            with self.subTest(transport=transport), self.context(transport) as context:
+                result = context.from_rows(rows).filter(self.sl.col("key") > 0).select("payload").collect(check=True)
+                self.assertEqual(result.to_rows(), ({"payload": None}, {"payload": 42}))
+                self.assertEqual(result.envelope.field_int("relational_scan_rows_delivered"), 2)
+                self.assertFalse(result.fallback_attempted)
+
+                for frame, name in (
+                    (context.range(0, 40).filter(self.sl.col("value") > 20).limit(3, offset=2), "value"),
+                    (
+                        context.sql(
+                            "SELECT n FROM (SELECT value AS n FROM range(0, 40)) AS x "
+                            "WHERE n > 20 LIMIT 3 OFFSET 2"
+                        ),
+                        "n",
+                    ),
+                ):
+                    filtered = frame.collect(check=True)
+                    self.assertEqual(filtered.to_rows(), tuple({name: value} for value in (23, 24, 25)))
+                    self.assertEqual(filtered.envelope.field_int("relational_scan_rows_delivered"), 19)
+                    self.assertFalse(filtered.fallback_attempted)
 
     def test_file_range_reopens_with_the_same_position_across_transports(self):
         with tempfile.TemporaryDirectory() as directory:

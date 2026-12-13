@@ -15,9 +15,9 @@ use vortex::array::dtype::PType;
 // participates. A single held probe keeps its proofs across the same unary
 // stages as a prepared pair. Neither a file reachable through some other
 // operator nor a subtree with another join qualifies for the mixed case.
-fn file_projection(left: &Node, right: &Node, right_owned: bool) -> (bool, bool) {
-    let probe = prepared_path(left);
-    let pair = probe && prepared_path(right);
+fn held_projection(left: &Node, right: &Node, right_owned: bool) -> (bool, bool) {
+    let probe = held_path(left);
+    let pair = probe && held_path(right);
     let mixed = right_owned && probe && provider::single_file(left).is_some();
     (pair || mixed, pair)
 }
@@ -31,14 +31,14 @@ impl Binder<'_> {
     ) -> Result<()> {
         let left_owned = self.scan_accepts_source_demand(left);
         let right_owned = self.scan_accepts_source_demand(right);
-        let (left_file, right_file) = file_projection(left, right, right_owned);
+        let (left_held, right_held) = held_projection(left, right, right_owned);
         for (side, input, keys, can_project) in [
-            (Side::Left, left, &spec.left_keys, left_owned || left_file),
+            (Side::Left, left, &spec.left_keys, left_owned || left_held),
             (
                 Side::Right,
                 right,
                 &spec.right_keys,
-                right_owned || right_file,
+                right_owned || right_held,
             ),
         ] {
             let mut needed = keys
@@ -90,7 +90,7 @@ impl Binder<'_> {
         let owned = left_owned && right_owned;
         let left_private = left_owned && (right_owned || provider::single_file(right).is_some());
         let right_private = right_owned && (left_owned || provider::single_file(left).is_some());
-        let (left_file, right_file) = file_projection(left, right, right_owned);
+        let (left_held, right_held) = held_projection(left, right, right_owned);
         let first = (0..spec.fields.len()).find(|&index| spec.retains(index));
         let mut retained = Vec::with_capacity(spec.fields.len());
         for (index, (name, dtype)) in spec.fields.iter().enumerate() {
@@ -119,11 +119,11 @@ impl Binder<'_> {
         for index in 0..spec.columns.len() {
             if !retained[index] {
                 let (side, name) = &spec.columns[index];
-                let (source, private, file) = match side {
-                    Side::Left => (&**left, left_private, left_file),
-                    Side::Right => (&**right, right_private, right_file),
+                let (source, private, held) = match side {
+                    Side::Left => (&**left, left_private, left_held),
+                    Side::Right => (&**right, right_private, right_held),
                 };
-                if private || (file && self.infallible_file_field(source, name)) {
+                if private || (held && self.infallible_file_field(source, name)) {
                     continue;
                 }
             }
@@ -180,7 +180,7 @@ impl Binder<'_> {
                 _ => break,
             }
         }
-        let Some(index) = direct_file(source) else {
+        let Some(ScanSource::File(index)) = held_scan(source) else {
             return false;
         };
         let NodeKind::Scan { columns, .. } = &source.kind else {
@@ -192,7 +192,7 @@ impl Binder<'_> {
         if columns.get(position).is_none_or(|column| column != name) {
             return false;
         }
-        let file = self.sources.values[index].file();
+        let file = self.sources.values[*index].file();
         let Some(dtype) = file
             .dtype()
             .as_struct_fields_opt()
@@ -228,39 +228,40 @@ fn projected_column<'a>(
     }
 }
 
-fn direct_file(node: &Node) -> Option<usize> {
+fn held_scan(node: &Node) -> Option<&ScanSource> {
     match &node.kind {
         NodeKind::Scan {
-            source: ScanSource::File(index),
+            source,
             plan,
             residual: None,
             ..
-        } if plan.source_order_limit.is_none()
+        } if !matches!(source, ScanSource::Batch { .. })
+            && plan.source_order_limit.is_none()
             && plan.embedded_derived_column_rewrites.is_empty() =>
         {
-            Some(*index)
+            Some(source)
         }
         _ => None,
     }
 }
 
-/// Only a closed tree of held files can receive the prepared projection
-/// rules. Every predicate and computed expression stays in its own stage.
-pub(super) fn prepared_path(node: &Node) -> bool {
+/// File, resident and retained-array scans own their input for the entire
+/// execution. Projecting those scans never waives per-field validation.
+pub(super) fn held_path(node: &Node) -> bool {
     match &node.kind {
-        NodeKind::Scan { .. } => direct_file(node).is_some(),
+        NodeKind::Scan { .. } => held_scan(node).is_some(),
         NodeKind::Filter { input, .. }
         | NodeKind::Limit { input, .. }
-        | NodeKind::Project { input, .. } => prepared_path(input),
+        | NodeKind::Project { input, .. } => held_path(input),
         NodeKind::Pipeline { input, stages } => {
             stages.iter().all(|stage| {
                 matches!(
                     stage.kind,
                     PipelineKind::Filter(_) | PipelineKind::Limit { .. } | PipelineKind::Project(_)
                 )
-            }) && prepared_path(input)
+            }) && held_path(input)
         }
-        NodeKind::Join { left, right, .. } => prepared_path(left) && prepared_path(right),
+        NodeKind::Join { left, right, .. } => held_path(left) && held_path(right),
         _ => false,
     }
 }
