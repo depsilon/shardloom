@@ -1,12 +1,10 @@
 use super::super::{bytes_to_hex, parse_predicate, parse_sql_local_source_statement};
 use super::*;
+use crate::test_dir::TestDir;
 use serde_json::{Value, json};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_vortex::resident_session::ResidentVortexSession;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[path = "sql_native_relational_aggregate_expression_tests.rs"]
 mod aggregate_expression_tests;
@@ -141,28 +139,6 @@ fn fixture() -> String {
         .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
         .display()
         .to_string()
-}
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-sql-composition-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
 }
 
 fn verify(statement: &str, expected: &Value) {
@@ -608,9 +584,9 @@ fn assert_failed_derived_relational_reservation(
 
 #[test]
 fn native_relational_sql_derived_cancellation_consumer_failure_and_generation_cleanup() {
-    let directory = TestDirectory::new();
-    let left = directory.0.join("left.vortex");
-    let right = directory.0.join("right.vortex");
+    let directory = TestDir::new("sql-composition");
+    let left = directory.join("left.vortex");
+    let right = directory.join("right.vortex");
     fs::copy(fixture(), &left).unwrap();
     fs::copy(fixture(), &right).unwrap();
     let sql = format!(
@@ -686,7 +662,7 @@ fn native_relational_sql_derived_cancellation_consumer_failure_and_generation_cl
     assert!(
         prepared
             .for_each_batch(&CancellationToken::default(), |_, _| {
-                let replacement = directory.0.join("replacement.vortex");
+                let replacement = directory.join("replacement.vortex");
                 fs::copy(&right, &replacement).unwrap();
                 fs::rename(replacement, &right).unwrap();
                 replaced = true;
@@ -740,11 +716,11 @@ fn native_relational_sql_derived_resource_denial_and_empty_schema_are_explicit()
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn native_relational_sql_every_writer_protects_nested_source_aliases() {
     use shardloom_vortex::local_primitives::VortexLocalPrimitiveRowExportFormat as Format;
-    let directory = TestDirectory::new();
-    let left = directory.0.join("left.vortex");
-    let right = directory.0.join("right.vortex");
-    let link = directory.0.join("right-hardlink.vortex");
-    let symlink = directory.0.join("right-symlink.vortex");
+    let directory = TestDir::new("sql-composition");
+    let left = directory.join("left.vortex");
+    let right = directory.join("right.vortex");
+    let link = directory.join("right-hardlink.vortex");
+    let symlink = directory.join("right-symlink.vortex");
     fs::copy(fixture(), &left).unwrap();
     fs::copy(fixture(), &right).unwrap();
     fs::hard_link(&right, &link).unwrap();
@@ -778,7 +754,7 @@ fn native_relational_sql_every_writer_protects_nested_source_aliases() {
             let error = prepared.write(path, format, true).err().unwrap();
             assert!(error.to_string().contains("source"));
         }
-        let destination = directory.0.join(format!("cancelled.{}", format.as_str()));
+        let destination = directory.join(format!("cancelled.{}", format.as_str()));
         assert!(
             prepared
                 .write_controlled(&destination, format, false, &cancelled)
@@ -788,7 +764,7 @@ fn native_relational_sql_every_writer_protects_nested_source_aliases() {
     }
     assert_eq!(prepared.snapshot().completed_executions, 0);
     assert_eq!(fs::read(&right).unwrap(), original);
-    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 4);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 4);
 }
 
 #[test]

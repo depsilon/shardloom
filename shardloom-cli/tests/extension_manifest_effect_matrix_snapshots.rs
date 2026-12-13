@@ -1,9 +1,11 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
+use test_dir::TestDir;
 
 fn field(key: &str, value: &str) -> String {
     format!("{{\"key\":\"{key}\",\"value\":\"{value}\"}}")
@@ -33,17 +35,6 @@ fn run_raw(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("command runs")
-}
-
-fn temp_case_dir(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "shardloom-extension-manifest-{label}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ))
 }
 
 fn assert_safe_manifest_summary(output: &str) {
@@ -548,9 +539,7 @@ fn assert_registry_directory_no_runtime(output: &str) {
 
 #[test]
 fn extension_registry_manifest_directory_discovers_manifests_without_runtime() {
-    let temp_dir = temp_case_dir("registry-dir");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("registry-dir");
     write_registry_directory_manifests(&temp_dir);
 
     let dir_arg = temp_dir.to_string_lossy().to_string();
@@ -563,15 +552,11 @@ fn extension_registry_manifest_directory_discovers_manifests_without_runtime() {
     ]);
     assert_registry_directory_summary(&output);
     assert_registry_directory_no_runtime(&output);
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_registry_manifest_directory_blocks_duplicate_ids() {
-    let temp_dir = temp_case_dir("registry-dupe");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("registry-dupe");
     let body = |name: &str| {
         format!(
             r#"{{
@@ -618,15 +603,11 @@ fn extension_registry_manifest_directory_blocks_duplicate_ids() {
     assert!(stdout.contains("\"command\":\"extension-registry\""));
     assert!(stdout.contains("duplicate extension manifest id"));
     assert!(stdout.contains("\"fallback\":{\"attempted\":false"));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_local_manifest_validates_metadata_without_loading_code() {
-    let temp_dir = temp_case_dir("safe");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("safe");
     let manifest_path = temp_dir.join("safe-extension.json");
     fs::write(
         &manifest_path,
@@ -682,15 +663,11 @@ fn extension_inspect_local_manifest_validates_metadata_without_loading_code() {
     ]);
     assert_safe_manifest_summary(&output);
     assert_safe_manifest_no_runtime(&output);
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_effectful_manifest_requires_review_without_effects() {
-    let temp_dir = temp_case_dir("review");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("review");
     let manifest_path = temp_dir.join("effectful-extension.json");
     fs::write(
         &manifest_path,
@@ -743,15 +720,11 @@ fn extension_inspect_effectful_manifest_requires_review_without_effects() {
         "json",
     ]);
     assert_effectful_manifest_review_summary(&output);
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_filesystem_permission_requires_review_without_effects() {
-    let temp_dir = temp_case_dir("filesystem-permission");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("filesystem-permission");
     let manifest_path = temp_dir.join("filesystem-permission-extension.json");
     fs::write(
         &manifest_path,
@@ -818,15 +791,11 @@ fn extension_inspect_filesystem_permission_requires_review_without_effects() {
     )));
     assert!(output.contains(&field("extension_manifest_requested_host_access", "none")));
     assert!(output.contains(&field("extension_manifest_fallback_attempted", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_security_manifest_exposes_resource_audit_review_and_no_fallback() {
-    let temp_dir = temp_case_dir("security-review");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("security-review");
     let manifest_path = temp_dir.join("security-review-extension.json");
     fs::write(
         &manifest_path,
@@ -882,15 +851,11 @@ fn extension_inspect_security_manifest_exposes_resource_audit_review_and_no_fall
         "json",
     ]);
     assert_resource_audit_security_review_summary(&output);
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_host_access_manifest_requires_review_without_effects() {
-    let temp_dir = temp_case_dir("host-access");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("host-access");
     let manifest_path = temp_dir.join("host-access-extension.json");
     fs::write(
         &manifest_path,
@@ -969,15 +934,11 @@ fn extension_inspect_host_access_manifest_requires_review_without_effects() {
         "true"
     )));
     assert_safe_manifest_no_runtime(&output);
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_missing_contract_requires_review_without_runtime() {
-    let temp_dir = temp_case_dir("missing-contract");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("missing-contract");
     let manifest_path = temp_dir.join("missing-contract-extension.json");
     fs::write(
         &manifest_path,
@@ -1026,15 +987,11 @@ fn extension_inspect_missing_contract_requires_review_without_runtime() {
         "extension_manifest_external_engine_invoked",
         "false"
     )));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_missing_materialization_requires_review_without_runtime() {
-    let temp_dir = temp_case_dir("missing-materialization");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("missing-materialization");
     let manifest_path = temp_dir.join("missing-materialization-extension.json");
     fs::write(
         &manifest_path,
@@ -1087,15 +1044,11 @@ fn extension_inspect_missing_materialization_requires_review_without_runtime() {
         "false"
     )));
     assert!(output.contains(&field("extension_manifest_materialization", "unsupported")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_rejects_mistyped_optional_manifest_fields() {
-    let temp_dir = temp_case_dir("mistyped-optional");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("mistyped-optional");
     let manifest_path = temp_dir.join("mistyped-extension.json");
     fs::write(
         &manifest_path,
@@ -1154,8 +1107,6 @@ fn extension_inspect_rejects_mistyped_optional_manifest_fields() {
     assert!(stdout.contains("\"command\":\"extension-inspect\""));
     assert!(stdout.contains("must be a boolean when present"));
     assert!(stdout.contains("\"fallback\":{\"attempted\":false"));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
@@ -1193,9 +1144,7 @@ fn extension_inspect_blocks_remote_manifest_without_probe() {
 
 #[test]
 fn extension_inspect_blocks_bad_manifest_schema_without_loading_code() {
-    let temp_dir = temp_case_dir("bad-schema");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("bad-schema");
     let manifest_path = temp_dir.join("bad-extension.json");
     fs::write(
         &manifest_path,
@@ -1228,15 +1177,11 @@ fn extension_inspect_blocks_bad_manifest_schema_without_loading_code() {
     assert!(stdout.contains("\"command\":\"extension-inspect\""));
     assert!(stdout.contains("unsupported extension manifest schema_version"));
     assert!(stdout.contains("\"fallback\":{\"attempted\":false"));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn extension_inspect_blocks_oversized_manifest_before_parse() {
-    let temp_dir = temp_case_dir("oversized");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("oversized");
     let manifest_path = temp_dir.join("oversized-extension.json");
     fs::write(&manifest_path, vec![b' '; (256 * 1024) + 1]).expect("manifest write");
 
@@ -1258,8 +1203,6 @@ fn extension_inspect_blocks_oversized_manifest_before_parse() {
     assert!(stdout.contains("\"command\":\"extension-inspect\""));
     assert!(stdout.contains("inspection limit"));
     assert!(stdout.contains("\"fallback\":{\"attempted\":false"));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]

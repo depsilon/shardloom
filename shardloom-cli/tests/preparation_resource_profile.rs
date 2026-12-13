@@ -1,18 +1,14 @@
 //! A reduced writer build must not enter an unowned compatibility reader.
 
+#[cfg(feature = "vortex-write")]
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn compatibility_preparation_admits_shared_control_before_malformed_input() {
-    use std::{fs, process::Command, time::SystemTime};
-    let nonce = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-prepare-owned-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).unwrap();
+    use std::{fs, process::Command};
+    let root = test_dir::TestDir::new("prepare-resources");
     let existing = root.join("existing.vortex");
     let missing = root.join("missing-parent").join("output.vortex");
     fs::write(&existing, b"preserve this artifact").unwrap();
@@ -45,22 +41,13 @@ fn compatibility_preparation_admits_shared_control_before_malformed_input() {
             assert!(!missing.parent().unwrap().exists());
         }
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(feature = "vortex-write", not(feature = "universal-format-io")))]
 #[test]
 fn compatibility_preparation_refuses_unowned_feature_profile_before_data_or_output() {
-    use std::{fs, process::Command, time::SystemTime};
-    let nonce = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-prepare-resources-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).unwrap();
+    use std::{fs, process::Command};
+    let root = test_dir::TestDir::new("prepare-resources");
     let source = root.join("malformed.csv");
     // The refusal must win over text decoding, including with a large valid grant.
     fs::write(&source, [0xff, 0xfe]).unwrap();
@@ -99,5 +86,4 @@ fn compatibility_preparation_refuses_unowned_feature_profile_before_data_or_outp
             assert!(!missing.parent().unwrap().exists());
         }
     }
-    fs::remove_dir_all(root).unwrap();
 }

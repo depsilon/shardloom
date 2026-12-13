@@ -1317,10 +1317,8 @@ mod tests {
 
     #[test]
     fn sqlite_fixture_digest_rejects_file_over_byte_budget() {
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-sqlite-oversized-fixture-{}.sqlite",
-            std::process::id()
-        ));
+        let root = crate::test_dir::TestDir::new("sqlite-oversized-fixture");
+        let path = root.join("oversized.sqlite");
         let file = fs::File::create(&path).expect("create sparse SQLite fixture");
         file.set_len(MAX_SQLITE_FIXTURE_BYTES + 1)
             .expect("set sparse SQLite fixture length");
@@ -1331,7 +1329,6 @@ mod tests {
             &LiveMemoryPool::new(16 << 20).unwrap(),
         )
         .expect_err("oversized SQLite fixture blocked");
-        let _ = fs::remove_file(&path);
 
         assert!(
             error

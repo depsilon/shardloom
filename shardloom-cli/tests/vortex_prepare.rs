@@ -1,10 +1,7 @@
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
-};
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use std::{fs, process::Command};
+use test_dir::TestDir;
 
 #[cfg(all(
     unix,
@@ -17,49 +14,6 @@ mod complete_result;
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use std::{fs::File, path::Path, sync::Arc};
-
-static UNIQUE_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn unique_path(name: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock after unix epoch")
-        .as_nanos();
-    let counter = UNIQUE_PATH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "shardloom-{name}-{}-{counter}-{nanos}.{extension}",
-        std::process::id(),
-    ))
-}
-
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-fn unique_extensionless_path(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock after unix epoch")
-        .as_nanos();
-    let counter = UNIQUE_PATH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "shardloom-{name}-{}-{counter}-{nanos}",
-        std::process::id(),
-    ))
-}
-
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-fn unique_dir(name: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock after unix epoch")
-        .as_nanos();
-    let counter = UNIQUE_PATH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "shardloom-{name}-{}-{counter}-{nanos}",
-        std::process::id(),
-    ));
-    let _ = fs::remove_dir_all(&path);
-    fs::create_dir_all(&path).expect("create unique dir");
-    path
-}
 
 #[cfg(any(not(feature = "vortex-write"), feature = "universal-format-io"))]
 fn field(key: &str, value: &str) -> String {
@@ -258,8 +212,9 @@ fn assert_inferred_adapter_evidence(stdout: &str, expected: ExpectedAdapterEvide
 #[cfg(not(feature = "vortex-write"))]
 #[test]
 fn vortex_prepare_blocks_without_vortex_write_feature() {
-    let source_path = unique_path("vortex-ingest-source", "csv");
-    let target_path = unique_path("vortex-ingest-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-source.csv");
+    let target_path = paths.join("vortex-ingest-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n2,beta,15\n").expect("write source csv");
 
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -359,8 +314,9 @@ fn vortex_prepare_blocks_without_vortex_write_feature() {
 #[cfg(not(feature = "vortex-write"))]
 #[test]
 fn vortex_prepare_native_source_blocks_with_structured_feature_gate() {
-    let source_path = unique_path("vortex-ingest-native-source", "vortex");
-    let target_path = unique_path("vortex-ingest-native-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-native-source.vortex");
+    let target_path = paths.join("vortex-ingest-native-target.vortex");
     fs::write(&source_path, b"not-a-real-vortex-file").expect("write native source placeholder");
 
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -439,8 +395,9 @@ fn vortex_prepare_missing_args_emits_json_error_without_stderr() {
 #[allow(clippy::too_many_lines)]
 fn vortex_prepare_writes_reopens_vortex_prepared_state() {
     let streaming = cfg!(feature = "universal-format-io");
-    let source_path = unique_path("vortex-ingest-source", "csv");
-    let target_path = unique_path("vortex-ingest-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-source.csv");
+    let target_path = paths.join("vortex-ingest-target.vortex");
     fs::write(
         &source_path,
         "id,label,amount,active\n1,alpha,8,true\n2,beta,15,false\n",
@@ -768,8 +725,9 @@ fn vortex_prepare_writes_reopens_vortex_prepared_state() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_normalizes_nested_jsonl_as_utf8_payload() {
-    let source_path = unique_path("vortex-ingest-nested-source", "jsonl");
-    let target_path = unique_path("vortex-ingest-nested-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-nested-source.jsonl");
+    let target_path = paths.join("vortex-ingest-nested-target.vortex");
     fs::write(&source_path, "{\"id\":1,\"payload\":{\"nested\":true}}\n")
         .expect("write nested source jsonl");
 
@@ -833,10 +791,11 @@ fn vortex_prepare_normalizes_nested_jsonl_as_utf8_payload() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_applies_append_only_differential_overlay() {
-    let source_path = unique_path("vortex-ingest-delta-base", "csv");
-    let delta_source_path = unique_path("vortex-ingest-delta-change", "csv");
-    let target_path = unique_path("vortex-ingest-delta-base-target", "vortex");
-    let delta_target_path = unique_path("vortex-ingest-delta-change-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-delta-base.csv");
+    let delta_source_path = paths.join("vortex-ingest-delta-change.csv");
+    let target_path = paths.join("vortex-ingest-delta-base-target.vortex");
+    let delta_target_path = paths.join("vortex-ingest-delta-change-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n2,beta,15\n")
         .expect("write base source csv");
     fs::write(&delta_source_path, "id,label,amount\n3,gamma,21\n").expect("write delta source csv");
@@ -939,11 +898,11 @@ fn vortex_prepare_applies_append_only_differential_overlay() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_preserves_declared_input_format_for_extensionless_delta() {
-    let source_path = unique_extensionless_path("vortex-ingest-delta-extensionless-base");
-    let delta_source_path = unique_extensionless_path("vortex-ingest-delta-extensionless-change");
-    let target_path = unique_path("vortex-ingest-delta-extensionless-base-target", "vortex");
-    let delta_target_path =
-        unique_path("vortex-ingest-delta-extensionless-change-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-delta-extensionless-base");
+    let delta_source_path = paths.join("vortex-ingest-delta-extensionless-change");
+    let target_path = paths.join("vortex-ingest-delta-extensionless-base-target.vortex");
+    let delta_target_path = paths.join("vortex-ingest-delta-extensionless-change-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n2,beta,15\n")
         .expect("write extensionless base source csv");
     fs::write(&delta_source_path, "id,label,amount\n3,gamma,21\n")
@@ -1024,7 +983,7 @@ fn vortex_prepare_preserves_declared_input_format_for_extensionless_delta() {
 #[test]
 #[allow(clippy::too_many_lines)] // Keep the complete source-drift/overwrite lifecycle together.
 fn vortex_prepare_source_drift_requires_explicit_overwrite_without_sidecars() {
-    let root = unique_dir("vortex-ingest-auto-refinement");
+    let root = TestDir::new("vortex-ingest-auto-refinement");
     let source_path = root.join("input.csv");
     let target_path = root.join("prepared.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n2,beta,15\n")
@@ -1133,17 +1092,16 @@ fn vortex_prepare_source_drift_requires_explicit_overwrite_without_sidecars() {
         .collect::<Vec<_>>();
     files.sort();
     assert_eq!(files, vec!["input.csv", "prepared.vortex"]);
-
-    fs::remove_dir_all(root).expect("remove auto refinement root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_blocks_update_mode_differential_overlay() {
-    let source_path = unique_path("vortex-ingest-delta-update-base", "csv");
-    let delta_source_path = unique_path("vortex-ingest-delta-update-change", "csv");
-    let target_path = unique_path("vortex-ingest-delta-update-base-target", "vortex");
-    let delta_target_path = unique_path("vortex-ingest-delta-update-change-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-delta-update-base.csv");
+    let delta_source_path = paths.join("vortex-ingest-delta-update-change.csv");
+    let target_path = paths.join("vortex-ingest-delta-update-base-target.vortex");
+    let delta_target_path = paths.join("vortex-ingest-delta-update-change-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n").expect("write base source csv");
     fs::write(&delta_source_path, "id,label,amount\n1,alpha-prime,9\n")
         .expect("write delta source csv");
@@ -1218,10 +1176,11 @@ fn vortex_prepare_blocks_update_mode_differential_overlay() {
 #[cfg(feature = "vortex-write")]
 #[test]
 fn vortex_prepare_rejects_differential_minimal_certification_before_writes() {
-    let source_path = unique_path("vortex-ingest-delta-minimal-base", "csv");
-    let delta_source_path = unique_path("vortex-ingest-delta-minimal-change", "csv");
-    let target_path = unique_path("vortex-ingest-delta-minimal-base-target", "vortex");
-    let delta_target_path = unique_path("vortex-ingest-delta-minimal-change-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-delta-minimal-base.csv");
+    let delta_source_path = paths.join("vortex-ingest-delta-minimal-change.csv");
+    let target_path = paths.join("vortex-ingest-delta-minimal-base-target.vortex");
+    let delta_target_path = paths.join("vortex-ingest-delta-minimal-change-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n").expect("write base source csv");
     fs::write(&delta_source_path, "id,label,amount\n2,beta,15\n").expect("write delta source csv");
 
@@ -1283,9 +1242,10 @@ fn vortex_prepare_rejects_differential_minimal_certification_before_writes() {
 #[cfg(feature = "vortex-write")]
 #[test]
 fn vortex_prepare_rejects_shared_differential_target_before_writes() {
-    let source_path = unique_path("vortex-ingest-delta-shared-target-base", "csv");
-    let delta_source_path = unique_path("vortex-ingest-delta-shared-target-change", "csv");
-    let target_path = unique_path("vortex-ingest-delta-shared-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-delta-shared-target-base.csv");
+    let delta_source_path = paths.join("vortex-ingest-delta-shared-target-change.csv");
+    let target_path = paths.join("vortex-ingest-delta-shared-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n").expect("write base source csv");
     fs::write(&delta_source_path, "id,label,amount\n2,beta,15\n").expect("write delta source csv");
 
@@ -1340,10 +1300,11 @@ fn vortex_prepare_rejects_shared_differential_target_before_writes() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_rejects_differential_overlay_with_mismatched_normalized_schema() {
-    let source_path = unique_path("vortex-ingest-delta-scout-base", "csv");
-    let delta_source_path = unique_path("vortex-ingest-delta-scout-change", "jsonl");
-    let target_path = unique_path("vortex-ingest-delta-scout-base-target", "vortex");
-    let delta_target_path = unique_path("vortex-ingest-delta-scout-change-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-delta-scout-base.csv");
+    let delta_source_path = paths.join("vortex-ingest-delta-scout-change.jsonl");
+    let target_path = paths.join("vortex-ingest-delta-scout-base-target.vortex");
+    let delta_target_path = paths.join("vortex-ingest-delta-scout-change-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n").expect("write base source csv");
     fs::write(
         &delta_source_path,
@@ -1455,8 +1416,9 @@ fn vortex_prepare_prepares_text_formats_through_adapter_registry() {
     for (extension, source_format, adapter_id, registry_entry_id, admitted_extensions, content) in
         cases
     {
-        let source_path = unique_path("vortex-ingest-text-source", extension);
-        let target_path = unique_path("vortex-ingest-text-target", "vortex");
+        let paths = TestDir::new("vortex-prepare");
+        let source_path = paths.join(format!("vortex-ingest-text-source.{extension}"));
+        let target_path = paths.join("vortex-ingest-text-target.vortex");
         fs::write(&source_path, content).expect("write source");
 
         let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -1559,8 +1521,9 @@ fn vortex_prepare_prepares_text_formats_through_adapter_registry() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_minimal_certification_skips_reopen_scan() {
-    let source_path = unique_path("vortex-ingest-minimal-source", "csv");
-    let target_path = unique_path("vortex-ingest-minimal-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-minimal-source.csv");
+    let target_path = paths.join("vortex-ingest-minimal-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n2,beta,15\n").expect("write source csv");
 
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -1652,8 +1615,9 @@ fn vortex_prepare_minimal_certification_skips_reopen_scan() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_prepare_full_replay_requires_output_replay_evidence() {
-    let source_path = unique_path("vortex-ingest-full-replay-source", "csv");
-    let target_path = unique_path("vortex-ingest-full-replay-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-full-replay-source.csv");
+    let target_path = paths.join("vortex-ingest-full-replay-target.vortex");
     fs::write(&source_path, "id,label,amount\n1,alpha,8\n2,beta,15\n").expect("write source csv");
 
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -1705,8 +1669,9 @@ fn vortex_prepare_full_replay_requires_output_replay_evidence() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn vortex_prepare_preserves_columnar_source_state_for_parquet() {
-    let source_path = unique_path("vortex-ingest-columnar-source", "parquet");
-    let target_path = unique_path("vortex-ingest-columnar-target", "vortex");
+    let paths = TestDir::new("vortex-prepare");
+    let source_path = paths.join("vortex-ingest-columnar-source.parquet");
+    let target_path = paths.join("vortex-ingest-columnar-target.vortex");
     write_parquet_vortex_ingest_source(&source_path);
 
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -1881,8 +1846,9 @@ fn vortex_prepare_preserves_columnar_source_state_for_all_structured_formats() {
         write_source,
     ) in cases
     {
-        let source_path = unique_path("vortex-ingest-structured-source", extension);
-        let target_path = unique_path("vortex-ingest-structured-target", "vortex");
+        let paths = TestDir::new("vortex-prepare");
+        let source_path = paths.join(format!("vortex-ingest-structured-source.{extension}"));
+        let target_path = paths.join("vortex-ingest-structured-target.vortex");
         write_source(&source_path);
 
         let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))

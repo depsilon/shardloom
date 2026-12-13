@@ -1457,8 +1457,8 @@ fn run_facade(args: &[&str]) -> (bool, String) {
 #[cfg(not(all(unix, feature = "vortex-local-primitives")))]
 #[test]
 fn disabled_build_cannot_collect_or_export_through_another_owner() {
-    let root =
-        std::env::temp_dir().join(format!("shardloom-disabled-owner-{}", std::process::id()));
+    let fixture = TestDir::new("disabled-owner");
+    let root = fixture.join("absent");
     let absent = root.join("absent.vortex");
     let target = root.join("result.jsonl");
     assert!(!root.exists());
@@ -3955,10 +3955,8 @@ fn json_collect_rejects_zero_decode_instead_of_returning_a_descriptor() {
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[test]
 fn zero_decode_aggregate_rejects_before_source_open_but_metadata_count_remains_admitted() {
-    let missing = std::env::temp_dir().join(format!(
-        "shardloom-zero-decode-missing-{}.vortex",
-        std::process::id()
-    ));
+    let fixture = TestDir::new("zero-decode");
+    let missing = fixture.join("missing.vortex");
     assert!(!missing.exists());
     let statement = format!("SELECT SUM(renamed_measure) FROM '{}'", missing.display());
     let (success, stdout) = run_facade(&[

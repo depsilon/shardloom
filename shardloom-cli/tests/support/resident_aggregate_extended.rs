@@ -50,15 +50,7 @@ fn worker_retains_wide_and_derived_aggregates_through_complete_public_calls() {
 #[cfg(feature = "vortex-write")]
 #[test]
 fn worker_retains_explicit_spill_source_and_rebinds_changed_resource_policy() {
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-resident-spill-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("resident-spill");
     let workspace = root.join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let source = root.join("source.vortex");
@@ -109,5 +101,4 @@ fn worker_retains_explicit_spill_source_and_rebinds_changed_resource_policy() {
         }
     }
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }

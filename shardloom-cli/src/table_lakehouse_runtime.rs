@@ -2654,9 +2654,7 @@ mod tests {
 
     #[test]
     fn table_manifest_reads_and_writes_share_the_declared_pool() {
-        let root =
-            std::env::temp_dir().join(format!("shardloom-table-resources-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::test_dir::TestDir::new("table-resources");
         let target = root.join("manifest.json");
         fs::write(&target, "keep").unwrap();
         let tiny = LiveMemoryPool::new(1).unwrap();
@@ -2730,16 +2728,11 @@ mod tests {
         assert!(denied.has_errors());
         assert_eq!(shared.snapshot().denied_reservations, 1);
         assert_eq!(shared.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn generated_table_record_denial_precedes_manifest_replacement() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-table-record-admission-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = crate::test_dir::TestDir::new("table-record-admission");
         let limit = shardloom_core::WorkspaceSafeLocalStagingWriter::buffer_capacity_bytes() + 1;
         for (index, key) in ["small".to_string(), "\u{0001}".repeat(65_536)]
             .iter()
@@ -2781,16 +2774,11 @@ mod tests {
                 assert_eq!(fs::read_dir(&root).unwrap().count(), count_before);
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn generated_table_record_keeps_escaped_capacity_charged_through_write() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-table-record-accounted-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = crate::test_dir::TestDir::new("table-record-accounted");
         let target = root.join("manifest.json");
         let key = "Unicode-λ-quote\"-slash\\-line\n".repeat(256);
         let pool = LiveMemoryPool::new(2 << 20).unwrap();
@@ -2827,7 +2815,6 @@ mod tests {
         );
         assert!(!recovered.has_errors(), "{recovered:?}");
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

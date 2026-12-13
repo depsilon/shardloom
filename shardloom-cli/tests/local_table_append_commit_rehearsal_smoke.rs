@@ -1,8 +1,11 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use test_dir::TestDir;
 
 #[cfg(unix)]
 use std::os::unix::fs as unix_fs;
@@ -227,13 +230,6 @@ fn sidecar_path(target: &Path) -> PathBuf {
     ))
 }
 
-fn temp_case_dir(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "shardloom-local-table-append-commit-{name}-{}",
-        std::process::id()
-    ))
-}
-
 fn fnv64_digest(value: &str) -> String {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in value.as_bytes() {
@@ -245,9 +241,7 @@ fn fnv64_digest(value: &str) -> String {
 
 #[test]
 fn local_table_append_commit_rehearsal_writes_manifest_and_commit_record() {
-    let temp_dir = temp_case_dir("commit");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("commit");
     let target = temp_dir.join("committed-manifest.json");
     let args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -320,15 +314,11 @@ fn local_table_append_commit_rehearsal_writes_manifest_and_commit_record() {
     assert_local_table_commit_native_io_fields(&output, manifest.len(), commit_record.len());
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn allow_overwrite_with_expected_manifest_digest_replaces_existing_manifest() {
-    let temp_dir = temp_case_dir("overwrite-if-match");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("overwrite-if-match");
     let target = temp_dir.join("committed-manifest.json");
     let initial_args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -375,15 +365,11 @@ fn allow_overwrite_with_expected_manifest_digest_replaces_existing_manifest() {
     assert!(output.contains(&field("commit_status", "committed_local_manifest")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn allow_overwrite_with_stale_manifest_digest_blocks_before_write() {
-    let temp_dir = temp_case_dir("overwrite-conflict");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("overwrite-conflict");
     let target = temp_dir.join("committed-manifest.json");
     let initial_args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -441,15 +427,11 @@ fn allow_overwrite_with_stale_manifest_digest_blocks_before_write() {
     assert!(output.contains(&field("manifest_write_performed", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn rollback_after_commit_cleans_manifest_and_record() {
-    let temp_dir = temp_case_dir("rollback");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("rollback");
     let target = temp_dir.join("committed-manifest.json");
     let args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -513,15 +495,11 @@ fn rollback_after_commit_cleans_manifest_and_record() {
     assert!(output.contains(&field("object_store_io", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn local_table_commit_recovery_replays_manifest_and_commit_record() {
-    let temp_dir = temp_case_dir("recovery");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("recovery");
     let target = temp_dir.join("committed-manifest.json");
     let commit_args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -596,15 +574,11 @@ fn local_table_commit_recovery_replays_manifest_and_commit_record() {
     assert!(output.contains(&field("exactly_once_claim_allowed", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn local_table_commit_recovery_blocks_mismatched_sidecar_without_fallback() {
-    let temp_dir = temp_case_dir("recovery-mismatch");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("recovery-mismatch");
     let target = temp_dir.join("committed-manifest.json");
     let commit_args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -669,15 +643,11 @@ fn local_table_commit_recovery_blocks_mismatched_sidecar_without_fallback() {
     assert!(output.contains(&field("object_store_io", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn local_table_commit_recovery_blocks_mismatched_manifest_path_without_fallback() {
-    let temp_dir = temp_case_dir("recovery-path-mismatch");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("recovery-path-mismatch");
     let target = temp_dir.join("committed-manifest.json");
     let commit_args = vec![
         "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -725,16 +695,12 @@ fn local_table_commit_recovery_blocks_mismatched_manifest_path_without_fallback(
     assert!(output.contains("local_manifest_path_mismatch"));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[cfg(unix)]
 #[test]
 fn allow_overwrite_rejects_symlink_manifest_without_clobbering_destination() {
-    let temp_dir = temp_case_dir("symlink-manifest");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("symlink-manifest");
     let target = temp_dir.join("committed-manifest.json");
     let outside = temp_dir.join("outside-manifest.json");
     fs::write(&outside, b"outside manifest sentinel").expect("outside sentinel");
@@ -767,16 +733,12 @@ fn allow_overwrite_rejects_symlink_manifest_without_clobbering_destination() {
     assert!(output.contains(&field("manifest_write_performed", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[cfg(unix)]
 #[test]
 fn commit_record_symlink_is_rejected_without_clobbering_destination() {
-    let temp_dir = temp_case_dir("symlink-commit-record");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("symlink-commit-record");
     let target = temp_dir.join("committed-manifest.json");
     let sidecar = sidecar_path(&target);
     let outside = temp_dir.join("outside-commit-record.json");
@@ -814,8 +776,6 @@ fn commit_record_symlink_is_rejected_without_clobbering_destination() {
     assert!(output.contains(&field("commit_record_present", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]

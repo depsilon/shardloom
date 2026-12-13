@@ -258,34 +258,13 @@ fn worker_flat_declared_sources_preserve_zero_limit_and_zero_offset() {
     }
 }
 
-struct Cleanup(PathBuf);
-impl Cleanup {
-    fn new() -> Self {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-worker-relational-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-fn declared_nested_arrow_source() -> (Cleanup, PathBuf, String) {
+fn declared_nested_arrow_source() -> (TestDir, PathBuf, String) {
     use arrow_array::{ArrayRef, ListArray, RecordBatch, types::Int64Type};
     use std::sync::Arc;
 
-    let root = Cleanup::new();
-    let source = root.0.join("input.data");
+    let root = TestDir::new("worker-relational");
+    let source = root.join("input.data");
     let items = ListArray::from_iter_primitive::<Int64Type, _, _>([
         Some(vec![Some(1), None]),
         Some(vec![]),
@@ -361,7 +340,7 @@ fn worker_flat_declared_arrow_reads_nested_and_empty_results_directly() {
                     "declared_schema_checked_each_batch;explicit_source_end;input_delivery_owners_released;bounded_optional_source_coverage_reported_separately;bound_file_generations_checked_before_and_after_final_consumer;final_consumer_completed"
                 );
             }
-            let output = root.0.join(format!("{surface}-{index}.jsonl"));
+            let output = root.join(format!("{surface}-{index}.jsonl"));
             let written = worker.request(&[
                 "run",
                 surface,
@@ -391,7 +370,7 @@ fn worker_flat_declared_arrow_reads_nested_and_empty_results_directly() {
         }
     }
     assert_eq!(std::fs::read(source).unwrap(), original);
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -411,7 +390,7 @@ fn worker_flat_direct_source_change_rejects_stale_handle_and_rebinds() {
     let second = worker.relational(&statement, &["--source-bindings", &bindings]);
     completed(&second, &expected, 1, 0, 2, true);
     direct_compatibility_source(&second, 1, false);
-    let replacement = root.0.join("replacement.arrow");
+    let replacement = root.join("replacement.arrow");
     std::fs::write(&replacement, &original).unwrap();
     std::fs::rename(&replacement, &source).unwrap();
     let rejected = worker.relational(&statement, &["--source-bindings", &bindings]);
@@ -426,7 +405,7 @@ fn worker_flat_direct_source_change_rejects_stale_handle_and_rebinds() {
     completed(&rebound, &expected, 1, 0, 3, false);
     direct_compatibility_source(&rebound, 1, true);
     assert_eq!(std::fs::read(source).unwrap(), original);
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -465,17 +444,17 @@ fn worker_flat_direct_nested_writers_preserve_the_original_source() {
             rejected.to_string().contains("different files"),
             "{request}: {rejected}"
         );
-        assert_no_prepared_artifacts(&root.0);
+        assert_no_prepared_artifacts(&root);
     }
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_relational_retains_each_sources_declared_format_and_schema() {
-    let root = Cleanup::new();
+    let root = TestDir::new("worker-relational");
     // Explicit adapters take precedence over suffix inference, on every leaf.
-    let left = root.0.join("left.json");
-    let right = root.0.join("right.data");
+    let left = root.join("left.json");
+    let right = root.join("right.data");
     std::fs::write(&left, "key,amount\n001,2\n1,3\n").unwrap();
     std::fs::write(
         &right,
@@ -512,7 +491,7 @@ fn worker_relational_retains_each_sources_declared_format_and_schema() {
     let union = worker.relational(&statement, &["--source-bindings", &bindings]);
     completed(&union, &json!([{"key":"001"},{"key":"1"}]), 2, 0, 3, false);
     direct_compatibility_source(&union, 2, true);
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[test]
@@ -577,9 +556,9 @@ fn worker_relational_source_declaration_errors_precede_source_access() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_relational_normalizes_every_nested_leaf_once_and_preserves_path_literals() {
-    let root = Cleanup::new();
-    let left = root.0.join("left.csv");
-    let right = root.0.join("right.jsonl");
+    let root = TestDir::new("worker-relational");
+    let left = root.join("left.csv");
+    let right = root.join("right.jsonl");
     let native = fixture();
     std::fs::write(
         &left,
@@ -620,14 +599,14 @@ fn worker_relational_normalizes_every_nested_leaf_once_and_preserves_path_litera
             .contains("prepared source changed; prepare the source again"),
         "{stale}"
     );
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_relational_writers_reject_aliases_of_original_compatibility_sources() {
-    let root = Cleanup::new();
-    let input = root.0.join("input.csv");
+    let root = TestDir::new("worker-relational");
+    let input = root.join("input.csv");
     let original = "renamed\n1\n2\n3\n";
     std::fs::write(&input, original).unwrap();
     let requests = [
@@ -642,7 +621,7 @@ fn worker_relational_writers_reject_aliases_of_original_compatibility_sources() 
     ];
     // Create every hard link before capturing the source's ctime generation.
     for request in requests {
-        std::fs::hard_link(&input, root.0.join(format!("alias-{request}"))).unwrap();
+        std::fs::hard_link(&input, root.join(format!("alias-{request}"))).unwrap();
     }
     let statement = format!(
         "SELECT renamed, ROW_NUMBER() OVER (ORDER BY renamed DESC) AS ranked FROM '{}' LIMIT 10",
@@ -660,7 +639,7 @@ fn worker_relational_writers_reject_aliases_of_original_compatibility_sources() 
     );
     direct_compatibility_source(&first, 1, true);
     for request in requests {
-        let alias = root.0.join(format!("alias-{request}"));
+        let alias = root.join(format!("alias-{request}"));
         let result = worker.relational(
             &statement,
             &[
@@ -680,14 +659,14 @@ fn worker_relational_writers_reject_aliases_of_original_compatibility_sources() 
         assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
         assert_eq!(std::fs::read_to_string(&alias).unwrap(), original);
     }
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_relational_projected_subquery_does_not_inherit_the_reference_value_cap() {
-    let root = Cleanup::new();
-    let input = root.0.join("input.csv");
+    let root = TestDir::new("worker-relational");
+    let input = root.join("input.csv");
     let mut csv = String::from("renamed\n");
     for value in 1..=40 {
         use std::fmt::Write as _;
@@ -716,14 +695,14 @@ fn worker_relational_projected_subquery_does_not_inherit_the_reference_value_cap
         );
         direct_compatibility_source(&result, 1, true);
     }
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_relational_prunes_wide_sources_with_nested_outer_scope_dependencies() {
-    let root = Cleanup::new();
-    let input = root.0.join("wide.jsonl");
+    let root = TestDir::new("worker-relational");
+    let input = root.join("wide.jsonl");
     let rows = (1..=3)
         .map(|key| {
             let mut row = serde_json::Map::new();
@@ -777,14 +756,14 @@ fn worker_relational_prunes_wide_sources_with_nested_outer_scope_dependencies() 
             direct_compatibility_source(&result, 1, execution == 1);
         }
     }
-    assert_no_prepared_artifacts(&root.0);
+    assert_no_prepared_artifacts(&root);
 }
 
 #[test]
 fn worker_relational_invalidates_any_source_and_rebinds_after_failure() {
-    let root = Cleanup::new();
-    let left = root.0.join("left.vortex");
-    let right = root.0.join("right.vortex");
+    let root = TestDir::new("worker-relational");
+    let left = root.join("left.vortex");
+    let right = root.join("right.vortex");
     std::fs::copy(fixture(), &left).unwrap();
     std::fs::copy(fixture(), &right).unwrap();
     let statement = format!(
@@ -801,7 +780,7 @@ fn worker_relational_invalidates_any_source_and_rebinds_after_failure() {
         1,
         false,
     );
-    let replacement = root.0.join("replacement.vortex");
+    let replacement = root.join("replacement.vortex");
     std::fs::copy(fixture(), &replacement).unwrap();
     std::fs::rename(&replacement, &right).unwrap();
     let invalidated = worker.relational(&statement, &[]);
@@ -858,7 +837,7 @@ fn worker_relational_route_inspection_and_zero_decode_do_not_open_sources() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_relational_writes_complete_nullable_results_through_all_eight_writers() {
-    let root = Cleanup::new();
+    let root = TestDir::new("worker-relational");
     let source = fixture().display().to_string();
     let statement = format!(
         "SELECT l.value + 0 AS left_value, r.value + 0 AS right_value FROM '{source}' AS l LEFT JOIN '{source}' AS r ON l.value < r.value WHERE l.value >= 4 LIMIT 20"
@@ -878,7 +857,7 @@ fn worker_relational_writes_complete_nullable_results_through_all_eight_writers(
     .into_iter()
     .enumerate()
     {
-        let path = root.0.join(format!("selected.{format}"));
+        let path = root.join(format!("selected.{format}"));
         let result = worker.relational(
             &statement,
             &["--request", request, "--output", path.to_str().unwrap()],
@@ -899,7 +878,7 @@ fn worker_relational_writes_complete_nullable_results_through_all_eight_writers(
         let reopened = if format == "vortex" {
             path
         } else {
-            let native = root.0.join(format!("reopened-{format}.vortex"));
+            let native = root.join(format!("reopened-{format}.vortex"));
             let prepared = worker.request(&[
                 "prepare",
                 "dataframe",

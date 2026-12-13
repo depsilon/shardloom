@@ -1,3 +1,11 @@
+#[cfg(all(
+    unix,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io"
+))]
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::process::Command;
 
 #[test]
@@ -270,27 +278,7 @@ mod native {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn memory_query_fanout_reopens_all_eight_formats_through_the_public_engine() {
-        use std::{
-            fs,
-            path::PathBuf,
-            time::{SystemTime, UNIX_EPOCH},
-        };
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-public-memory-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let _cleanup = Cleanup(root.clone());
+        let root = crate::test_dir::TestDir::new("public-memory");
         let formats = [
             "vortex",
             "json",

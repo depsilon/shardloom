@@ -1,37 +1,9 @@
 //! Public admission must precede input inspection, fixture execution and output.
 
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
-};
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-        let nonce = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-required-resources-{}-{nonce}-{}",
-            std::process::id(),
-            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use std::{fs, process::Command};
+use test_dir::TestDir;
 
 fn run(args: &[&str]) -> (bool, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -224,8 +196,8 @@ fn admitted_fixture_parse_and_runtime_errors_retain_live_workspace_evidence() {
 
 #[test]
 fn admitted_spill_constructor_errors_report_zero_io_without_creating_a_workspace() {
-    let directory = TestDirectory::new();
-    let target = directory.0.join("not-created");
+    let directory = TestDir::new("required-resources");
+    let target = directory.join("not-created");
     let commands: &[&[&str]] = &[
         &["spill-payload-roundtrip", "", "payload-1", "hello"],
         &[
@@ -293,8 +265,8 @@ fn admitted_spill_constructor_errors_report_zero_io_without_creating_a_workspace
 
 #[test]
 fn synthetic_spill_admission_precedes_creation_and_reports_its_actual_scope() {
-    let directory = TestDirectory::new();
-    let target = directory.0.join("spill-workspace");
+    let directory = TestDir::new("required-resources");
+    let target = directory.join("spill-workspace");
     let command = [
         "spill-payload-roundtrip",
         target.to_str().unwrap(),
@@ -370,8 +342,8 @@ fn synthetic_spill_admission_precedes_creation_and_reports_its_actual_scope() {
 
 #[test]
 fn durable_checkpoint_workspace_is_admitted_before_directory_creation() {
-    let directory = TestDirectory::new();
-    let target = directory.0.join("checkpoint");
+    let directory = TestDir::new("required-resources");
+    let target = directory.join("checkpoint");
     let (success, report) = run(&[
         "live-hybrid-durable-checkpoint-smoke",
         target.to_str().unwrap(),
@@ -404,8 +376,8 @@ fn durable_checkpoint_workspace_is_admitted_before_directory_creation() {
 
 #[test]
 fn data_commands_reject_invalid_resources_before_input_or_output() {
-    let directory = TestDirectory::new();
-    let absent_path = directory.0.join("must-not-open-or-create");
+    let directory = TestDir::new("required-resources");
+    let absent_path = directory.join("must-not-open-or-create");
     let absent = absent_path.to_str().unwrap();
     let commands: &[&[&str]] = &[
         &["vortex-file-metadata-open", absent],
@@ -470,15 +442,15 @@ fn data_commands_reject_invalid_resources_before_input_or_output() {
             let (success, text) = run(&args);
             assert!(!success, "{args:?}: {text}");
             assert!(text.contains("SL_CONFIGURATION_ERROR"), "{args:?}: {text}");
-            assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0, "{args:?}");
+            assert_eq!(fs::read_dir(&directory).unwrap().count(), 0, "{args:?}");
         }
     }
 }
 
 #[test]
 fn fixture_data_report_distinguishes_declaration_admission_and_observation() {
-    let directory = TestDirectory::new();
-    let input = directory.0.join("object.bin");
+    let directory = TestDir::new("required-resources");
+    let input = directory.join("object.bin");
     fs::write(&input, b"abc").unwrap();
     let (success, text) = run(&[
         "object-store-read-smoke",

@@ -56,7 +56,8 @@ fn aggregate_and_sort_null_order_payloads_are_explicit_and_checked() {
 
 #[test]
 fn native_sort_spill_parser_admits_explicit_bytes_without_workspace_effects() {
-    let workspace = std::env::temp_dir().join(format!("absent-sort-parser-{}", std::process::id()));
+    let fixture = crate::test_dir::TestDir::new("sort-parser");
+    let workspace = fixture.join("absent");
     assert!(!workspace.exists());
     let mut payload = serde_json::json!({"order_by":[{"column":"priority","descending":true}], "offset":45003,"limit":7,
         "spill":{"workspace":workspace,"quota_bytes":33_554_432,"memory_bytes":4_194_304}});

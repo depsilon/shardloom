@@ -1,5 +1,9 @@
 #![cfg(all(feature = "vortex-local-primitives", unix))]
 
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -271,15 +275,7 @@ fn worker_reuses_filtered_counts_and_clears_changed_or_failed_operations() {
 
 #[test]
 fn worker_invalidates_metadata_pruned_filtered_count_before_returning_zero() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-filtered-count-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker-filtered-count");
     let source = root.join("input.vortex");
     std::fs::copy(fixture(), &source).unwrap();
     let mut worker = Worker::new();
@@ -302,7 +298,6 @@ fn worker_invalidates_metadata_pruned_filtered_count_before_returning_zero() {
         "2",
     );
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -330,12 +325,7 @@ fn worker_reuses_prepared_native_execution_and_rebinds_changed_requests() {
 
 #[test]
 fn worker_rechecks_the_requested_alias_while_sharing_the_reader() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("shardloom-alias-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("alias");
     let source = root.join("source.vortex");
     let alias = root.join("alias.vortex");
     std::fs::copy(fixture(), &source).unwrap();
@@ -360,18 +350,11 @@ fn worker_rechecks_the_requested_alias_while_sharing_the_reader() {
     assert_eq!(field(&rebound, "resident_source_opens"), "2");
     assert_completed(&worker.collect(&source, "metric", "2"), "2", "4");
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn worker_rejects_replaced_source_then_reprepares_without_stale_answers() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("shardloom-worker-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker");
     let source = root.join("input.vortex");
     std::fs::copy(fixture(), &source).unwrap();
     let mut worker = Worker::new();
@@ -387,20 +370,11 @@ fn worker_rejects_replaced_source_then_reprepares_without_stale_answers() {
     );
     assert_completed(&worker.collect(&source, "metric", "2"), "2", "2");
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn worker_releases_retained_source_before_binding_error_or_directory_dispatch() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-binding-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker-binding");
     let source = root.join("input.vortex");
     std::fs::copy(fixture(), &source).unwrap();
     let mut worker = Worker::new();
@@ -439,7 +413,6 @@ fn worker_releases_retained_source_before_binding_error_or_directory_dispatch() 
         assert_eq!(worker.request(&["--version"])["status"], "success");
     }
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -532,20 +505,12 @@ fn worker_collects_fresh_typed_memory_without_durable_publication() {
 
 #[test]
 fn worker_rebinds_file_collections_after_directory_and_manifest_changes() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-parts-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker-parts");
     std::fs::copy(fixture(), root.join("part-1.vortex")).unwrap();
     let manifest = root.join("parts.vortex-manifest");
     let mut worker = Worker::new();
     for manifest_input in [false, true] {
-        let path = if manifest_input { &manifest } else { &root };
+        let path: &Path = if manifest_input { &manifest } else { &root };
         for (parts, count) in [(1, 5), (2, 10), (1, 5)] {
             let second = root.join("part-2.vortex");
             if parts == 2 {
@@ -593,7 +558,6 @@ fn worker_rebinds_file_collections_after_directory_and_manifest_changes() {
         }
     }
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -736,15 +700,7 @@ fn assert_metadata_count_proof(result: &Value, count: &str, executions: &str, op
 
 #[test]
 fn worker_footer_count_rejects_source_replacement_then_reads_new_actual_count() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-count-worker-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("count-worker");
     let source = root.join("source.vortex");
     std::fs::copy(fixture(), &source).unwrap();
     let mut worker = Worker::new();
@@ -781,7 +737,6 @@ fn worker_footer_count_rejects_source_replacement_then_reads_new_actual_count() 
     assert_metadata_count_certificate(&rebound, "20000", "2", "true");
     assert_metadata_count_certificate(&worker.count(&source, "2"), "20000", "3", "false");
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -1,8 +1,11 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use test_dir::TestDir;
 
 #[cfg(unix)]
 use std::os::unix::fs as unix_fs;
@@ -161,18 +164,9 @@ fn sidecar_path(target: &Path) -> PathBuf {
     ))
 }
 
-fn temp_case_dir(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "shardloom-object-store-write-smoke-{name}-{}",
-        std::process::id()
-    ))
-}
-
 #[test]
 fn local_emulator_write_commits_payload_and_manifest_evidence() {
-    let temp_dir = temp_case_dir("commit");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("commit");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     fs::write(&source, b"object payload").expect("fixture write");
@@ -237,15 +231,11 @@ fn local_emulator_write_commits_payload_and_manifest_evidence() {
     assert!(output.contains(&field("claim_gate_status", "fixture_smoke_only")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn local_emulator_write_recovery_replays_commit_manifest_evidence() {
-    let temp_dir = temp_case_dir("recovery-success");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("recovery-success");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     fs::write(&source, b"recoverable payload").expect("fixture write");
@@ -321,15 +311,11 @@ fn local_emulator_write_recovery_replays_commit_manifest_evidence() {
     assert!(output.contains(&field("table_commit_allowed", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn write_recovery_blocks_tampered_object_without_fallback() {
-    let temp_dir = temp_case_dir("recovery-tamper");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("recovery-tamper");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     fs::write(&source, b"original payload").expect("fixture write");
@@ -392,8 +378,6 @@ fn write_recovery_blocks_tampered_object_without_fallback() {
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
     assert!(output.contains(&field("claim_gate_status", "not_claim_grade")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
@@ -460,9 +444,7 @@ fn remote_recovery_target_is_blocked_without_probe_or_read() {
 
 #[test]
 fn rollback_after_commit_cleans_target_and_manifest_with_evidence() {
-    let temp_dir = temp_case_dir("rollback");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("rollback");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     fs::write(&source, b"rollback payload").expect("fixture write");
@@ -517,15 +499,11 @@ fn rollback_after_commit_cleans_target_and_manifest_with_evidence() {
     assert!(output.contains(&field("object_store_write_io", "true")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn no_overwrite_rejects_existing_target_without_clobbering_payload() {
-    let temp_dir = temp_case_dir("no-overwrite-existing");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("no-overwrite-existing");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     fs::write(&source, b"new payload").expect("fixture write");
@@ -550,15 +528,11 @@ fn no_overwrite_rejects_existing_target_without_clobbering_payload() {
     assert!(output.contains(&field("object_store_write_io", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn allow_overwrite_replaces_existing_target_after_staging() {
-    let temp_dir = temp_case_dir("overwrite-existing");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("overwrite-existing");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     fs::write(&source, b"replacement payload").expect("fixture write");
@@ -587,16 +561,12 @@ fn allow_overwrite_replaces_existing_target_after_staging() {
     assert!(output.contains(&field("object_store_write_io", "true")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[cfg(unix)]
 #[test]
 fn allow_overwrite_rejects_symlink_target_without_clobbering_destination() {
-    let temp_dir = temp_case_dir("symlink-target");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("symlink-target");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     let outside = temp_dir.join("outside-object.bin");
@@ -632,16 +602,12 @@ fn allow_overwrite_rejects_symlink_target_without_clobbering_destination() {
     assert!(output.contains(&field("object_store_write_io", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[cfg(unix)]
 #[test]
 fn sidecar_symlink_is_rejected_without_clobbering_destination() {
-    let temp_dir = temp_case_dir("symlink-sidecar");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("symlink-sidecar");
     let source = temp_dir.join("payload.bin");
     let target = temp_dir.join("object.bin");
     let sidecar = sidecar_path(&target);
@@ -681,15 +647,11 @@ fn sidecar_symlink_is_rejected_without_clobbering_destination() {
     assert!(output.contains(&field("commit_manifest_present", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }
 
 #[test]
 fn remote_target_is_blocked_without_write_or_probe() {
-    let temp_dir = temp_case_dir("remote");
-    let _ = fs::remove_dir_all(&temp_dir);
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TestDir::new("remote");
     let source = temp_dir.join("payload.bin");
     fs::write(&source, b"remote payload").expect("fixture write");
     let args = vec![
@@ -760,6 +722,4 @@ fn remote_target_is_blocked_without_write_or_probe() {
     assert!(output.contains(&field("fallback_attempted", "false")));
     assert!(output.contains(&field("external_engine_invoked", "false")));
     assert!(output.contains(&field("claim_gate_status", "not_claim_grade")));
-
-    fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
 }

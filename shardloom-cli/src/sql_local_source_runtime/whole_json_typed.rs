@@ -159,39 +159,30 @@ fn parse_controlled(
     batch_size: usize,
     cancellation: &CancellationToken,
 ) -> Result<Vec<RecordBatch>, ShardLoomError> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     cancellation.check()?;
-    let path = std::env::temp_dir().join(format!(
-        "shardloom-json-stream-{}-{}.json",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = crate::test_dir::TestDir::new("json-stream");
+    let path = root.join("input.json");
     std::fs::write(&path, content).map_err(|e| unsupported_sql_error(&e.to_string()))?;
-    let result = (|| {
-        let memory = shardloom_exec::live_memory::LiveMemoryPool::new(64 << 20)?;
-        let source = TextSource::admit(
-            &path,
-            TextFraming::JsonDocument,
-            false,
-            decoder(),
-            None,
-            max_rows,
-            &memory,
+    let memory = shardloom_exec::live_memory::LiveMemoryPool::new(64 << 20)?;
+    let source = TextSource::admit(
+        &path,
+        TextFraming::JsonDocument,
+        false,
+        decoder(),
+        None,
+        max_rows,
+        &memory,
+        cancellation,
+    )?;
+    source
+        .open(
+            &(0..source.schema().fields().len()).collect::<Vec<_>>(),
+            batch_size,
             cancellation,
-        )?;
-        source
-            .open(
-                &(0..source.schema().fields().len()).collect::<Vec<_>>(),
-                batch_size,
-                cancellation,
-                Arc::new(TextReadMetrics::default()),
-            )?
-            .map(|batch| batch.map_err(|e| unsupported_sql_error(&e.to_string())))
-            .collect()
-    })();
-    std::fs::remove_file(&path).map_err(|e| unsupported_sql_error(&e.to_string()))?;
-    result
+            Arc::new(TextReadMetrics::default()),
+        )?
+        .map(|batch| batch.map_err(|e| unsupported_sql_error(&e.to_string())))
+        .collect()
 }
 
 #[cfg(test)]

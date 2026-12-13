@@ -1106,19 +1106,8 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     fn compatibility_preparation_competes_with_retained_native_inputs() {
         use shardloom_exec::compute_pool::CancellationToken;
-        struct Directory(PathBuf);
-        impl Drop for Directory {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let fixture = Directory(std::env::temp_dir().join(format!(
-            "shardloom-shared-prepare-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-        )));
-        std::fs::create_dir(&fixture.0).unwrap();
-        let source = fixture.0.join("input.csv");
+        let fixture = crate::test_dir::TestDir::new("shared-prepare");
+        let source = fixture.join("input.csv");
         std::fs::write(&source, "value\n1\n2\n").unwrap();
         let source_uri = source.to_str().unwrap();
         let target =

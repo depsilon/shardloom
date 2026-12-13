@@ -247,8 +247,8 @@ fn native_relational_sql_unary_malformed_arguments_fail_before_source_resolution
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn native_relational_sql_explode_repeats_over_ordered_renamed_nested_payloads() {
     use shardloom_core::ScalarValue as S;
-    let directory = TestDirectory::new();
-    let path = directory.0.join("nested.vortex");
+    let directory = TestDir::new("sql-composition");
+    let path = directory.join("nested.vortex");
     let item = |values| S::Struct(vec![("code".into(), S::List(values))]);
     shardloom_vortex::write_flat_scalar_vortex_prepared_state(
         shardloom_vortex::VortexPreparedStateWriteRequest::new(

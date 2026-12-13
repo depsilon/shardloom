@@ -119,14 +119,8 @@ fn worker_reports_exact_declared_and_admitted_resources_with_actual_session_usag
 
 #[test]
 fn worker_resource_rejection_precedes_source_and_output_and_allows_clean_reuse() {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let absent = std::env::temp_dir().join(format!(
-        "shardloom-worker-resource-{}-{nonce}",
-        std::process::id()
-    ));
+    let workspace = TestDir::new("worker-resource");
+    let absent = workspace.join("absent");
     let missing_source = absent.join("source.vortex");
     let forbidden_output = absent.join("output.jsonl");
     let path = fixture();

@@ -1,25 +1,16 @@
 //! Public ordinary SQL chooses metadata binding before native physical demand.
 use super::*;
+use crate::test_dir::TestDir;
 use shardloom_core::ScalarValue;
-use std::{
-    fs,
-    os::unix::fs::MetadataExt as _,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs, os::unix::fs::MetadataExt as _};
 
 #[path = "public_relational_primitive_demand_tests.rs"]
 mod primitive_tests;
 
-struct Fixture(PathBuf);
+struct Fixture(TestDir);
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-public-demand-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
+        let path = TestDir::new("public-demand");
         let fixture = Self(path);
         Self::write(&fixture.path());
         fixture
@@ -67,11 +58,6 @@ impl Fixture {
     }
     fn target(path: &Path) -> PathBuf {
         auto_prepared_vortex_target_path_with_schema(path.to_str().unwrap(), "parquet", None)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

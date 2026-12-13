@@ -1,27 +1,20 @@
 use super::*;
+use crate::test_dir::TestDir;
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_exec::live_memory::{LiveMemoryPool, LiveMemorySnapshot, MemoryLease};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 
 const MEMORY_BYTES: u64 = 8 << 20;
 
-struct Fixture(PathBuf);
+struct Fixture(TestDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-native-vortex-input-binding-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ));
-        fs::create_dir(&path).expect("create fixture root");
-        Self(path)
+        Self(TestDir::new("native-vortex-input-binding"))
     }
 
     fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
@@ -30,12 +23,6 @@ impl Fixture {
             .expect("create fixture parents");
         fs::write(&path, bytes).expect("write fixture file");
         path
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

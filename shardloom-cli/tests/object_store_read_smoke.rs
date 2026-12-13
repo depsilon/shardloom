@@ -1,4 +1,7 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::{fs, process::Command};
+use test_dir::TestDir;
 
 fn run_object_store_read_smoke_json(args: &[String]) -> (bool, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_shardloom"));
@@ -228,10 +231,8 @@ fn assert_public_fixture_range_read_fields(output: &str) {
 
 #[test]
 fn local_emulator_range_read_emits_source_state_and_policy_evidence() {
-    let fixture = std::env::temp_dir().join(format!(
-        "shardloom-object-store-read-smoke-integration-{}.bin",
-        std::process::id()
-    ));
+    let root = TestDir::new("object-store-read");
+    let fixture = root.join("fixture.bin");
     fs::write(&fixture, b"abcdef").expect("fixture write");
     let args = vec![
         "object-store-read-smoke".to_string(),
@@ -243,7 +244,6 @@ fn local_emulator_range_read_emits_source_state_and_policy_evidence() {
     ];
 
     let (success, output, stderr) = run_object_store_read_smoke_json(&args);
-    fs::remove_file(&fixture).expect("fixture cleanup");
 
     assert!(success, "stdout={output} stderr={stderr}");
     assert!(stderr.is_empty(), "stderr={stderr}");
@@ -322,10 +322,8 @@ fn remote_provider_is_blocked_without_credential_or_network_probe() {
 
 #[test]
 fn public_no_credential_fixture_profile_reads_uri_shape_without_network() {
-    let fixture = std::env::temp_dir().join(format!(
-        "shardloom-object-store-public-fixture-integration-{}.bin",
-        std::process::id()
-    ));
+    let root = TestDir::new("object-store-read");
+    let fixture = root.join("fixture.bin");
     fs::write(&fixture, b"abcdef").expect("fixture write");
     let args = vec![
         "object-store-read-smoke".to_string(),
@@ -340,7 +338,6 @@ fn public_no_credential_fixture_profile_reads_uri_shape_without_network() {
     ];
 
     let (success, output, stderr) = run_object_store_read_smoke_json(&args);
-    fs::remove_file(&fixture).expect("fixture cleanup");
 
     assert!(success, "stdout={output} stderr={stderr}");
     assert!(stderr.is_empty(), "stderr={stderr}");
@@ -350,10 +347,8 @@ fn public_no_credential_fixture_profile_reads_uri_shape_without_network() {
 
 #[test]
 fn public_no_credential_fixture_profile_accepts_adls_container_account_uri() {
-    let fixture = std::env::temp_dir().join(format!(
-        "shardloom-object-store-public-adls-fixture-integration-{}.bin",
-        std::process::id()
-    ));
+    let root = TestDir::new("object-store-read");
+    let fixture = root.join("fixture.bin");
     fs::write(&fixture, b"abcdef").expect("fixture write");
     let args = vec![
         "object-store-read-smoke".to_string(),
@@ -365,7 +360,6 @@ fn public_no_credential_fixture_profile_accepts_adls_container_account_uri() {
     ];
 
     let (success, output, stderr) = run_object_store_read_smoke_json(&args);
-    fs::remove_file(&fixture).expect("fixture cleanup");
 
     assert!(success, "stdout={output} stderr={stderr}");
     assert!(stderr.is_empty(), "stderr={stderr}");

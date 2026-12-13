@@ -1,6 +1,7 @@
 //! Extracted unit test suite for `sql_syntax` (`E2E-ARCH-01`).
 
 use super::*;
+use crate::test_dir::TestDir;
 
 #[test]
 fn predicate_and_scalar_parsers_consume_signed_between_bounds_once() {
@@ -69,24 +70,6 @@ fn compact_comparisons_preserve_operators_and_quoted_literals() {
     for invalid in ["value==3", "value<3>1", "value>=", "=3"] {
         assert!(parse_predicate(invalid).is_err(), "{invalid}");
     }
-}
-
-static SQL_LOCAL_SOURCE_TEST_PATH_COUNTER: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-fn sql_local_source_test_path(extension: &str) -> PathBuf {
-    let mut path = std::env::temp_dir();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock")
-        .as_nanos();
-    let counter =
-        SQL_LOCAL_SOURCE_TEST_PATH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    path.push(format!(
-        "shardloom-sql-local-source-{}-{nanos}-{counter}.{extension}",
-        std::process::id(),
-    ));
-    path
 }
 
 fn field_map(fields: Vec<(String, String)>) -> BTreeMap<String, String> {
@@ -207,14 +190,14 @@ fn assert_field_contains(fields: &BTreeMap<String, String>, key: &str, expected:
 
 #[test]
 fn local_source_read_budget_rejects_oversized_regular_file() {
-    let path = sql_local_source_test_path("csv");
+    let fixture = TestDir::new("sql-local-source");
+    let path = fixture.join("input.csv");
     let file = fs::File::create(&path).expect("create sparse local source");
     file.set_len(MAX_LOCAL_SOURCE_BYTES + 1)
         .expect("set sparse source length");
 
     let error = read_local_source_bytes_with_budget(&path, "csv", Some(MAX_LOCAL_SOURCE_BYTES))
         .expect_err("oversized read blocked");
-    let _ = fs::remove_file(&path);
 
     assert!(
         error
@@ -227,7 +210,8 @@ fn local_source_read_budget_rejects_oversized_regular_file() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn product_columnar_source_fingerprint_is_metadata_only_by_default() {
-    let path = sql_local_source_test_path("parquet");
+    let fixture = TestDir::new("sql-local-source");
+    let path = fixture.join("input.parquet");
     fs::write(&path, b"same-sized content variant one").expect("write source");
 
     let first = fingerprint_local_source_file_with_budget_report(
@@ -262,14 +246,13 @@ fn product_columnar_source_fingerprint_is_metadata_only_by_default() {
     assert_eq!(first.byte_acquisition_millis, 0);
     assert_eq!(first.full_body_millis, 0);
     assert!(!second.content_fingerprint_performed);
-
-    fs::remove_file(&path).expect("remove source");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn product_columnar_source_content_fingerprint_is_explicit_proof() {
-    let path = sql_local_source_test_path("parquet");
+    let fixture = TestDir::new("sql-local-source");
+    let path = fixture.join("input.parquet");
     fs::write(&path, b"same-sized content variant one").expect("write source");
 
     let first = fingerprint_local_source_file_with_budget_report(
@@ -301,8 +284,6 @@ fn product_columnar_source_content_fingerprint_is_explicit_proof() {
     assert_ne!(first.digest, second.digest);
     assert_eq!(first.full_body_millis, 0);
     assert_eq!(second.full_body_millis, 0);
-
-    fs::remove_file(&path).expect("remove source");
 }
 
 #[test]
@@ -1629,23 +1610,6 @@ fn partitioned_columnar_stream_reader_enforces_global_row_budget() {
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-fn vortex_ingest_reuse_test_root(name: &str) -> PathBuf {
-    let mut path = std::env::temp_dir();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock")
-        .as_nanos();
-    let counter =
-        SQL_LOCAL_SOURCE_TEST_PATH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    path.push(format!(
-        "shardloom-vortex-ingest-reuse-{name}-{}-{nanos}-{counter}",
-        std::process::id()
-    ));
-    fs::create_dir(&path).expect("create unique vortex ingest reuse root");
-    path
-}
-
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn vortex_ingest_reuse_request(
     source_path: PathBuf,
     target_path: PathBuf,
@@ -1683,7 +1647,7 @@ fn prepared_vortex_ingest_report(outcome: VortexIngestOutcome) -> Box<VortexInge
 #[test]
 #[allow(clippy::too_many_lines)]
 fn vortex_ingest_public_prepare_writes_only_single_vortex_artifact() {
-    let root = vortex_ingest_reuse_test_root("single-artifact");
+    let root = TestDir::new("single-artifact");
     let source = root.join("input.csv");
     let target = root.join("prepared.vortex");
     fs::write(&source, "id,label,amount\n1,alpha,10\n2,beta,20\n").expect("write reuse source");
@@ -1803,14 +1767,12 @@ fn vortex_ingest_public_prepare_writes_only_single_vortex_artifact() {
         !manifest_path.exists(),
         "public Vortex overwrite must still leave no prepared-state reuse manifest"
     );
-
-    fs::remove_dir_all(root).expect("remove reuse hit root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_text_sources_use_typed_record_batch_stream() {
-    let root = vortex_ingest_reuse_test_root("text-record-batch-stream");
+    let root = TestDir::new("text-record-batch-stream");
     let cases = [
         (
             "csv",
@@ -1960,14 +1922,12 @@ fn vortex_ingest_text_sources_use_typed_record_batch_stream() {
         assert_field_eq(&fields, "fallback_attempted", "false");
         assert_field_eq(&fields, "external_engine_invoked", "false");
     }
-
-    fs::remove_dir_all(root).expect("remove text stream root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_max_parallelism_propagates_to_public_prepare_evidence() {
-    let root = vortex_ingest_reuse_test_root("max-parallelism-propagation");
+    let root = TestDir::new("max-parallelism-propagation");
     let source = root.join("input.csv");
     let target = root.join("prepared.vortex");
     fs::write(&source, "id,label\n1,alpha\n2,beta\n").expect("write csv source");
@@ -2233,8 +2193,6 @@ fn vortex_ingest_max_parallelism_propagates_to_public_prepare_evidence() {
     );
     assert_field_eq(&fields, "fallback_attempted", "false");
     assert_field_eq(&fields, "external_engine_invoked", "false");
-
-    fs::remove_dir_all(root).expect("remove max parallelism root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -2246,7 +2204,7 @@ fn vortex_ingest_parquet_public_prepare_uses_row_group_capillary_executor() {
     use parquet::file::properties::WriterProperties;
     use std::sync::Arc;
 
-    let root = vortex_ingest_reuse_test_root("parquet-row-group-public-prepare");
+    let root = TestDir::new("parquet-row-group-public-prepare");
     let source = root.join("input.parquet");
     let target = root.join("prepared.vortex");
     let schema = Arc::new(Schema::new(vec![
@@ -2321,14 +2279,12 @@ fn vortex_ingest_parquet_public_prepare_uses_row_group_capillary_executor() {
     assert_field_eq(&fields, "vortex_writer_stats_concurrency", "1");
     assert_field_eq(&fields, "fallback_attempted", "false");
     assert_field_eq(&fields, "external_engine_invoked", "false");
-
-    fs::remove_dir_all(root).expect("remove parquet public prepare root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_inferred_text_sources_stream_without_scalar_row_bridge() {
-    let root = vortex_ingest_reuse_test_root("inferred-text-stream");
+    let root = TestDir::new("inferred-text-stream");
     let cases = [
         (
             "csv",
@@ -2407,8 +2363,6 @@ fn vortex_ingest_inferred_text_sources_stream_without_scalar_row_bridge() {
         assert_field_eq(&fields, "fallback_attempted", "false");
         assert_field_eq(&fields, "external_engine_invoked", "false");
     }
-
-    fs::remove_dir_all(root).expect("remove inferred text stream root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -2417,8 +2371,8 @@ fn direct_jsonl_test_reader(
     columns: &[(&str, LogicalDType)],
     batch_size: usize,
     max_input_rows: Option<usize>,
-) -> (PathBuf, SchemaDeclaredTextRecordBatchReader) {
-    let root = vortex_ingest_reuse_test_root("direct-jsonl");
+) -> (TestDir, SchemaDeclaredTextRecordBatchReader) {
+    let root = TestDir::new("direct-jsonl");
     let path = root.join("input.jsonl");
     fs::write(&path, body).unwrap();
     let header = columns
@@ -2481,7 +2435,7 @@ fn direct_jsonl_builder_preserves_duplicate_coercion_missing_and_batch_values() 
         r#"{"label":false,"id":-9223372036854775808,}"#,
         "\n"
     );
-    let (root, mut reader) = direct_jsonl_test_reader(body, &columns, 2, None);
+    let (_root, mut reader) = direct_jsonl_test_reader(body, &columns, 2, None);
     let expected = [
         vec![
             ScalarValue::Int64(i64::MAX),
@@ -2531,7 +2485,6 @@ fn direct_jsonl_builder_preserves_duplicate_coercion_missing_and_batch_values() 
     }
     assert!(reader.next_record_batch().unwrap().is_none());
     assert_eq!(reader.next_row_number, 3);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -2550,7 +2503,7 @@ fn direct_jsonl_temporal_schema_preserves_exact_ticks_and_zone_metadata() {
         .zip(declarations)
         .map(|(name, dtype)| (*name, TemporalDType::parse(dtype).unwrap().logical()))
         .collect::<Vec<_>>();
-    let (root, mut reader) = direct_jsonl_test_reader(
+    let (_root, mut reader) = direct_jsonl_test_reader(
         concat!(
             r#"{"instant":9223372036854775807,"clock":"23:59:59.999999999","elapsed":"-17ns","day":"1969-12-31"}"#,
             "\n",
@@ -2585,7 +2538,6 @@ fn direct_jsonl_temporal_schema_preserves_exact_ticks_and_zone_metadata() {
     }
     assert!(reader.next().is_none());
     drop(reader);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -2685,30 +2637,28 @@ fn direct_jsonl_builder_rejects_invalid_rows_before_emitting_a_batch() {
         ("{}", LogicalDType::Int64),
     ];
     for (invalid, dtype) in cases {
-        let (root, mut reader) = direct_jsonl_test_reader(
+        let (_root, mut reader) = direct_jsonl_test_reader(
             &format!("{{\"v\":null}}\n{invalid}\n"),
             &[("v", dtype)],
             3,
             None,
         );
         assert!(reader.next_record_batch().is_err(), "{invalid}");
-        fs::remove_dir_all(root).unwrap();
     }
-    let (root, mut reader) = direct_jsonl_test_reader(
+    let (_root, mut reader) = direct_jsonl_test_reader(
         "{\"v\":1}\n{\"v\":2}\n{\"v\":3}\n",
         &[("v", LogicalDType::Int64)],
         3,
         Some(2),
     );
     assert!(reader.next_record_batch().is_err());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn direct_jsonl_builder_handles_empty_and_exact_batch_boundaries() {
     for row_count in 0..=5 {
-        let (root, mut reader) = direct_jsonl_test_reader(
+        let (_root, mut reader) = direct_jsonl_test_reader(
             &"{\"v\":null}\n".repeat(row_count),
             &[("v", LogicalDType::Int64)],
             2,
@@ -2722,14 +2672,13 @@ fn direct_jsonl_builder_handles_empty_and_exact_batch_boundaries() {
         assert_eq!(observed.iter().sum::<usize>(), row_count);
         assert_eq!(observed.len(), row_count.div_ceil(2));
         assert!(reader.next_record_batch().unwrap().is_none());
-        fs::remove_dir_all(root).unwrap();
     }
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_schema_declared_text_sources_stream_without_scalar_row_bridge() {
-    let root = vortex_ingest_reuse_test_root("schema-declared-text-stream");
+    let root = TestDir::new("schema-declared-text-stream");
     let cases = [
         (
             "csv",
@@ -2815,14 +2764,12 @@ fn vortex_ingest_schema_declared_text_sources_stream_without_scalar_row_bridge()
         assert_field_eq(&fields, "fallback_attempted", "false");
         assert_field_eq(&fields, "external_engine_invoked", "false");
     }
-
-    fs::remove_dir_all(root).expect("remove schema declared text stream root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn whole_json_typed_prepare_preserves_derived_output_and_failed_overwrite() {
-    let root = vortex_ingest_reuse_test_root("whole-json-typed");
+    let root = TestDir::new("whole-json-typed");
     let source = root.join("input.json");
     let target = root.join("prepared.vortex");
     fs::write(&source, r#"[{"id":1,"URL":"https://example.com/a","n":null},{"URL":"https://example.org/b","id":2,"n":null}]"#).unwrap();
@@ -2873,13 +2820,12 @@ fn whole_json_typed_prepare_preserves_derived_output_and_failed_overwrite() {
         assert_eq!(fs::read(&target).unwrap(), original);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_streaming_text_routes_preserve_hidden_derived_columns() {
-    let root = vortex_ingest_reuse_test_root("streaming-derived-columns");
+    let root = TestDir::new("streaming-derived-columns");
     let inferred_source = root.join("inferred.csv");
     let inferred_target = root.join("inferred.vortex");
     fs::write(
@@ -2950,14 +2896,12 @@ fn vortex_ingest_streaming_text_routes_preserve_hidden_derived_columns() {
         "source_state_dictionary_preservation_status",
         "__shardloom_derived_utf8_len_SearchPhrase",
     );
-
-    fs::remove_dir_all(root).expect("remove streaming derived columns root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_partial_jsonl_schema_hints_preserve_undeclared_columns() {
-    let root = vortex_ingest_reuse_test_root("partial-jsonl-schema-hints");
+    let root = TestDir::new("partial-jsonl-schema-hints");
     let source = root.join("input.jsonl");
     let target = root.join("prepared.vortex");
     fs::write(
@@ -2990,14 +2934,12 @@ fn vortex_ingest_partial_jsonl_schema_hints_preserve_undeclared_columns() {
     );
     assert_field_eq(&fields, "fallback_attempted", "false");
     assert_field_eq(&fields, "external_engine_invoked", "false");
-
-    fs::remove_dir_all(root).expect("remove partial jsonl schema root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_partial_csv_schema_hints_preserve_undeclared_columns() {
-    let root = vortex_ingest_reuse_test_root("partial-csv-schema-hints");
+    let root = TestDir::new("partial-csv-schema-hints");
     let source = root.join("input.csv");
     let target = root.join("prepared.vortex");
     fs::write(
@@ -3034,14 +2976,12 @@ fn vortex_ingest_partial_csv_schema_hints_preserve_undeclared_columns() {
     );
     assert_field_eq(&fields, "fallback_attempted", "false");
     assert_field_eq(&fields, "external_engine_invoked", "false");
-
-    fs::remove_dir_all(root).expect("remove partial csv schema root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn schema_declared_text_stream_preserves_smoke_cap_and_product_no_cap() {
-    let root = vortex_ingest_reuse_test_root("schema-declared-product-cap");
+    let root = TestDir::new("schema-declared-product-cap");
     let source = root.join("large.csv");
     let smoke_target = root.join("smoke.vortex");
     let product_target = root.join("product.vortex");
@@ -3147,14 +3087,12 @@ fn schema_declared_text_stream_preserves_smoke_cap_and_product_no_cap() {
     assert_field_eq(&inferred_fields, "fallback_attempted", "false");
     assert_field_eq(&inferred_fields, "external_engine_invoked", "false");
     assert!(inferred_product_target.exists());
-
-    fs::remove_dir_all(root).expect("remove schema declared product cap root");
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn vortex_ingest_source_drift_with_overwrite_rewrites_single_artifact_without_sidecars() {
-    let root = vortex_ingest_reuse_test_root("drift-rewrite");
+    let root = TestDir::new("drift-rewrite");
     let source_dir = root.join("source");
     let target_dir = root.join("prepared");
     fs::create_dir_all(&source_dir).expect("create source dir");
@@ -3211,8 +3149,6 @@ fn vortex_ingest_source_drift_with_overwrite_rewrites_single_artifact_without_si
             .map_or(true, |mut entries| entries.next().is_none()),
         "public source drift rewrite must not leave target-adjacent sidecar files"
     );
-
-    fs::remove_dir_all(root).expect("remove reuse drift root");
 }
 
 #[test]

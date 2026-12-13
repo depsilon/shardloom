@@ -1,25 +1,14 @@
 //! Public SQL source demand across admitted local compatibility formats.
 use super::*;
+use crate::test_dir::TestDir;
 use shardloom_core::ScalarValue;
-use std::{
-    fs,
-    path::Path,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs, path::Path, path::PathBuf};
 
-struct Fixture(PathBuf);
+struct Fixture(TestDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-public-format-demand-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(TestDir::new("public-format-demand"))
     }
 
     fn rows() -> (Vec<String>, Vec<Vec<(String, ScalarValue)>>) {
@@ -78,12 +67,6 @@ impl Fixture {
 
     fn target(path: &Path, format: &str) -> PathBuf {
         auto_prepared_vortex_target_path_with_schema(path.to_str().unwrap(), format, None)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
