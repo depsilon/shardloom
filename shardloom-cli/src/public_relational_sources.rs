@@ -1,10 +1,7 @@
 //! Every parsed source leaf normalizes once; strings in SQL values are untouched.
 
 use super::super::{NativeVortexInputBinding, PublicSourcePreparations};
-use super::super::{
-    declared_sql_source_identifier_matches, infer_input_format_from_ref,
-    native_vortex_input_binding_for_uri,
-};
+use super::super::{infer_input_format_from_ref, native_vortex_input_binding_for_uri};
 use super::{
     PreparedVortexRelational, PublicWorkflowRouteRequest, ShardLoomError, native_relational,
     native_vortex_materializing_policy,
@@ -457,22 +454,12 @@ fn declared_path<'a>(
         .path
         .to_str()
         .ok_or_else(|| failed("source paths must be UTF8"))?;
-    let mut candidates = request
+    let candidates = request
         .input_uri
         .as_deref()
         .into_iter()
-        .chain(request.source_bindings.keys().map(String::as_str))
-        .filter(|uri| *uri == name || declared_sql_source_identifier_matches(name, uri));
-    let Some(first) = candidates.next() else {
-        return Ok(&leaf.path);
-    };
-    // The primary URI may also appear in the explicit binding map.
-    if candidates.any(|other| other != first) {
-        return Err(failed(
-            "declared SQL source identifier is ambiguous; use an exact quoted source path",
-        ));
-    }
-    Ok(Path::new(first))
+        .chain(request.source_bindings.keys().map(String::as_str));
+    crate::native::resolve_sql_identifier(name, candidates).map(Path::new)
 }
 
 fn declared_format<'a>(source: &str, request: &'a PublicWorkflowRouteRequest) -> Option<&'a str> {
@@ -803,6 +790,110 @@ mod dataset_tests;
 mod tests {
     use super::super::super::PublicSourceBinding;
     use super::*;
+
+    #[test]
+    fn declared_source_shorthand_binds_once_and_preserves_the_original_statement() {
+        use super::super::super::{CommandStatus, plan_public_workflow_route, route_fields};
+        use native_relational::SQL_BIND_COUNT;
+        for extension in ["vortex", "parquet", "csv"] {
+            let file = format!("missing/file-with-a-different-name.{extension}");
+            let sql = "SELECT COUNT(*) FROM events WHERE label = 'events'";
+            let before = SQL_BIND_COUNT.get();
+            let request = PublicWorkflowRouteRequest::parse(
+                [
+                    "sql",
+                    "--sql",
+                    sql,
+                    "--input",
+                    &file,
+                    "--request",
+                    "collect",
+                    "--bounded",
+                    "true",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .unwrap();
+            let plan = plan_public_workflow_route(&request);
+            assert_eq!(plan.status, CommandStatus::Success, "{extension}");
+            let _ = route_fields(&request, &plan);
+            let statement = request.sql_statement.as_ref().unwrap();
+            let declaration = statement.declaration().unwrap();
+            assert_eq!(SQL_BIND_COUNT.get() - before, 1, "{extension}");
+            assert_eq!(request.sql_statement.as_deref(), Some(sql));
+            assert_eq!(declaration.source_references().collect::<Vec<_>>(), [file]);
+        }
+    }
+
+    #[test]
+    fn explicit_identifiers_share_physical_keys_without_merging_literals_or_ctes() {
+        use native_relational::SQL_BIND_COUNT;
+        let file = "missing/events.csv";
+        let inputs = serde_json::json!({file: {"input_format":"csv"}}).to_string();
+        for sql in [
+            "SELECT id FROM Events",
+            "SELECT id FROM events WHERE id IN (SELECT id FROM EVENTS)",
+            "SELECT id FROM events UNION ALL SELECT id FROM 'missing/events.csv'",
+            "SELECT id FROM (SELECT id FROM Events) AS nested",
+        ] {
+            let before = SQL_BIND_COUNT.get();
+            let request = PublicWorkflowRouteRequest::parse(
+                [
+                    "sql",
+                    "--source-bindings",
+                    &inputs,
+                    "--sql",
+                    sql,
+                    "--bounded",
+                    "true",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .unwrap();
+            let declaration = request
+                .sql_statement
+                .as_ref()
+                .unwrap()
+                .declaration()
+                .unwrap();
+            assert_eq!(
+                declaration.source_references().collect::<Vec<_>>(),
+                [file],
+                "{sql}"
+            );
+            let repeated = sql.contains(" IN ") || sql.contains(" UNION ");
+            assert_eq!(
+                declaration.declaration_fields()["repeated_source_count"],
+                if repeated { "1" } else { "0" }
+            );
+            assert!(declared_source_kinds(&request).unwrap().compatibility);
+            assert_eq!(SQL_BIND_COUNT.get() - before, 1);
+        }
+        for sql in [
+            "SELECT id FROM 'events'",
+            "WITH events AS (SELECT 7 AS id) SELECT id FROM events",
+        ] {
+            let request = PublicWorkflowRouteRequest::parse(
+                [
+                    "sql",
+                    "--source-bindings",
+                    &inputs,
+                    "--sql",
+                    sql,
+                    "--bounded",
+                    "true",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            );
+            assert!(
+                request.is_err() || declared_source_kinds(&request.unwrap()).is_err(),
+                "{sql}"
+            );
+        }
+    }
 
     #[test]
     fn one_binding_survives_route_evidence_and_fresh_execution_owners() {

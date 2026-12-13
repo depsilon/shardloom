@@ -209,7 +209,11 @@ fn validate_rows_with_limits(
 
 fn range_len(start: i64, end: i64, step: i64, inclusive: bool) -> Result<usize, ShardLoomError> {
     if step == 0 {
-        return Err(failed("range step must be nonzero"));
+        return Err(failed(if inclusive {
+            "generate_series step must be nonzero"
+        } else {
+            "range step must be nonzero"
+        }));
     }
     let distance = if step > 0 {
         i128::from(end) - i128::from(start)

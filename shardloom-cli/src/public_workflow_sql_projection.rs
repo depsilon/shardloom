@@ -1,7 +1,5 @@
 //! Single-source SQL compatibility names and inert operation hints.
-use super::super::{
-    declared_sql_source_identifier_matches, find_sql_keyword_outside_quotes_and_parens,
-};
+use super::super::find_sql_keyword_outside_quotes_and_parens;
 use super::predicate::{
     compact_ascii_lower, is_summary_identifier, parse_sql_single_quoted_literal,
     split_sql_conjunction_predicates, summary_sql_literal_to_tiny_scalar,
@@ -131,10 +129,10 @@ fn native_vortex_sql_source_ref_matches_request(
         .input_format
         .as_deref()
         .is_some_and(|format| format == "vortex" || is_local_file_format(format))
-        && request.input_uri.as_deref().is_some_and(|uri| {
-            uri == source_ref
-                || (source_is_identifier && declared_sql_source_identifier_matches(source_ref, uri))
-        })
+        && request
+            .input_uri
+            .as_deref()
+            .is_some_and(|uri| request.matches_sql_source(source_ref, source_is_identifier, uri))
 }
 
 pub(in crate::public_workflow_route) fn normalize_sql_projection_columns(

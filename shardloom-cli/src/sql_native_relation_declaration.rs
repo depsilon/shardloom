@@ -55,6 +55,7 @@ enum SqlDeclarationBody {
 
 pub(crate) struct NativeSqlDeclaration {
     query: SqlDeclarationBody,
+    source_names: Option<Arc<dynamic::SourceNames>>,
     pub(crate) metadata_bytes: usize,
     pub(crate) sources: BTreeMap<ParsedRelationLeaf, u8>,
     pub(crate) input_uses: BTreeMap<usize, usize>,
@@ -122,6 +123,7 @@ impl NativeSqlDeclaration {
                             requirements: summary.requirements,
                             bound_names: names,
                         },
+                        source_names: None,
                         metadata_bytes: summary.metadata_bytes,
                         sources: summary.sources,
                         input_uses: summary.input_uses,
@@ -147,6 +149,7 @@ impl NativeSqlDeclaration {
         let dynamic = dynamic::required(&legacy);
         Ok(Self {
             query: SqlDeclarationBody::Legacy(legacy),
+            source_names: None,
             metadata_bytes,
             sources,
             input_uses,
@@ -155,6 +158,37 @@ impl NativeSqlDeclaration {
             dynamic,
             parameters,
         })
+    }
+
+    /// Canonical and legacy syntax both leave ordinary, unbound names in the
+    /// same source set. Resolve them before composing child declarations so
+    /// catalog snapshots, CTEs and quoted paths keep their original meaning.
+    pub(crate) fn bind_sources<'a>(
+        &mut self,
+        resolve: impl Fn(&str) -> NativeResult<&'a str>,
+    ) -> NativeResult<()> {
+        if !self.sources.keys().any(|leaf| leaf.declared_identifier) {
+            return Ok(());
+        }
+        let mut names = dynamic::SourceNames::new();
+        for (mut leaf, uses) in std::mem::take(&mut self.sources) {
+            if leaf.declared_identifier {
+                let uri = resolve(&leaf.path.to_string_lossy())?;
+                self.metadata_bytes = uri
+                    .len()
+                    .checked_mul(8)
+                    .and_then(|n| n.checked_add(512))
+                    .and_then(|n| self.metadata_bytes.checked_add(n))
+                    .ok_or_else(|| unsupported_sql_error("bound source metadata overflow"))?;
+                let name = std::mem::replace(&mut leaf.path, uri.into());
+                leaf.declared_identifier = false;
+                names.insert(name, leaf.clone());
+            }
+            let count = self.sources.entry(leaf).or_default();
+            *count = (*count + uses).min(2);
+        }
+        self.source_names = Some(Arc::new(names));
+        Ok(())
     }
 
     pub(crate) fn validate_inputs(&self, inputs: &BoundRelations) -> NativeResult<()> {
@@ -188,6 +222,7 @@ impl NativeSqlDeclaration {
             serial: 0,
             declaration: Some(dynamic::Declaration {
                 sources: state.sources.clone(),
+                source_names: self.source_names.clone(),
                 bytes: state.declaration_bytes,
             }),
             outer: state.outer,

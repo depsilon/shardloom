@@ -83,19 +83,20 @@ pub(super) fn parse_range(raw: &str) -> Result<Option<MemoryInput>, ShardLoomErr
         let args = raw[name.len()..].trim();
         if !args.starts_with('(') || matching_closing_parenthesis(args, 0)? != Some(args.len() - 1)
         {
-            return Err(unsupported_sql_error(
-                "range requires one parenthesized start, end and optional step",
-            ));
+            return Err(unsupported_sql_error(&format!(
+                "{name} requires one parenthesized start, end and optional step"
+            )));
         }
         let args = split_sql_csv(&args[1..args.len() - 1])?;
         if !(2..=3).contains(&args.len()) {
-            return Err(unsupported_sql_error(
-                "range requires start, end and optional step",
-            ));
+            return Err(unsupported_sql_error(&format!(
+                "{name} requires start, end and optional step"
+            )));
         }
         let integer = |raw: &str| {
-            raw.parse::<i64>()
-                .map_err(|_| unsupported_sql_error("range arguments must be int64 literals"))
+            raw.parse::<i64>().map_err(|_| {
+                unsupported_sql_error(&format!("{name} arguments must be int64 literals"))
+            })
         };
         let input = MemoryInput::Range {
             start: integer(&args[0])?,

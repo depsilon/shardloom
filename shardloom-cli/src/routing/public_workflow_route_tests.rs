@@ -2046,10 +2046,7 @@ fn sql_source_alias_inference_does_not_reinterpret_quoted_paths() {
             request.infer_defaults();
             assert_eq!(
                 request.sql_statement.as_deref(),
-                Some(
-                    format!("SELECT COUNT(*) FROM 'target/input.{format}' WHERE label = '{alias}'")
-                        .as_str()
-                )
+                Some(format!("SELECT COUNT(*) FROM {alias} WHERE label = '{alias}'").as_str())
             );
             assert!(
                 infer_native_vortex_sql_payload(&request).is_some(),

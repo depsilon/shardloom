@@ -3808,9 +3808,11 @@ fn parser_blocks_star_plus_raw_projection_without_fallback() {
     )
     .expect_err("star plus raw projection is not admitted");
 
-    assert!(error.to_string().contains(
-        "SELECT * can be mixed only with computed, literal, or window projections in this scoped smoke"
-    ));
+    assert!(
+        error
+            .to_string()
+            .contains("SELECT * can be mixed only with computed, literal, or window projections")
+    );
 }
 
 #[test]
@@ -3820,11 +3822,7 @@ fn parser_blocks_repeated_wildcard_projection_without_fallback() {
     )
     .expect_err("repeated wildcard projection is not admitted");
 
-    assert!(
-        error
-            .to_string()
-            .contains("SELECT * may appear only once in this scoped smoke")
-    );
+    assert!(error.to_string().contains("SELECT * may appear only once"));
 }
 
 #[test]

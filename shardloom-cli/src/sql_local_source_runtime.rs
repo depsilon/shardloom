@@ -11644,10 +11644,16 @@ fn digest_algorithm(value: &str) -> &'static str {
     }
 }
 
+fn sql_error_message(reason: &str) -> String {
+    format!("{reason}; no fallback execution was attempted and external_engine_invoked=false")
+}
+
 fn unsupported_sql_error(reason: &str) -> ShardLoomError {
-    ShardLoomError::InvalidOperation(format!(
-        "{reason}; no fallback execution was attempted and external_engine_invoked=false"
-    ))
+    ShardLoomError::InvalidOperation(sql_error_message(reason))
+}
+
+fn unavailable_sql_feature(reason: &str) -> ShardLoomError {
+    ShardLoomError::NotImplemented(sql_error_message(reason))
 }
 
 #[cfg(test)]

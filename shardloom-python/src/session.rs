@@ -453,27 +453,23 @@ impl NativeSession {
                 ));
             }
         }
+        let bindings = source_bindings(files, tables, sources, ranges);
         let declaration = Arc::new(
-            shardloom_runtime::native::NativeRelationDeclaration::sql_with_bound_parameters(
+            shardloom_runtime::native::NativeRelationDeclaration::sql_with_named_sources(
                 &statement,
                 declarations,
                 values,
-            )
-            .map_err(native_error)?,
-        );
-        let parents = declaration
-            .input_indices()
-            .map(|index| &*relations[index].1)
-            .collect();
-        let bindings = source_bindings(files, tables, sources, ranges);
-        declaration
-            .validate_named_sources(
                 bindings
                     .iter()
                     .map(|binding| binding.reference.as_str())
                     .chain(batches.iter().map(|batch| batch.0.as_str())),
             )
-            .map_err(native_error)?;
+            .map_err(super::sql_admission_error)?,
+        );
+        let parents = declaration
+            .input_indices()
+            .map(|index| &*relations[index].1)
+            .collect();
         NativePlan::relation(
             Arc::clone(&self.owner),
             declaration,

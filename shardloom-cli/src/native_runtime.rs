@@ -648,6 +648,42 @@ impl BoundAction<'_> {
     }
 }
 
+/// Retain native input errors across command and embedded SQL admission.
+/// An unavailable SQL feature is distinct from an invalid value or binding.
+#[must_use]
+pub fn sql_admission_diagnostic(error: &ShardLoomError) -> shardloom_core::Diagnostic {
+    if let ShardLoomError::NotImplemented(reason) = error {
+        return shardloom_core::Diagnostic::unsupported(
+            shardloom_core::DiagnosticCode::UnsupportedSql,
+            "public_workflow_route.sql_statement",
+            reason.clone(),
+            Some("use an admitted local native SQL shape and materialization policy; no fallback execution is available".into()),
+        );
+    }
+    error.to_diagnostic()
+}
+
+pub(super) fn resolve_sql_identifier<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Result<&'a str> {
+    let mut matches = candidates
+        .into_iter()
+        .filter(|uri| super::declared_sql_source_matches(name, true, uri));
+    let Some(first) = matches.next() else {
+        return Err(failed(&format!(
+            "unknown relation {name:?}; register a plan or supply an explicit relation binding"
+        )));
+    };
+    // The primary URI may also be present in the explicit source map.
+    if matches.any(|other| other != first) {
+        return Err(failed(
+            "declared SQL source identifier is ambiguous; use an exact quoted source path",
+        ));
+    }
+    Ok(first)
+}
+
 fn failed(message: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
         "native SQL preparation: {message}; no fallback execution was attempted"

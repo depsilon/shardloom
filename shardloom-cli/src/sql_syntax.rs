@@ -1449,7 +1449,7 @@ impl AggregateFunction {
             Self::Count => Ok("count_distinct"),
             Self::Sum => Ok("sum_distinct"),
             Self::Avg => Ok("avg_distinct"),
-            _ => Err(unsupported_sql_error(
+            _ => Err(unavailable_sql_feature(
                 "native DISTINCT aggregates admit COUNT, SUM and AVG",
             )),
         }
@@ -3767,13 +3767,11 @@ fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomErr
             .filter(|output| matches!(output, ParsedProjectionOutput::Raw(column) if column == "*"))
             .count();
         if star_count > 1 {
-            return Err(unsupported_sql_error(
-                "SELECT * may appear only once in this scoped smoke",
-            ));
+            return Err(unsupported_sql_error("SELECT * may appear only once"));
         }
         if !aggregates.is_empty() {
             return Err(unsupported_sql_error(
-                "SELECT * cannot be mixed with aggregate functions in this scoped smoke",
+                "SELECT * cannot be mixed with aggregate functions",
             ));
         }
         if projection_order
@@ -3781,7 +3779,7 @@ fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomErr
             .any(|output| matches!(output, ParsedProjectionOutput::Raw(column) if column != "*"))
         {
             return Err(unsupported_sql_error(
-                "SELECT * can be mixed only with computed, literal, or window projections in this scoped smoke",
+                "SELECT * can be mixed only with computed, literal, or window projections",
             ));
         }
     }
@@ -6380,13 +6378,13 @@ fn parse_aggregate_parts<T>(
         .transpose()?;
     let argument = if argument == "*" {
         if distinct {
-            return Err(unsupported_sql_error(
+            return Err(unavailable_sql_feature(
                 "COUNT(DISTINCT *) is not admitted; use COUNT(DISTINCT <column>)",
             ));
         }
         if function != AggregateFunction::Count {
-            return Err(unsupported_sql_error(
-                "only COUNT(*) is admitted in this scoped aggregate smoke",
+            return Err(unavailable_sql_feature(
+                "only COUNT accepts * as its argument",
             ));
         }
         all
@@ -6604,7 +6602,7 @@ fn parse_group_by_list(
         validate_sql_column_ref(&column)?;
         if parsed.iter().any(|existing| existing == &column) {
             return Err(unsupported_sql_error(
-                "GROUP BY duplicate columns are not admitted in this scoped smoke",
+                "GROUP BY duplicate columns are not admitted",
             ));
         }
         parsed.push(column);
@@ -6751,7 +6749,7 @@ fn parse_order_by(raw: Option<&str>) -> Result<Option<ParsedOrderBy>, ShardLoomE
             }
             _ => {
                 return Err(unsupported_sql_error(
-                    "ORDER BY top-N smoke admits <column> [ASC|DESC] [NULLS FIRST|LAST] keys only",
+                    "ORDER BY admits <column> [ASC|DESC] [NULLS FIRST|LAST] keys only",
                 ));
             }
         };
@@ -6761,7 +6759,7 @@ fn parse_order_by(raw: Option<&str>) -> Result<Option<ParsedOrderBy>, ShardLoomE
             .any(|existing: &ParsedOrderKey| existing.column == *column)
         {
             return Err(unsupported_sql_error(
-                "ORDER BY duplicate sort keys are not admitted in this scoped top-N smoke",
+                "ORDER BY duplicate sort keys are not admitted",
             ));
         }
         keys.push(ParsedOrderKey {
@@ -6780,7 +6778,7 @@ fn parse_sort_null_ordering(raw: &str) -> Result<Option<SortNullOrdering>, Shard
         Ok(Some(SortNullOrdering::Last))
     } else {
         Err(unsupported_sql_error(
-            "ORDER BY NULLS clause must use FIRST or LAST in this scoped top-N smoke",
+            "ORDER BY NULLS clause must use FIRST or LAST",
         ))
     }
 }

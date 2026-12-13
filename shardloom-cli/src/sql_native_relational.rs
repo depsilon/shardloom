@@ -487,7 +487,7 @@ impl Lowerer<'_, '_> {
         let sources = self
             .declaration
             .as_ref()
-            .and_then(|decl| decl.sources.get(leaf))
+            .and_then(|decl| decl.source(leaf))
             .map(|source| source.uris.as_ref())
             .ok_or_else(|| unsupported_sql_error("bound SQL source was not declared"))?;
         let source_uri = sources
