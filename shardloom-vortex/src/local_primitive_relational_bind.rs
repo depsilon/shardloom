@@ -28,7 +28,6 @@ mod join_demand;
 pub(in crate::local_primitives) use expression::{arithmetic_dtype, literal_dtype};
 #[path = "local_primitive_relational_scan_bind.rs"]
 mod scan;
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_source_demand.rs"]
 mod source_demand;
 #[path = "local_primitive_relational_subquery_bind.rs"]
@@ -63,6 +62,8 @@ pub(super) struct Binder<'a> {
     metadata: MemoryLease,
     outer_fields: Option<Vec<(String, DType)>>,
     parameterized_binding: bool,
+    bound_limits: bool,
+    demanded_retained: usize,
     observation_names: std::collections::BTreeSet<String>,
     execution: Option<dynamic::ExecutionBinding<'a>>,
     source_scope: Option<std::sync::Arc<[SourceIndex]>>,
@@ -148,6 +149,8 @@ impl<'a> Binder<'a> {
             metadata: session.memory().reserve(4096)?,
             outer_fields: None,
             parameterized_binding: false,
+            bound_limits: false,
+            demanded_retained: 0,
             observation_names: std::collections::BTreeSet::new(),
             execution: None,
             source_scope: None,
@@ -423,6 +426,12 @@ impl<'a> Binder<'a> {
             SourceIndex::OwnedArray(index) => self.owned_array_sources.values[index].1.dtype(),
             SourceIndex::Batch(index) => self.batch_sources.values[index].schema.dtype(),
         }
+    }
+
+    pub(super) fn bind_root(&mut self, plan: &VortexRelationalPlan) -> Result<Node> {
+        let mut root = self.bind(plan, 0)?;
+        self.apply_source_demand(&mut root)?;
+        Ok(root)
     }
 
     pub(super) fn bind(&mut self, input: &VortexRelationalPlan, depth: usize) -> Result<Node> {

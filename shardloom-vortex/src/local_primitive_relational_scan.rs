@@ -322,6 +322,16 @@ pub(super) fn owned_plan(
     RuntimePredicate::admit(probes, source.dtype()).map(|runtime| runtime.apply(plan))
 }
 
+// Relational binding sets a physical range only when no predicate or
+// intervening operator can change the meaning of a source position.
+fn requested_rows(plan: &LocalVortexScanPlan, available: u64) -> std::ops::Range<u64> {
+    let start = (plan.source_order_offset as u64).min(available);
+    let end = plan.source_order_limit.map_or(available, |count| {
+        start.saturating_add(count as u64).min(available)
+    });
+    start..end
+}
+
 pub(super) fn run(
     path: &super::source_path::ScanPath<'_, '_>,
     prepared: &super::PreparedVortexRelational,
@@ -339,8 +349,6 @@ pub(super) fn run(
     };
     let fields = path.fields;
     let plan = path.plan;
-    let residual = path.residual;
-    let probe_filters = path.probes.as_ref();
     let mut apply = |array| {
         super::source_path::apply(path.steps.iter().rev().copied(), array, context, consume)
     };
@@ -363,31 +371,25 @@ pub(super) fn run(
                     file,
                     plan,
                     fields,
-                    0..file.row_count(),
+                    requested_rows(plan, file.row_count()),
                     context,
                     scan_batches,
                     &mut accept,
                 )
             },
         ),
-        ScanSource::Memory(projection) => run_memory_scan(
-            projection,
-            residual.is_some(),
-            probe_filters,
-            fields,
-            context,
-            metrics,
-            &mut accept,
-        ),
+        ScanSource::Memory(projection) => {
+            run_memory_scan(projection, plan, delivery, context, metrics, &mut accept)
+        }
         #[cfg(feature = "vortex-write")]
         ScanSource::OwnedArray { index, .. } => {
             let owned = &prepared.owned_array_sources[*index].1;
             run_owned_array_with_probe_filters(
                 owned,
                 plan,
-                residual.is_some(),
+                delivery.residual.is_some(),
                 true,
-                probe_filters,
+                delivery.probes,
                 context,
                 metrics,
                 scan_batches,
@@ -409,18 +411,19 @@ pub(super) fn run(
 
 fn run_memory_scan(
     projection: &crate::resident_memory_source::PreparedMemoryProjection,
-    residual_present: bool,
-    probe_filters: &[ProbeRuntimeFilter],
-    fields: &[(String, DType)],
+    plan: &LocalVortexScanPlan,
+    delivery: Delivery<'_>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     accept: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
     add(&metrics.scans_started, 1)?;
-    if projection.source_rows() == 0
-        || (!residual_present
-            && has_infallible_empty_build(probe_filters, &mut |name| {
-                fields
+    let rows = requested_rows(plan, projection.source_rows() as u64);
+    if rows.is_empty()
+        || (delivery.residual.is_none()
+            && has_infallible_empty_build(delivery.probes, &mut |name| {
+                delivery
+                    .fields
                     .iter()
                     .find(|(col, _)| col == name)
                     .map(|(_, dtype)| dtype.clone())
@@ -429,10 +432,11 @@ fn run_memory_scan(
         return Ok(());
     }
     add(&metrics.data_scans, 1)?;
-    let mut sizing = Rows::from_fields(Owner::Scan, fields, SCAN_ROWS, 2, context)?;
-    let mut start = 0;
-    while start < projection.source_rows() {
-        let selected = sizing.select((projection.source_rows() - start) as u64, context)?;
+    let mut sizing = Rows::from_fields(Owner::Scan, delivery.fields, SCAN_ROWS, 2, context)?;
+    let mut start = usize::try_from(rows.start).map_err(vortex_error)?;
+    let stop = usize::try_from(rows.end).map_err(vortex_error)?;
+    while start < stop {
+        let selected = sizing.select((stop - start) as u64, context)?;
         let end = start + selected.rows;
         accept(projection.execute_range(start..end, context)?)?;
         sizing.complete(selected, None, context);
@@ -570,7 +574,7 @@ pub(super) fn with_file(
                 return observation.complete(source, context, 0, 0, 1, 1);
             }
         }
-        if file.row_count() == 0 {
+        if requested_rows(plan, file.row_count()).is_empty() {
             return observation.complete(source, context, 0, 0, pruning_checks, 0);
         }
         add(&metrics.data_scans, 1)?;
@@ -661,7 +665,7 @@ fn run_owned_array_with_probe_filters(
         read_owned_range(
             owned,
             plan,
-            0..owned.row_count(),
+            requested_rows(plan, owned.row_count()),
             context,
             scan_batches,
             accept,
@@ -811,7 +815,7 @@ pub(super) fn with_owned(
     if count_source_scan {
         add(&metrics.scans_started, 1)?;
     }
-    if source.row_count() == 0 {
+    if requested_rows(plan, source.row_count()).is_empty() {
         return Ok(());
     }
     let (delivered, pruned_splits) = read()?;

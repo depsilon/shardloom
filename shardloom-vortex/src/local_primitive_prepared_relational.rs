@@ -1027,9 +1027,7 @@ pub fn prepare_relational_with_owner(
     let plan = lower(&mut preparation)?;
     cancellation.check()?;
     preparation.binding.validate_batch_plan(&plan)?;
-    let mut root = preparation.binding.bind(&plan, 0)?;
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    preparation.binding.apply_source_demand(&mut root)?;
+    let mut root = preparation.binding.bind_root(&plan)?;
     let bind::BoundSources {
         sources,
         source_paths,
@@ -1097,9 +1095,7 @@ pub fn prepare_relational_in_session(
 ) -> Result<PreparedVortexRelational> {
     validate_session_policy(policy, session)?;
     let mut binding = bind::Binder::new(session)?;
-    let mut root = binding.bind(plan, 0)?;
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    binding.apply_source_demand(&mut root)?;
+    let mut root = binding.bind_root(plan)?;
     let bind::BoundSources {
         sources,
         source_paths,

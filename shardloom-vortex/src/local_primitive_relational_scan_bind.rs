@@ -664,7 +664,7 @@ impl Binder<'_> {
         }
     }
 
-    fn refresh_batch_projection(
+    pub(super) fn refresh_batch_projection(
         &self,
         source: &mut ScanSource,
         columns: &[String],

@@ -13,6 +13,146 @@ fn memory_scan(uri: DatasetUri) -> VortexRelationalPlan {
     })
 }
 
+// A window can cross only bound column aliases. These shapes exercise both
+// the ordinary declarations and their flat public pipeline representation.
+fn nested_range(input: VortexRelationalPlan, compact: bool) -> VortexRelationalPlan {
+    use crate::relational_query::{VortexRelationalLimit, VortexRelationalProject};
+    use shardloom_core::{ExprId, Expression};
+
+    let limit = |input, offset, count| {
+        VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+            input,
+            offset,
+            count,
+        }))
+    };
+    let input = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+        input: limit(input, 8191, 4096),
+        expressions: vec![(
+            "renamed".into(),
+            Expression::column(ExprId::new("n").unwrap(), ColumnRef::new("n").unwrap()),
+        )],
+    }));
+    let plan = limit(input, 1024, 3);
+    if compact {
+        plan.compact_streaming()
+    } else {
+        plan
+    }
+}
+
+fn assert_exact_range(prepared: &PreparedVortexRelational) {
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            (9215..9218)
+                .map(|n| serde_json::json!({"renamed": n}))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(result.execution.scan_rows_delivered, 3);
+        assert!(result.execution.native_io_certificate.is_certified());
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+}
+
+#[test]
+fn native_relational_generated_input_seeks_exact_nested_range() {
+    let uri = DatasetUri::new("memory://range").unwrap();
+    for compact in [false, true] {
+        let prepared = prepare_relational_with_schema(policy(), |schemas| {
+            schemas.register_memory_source(uri.clone(), |session| {
+                ResidentMemorySource::from_int64_range(session, "n", 0, 1, 1_000_003)
+            })?;
+            Ok(nested_range(memory_scan(uri.clone()), compact))
+        })
+        .unwrap();
+        assert_exact_range(&prepared);
+    }
+}
+
+#[test]
+fn native_relational_execution_bound_input_seeks_exact_nested_range() {
+    let uri = DatasetUri::new("memory://resolved_range").unwrap();
+    for compact in [false, true] {
+        let reference = uri.clone();
+        let prepared = prepare_relational_with_dynamic_inputs(
+            std::slice::from_ref(&uri),
+            policy(),
+            4096,
+            |schemas| {
+                schemas.register_memory_source(uri.clone(), |session| {
+                    ResidentMemorySource::from_int64_range(session, "n", 0, 1, 32_769)
+                })
+            },
+            move |schemas| {
+                let (source, columns) = schemas.resolve_output(&memory_scan(reference.clone()))?;
+                assert_eq!(columns, ["n"]);
+                Ok(nested_range(source, compact))
+            },
+        )
+        .unwrap();
+        assert_exact_range(&prepared);
+    }
+}
+
+#[test]
+fn native_relational_file_seeks_exact_nested_range_and_rechecks_generation() {
+    let fixture = Fixture::new(
+        single("n", PrimitiveArray::from_iter(0_i64..32_769).into_array()),
+        4096,
+    );
+    for compact in [false, true] {
+        let prepared =
+            prepare_relational(&nested_range(fixture.scan(), compact), policy()).unwrap();
+        assert_exact_range(&prepared);
+        fixture.replace();
+        assert!(
+            prepared
+                .collect_jsonl(&CancellationToken::default())
+                .is_err()
+        );
+    }
+}
+
+#[cfg(feature = "vortex-write")]
+#[test]
+fn native_relational_owned_input_seeks_exact_nested_range() {
+    use crate::owned_array_source::OwnedArraySourceBounds;
+    let uri = DatasetUri::new("memory://owned").unwrap();
+    for compact in [false, true] {
+        let session = ResidentVortexSession::new(
+            policy().resource_envelope.memory_budget_bytes,
+            policy().resource_envelope.max_parallelism,
+        )
+        .unwrap();
+        let source = ResidentMemorySource::from_int64_range(&session, "n", 0, 1, 32_769).unwrap();
+        let owned = source
+            .prepare_projection(&["n"], None, None)
+            .unwrap()
+            .execute_arrays()
+            .unwrap()
+            .into_owned_array_source(
+                OwnedArraySourceBounds::default(),
+                &CancellationToken::default(),
+            )
+            .unwrap();
+        let prepared = prepare_relational_with_schema_in_session(policy(), &session, |schemas| {
+            schemas.register_owned_array_source(uri.clone(), owned)?;
+            Ok(nested_range(memory_scan(uri.clone()), compact))
+        })
+        .unwrap();
+        assert_exact_range(&prepared);
+    }
+}
+
 fn repeated_union(uri: &DatasetUri, levels: usize) -> VortexRelationalPlan {
     if levels == 0 {
         return memory_scan(uri.clone());

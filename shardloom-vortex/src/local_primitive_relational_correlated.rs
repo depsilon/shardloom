@@ -79,7 +79,7 @@ impl PreparedVortexRelational {
                                 declaration.source_metadata.clone(),
                             );
                             let plan = (declaration.lower)(&mut preparation)?;
-                            let mut root = preparation.binding.bind(&plan, 0)?;
+                            let mut root = preparation.binding.bind_root(&plan)?;
                             preparation.binding.ensure_consumed()?;
                             bind::validate_subquery_relation(
                                 spec,

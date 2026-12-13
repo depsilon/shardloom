@@ -7,6 +7,7 @@ use super::super::{
 use super::{Binder, BoundUnary, Node, NodeKind, Result, VortexRelationalPlan, failed};
 use crate::relational_query::{VortexRelationalDeferredRef, VortexRelationalExecutionRef};
 
+#[derive(Clone, Copy)]
 pub(super) struct ExecutionBinding<'a> {
     owner: &'a PreparedVortexRelational,
     context: &'a NativeExecutionContext<'a>,
@@ -279,7 +280,6 @@ impl<'a> Binder<'a> {
     ) -> Result<Node> {
         let execution = self
             .execution
-            .as_ref()
             .ok_or_else(|| failed("composed pivot requires execution-time schema binding"))?;
         if self.parameterized_binding
             || self.outer_fields.is_some() && execution.parameter.is_none()
@@ -288,6 +288,8 @@ impl<'a> Binder<'a> {
                 "correlated dynamic pivot requires per-parameter schema binding",
             ));
         }
+        // Pivots execute this input before its enclosing plan can be bound.
+        self.apply_source_demand(input)?;
         execution
             .owner
             .compile_native_node(input, execution.context)?;

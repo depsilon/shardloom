@@ -259,7 +259,7 @@ impl PreparedVortexRelational {
                     binding: bind::Binder::for_execution(self, context, &metrics, None)?,
                 };
                 let plan = lower(&mut preparation)?;
-                let mut root = preparation.binding.bind(&plan, 0)?;
+                let mut root = preparation.binding.bind_root(&plan)?;
                 preparation.binding.ensure_consumed()?;
                 self.compile_native_node(&mut root, context)?;
                 let result = consume(&root, &metrics)?;

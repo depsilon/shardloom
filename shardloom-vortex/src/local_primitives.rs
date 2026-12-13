@@ -12494,6 +12494,8 @@ struct LocalVortexScanPlan {
     projected_columns: Vec<String>,
     output_columns: Option<Vec<String>>,
     source_order_limit: Option<usize>,
+    // Nonzero only for an unfiltered relational scan with proven input positions.
+    source_order_offset: usize,
     embedded_derived_column_rewrites: Vec<String>,
 }
 #[cfg(feature = "vortex-local-primitives")]
@@ -12507,6 +12509,7 @@ impl LocalVortexScanPlan {
             projected_columns: Vec::new(),
             output_columns: None,
             source_order_limit: None,
+            source_order_offset: 0,
             embedded_derived_column_rewrites: Vec::new(),
         }
     }
@@ -35753,6 +35756,7 @@ fn projection_scan_plan(
         projected_columns: projected_columns.clone(),
         output_columns: Some(projected_columns),
         source_order_limit: None,
+        source_order_offset: 0,
         embedded_derived_column_rewrites: Vec::new(),
     })
 }

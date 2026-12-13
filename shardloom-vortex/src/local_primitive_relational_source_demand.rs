@@ -4,54 +4,90 @@ use super::super::{PipelineKind, ScanSource, SubqueryRelation, transform::column
 use super::{Binder, Node, NodeKind, Result, failed};
 use shardloom_core::ColumnRef;
 use shardloom_plan::{ProjectionRequest, SourceDemand};
+use std::ops::Range;
 
 impl Binder<'_> {
-    pub(in crate::local_primitives::prepared_relational) fn apply_source_demand(
-        &mut self,
-        root: &mut Node,
-    ) -> Result<()> {
-        if !self
-            .batch_sources
-            .values
-            .iter()
-            .any(|source| source.local.is_some())
-        {
+    pub(super) fn apply_source_demand(&mut self, root: &mut Node) -> Result<()> {
+        // An execution-time binder borrows already admitted local descriptors.
+        // Only a complete static declaration can narrow their shared schema.
+        let local = self.execution.is_none()
+            && self
+                .batch_sources
+                .values
+                .iter()
+                .any(|source| !source.external());
+        // A pivot may have consumed and compiled earlier definitions.
+        let retained = &self.retained.values[self.demanded_retained..];
+        self.demanded_retained = self.retained.values.len();
+        if !local && !self.bound_limits {
             return Ok(());
         }
-        // Temporary copies are bounded by the admitted plan, including literals.
-        // Physical descriptors retain only column/region selections afterwards.
-        let _scratch = self.session.reserve_input_scratch(self.metadata.bytes())?;
-        let mut demands: Vec<_> = self
-            .batch_sources
-            .values
-            .iter()
-            .map(|_| SourceDemand {
-                projection: ProjectionRequest::Columns(Vec::new()),
-                predicates: Vec::new(),
-                max_rows: Some(0),
-            })
-            .collect();
-        let complete = scans(root, None, &mut |source, columns, predicate, _, prefix| {
-            if let ScanSource::Batch { index, .. } = source {
-                let demand = &mut demands[*index];
-                let ProjectionRequest::Columns(wanted) = &mut demand.projection else {
-                    unreachable!()
+        // Only local columnar descriptors combine references. A direct scan
+        // borrows the bound tree and needs no temporary demand allocations.
+        let _scratch = local
+            .then(|| self.session.reserve_input_scratch(self.metadata.bytes()))
+            .transpose()?;
+        let mut demands = if local {
+            vec![
+                SourceDemand {
+                    projection: ProjectionRequest::Columns(Vec::new()),
+                    predicates: Vec::new(),
+                    max_rows: Some(0),
                 };
-                for name in columns {
-                    if !wanted.iter().any(|column| column.as_str() == name) {
-                        wanted.push(ColumnRef::new(name)?);
+                self.batch_sources.values.len()
+            ]
+        } else {
+            Vec::new()
+        };
+        let complete = definitions(
+            root,
+            retained,
+            &mut |source, columns, predicate, plan, rows| {
+                if let ScanSource::Batch { index, .. } = source {
+                    // External producers still owe end-of-input and all failures.
+                    if !local || self.batch_sources.values[*index].external() {
+                        return Ok(false);
                     }
+                    let demand = &mut demands[*index];
+                    let ProjectionRequest::Columns(wanted) = &mut demand.projection else {
+                        unreachable!()
+                    };
+                    for name in columns {
+                        if !wanted.iter().any(|column| column.as_str() == name) {
+                            wanted.push(ColumnRef::new(name)?);
+                        }
+                    }
+                    demand.predicates.push(predicate.clone());
+                    demand.max_rows = demand
+                        .max_rows
+                        .zip(rows)
+                        .map(|(old, new)| old.max(new.end as u64));
+                    return Ok(false);
                 }
-                demand.predicates.push(predicate.clone());
-                demand.max_rows = demand.max_rows.zip(prefix).map(|(old, new)| old.max(new));
-            }
-            Ok(())
-        })?;
+                // File, retained array and resident memory readers all address
+                // physical rows. A range belongs to this scan, never its siblings.
+                if let Some(rows) = rows
+                    && plan.source_order_limit.is_none()
+                {
+                    plan.source_order_offset = rows.start;
+                    plan.source_order_limit = Some(rows.len());
+                    return Ok(true);
+                }
+                Ok(false)
+            },
+        )?;
         // Deferred/correlated discovery may introduce additional requirements.
-        // Preserve complete admitted source schemas until that work is known.
-        if !complete {
+        // Keep complete local schemas until every reference is known.
+        if !complete || !local {
             return Ok(());
         }
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        self.prepare_local_demand(root, demands)?;
+        Ok(())
+    }
+
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    fn prepare_local_demand(&mut self, root: &mut Node, demands: Vec<SourceDemand>) -> Result<()> {
         for (source, demand) in self.batch_sources.values.iter_mut().zip(demands) {
             if let Some(local) = &source.local {
                 self.cancellation.check()?;
@@ -67,49 +103,80 @@ impl Binder<'_> {
                 source.local = Some(local);
             }
         }
-        scans(root, None, &mut |source, columns, predicate, plan, _| {
-            if let ScanSource::Batch { index, projection } = source {
-                // Bound Vortex expressions encode source field positions. A
-                // narrowed physical schema requires fresh binding, not just a
-                // smaller payload underneath the original expression.
-                plan.filter = predicate
-                    .as_ref()
-                    .map(|predicate| {
-                        crate::local_primitives::predicate_to_vortex_expr(
-                            predicate,
-                            self.batch_sources.values[*index].schema.dtype(),
-                            crate::local_primitives::VortexQueryPrimitiveKind::FilterAndProject,
-                        )
-                    })
-                    .transpose()?;
-                plan.pushdown_predicate.clone_from(predicate);
-                *projection = std::sync::Arc::new(
-                    self.batch_sources.values[*index]
-                        .schema
-                        .prepare_projection(
-                            &columns.iter().map(String::as_str).collect::<Vec<_>>(),
-                            plan.filter.clone(),
-                            None,
-                        )?,
-                );
-            }
-            Ok(())
-        })?;
+        definitions(
+            root,
+            &self.retained.values,
+            &mut |source, columns, predicate, plan, _| {
+                if let ScanSource::Batch { index, .. } = source
+                    && !self.batch_sources.values[*index].external()
+                {
+                    // Bound Vortex expressions encode source field positions. A
+                    // narrowed physical schema requires fresh binding, not just a
+                    // smaller payload underneath the original expression.
+                    plan.filter = predicate
+                        .as_ref()
+                        .map(|predicate| {
+                            crate::local_primitives::predicate_to_vortex_expr(
+                                predicate,
+                                self.batch_sources.values[*index].schema.dtype(),
+                                crate::local_primitives::VortexQueryPrimitiveKind::FilterAndProject,
+                            )
+                        })
+                        .transpose()?;
+                    plan.pushdown_predicate.clone_from(predicate);
+                    self.refresh_batch_projection(source, columns, plan)?;
+                }
+                Ok(false)
+            },
+        )?;
         Ok(())
     }
 }
 
-fn scans(
-    node: &mut Node,
-    prefix: Option<u64>,
-    visit: &mut impl FnMut(
+// Only a continuous chain of ranges and column projections can carry
+// positions. A range below a barrier may still narrow its own input.
+struct Coverage {
+    complete: bool,
+    positioned: bool,
+}
+
+impl Coverage {
+    fn barrier(complete: bool) -> Self {
+        Self {
+            complete,
+            positioned: false,
+        }
+    }
+}
+
+type VisitScan<'a> = dyn FnMut(
         &mut ScanSource,
         &[String],
         &Option<shardloom_core::PredicateExpr>,
         &mut super::super::LocalVortexScanPlan,
-        Option<u64>,
-    ) -> Result<()>,
+        Option<Range<usize>>,
+    ) -> Result<bool>
+    + 'a;
+
+fn definitions(
+    root: &mut Node,
+    retained: &[super::super::retained::Binding],
+    visit: &mut VisitScan<'_>,
 ) -> Result<bool> {
+    let mut complete = scans(root, None, visit)?.complete;
+    // One node per retained identity, even for a diamond of references. Its
+    // own limits may narrow its input. Consumers never cap the definition.
+    for definition in retained {
+        complete &= scans(&mut *definition.node()?, None, visit)?.complete;
+    }
+    Ok(complete)
+}
+
+fn scans(
+    node: &mut Node,
+    rows: Option<Range<usize>>,
+    visit: &mut VisitScan<'_>,
+) -> Result<Coverage> {
     match &mut node.kind {
         NodeKind::Unadmitted | NodeKind::FileKernel(_) => Err(failed(
             "source demand must be bound before native pipeline compilation",
@@ -122,90 +189,105 @@ fn scans(
             residual,
             ..
         } => {
-            let prefix = prefix
-                .filter(|_| predicate.is_none() && plan.filter.is_none() && residual.is_none());
-            visit(source, columns, predicate, plan, prefix)?;
-            Ok(true)
-        }
-        NodeKind::Project { input, expressions } => {
-            let prefix = prefix.filter(|_| {
-                expressions.iter().all(|expression| {
-                    matches!(
-                        expression.kind,
-                        crate::local_primitives::native_relational_expression::Kind::Column(_)
-                    )
-                })
+            let rows = rows.filter(|_| {
+                predicate.is_none()
+                    && plan.filter.is_none()
+                    && plan.pushdown_predicate.is_none()
+                    && residual.is_none()
             });
-            scans(input, prefix, visit)
+            let positioned = visit(source, columns, predicate, plan, rows)?;
+            Ok(Coverage {
+                complete: true,
+                positioned,
+            })
+        }
+        NodeKind::Project { input, expressions } if column_projection(expressions) => {
+            scans(input, rows, visit)
         }
         NodeKind::Limit {
             input,
             offset,
             count,
         } => {
-            let prefix = range_prefix(prefix, *offset, *count)?;
-            scans(input, Some(prefix), visit)
+            let wanted = source_rows(rows, *offset, *count)?;
+            let coverage = scans(input, Some(wanted), visit)?;
+            if coverage.positioned {
+                // The reader already skipped these rows. Keep the bound limit
+                // in place as an ordering barrier for probes and later stages.
+                *offset = 0;
+            }
+            Ok(coverage)
         }
         NodeKind::Pipeline { input, stages } => {
-            let mut prefix = prefix;
-            for stage in stages.iter().rev() {
-                prefix = match &stage.kind {
-                    PipelineKind::Project(expressions) if column_projection(expressions) => prefix,
+            let mut rows = rows;
+            let mut transparent = stages.len();
+            for (index, stage) in stages.iter().enumerate().rev() {
+                match &stage.kind {
+                    PipelineKind::Project(expressions) if column_projection(expressions) => {}
                     PipelineKind::Limit { offset, count } => {
-                        Some(range_prefix(prefix, *offset, *count)?)
+                        rows = Some(source_rows(rows, *offset, *count)?);
                     }
-                    // These stages owe their complete input or can fail on a
-                    // later row. An earlier range still limits that input.
-                    PipelineKind::Project(_)
-                    | PipelineKind::Filter(_)
-                    | PipelineKind::Observe(_)
-                    | PipelineKind::ApplicationBatch(_) => None,
-                };
+                    _ => {
+                        rows = None;
+                        transparent = index;
+                    }
+                }
             }
-            scans(input, prefix, visit)
+            let mut coverage = scans(input, rows, visit)?;
+            if coverage.positioned {
+                for stage in &mut stages[..transparent] {
+                    if let PipelineKind::Limit { offset, .. } = &mut stage.kind {
+                        *offset = 0;
+                    }
+                }
+                coverage.positioned = transparent == stages.len();
+            }
+            Ok(coverage)
         }
-        NodeKind::Unary { input, .. }
+        NodeKind::Project { input, .. }
+        | NodeKind::Unary { input, .. }
         | NodeKind::Aggregate { input, .. }
         | NodeKind::Filter { input, .. }
         | NodeKind::Sort { input, .. }
         | NodeKind::GapFill { input, .. }
-        | NodeKind::Window { input, .. } => scans(input, None, visit),
-        NodeKind::Join { left, right, .. } | NodeKind::Set { left, right, .. } => {
+        | NodeKind::Window { input, .. } => {
+            Ok(Coverage::barrier(scans(input, None, visit)?.complete))
+        }
+        NodeKind::Join { left, right, .. }
+        | NodeKind::Set { left, right, .. }
+        | NodeKind::Recursive {
+            anchor: left,
+            step: right,
+            ..
+        } => {
             let left = scans(left, None, visit)?;
             let right = scans(right, None, visit)?;
-            Ok(left && right)
+            Ok(Coverage::barrier(left.complete && right.complete))
         }
         NodeKind::Subquery {
             input, relation, ..
         } => {
             let input = scans(input, None, visit)?;
-            let relation = match relation {
-                SubqueryRelation::Bound(node) => scans(node, None, visit)?,
+            let complete = match relation {
+                SubqueryRelation::Bound(node) => scans(node, None, visit)?.complete,
                 SubqueryRelation::Dynamic(_) => false,
             };
-            Ok(input && relation)
+            Ok(Coverage::barrier(input.complete && complete))
         }
-        NodeKind::Retained(binding) => {
-            // Each explicit definition needs its complete input independently
-            // of every consuming branch's projection or output prefix.
-            scans(&mut *binding.node()?, None, visit)
-        }
-        NodeKind::Recursive { anchor, step, .. } => {
-            let anchor = scans(anchor, None, visit)?;
-            let step = scans(step, None, visit)?;
-            Ok(anchor && step)
-        }
-        NodeKind::CompletedPivot { .. } | NodeKind::Outer | NodeKind::RecursiveInput(_) => Ok(true),
+        NodeKind::Retained(_)
+        | NodeKind::CompletedPivot { .. }
+        | NodeKind::Outer
+        | NodeKind::RecursiveInput(_) => Ok(Coverage::barrier(true)),
     }
 }
 
-fn range_prefix(prefix: Option<u64>, offset: usize, count: usize) -> Result<u64> {
-    let count = prefix.map_or(count as u64, |rows| rows.min(count as u64));
-    if count == 0 {
-        Ok(0)
-    } else {
-        (offset as u64)
-            .checked_add(count)
-            .ok_or_else(|| failed("source demand prefix overflow"))
+fn source_rows(rows: Option<Range<usize>>, offset: usize, count: usize) -> Result<Range<usize>> {
+    let rows = rows.unwrap_or(0..count);
+    if rows.start >= count || rows.is_empty() {
+        return Ok(0..0);
     }
+    let end = offset
+        .checked_add(rows.end.min(count))
+        .ok_or_else(|| failed("source demand prefix overflow"))?;
+    Ok(offset + rows.start..end)
 }

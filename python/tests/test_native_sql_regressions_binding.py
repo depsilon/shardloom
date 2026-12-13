@@ -218,9 +218,11 @@ class NativeSqlRegressionTests(unittest.TestCase):
                     )
                     for frame in frames:
                         with self.subTest(transport=transport, bounds=(start, end, step)):
+                            result = frame.collect(check=True)
+                            self.assertEqual(result.to_rows(), tuple({"value": value} for value in expected))
                             self.assertEqual(
-                                frame.collect(check=True).to_rows(),
-                                tuple({"value": value} for value in expected),
+                                result.envelope.field_int("relational_scan_rows_delivered"),
+                                len(expected),
                             )
                 for frame in (
                     context.range(low, high).limit(2),
@@ -234,6 +236,81 @@ class NativeSqlRegressionTests(unittest.TestCase):
                         self.assertEqual(error.diagnostics[0].code, "SL_INVALID_INPUT")
                         self.assertIn("range logical byte count overflow", str(error))
                         self.assertFalse(error.envelope.fallback.attempted)
+
+    def test_nested_ranges_cross_only_position_preserving_stages(self):
+        from shardloom.errors import ShardLoomCommandError
+
+        cases = (
+            ("SELECT * FROM generate_series(0, 1000003) LIMIT 4 OFFSET 800000", 4, [800000, 800001, 800002, 800003]),
+            ("SELECT * FROM range(0, 12) LIMIT 3 OFFSET 20", 0, []),
+            ("SELECT * FROM range(0, 12) LIMIT 3 OFFSET 11", 1, [11]),
+            ("SELECT * FROM range(0, 12) LIMIT 0", 0, []),
+            (
+                "SELECT value FROM (SELECT value FROM range(0, 50) LIMIT 8 OFFSET 10) AS q "
+                "WHERE value >= 13 LIMIT 2 OFFSET 1",
+                8,
+                [14, 15],
+            ),
+            (
+                "SELECT value FROM (SELECT value FROM range(0, 50) LIMIT 3 OFFSET 9) AS q LIMIT 3 OFFSET 3",
+                0,
+                [],
+            ),
+            ("SELECT * FROM range(0, 40) WHERE value > 20 LIMIT 3 OFFSET 2", 40, [23, 24, 25]),
+            ("SELECT value FROM range(0, 40) ORDER BY value DESC LIMIT 3 OFFSET 2", 40, [37, 36, 35]),
+            (
+                "SELECT value FROM (SELECT value FROM range(0, 40) UNION ALL "
+                "SELECT value FROM range(500, 514)) AS q LIMIT 3 OFFSET 39",
+                54,
+                [39, 500, 501],
+            ),
+            (
+                "WITH q AS (SELECT value FROM range(0, 40)) "
+                "SELECT value FROM (SELECT value FROM q LIMIT 3 OFFSET 2) AS x "
+                "UNION ALL SELECT value FROM (SELECT value FROM q LIMIT 2 OFFSET 19) AS y",
+                5,
+                [2, 3, 4, 19, 20],
+            ),
+        )
+        for transport in ("native", "subprocess"):
+            with self.context(transport) as context:
+                for sql, delivered, expected in cases:
+                    with self.subTest(transport=transport, sql=sql):
+                        result = context.sql(sql).collect(check=True)
+                        self.assertEqual(result.to_rows(), tuple({"value": value} for value in expected))
+                        self.assertEqual(result.envelope.field_int("relational_scan_rows_delivered"), delivered)
+                        self.assertFalse(result.fallback_attempted)
+
+                # A limit may not suppress a failure in a computed projection.
+                with self.assertRaisesRegex(ShardLoomCommandError, "division by zero") as caught:
+                    context.sql("SELECT 1 / (value - 30) AS val FROM range(0, 40) LIMIT 3 OFFSET 2").collect(
+                        check=True
+                    )
+                self.assertFalse(caught.exception.envelope.fallback.attempted)
+
+    def test_file_range_reopens_with_the_same_position_across_transports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "rows.vortex"
+            with self.context("native") as context:
+                context.range(0, 32_769, column="n").write_vortex(source, check=True)
+            expected = ({"n": 9215}, {"n": 9216}, {"n": 9217})
+            for transport in ("native", "subprocess"):
+                with self.context(transport) as context:
+                    ordered = context.read_vortex(source).limit(4096, offset=8191).limit(3, offset=1024)
+                    sql = context.sql(
+                        f"SELECT n FROM (SELECT n FROM '{source}' LIMIT 4096 OFFSET 8191) AS t "
+                        "LIMIT 3 OFFSET 1024"
+                    )
+                    for frame in (sql, ordered):
+                        with self.subTest(transport=transport, frame=type(frame).__name__):
+                            result = frame.collect(check=True)
+                            self.assertEqual(result.to_rows(), expected)
+                            self.assertEqual(result.envelope.field_int("relational_scan_rows_delivered"), 3)
+                            self.assertFalse(result.fallback_attempted)
+                    output = Path(directory) / f"{transport}.vortex"
+                    ordered.write_vortex(output, check=True)
+                with self.context(transport) as reader:
+                    self.assertEqual(reader.read_vortex(output).collect(check=True).to_rows(), expected)
 
     def test_range_plan_is_inert_and_rebinds_on_endpoint_changes(self):
         from shardloom._native_backend import NativePlanState, native_resources

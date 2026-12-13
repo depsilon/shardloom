@@ -203,6 +203,7 @@ impl Binder<'_> {
         let prefix = offset
             .checked_add(count)
             .ok_or_else(|| failed("output range overflow"))?;
+        self.bound_limits = true;
         let mut input = Box::new(input);
         cap_ordering_prefix(&mut input, if count == 0 { 0 } else { prefix });
         if count != 0 {
