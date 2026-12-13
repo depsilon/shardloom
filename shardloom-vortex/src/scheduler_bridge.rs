@@ -2170,7 +2170,7 @@ mod tests {
     }
 
     #[test]
-    fn morsel_scheduler_pool_reuses_workers_and_throttles_with_pulseweave() {
+    fn morsel_scheduler_reuses_workers_and_respects_only_applied_limits() {
         let memory = shardloom_exec::live_memory::LiveMemoryPool::new(1 << 20).expect("memory");
         let pool = shardloom_exec::compute_pool::ComputePool::new(4, 16, 1 << 20, memory.clone())
             .expect("pool");
@@ -2216,21 +2216,33 @@ mod tests {
             256,
         )
         .unwrap();
-        let pulseweave_report = shardloom_exec::pulseweave::plan_pulseweave(pulseweave_input)
+        let mut report = shardloom_exec::pulseweave::plan_pulseweave(pulseweave_input)
             .expect("pulseweave report");
-        let throttled_run =
-            execute_vortex_morsel_scheduler_with_state_in_pool::<VortexMorselRowCountState>(
-                test_scheduler_plan(4, scheduler_work_units()),
-                &pool,
-                Some(&pulseweave_report),
-                &shardloom_exec::compute_pool::CancellationToken::default(),
-            )
-            .expect("throttled run");
-        assert_eq!(throttled_run.merged_state, baseline_run.merged_state);
-        assert!(
-            throttled_run.report.applied_workers
-                <= pulseweave_report.batch_window_size(pool.worker_count())
-        );
+        let execute = |report: &shardloom_exec::pulseweave::PulseWeaveReport| {
+            let run =
+                execute_vortex_morsel_scheduler_with_state_in_pool::<VortexMorselRowCountState>(
+                    test_scheduler_plan(4, scheduler_work_units()),
+                    &pool,
+                    Some(report),
+                    &shardloom_exec::compute_pool::CancellationToken::default(),
+                )
+                .expect("pool run with report");
+            assert_eq!(run.merged_state, baseline_run.merged_state);
+            run.report.applied_workers
+        };
+        assert!(!report.runtime_decision_applied);
+        assert_eq!(execute(&report), 4);
+        // Fixture for an explicit caller that supplies an applied decision.
+        // Planning the report alone never changes a grant.
+        report.runtime_decision_applied = true;
+        report.endopulse.next_wip_limit = 2;
+        assert_eq!(execute(&report), 2);
+        assert_eq!(pool.active_worker_limit(), 4);
+        {
+            let _narrower = pool.scope_active_worker_limit(1);
+            assert_eq!(execute(&report), 1);
+            assert_eq!(pool.active_worker_limit(), 1);
+        }
         assert_eq!(pool.active_worker_limit(), 4);
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
