@@ -71,6 +71,30 @@ fn prepare_pipeline_state<'a>(
     })
 }
 
+impl PipelineStage {
+    /// Evaluate a row-local expression with the program prepared by the binder.
+    /// Stateful and effectful stages stay under the ordered pipeline owner.
+    pub(super) fn apply_expression(
+        &self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
+        match &self.kind {
+            PipelineKind::Project(expressions) => {
+                project_array(&self.fields, expressions, array, context).map(Some)
+            }
+            PipelineKind::Filter(predicate) => {
+                filter_array(predicate, &self.fields, array, context)
+            }
+            PipelineKind::Limit { .. }
+            | PipelineKind::Observe(_)
+            | PipelineKind::ApplicationBatch(_) => {
+                Err(failed("stateful pipeline stage requires ordered execution"))
+            }
+        }
+    }
+}
+
 impl Node {
     /// Direct field selections preserve the producer's value-validation scope.
     pub(super) fn before_column_projections(&self) -> &Self {
@@ -273,12 +297,8 @@ impl PreparedVortexRelational {
                 PipelineKind::ApplicationBatch(spec) => {
                     spec.execute(&array, &self.session, context, metrics)?
                 }
-                PipelineKind::Project(expressions) => {
-                    project_array(&stage.fields, expressions, &array, context)?
-                }
-                PipelineKind::Filter(predicate) => {
-                    let Some(selected) = filter_array(predicate, &stage.fields, &array, context)?
-                    else {
+                PipelineKind::Project(_) | PipelineKind::Filter(_) => {
+                    let Some(selected) = stage.apply_expression(&array, context)? else {
                         return Ok(());
                     };
                     selected

@@ -913,7 +913,7 @@ impl<'a> Binder<'a> {
             right_key_fields,
             fields: fields.clone(),
             columns,
-            condition,
+            condition: condition.map(std::sync::Arc::new),
         };
         self.narrow_join_inputs(&mut left, &mut right, &spec)?;
         Ok(Node {

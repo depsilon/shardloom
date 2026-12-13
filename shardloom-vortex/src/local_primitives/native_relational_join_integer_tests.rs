@@ -255,14 +255,14 @@ fn dense_integer_join_other_shapes_keep_existing_native_paths() {
         };
         let mut binding = signed_spec(kind);
         if shape == "condition" {
-            binding.condition = Some(Condition {
+            binding.condition = Some(std::sync::Arc::new(Condition {
                 expression: Expression::new(
                     DType::Bool(Nullability::NonNullable),
                     super::super::super::native_relational_expression::Kind::Literal(true.into()),
                 ),
                 fields: vec![],
                 columns: vec![],
-            });
+            }));
         }
         if shape == "composite" {
             binding.left_keys.push("id".into());

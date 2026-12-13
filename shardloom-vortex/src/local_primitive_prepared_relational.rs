@@ -655,11 +655,11 @@ enum NodeKind {
     },
     Project {
         input: Box<Node>,
-        expressions: Vec<native_relational_expression::Expression>,
+        expressions: BoundExpressions,
     },
     Filter {
         input: Box<Node>,
-        predicate: native_relational_expression::Expression,
+        predicate: BoundPredicate,
     },
     Sort {
         input: Box<Node>,
@@ -711,14 +711,19 @@ enum NodeKind {
     },
 }
 
+// Binding owns each program exclusively while narrowing demand. Once
+// prepared, the caller and range workers share its exact compiled kernels.
+type BoundExpressions = std::sync::Arc<Vec<native_relational_expression::Expression>>;
+type BoundPredicate = std::sync::Arc<native_relational_expression::Expression>;
+
 struct PipelineStage {
     fields: Vec<(String, DType)>,
     kind: PipelineKind,
 }
 
 enum PipelineKind {
-    Project(Vec<native_relational_expression::Expression>),
-    Filter(native_relational_expression::Expression),
+    Project(BoundExpressions),
+    Filter(BoundPredicate),
     Limit { offset: usize, count: usize },
     Observe(Box<BoundObservation>),
     ApplicationBatch(Box<application::Spec>),
@@ -730,10 +735,7 @@ impl PipelineKind {
     }
 }
 
-type BoundProjection = (
-    Vec<(String, DType)>,
-    Vec<native_relational_expression::Expression>,
-);
+type BoundProjection = (Vec<(String, DType)>, BoundExpressions);
 
 struct BoundObservation {
     name: String,

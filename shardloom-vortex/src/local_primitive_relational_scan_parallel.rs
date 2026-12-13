@@ -11,25 +11,14 @@ use super::super::{
 use super::batch_input::parallel as parquet;
 use super::{
     ArrayRef, DType, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
-    NativeExecutionContext, Node, NodeKind, PreparedVortexRelational, PreparedVortexSource,
-    ReservedVec, Result, ScanSource, add, failed, ranges, scan,
+    NativeExecutionContext, Node, NodeKind, PipelineKind, PipelineStage, PreparedVortexRelational,
+    PreparedVortexSource, ReservedVec, Result, ScanSource, add, failed, ranges, scan,
     source_path::{self, Probes, Step},
-    transform,
 };
 use std::{ops::Range, sync::Arc};
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
 const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
-
-enum WorkerTransformKind {
-    Project(Vec<super::native_relational_expression::Expression>),
-    Filter(super::native_relational_expression::Expression),
-}
-
-struct WorkerTransform {
-    fields: Vec<(String, DType)>,
-    kind: WorkerTransformKind,
-}
 
 #[allow(clippy::large_enum_variant)]
 pub(super) enum ParallelAggregateOutcome {
@@ -81,33 +70,26 @@ impl<'n, 'p> SourceChain<'n, 'p> {
         })
     }
 
-    /// Only worker tasks need owned expressions. Keep scan plans, fields and
-    /// steps borrowed until the source and available resources admit workers.
-    fn worker_transforms(&self) -> Option<Vec<WorkerTransform>> {
+    // The declaration owns the compiled expressions. Workers need only
+    // their handles and the output names for each admitted step.
+    fn worker_transforms(&self) -> Vec<PipelineStage> {
         let mut transforms = Vec::new();
         for step in self.steps.iter().rev() {
             let (fields, kind) = match *step {
                 Step::ProjectionKernel => continue,
                 Step::Project(fields, expressions) => {
-                    let cloned = expressions
-                        .iter()
-                        .map(
-                            super::native_relational_expression::Expression::try_clone_for_parallel,
-                        )
-                        .collect::<Option<Vec<_>>>()?;
-                    (fields, WorkerTransformKind::Project(cloned))
+                    (fields, PipelineKind::Project(Arc::clone(expressions)))
                 }
-                Step::Filter(fields, predicate) => (
-                    fields,
-                    WorkerTransformKind::Filter(predicate.try_clone_for_parallel()?),
-                ),
+                Step::Filter(fields, predicate) => {
+                    (fields, PipelineKind::Filter(Arc::clone(predicate)))
+                }
             };
-            transforms.push(WorkerTransform {
+            transforms.push(PipelineStage {
                 fields: fields.to_vec(),
                 kind,
             });
         }
-        Some(transforms)
+        transforms
     }
 
     fn record_projections(&self, metrics: &Metrics<'_>) -> Result<()> {
@@ -118,31 +100,6 @@ impl<'n, 'p> SourceChain<'n, 'p> {
         }
         Ok(())
     }
-}
-
-fn apply_worker_transforms(
-    transforms: &[WorkerTransform],
-    mut array: ArrayRef,
-    context: &NativeExecutionContext<'_>,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<()> {
-    for stage in transforms {
-        context.check_cancelled()?;
-        array = match &stage.kind {
-            WorkerTransformKind::Project(expressions) => {
-                transform::project_array(&stage.fields, expressions, &array, context)?
-            }
-            WorkerTransformKind::Filter(predicate) => {
-                let Some(selected) =
-                    transform::filter_array(predicate, &stage.fields, &array, context)?
-                else {
-                    return Ok(());
-                };
-                selected
-            }
-        };
-    }
-    consume(array)
 }
 
 enum Target<'a> {
@@ -156,7 +113,7 @@ enum Target<'a> {
 struct Admitted<'a> {
     target: Target<'a>,
     ranges: ranges::Admission,
-    transforms: Vec<WorkerTransform>,
+    transforms: Vec<PipelineStage>,
 }
 
 impl SourceChain<'_, '_> {
@@ -214,17 +171,17 @@ impl SourceChain<'_, '_> {
         }) else {
             return Ok(None);
         };
-        Ok(self.worker_transforms().map(|transforms| Admitted {
+        Ok(Some(Admitted {
             target,
             ranges,
-            transforms,
+            transforms: self.worker_transforms(),
         }))
     }
 }
 
 /// Copy bound expressions and projection fields once and share them with all ranges.
 struct WorkerScan {
-    transforms: Vec<WorkerTransform>,
+    transforms: Vec<PipelineStage>,
     columns: Vec<String>,
     fields: Vec<(String, DType)>,
     residual: Option<MaterializedPredicateEvaluator>,
@@ -311,7 +268,16 @@ impl WorkerScan {
             probes: &self.probes,
             batch_rows: self.batch_rows,
         };
-        let mut apply = |array| apply_worker_transforms(&self.transforms, array, context, consume);
+        let mut apply = |mut array| {
+            for stage in &self.transforms {
+                context.check_cancelled()?;
+                let Some(selected) = stage.apply_expression(&array, context)? else {
+                    return Ok(());
+                };
+                array = selected;
+            }
+            consume(array)
+        };
         let mut accept = |array| delivery.accept(&array, context, &mut read.counts, &mut apply);
         match reader {
             Reader::File(file, plan) => {
@@ -624,10 +590,7 @@ pub(super) fn try_run_parallel_join<'a>(
     let Some(admitted) = chain.admit(prepared, context, metrics)? else {
         return Ok(Some(join));
     };
-    let mut sealed = match join.try_into_sealed_parallel(&left.fields, context)? {
-        Ok(sealed) => Arc::new(sealed),
-        Err(join) => return Ok(Some(join)),
-    };
+    let mut sealed = Arc::new(join.into_sealed_parallel(&left.fields, context)?);
     let mut matches = Vec::new();
     admitted.execute(
         &chain,

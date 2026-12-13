@@ -395,6 +395,110 @@ class NativeParquetAggAndJoinFilterTests(unittest.TestCase):
             finally:
                 native_sess.close()
 
+    def test_bound_date_and_json_expressions_share_the_same_range_grants(self) -> None:
+        import shardloom as sl
+
+        # An uneven final range and repeated values crossing row groups.
+        size = 16_387
+        years = [2026 if i % 2 else 2025 for i in range(size)]
+        selected = (2026, 2025, 2026)
+        ids = [range(group, size, 3) for group in range(3)]
+        totals = [sum(years[i] for i in rows) for rows in ids]
+        filtered = [sum(i for i in rows if years[i] == 2026) for rows in ids]
+        matched = [sum(i for i in rows if years[i] == year) for rows, year in zip(ids, selected)]
+        with tempfile.TemporaryDirectory() as directory:
+            parquet = Path(directory) / "events.parquet"
+            vortex = parquet.with_suffix(".vortex")
+            dimension = Path(directory) / "years.parquet"
+            self.pq.write_table(self.pa.table({
+                "id": range(size),
+                "g": [i % 3 for i in range(size)],
+                "ds": [f"{year}-05-19" for year in years],
+                "j": ['{"a":1}' if year == 2026 else '{"a":2}' for year in years],
+            }), parquet, row_group_size=4096)
+            self.pq.write_table(self.pa.table({"g": range(3), "yy": selected}), dimension)
+            with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=1) as writer:
+                writer.read_parquet(parquet).write_vortex(vortex, check=True)
+            for lanes in (1, 4):
+                with sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=lanes) as ctx:
+                    for source in (parquet, vortex):
+                        date = "DATE_YEAR(CAST(ds AS date32))"
+                        requests = [
+                            ("project", ctx.sql(
+                                f"SELECT g, SUM({date}) AS n FROM '{source}' GROUP BY g ORDER BY g"
+                            ), totals),
+                            ("frame", ctx.read(source).select("g", date + " AS yy")
+                             .group_by("g").agg(n="SUM(yy)").sort("g"), totals),
+                            ("filter", ctx.sql(
+                                f"SELECT g, SUM(id) AS n FROM '{source}' WHERE {date}=2026 GROUP BY g ORDER BY g"
+                            ), filtered),
+                            ("distinct", ctx.sql(
+                                f"SELECT g, COUNT(DISTINCT JSON_EXTRACT(j,'$.a')) AS n FROM '{source}' "
+                                "GROUP BY g ORDER BY g"
+                            ), [2, 2, 2]),
+                            ("join", ctx.sql(
+                                f"SELECT e.g AS g, SUM(e.id) AS n FROM '{source}' AS e "
+                                f"INNER JOIN '{dimension}' AS y ON e.g=y.g AND DATE_YEAR(CAST(e.ds AS date32))=y.yy "
+                                "GROUP BY e.g ORDER BY e.g"
+                            ), matched),
+                        ]
+                        for kind, request, expected in requests:
+                            with self.subTest(lanes=lanes, source=source.name, kind=kind):
+                                result = request.collect(check=True)
+                                self.assertEqual(result.to_rows(), tuple(
+                                    {"g": g, "n": value} for g, value in enumerate(expected)
+                                ))
+                                self.assertFalse(result.fallback_attempted)
+                                for workers in (result.source_workers, result.operator_workers):
+                                    self.assertLessEqual(workers, lanes)
+                                    self.assertGreaterEqual(workers, 2 if lanes > 1 else 1)
+
+    def test_variant_vector_and_timestamp_programs_survive_a_late_range_error(self) -> None:
+        import shardloom as sl
+        from shardloom.errors import ShardLoomCommandError
+        if __package__:
+            from .test_native_variant_expression_binding import _fixture
+        else:
+            from test_native_variant_expression_binding import _fixture
+
+        size = 16_387
+        tile, reference = _fixture(149)
+        table = self.pa.concat_tables([tile] * (size // len(reference) + 1)).slice(0, size).combine_chunks()
+        vectors = [None if i % 7 == 0 else [3.0, 4.0] if i % 2 else [0.0, 0.0] for i in range(size)]
+        table = table.append_column("v", self.pa.array(vectors, self.pa.list_(self.pa.float32(), 2)))
+        table = table.append_column("ds", self.pa.array(["2026-05-19"] * (size - 1) + ["bad"]))
+        expected = {
+            "total": sum(reference[i % len(reference)]["n"] or 0 for i in range(size)),
+            "present": sum(vector is not None for vector in vectors),
+            "norms": 2,
+            "parsed": size - 1,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            parquet = Path(directory) / "mixed.parquet"
+            vortex = parquet.with_suffix(".vortex")
+            self.pq.write_table(table, parquet, row_group_size=4096)
+            with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=1) as writer:
+                writer.from_arrow_table(table).write_vortex(vortex, check=True)
+            for lanes in (1, 4):
+                with sl.context(transport="native", memory_bytes=256 << 20, max_parallelism=lanes) as ctx:
+                    for path in (parquet, vortex):
+                        with self.subTest(lanes=lanes, source=path.name):
+                            with self.assertRaisesRegex(ShardLoomCommandError, "declared format") as caught:
+                                ctx.sql(
+                                    f"SELECT COUNT(STRPTIME(ds, '%Y-%m-%d')) AS n FROM '{path}'"
+                                ).collect(check=True)
+                            self.assertFalse(caught.exception.envelope.fallback.attempted)
+                            result = ctx.sql(
+                                "SELECT SUM(TRY_VARIANT_GET(payload,'$.number','int64')) AS total, "
+                                "COUNT(VECTOR_NORM(v)) AS present, COUNT(DISTINCT VECTOR_NORM(v)) AS norms, "
+                                f"COUNT(TRY_STRPTIME(ds,'%Y-%m-%d')) AS parsed FROM '{path}'"
+                            ).collect(check=True)
+                            self.assertEqual(result.to_rows(), (expected,))
+                            self.assertFalse(result.fallback_attempted)
+                            if lanes > 1:
+                                self.assertGreaterEqual(result.source_workers, 2)
+                                self.assertGreaterEqual(result.operator_workers, 2)
+
     def test_aliased_join_reads_the_right_key_and_skips_an_empty_probe_on_both_surfaces(self) -> None:
         import shardloom as sl
 

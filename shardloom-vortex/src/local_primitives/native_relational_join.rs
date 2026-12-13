@@ -23,6 +23,7 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[derive(Clone)]
 pub(super) struct Spec {
     pub(super) kind: Kind,
     /// When present, the last key is ordered and preceding keys partition it.
@@ -35,31 +36,7 @@ pub(super) struct Spec {
     /// Prepared inputs preserve checks for every declared selected column.
     /// This mask controls only which checked payloads reach the consumer.
     pub(super) retained: Option<Vec<bool>>,
-    pub(super) condition: Option<Condition>,
-}
-
-impl Spec {
-    pub(super) fn try_clone_for_parallel(&self) -> Option<Self> {
-        let condition = match &self.condition {
-            Some(condition) => Some(Condition {
-                expression: condition.expression.try_clone_for_parallel()?,
-                fields: condition.fields.clone(),
-                columns: condition.columns.clone(),
-            }),
-            None => None,
-        };
-        Some(Self {
-            kind: self.kind,
-            asof: self.asof,
-            left_keys: self.left_keys.clone(),
-            right_keys: self.right_keys.clone(),
-            right_key_fields: self.right_key_fields.clone(),
-            fields: self.fields.clone(),
-            columns: self.columns.clone(),
-            retained: self.retained.clone(),
-            condition,
-        })
-    }
+    pub(super) condition: Option<std::sync::Arc<Condition>>,
 }
 
 pub(super) struct Condition {
@@ -269,15 +246,13 @@ impl<'a> Join<'a> {
         context.check_cancelled()
     }
 
-    pub(super) fn try_into_sealed_parallel(
+    pub(super) fn into_sealed_parallel(
         mut self,
         left_fields: &[(String, DType)],
         context: &NativeExecutionContext<'_>,
-    ) -> Result<std::result::Result<SealedJoin, Self>> {
+    ) -> Result<SealedJoin> {
         self.finish_build(context)?;
-        let Some(spec) = self.spec.try_clone_for_parallel() else {
-            return Ok(Err(self));
-        };
+        let spec = self.spec.clone();
         if self.spec.condition.is_none() {
             self.integer.prepare_from_fields(
                 &spec,
@@ -288,14 +263,14 @@ impl<'a> Join<'a> {
             )?;
         }
         let membership = self.membership.map(RowSet::into_shared);
-        Ok(Ok(SealedJoin {
+        Ok(SealedJoin {
             spec,
             right: self.right,
             index: self.index,
             matched: self.matched,
             membership,
             integer: self.integer,
-        }))
+        })
     }
 
     pub(super) fn finish_build(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {

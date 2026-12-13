@@ -92,10 +92,7 @@ fn exact_dense_membership_forwards_the_whole_credited_column_until_last_use() {
                         "key".to_owned(),
                         DType::Primitive(PType::I64, Nullability::Nullable),
                     )];
-                    let sealed = join
-                        .try_into_sealed_parallel(&fields, context)?
-                        .ok()
-                        .unwrap();
+                    let sealed = join.into_sealed_parallel(&fields, context)?;
                     sealed.consume_sealed(input, None, context, 4, &mut consume)?
                 } else {
                     join.consume(input, context, 4, &mut consume)?

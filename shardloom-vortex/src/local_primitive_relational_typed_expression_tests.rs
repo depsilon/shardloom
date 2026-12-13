@@ -718,7 +718,7 @@ fn native_typed_expressions_encoded_arrays_and_final_output_credit_ownership() {
         panic!("project test plan")
     };
     let mut output = Vec::new();
-    for bound in expressions {
+    for bound in expressions.iter() {
         output.push(
             prepared
                 .session

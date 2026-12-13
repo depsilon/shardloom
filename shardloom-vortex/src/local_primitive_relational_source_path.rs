@@ -4,10 +4,9 @@
 use std::borrow::Cow;
 
 use super::{
-    DType, Node, NodeKind, PipelineKind, PipelineStage, PreparedVortexRelational, ScanSource,
-    native_relational_expression::{Expression, Kind},
-    native_relational_probe_filter::ProbeRuntimeFilter,
-    scan, transform,
+    BoundExpressions, BoundPredicate, DType, Node, NodeKind, PipelineKind, PipelineStage,
+    PreparedVortexRelational, ScanSource, native_relational_expression::Kind,
+    native_relational_probe_filter::ProbeRuntimeFilter, scan, transform,
 };
 
 type Fields<'a> = &'a [(String, DType)];
@@ -16,8 +15,8 @@ pub(super) type Probes<'a> = Cow<'a, [ProbeRuntimeFilter]>;
 #[derive(Clone, Copy)]
 pub(super) enum Step<'a> {
     ProjectionKernel,
-    Project(Fields<'a>, &'a [Expression]),
-    Filter(Fields<'a>, &'a Expression),
+    Project(Fields<'a>, &'a BoundExpressions),
+    Filter(Fields<'a>, &'a BoundPredicate),
 }
 
 impl<'a> Step<'a> {
@@ -51,15 +50,18 @@ impl<'a> Step<'a> {
         }
         if let Self::Project(fields, exprs) = self {
             let source = |name: &str| {
-                fields.iter().zip(exprs).find_map(|((output, _), expr)| {
-                    if output == name
-                        && let Kind::Column(input) = &expr.kind
-                    {
-                        Some(input.as_str())
-                    } else {
-                        None
-                    }
-                })
+                fields
+                    .iter()
+                    .zip(exprs.iter())
+                    .find_map(|((output, _), expr)| {
+                        if output == name
+                            && let Kind::Column(input) = &expr.kind
+                        {
+                            Some(input.as_str())
+                        } else {
+                            None
+                        }
+                    })
             };
             if probes
                 .iter()
