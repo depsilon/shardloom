@@ -1,6 +1,6 @@
 //! Primitive spill permission and once-only replay survive the public writer.
 
-use super::{complete_result, run_facade, unique_vortex_binding_dir};
+use super::{TestDir, complete_result, run_facade};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -8,12 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-struct Fixture(PathBuf);
+struct Fixture(TestDir);
 
 impl Fixture {
     fn new() -> Self {
-        let root = unique_vortex_binding_dir("primitive-fanout");
-        fs::create_dir(&root).unwrap();
+        let root = TestDir::new("primitive-fanout");
         fs::copy(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex"),
@@ -103,12 +102,6 @@ impl Fixture {
             serde_json::from_str(&stdout)
                 .unwrap_or_else(|error| panic!("invalid completed report: {error}: {stdout}")),
         )
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

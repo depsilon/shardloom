@@ -1,3 +1,7 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
 use std::process::Command;
 
 mod support;
@@ -84,6 +88,8 @@ fn run_case(case: &EnvelopeCase<'_>) {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn representative_cli_json_paths_keep_typed_envelope_contract() {
+    let dir = TestDir::new("typed-envelope");
+    let checkpoint = dir.join("live-hybrid-checkpoint");
     let cases = [
         EnvelopeCase {
             name: "status success",
@@ -661,7 +667,7 @@ fn representative_cli_json_paths_keep_typed_envelope_contract() {
             name: "live hybrid durable checkpoint runtime success",
             args: &[
                 "live-hybrid-durable-checkpoint-smoke",
-                "target/typed-envelope-live-hybrid-checkpoint",
+                checkpoint.to_str().unwrap(),
                 "--memory-gb",
                 "4",
                 "--max-parallelism",

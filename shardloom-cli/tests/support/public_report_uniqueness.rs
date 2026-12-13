@@ -1,20 +1,8 @@
 //! Completed shared primitive writers emit one value per report key.
 
-use super::{complete_result, run_facade, unique_vortex_binding_dir};
+use super::{TestDir, complete_result, run_facade};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::{Path, PathBuf},
-};
-
-struct Fixture(PathBuf);
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::{collections::BTreeSet, fs, path::Path};
 
 fn unique_fields(envelope: &Value) {
     assert_eq!(envelope["status"], "success", "{envelope}");
@@ -54,9 +42,8 @@ fn assert_native_output(path: &Path) {
 
 #[test]
 fn nested_primitive_writes_emit_unique_complete_reports_for_single_and_fanout_sinks() {
-    let root = Fixture(unique_vortex_binding_dir("unique-writer-reports"));
-    fs::create_dir(&root.0).unwrap();
-    let source = root.0.join("source.csv");
+    let root = TestDir::new("unique-writer-reports");
+    let source = root.join("source.csv");
     fs::write(
         &source,
         "id,group_key,category\n1,1,alpha\n2,2,beta\n3,3,港\n",
@@ -81,8 +68,8 @@ fn nested_primitive_writes_emit_unique_complete_reports_for_single_and_fanout_si
             "jsonl",
             "csv",
         ] {
-            let target = root.0.join(format!("output-{fanout}.{format}"));
-            let secondary = root.0.join(format!("fanout-{format}.jsonl"));
+            let target = root.join(format!("output-{fanout}.{format}"));
+            let secondary = root.join(format!("fanout-{format}.jsonl"));
             let request = format!("write_{format}");
             let extra = format!("jsonl={}", secondary.display());
             let mut args = vec![

@@ -1,8 +1,11 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
 use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn run_shardloom_json(args: &[String]) -> Output {
@@ -21,25 +24,8 @@ fn field(key: &str, value: &str) -> String {
     format!("{{\"key\":\"{key}\",\"value\":\"{value}\"}}")
 }
 
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "shardloom-{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
-}
-
-fn temp_dir(prefix: &str) -> PathBuf {
-    let path = temp_path(prefix, "dir");
-    fs::create_dir(&path).expect("create temp dir");
-    path
-}
-
-fn write_safe_delta_log_fixture() -> PathBuf {
-    let path = temp_path("delta-safe-log", "json");
+fn write_safe_delta_log_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("delta-safe-log.json");
     let log = r#"{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
 {"metaData":{"id":"delta-orders-fixture","name":"orders","schemaString":"{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\"}]}","partitionColumns":["region"],"configuration":{"delta.appendOnly":"true"}}}
 {"add":{"path":"region=us/part-000.parquet","partitionValues":{"region":"us"},"size":42,"modificationTime":1770000000000,"dataChange":true,"stats":"{\"numRecords\":2}"}}
@@ -49,8 +35,8 @@ fn write_safe_delta_log_fixture() -> PathBuf {
     path
 }
 
-fn write_blocked_delta_log_fixture() -> PathBuf {
-    let path = temp_path("delta-blocked-log", "json");
+fn write_blocked_delta_log_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("delta-blocked-log.json");
     let log = r#"{"protocol":{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["deletionVectors"],"writerFeatures":["deletionVectors"]}}
 {"metaData":{"id":"delta-dv-fixture","name":"orders","schemaString":"{}","partitionColumns":[],"configuration":{}}}
 {"add":{"path":"part-000.parquet","deletionVector":{"storageType":"u","pathOrInlineDv":"abc","offset":1,"sizeInBytes":3,"cardinality":1}}}
@@ -61,8 +47,8 @@ fn write_blocked_delta_log_fixture() -> PathBuf {
     path
 }
 
-fn write_malformed_delta_protocol_fixture() -> PathBuf {
-    let path = temp_path("delta-malformed-protocol-log", "json");
+fn write_malformed_delta_protocol_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("delta-malformed-protocol-log.json");
     let log = r#"{"protocol":{"minReaderVersion":1}}
 {"metaData":{"id":"delta-malformed-protocol-fixture","name":"orders","schemaString":"{}","partitionColumns":[],"configuration":{}}}
 "#;
@@ -70,11 +56,12 @@ fn write_malformed_delta_protocol_fixture() -> PathBuf {
     path
 }
 
-fn write_hudi_safe_timeline_fixture() -> (PathBuf, PathBuf) {
-    let timeline = temp_dir("hudi-safe-timeline");
+fn write_hudi_safe_timeline_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+    let timeline = dir.join("timeline");
+    fs::create_dir(&timeline).unwrap();
     write_empty_file(&timeline.join("20260101010101000.commit"));
     write_empty_file(&timeline.join("20260102020202000.commit"));
-    let metadata = temp_path("hudi-safe-metadata", "json");
+    let metadata = dir.join("hudi-safe-metadata.json");
     fs::write(
         &metadata,
         r#"{
@@ -89,12 +76,13 @@ fn write_hudi_safe_timeline_fixture() -> (PathBuf, PathBuf) {
     (timeline, metadata)
 }
 
-fn write_hudi_blocked_timeline_fixture() -> (PathBuf, PathBuf) {
-    let timeline = temp_dir("hudi-blocked-timeline");
+fn write_hudi_blocked_timeline_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+    let timeline = dir.join("timeline");
+    fs::create_dir(&timeline).unwrap();
     write_empty_file(&timeline.join("20260101010101000.commit.requested"));
     write_empty_file(&timeline.join("20260102020202000.deltacommit"));
     write_empty_file(&timeline.join("20260103030303000.compaction.inflight"));
-    let metadata = temp_path("hudi-blocked-metadata", "json");
+    let metadata = dir.join("hudi-blocked-metadata.json");
     fs::write(
         &metadata,
         r#"{
@@ -117,7 +105,8 @@ fn write_non_empty_file(path: &Path) {
 
 #[test]
 fn delta_log_metadata_read_smoke_exposes_safe_local_log_summary() {
-    let path = write_safe_delta_log_fixture();
+    let dir = TestDir::new("safe-delta-log");
+    let path = write_safe_delta_log_fixture(&dir);
     let path_arg = path.to_string_lossy().to_string();
     let args = vec![
         "delta-log-metadata-read-smoke".to_string(),
@@ -178,7 +167,8 @@ fn delta_log_metadata_read_smoke_exposes_safe_local_log_summary() {
 
 #[test]
 fn delta_log_metadata_read_smoke_blocks_unadmitted_runtime_features() {
-    let path = write_blocked_delta_log_fixture();
+    let dir = TestDir::new("blocked-delta-log");
+    let path = write_blocked_delta_log_fixture(&dir);
     let args = vec![
         "delta-log-metadata-read-smoke".to_string(),
         path.to_string_lossy().to_string(),
@@ -215,7 +205,8 @@ fn delta_log_metadata_read_smoke_blocks_unadmitted_runtime_features() {
 
 #[test]
 fn delta_log_metadata_read_smoke_blocks_protocol_actions_missing_versions() {
-    let path = write_malformed_delta_protocol_fixture();
+    let dir = TestDir::new("malformed-delta-protocol");
+    let path = write_malformed_delta_protocol_fixture(&dir);
     let args = vec![
         "delta-log-metadata-read-smoke".to_string(),
         path.to_string_lossy().to_string(),
@@ -245,7 +236,8 @@ fn delta_log_metadata_read_smoke_blocks_protocol_actions_missing_versions() {
 
 #[test]
 fn hudi_timeline_metadata_read_smoke_exposes_safe_local_metadata_summary() {
-    let (timeline, metadata) = write_hudi_safe_timeline_fixture();
+    let dir = TestDir::new("hudi-safe-timeline");
+    let (timeline, metadata) = write_hudi_safe_timeline_fixture(&dir);
     let timeline_arg = timeline.to_string_lossy().to_string();
     let metadata_arg = metadata.to_string_lossy().to_string();
     let args = vec![
@@ -317,7 +309,9 @@ fn hudi_timeline_metadata_read_smoke_exposes_safe_local_metadata_summary() {
 
 #[test]
 fn hudi_timeline_metadata_read_smoke_does_not_count_marker_sizes_as_bytes_read() {
-    let timeline = temp_dir("hudi-non-empty-marker-timeline");
+    let dir = TestDir::new("hudi-non-empty-marker-timeline");
+    let timeline = dir.join("timeline");
+    fs::create_dir(&timeline).unwrap();
     write_non_empty_file(&timeline.join("20260101010101000.commit"));
     let args = vec![
         "hudi-timeline-metadata-read-smoke".to_string(),
@@ -344,7 +338,8 @@ fn hudi_timeline_metadata_read_smoke_does_not_count_marker_sizes_as_bytes_read()
 
 #[test]
 fn hudi_timeline_metadata_read_smoke_blocks_pending_and_table_service_paths() {
-    let (timeline, metadata) = write_hudi_blocked_timeline_fixture();
+    let dir = TestDir::new("hudi-blocked-timeline");
+    let (timeline, metadata) = write_hudi_blocked_timeline_fixture(&dir);
     let args = vec![
         "hudi-timeline-metadata-read-smoke".to_string(),
         timeline.to_string_lossy().to_string(),

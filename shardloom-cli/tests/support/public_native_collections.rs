@@ -4,15 +4,16 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
+    TestDir,
     complete_result::{field_value, rows},
-    local_primitive_struct_fixture, run_facade, unique_vortex_binding_dir,
+    local_primitive_struct_fixture, run_facade,
 };
 
-struct Collection(PathBuf);
+struct Collection(TestDir);
 
 impl Collection {
     fn new(fixture: &Path, parts: usize) -> Self {
-        let root = Self(unique_vortex_binding_dir("native-collection"));
+        let root = Self(TestDir::new("native-collection"));
         fs::create_dir_all(root.input()).unwrap();
         for index in 0..parts {
             fs::copy(
@@ -26,12 +27,6 @@ impl Collection {
 
     fn input(&self) -> PathBuf {
         self.0.join("input")
-    }
-}
-
-impl Drop for Collection {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

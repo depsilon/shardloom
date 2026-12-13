@@ -1,49 +1,13 @@
-use std::{
-    fs,
-    ops::Deref,
-    path::{Path, PathBuf},
-    process::Command,
-};
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
+use std::{fs, path::Path, process::Command};
 
 use rusqlite::Connection;
 
 fn field(key: &str, value: &str) -> String {
     format!("{{\"key\":\"{key}\",\"value\":\"{value}\"}}")
-}
-
-struct TempTestDir(PathBuf);
-
-impl Deref for TempTestDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TempTestDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempTestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn unique_target_dir(label: &str) -> TempTestDir {
-    let dir = std::env::temp_dir()
-        .join("shardloom-sqlite-smoke")
-        .join(format!(
-            "{label}-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("target dir");
-    TempTestDir(dir)
 }
 
 fn create_sqlite_fixture(path: &Path) {
@@ -121,7 +85,7 @@ fn run_json_error(args: &[String]) -> String {
 
 #[test]
 fn sqlite_declared_bytes_guard_source_and_preserve_existing_outputs() {
-    let dir = unique_target_dir("sqlite-explicit-byte-budget");
+    let dir = TestDir::new("sqlite-explicit-byte-budget");
     let source = dir.join("orders.sqlite");
     let export = dir.join("orders.jsonl");
     let roundtrip = dir.join("roundtrip.sqlite");
@@ -177,7 +141,7 @@ fn sqlite_declared_bytes_guard_source_and_preserve_existing_outputs() {
 
 #[test]
 fn sqlite_local_import_export_smoke_exports_jsonl_and_roundtrips_without_effects() {
-    let dir = unique_target_dir("sqlite-local-import-export-smoke");
+    let dir = TestDir::new("sqlite-local-import-export-smoke");
     let source_db = dir.join("orders.sqlite");
     let export_jsonl = dir.join("orders.jsonl");
     let roundtrip_db = dir.join("orders-roundtrip.sqlite");
@@ -250,7 +214,7 @@ fn sqlite_local_import_export_smoke_exports_jsonl_and_roundtrips_without_effects
 
 #[test]
 fn sqlite_local_import_export_smoke_blocks_blob_columns() {
-    let dir = unique_target_dir("sqlite-local-import-export-smoke-blob");
+    let dir = TestDir::new("sqlite-local-import-export-smoke-blob");
     let source_db = dir.join("blobs.sqlite");
     let export_jsonl = dir.join("blobs.jsonl");
     let roundtrip_db = dir.join("blobs-roundtrip.sqlite");
