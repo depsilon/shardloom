@@ -1063,6 +1063,21 @@ It leaves Cargo artifacts alone. Run `scripts/maintain_shared_cargo_target.py`
 explicitly for maintenance after checking that the shared target is idle and
 that no comparison needs the older builds.
 
+Use this narrower command to retire superseded debug test builds only.
+
+```sh
+python scripts/maintain_shared_cargo_target.py --workspace-tests-only --keep-workspace-hashes 1
+```
+
+Cargo metadata identifies the current workspace's test targets. A replacement
+must be a newer executable for the same package, target, compiler, profile,
+features and flags. A check-only build cannot displace a runnable test. Ties,
+ambiguous or incomplete fingerprints and extra files are preserved. A busy
+profile or incomplete open-file inventory blocks cleanup. Check the report's
+`skipped_busy` and `skipped_locked_profiles` before counting any removals.
+The test-only command leaves dependencies, incremental caches, other profiles
+and packaged runtimes in place.
+
 CLI integration tests use [TestDir](../../shardloom-cli/tests/support/test_dir.rs)
 to own the files created by a test and its child processes. Put inputs, outputs,
 sidecars and spill subdirectories under that owner. The owner creates a new

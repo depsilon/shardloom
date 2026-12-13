@@ -176,10 +176,19 @@ older archives. Every accepted candidate still requires the complete prior
 chain, linked inputs, saved results and distinct runtime products. Neither
 suite runs queries or shares a cached verdict.
 
-- `python -B -m unittest discover -s scripts -p test_shared_key_lookup_packet.py -v`
-- `python -B -m unittest discover -s scripts -p test_shared_numeric_values_packet.py -v`
+The [Python runner](../../scripts/run_python_test_shard.py) discovers
+`scripts/test_*.py`. Wheel, website and CI contract suites run in their
+dedicated jobs. Each other suite runs in its own process so expanded archive
+fixtures are released between suites. A failing suite fails the job. The
+three client test shards still supply their own evidence.
 
-- Commands: `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`; `python -B -m unittest discover -s scripts -p test_native_saved_operations.py -v`; `python -B -m unittest discover -s scripts -p test_local_io_packet.py -v`; `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03`; `python scripts/merge_python_test_shard_evidence.py`
+The Python job runs the following checks.
+
+- `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`
+- `python -B scripts/run_python_test_shard.py --script-tests`
+- `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03`
+- `python scripts/merge_python_test_shard_evidence.py`
+
 - Artifacts: `python-test-shard-*`; `target/python-test-evidence.json`; `python-test-evidence`
 - Release blockers: `Python tests`; `Python compile check`
 - Workflow markers: `needs:`; `python-test-shards`; `if: ${{ !cancelled() }}`; `actions/download-artifact@v8`; `merge-multiple: true`

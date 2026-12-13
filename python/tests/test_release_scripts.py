@@ -6240,17 +6240,51 @@ jobs:
         workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         doc = (REPO_ROOT / "docs/release/ci-gate-matrix.md").read_text(encoding="utf-8")
         self.assertEqual(module.lane_status(lane, workflow, doc)["status"], "passed")
-        commands = [command for command in lane.commands if "local_io" in command]
+        runner = self._load_script_module("run_python_test_shard.py", "isolated_script_suites")
+        suites = runner.script_test_files(REPO_ROOT)
+        expected = {path.name for path in SCRIPTS_DIR.glob("test_*.py")}
+        dedicated = set()
+        for pattern in runner.DEDICATED_PATTERNS:
+            files = {path.name for path in SCRIPTS_DIR.glob(pattern)}
+            self.assertTrue(files, pattern)
+            self.assertTrue(dedicated.isdisjoint(files), pattern)
+            dedicated.update(files)
+            self.assertRegex(workflow, rf"(?m)^ +run: python (?:-B )?-m unittest discover -s scripts -p '?{re.escape(pattern)}'?(?: -v)?$")
+        self.assertEqual(suites, sorted(expected - dedicated))
+        for suite in ("native_saved_operations", "local_io_packet", "shared_key_lookup_packet",
+                      "shared_numeric_values_packet", "maintain_shared_cargo_target"):
+            self.assertIn(f"test_{suite}.py", suites)
+        job = module.workflow_job_section(workflow, lane.job_id)
+        self.assertNotIn("unittest discover -s scripts", job)
+        commands = [command for command in lane.commands if "local_io" in command or "--script-tests" in command]
         self.assertEqual(len(commands), 2)
-        for family in ("shared_key_lookup", "shared_numeric_values"):
-            command = f"python -B -m unittest discover -s scripts -p test_{family}_packet.py -v"
-            self.assertIn(command, lane.commands)
-            commands.append(command)
         for command in commands:
             for replacement in ("echo omitted", f"echo skipped  # {command}", f"{command}\n        run: {command}"):
                 with self.subTest(command=command, replacement=replacement):
                     changed = workflow.replace(command, replacement)
                     self.assertEqual(module.lane_status(lane, changed, doc)["status"], "failed")
+
+    def test_script_suites_discover_new_files_and_propagate_child_failures(self) -> None:
+        runner = self._load_script_module("run_python_test_shard.py", "script_suite_runner")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            with self.assertRaisesRegex(SystemExit, "No script test files"):
+                runner.run_script_tests(root)
+            for name in ("test_new.py", "test_other.py", "test_ci_external.py", "helper.py"):
+                (scripts / name).write_text("", encoding="utf-8")
+            outcomes = (subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0))
+            with mock.patch.object(runner.subprocess, "run", side_effect=outcomes) as run, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(runner.run_script_tests(root), 1)
+            self.assertIn("test_new.py", errors.getvalue())
+            self.assertEqual(
+                [call.args[0] for call in run.call_args_list],
+                [[sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", name, "-v"]
+                 for name in ("test_new.py", "test_other.py")],
+            )
+            self.assertTrue(all(call.kwargs["cwd"] == root for call in run.call_args_list))
 
     def test_ci_gate_matrix_requires_windows_native_release_build(self) -> None:
         module = self._load_script_module(
