@@ -55,7 +55,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Inspect existing local artifacts instead of building them first.",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--packaged-cli", type=Path,
+        help="Use this staged CLI copy for package provenance with --skip-build.",
+    )
+    args = parser.parse_args()
+    if args.packaged_cli is not None and not args.skip_build:
+        parser.error("--packaged-cli requires --skip-build")
+    return args
 
 
 def resolve_under_repo(repo_root: Path, path: Path) -> Path:
@@ -341,7 +348,13 @@ def main() -> int:
         steps.append(run_step("build_python_artifacts", [sys.executable, "-m", "build", "python"], repo_root))
 
     binary_name = "shardloom.exe" if os.name == "nt" else "shardloom"
-    binary = repo_root / "target" / args.build_profile / binary_name
+    if args.packaged_cli is not None:
+        binary = resolve_under_repo(repo_root, args.packaged_cli)
+        if not binary.is_relative_to(repo_root) or binary.name != binary_name:
+            raise ValueError("packaged CLI must be a repository-local ShardLoom executable")
+    else:
+        from maintain_shared_cargo_target import resolve_cargo_target_dir
+        binary = resolve_cargo_target_dir(repo_root) / args.build_profile / binary_name
     python_artifacts = sorted((repo_root / "python" / "dist").glob("shardloom-*"))
 
     source_archive_path = output_dir / source_archive_name(source_ref)

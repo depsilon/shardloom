@@ -22,7 +22,7 @@ target/release-dry-run-proof/transcript.json
 
 The dry run performs these checks in order:
 
-- builds the local `shardloom` CLI binary with Cargo
+- builds the local `shardloom` CLI and locates it in Cargo's configured target directory
 - stages the Python package under `target/` with the built CLI in
   `shardloom/bin/<system-arch>/`
 - builds the Python wheel and sdist from the staged package tree
@@ -42,7 +42,11 @@ The dry run performs these checks in order:
 - runs a scoped `ctx.range(...).write(local_jsonl)` engine-native generated-source output smoke from
   the clean installed wheel
 - records that benchmark smoke is not required for package-channel proof
-- runs `scripts/release_provenance_dry_run.py --skip-build`
+- runs `scripts/release_provenance_dry_run.py --skip-build` against the CLI copy staged for the wheel
+
+Each run creates fresh destinations for the two generated-source writes. It checks the complete
+rows, the commit, native I/O certificate and execution owner before removing those temporary files.
+It leaves earlier output files untouched. The installed smoke checks still run under Python optimization.
 
 The transcript records command return codes, bounded stdout/stderr excerpts, local wheel path, CLI
 binary path, bundled CLI resource path, clean venv path, `wheel_client_resolved_bundled_cli`, and

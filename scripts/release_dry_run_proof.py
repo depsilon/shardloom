@@ -20,10 +20,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
 
+from maintain_shared_cargo_target import resolve_cargo_target_dir
 from release_feature_contract import RELEASE_USER_SURFACE_EXAMPLE_FEATURES
 from local_python_example_evidence import RESULT_MARKERS, UNSUPPORTED_MARKERS, marker_present
 
@@ -175,10 +177,28 @@ def conda_env_python(env_dir: Path) -> Path:
 
 
 def shardloom_binary(repo_root: Path) -> Path:
-    binary = repo_root / "target" / "debug" / "shardloom"
-    if os.name == "nt":
-        binary = binary.with_suffix(".exe")
-    return binary
+    return resolve_cargo_target_dir(repo_root) / "debug" / bundled_cli_executable_name()
+
+
+def bundled_client_smoke(*, capabilities: bool) -> str:
+    """Verify the actual installed package supplies the executable, even under python -O."""
+    script = """
+from pathlib import Path
+import shardloom
+client = shardloom.ShardLoomClient()
+binary = Path(client.binary_command()[0]).resolve()
+if not binary.is_relative_to(Path(shardloom.__file__).resolve().parent / 'bin'):
+    raise AssertionError(binary)
+smoke = client.smoke_check()
+if smoke.fallback_attempted is not False:
+    raise AssertionError('unexpected fallback attempt')
+print('bundled_cli_resolved=True')
+print('binary_command=' + str(binary))
+print('fallback_attempted=' + str(smoke.fallback_attempted))
+"""
+    if capabilities:
+        script += "print('capabilities_command=' + client.capabilities().command)\n"
+    return script
 
 
 def bundled_cli_platform_tag() -> str:
@@ -707,24 +727,28 @@ def native_output_runtime_script(output_path: Path, declaration: str, expected: 
     Select its transport explicitly; native-wheel proof is a separate CI gate.
     """
     output_arg = json.dumps(str(output_path))
-    return (
-        "import json; from pathlib import Path; "
-        "from shardloom import context; "
-        "ctx=context(memory_gb=4, max_parallelism=2, transport='subprocess'); "
-        f"report={declaration}.write("
-        f"{output_arg}, allow_overwrite=True); "
-        "assert report.envelope.status == 'success', report.envelope.human_text; "
-        "assert report.output_commit_status == 'committed'; "
-        "assert report.fallback_attempted is False and report.external_engine_invoked is False; "
-        f"actual=[json.loads(line) for line in Path({output_arg}).read_text().splitlines()]; "
-        f"assert actual == {expected!r}, actual; "
-        "print('native_result_rows_validated=' + str(len(actual))); "
-        "print('output_commit_status=' + report.output_commit_status); "
-        "print('native_io_certificate_status=' + str(report.native_io_certificate_status)); "
-        "print('fallback_attempted=' + str(report.fallback_attempted)); "
-        "print('external_engine_invoked=' + str(report.external_engine_invoked)); "
-        "print('claim_gate_status=' + report.claim_gate_status)"
-    )
+    return f"""
+import json
+from pathlib import Path
+from shardloom import context
+with context(memory_gb=4, max_parallelism=2, transport='subprocess') as ctx:
+    report = {declaration}.write({output_arg}, allow_overwrite=False)
+if report.envelope.status != 'success':
+    raise AssertionError(report.envelope.human_text)
+if report.output_commit_status != 'committed' or report.native_io_certificate_status != 'certified':
+    raise AssertionError('expected committed, certified output')
+if report.fallback_attempted is not False or report.external_engine_invoked is not False:
+    raise AssertionError('unexpected fallback or external engine')
+actual = [json.loads(line) for line in Path({output_arg}).read_text(encoding='utf-8').splitlines()]
+if actual != {expected!r}:
+    raise AssertionError(actual)
+print('native_result_rows_validated=' + str(len(actual)))
+print('output_commit_status=' + report.output_commit_status)
+print('native_io_certificate_status=' + str(report.native_io_certificate_status))
+print('fallback_attempted=' + str(report.fallback_attempted))
+print('external_engine_invoked=' + str(report.external_engine_invoked))
+print('claim_gate_status=' + report.claim_gate_status)
+"""
 
 
 def generated_user_rows_runtime_script(output_path: Path) -> str:
@@ -736,6 +760,24 @@ def generated_range_runtime_script(output_path: Path) -> str:
     return native_output_runtime_script(
         output_path, "ctx.range(0, 8, column='id')", [{'id': value} for value in range(8)]
     )
+
+
+def generated_output_steps(
+    repo_root: Path, proof_dir: Path, clean_python: Path, env: dict[str, str],
+) -> list[dict[str, Any]]:
+    # A completed proof is durable in the transcript. Create-only destinations
+    # also work on platforms without generation-conditional replacement.
+    with tempfile.TemporaryDirectory(prefix="generated-", dir=proof_dir) as directory:
+        return [
+            run_step(
+                name=f"generated_source_{kind}_local_output_runtime",
+                command=[str(clean_python), "-c", build(Path(directory) / f"{kind}.jsonl")],
+                cwd=repo_root,
+                env=env,
+            )
+            for kind, build in (("user_rows", generated_user_rows_runtime_script),
+                                ("range", generated_range_runtime_script))
+        ]
 
 
 def remove_tree_under_repo(repo_root: Path, path: Path) -> None:
@@ -764,8 +806,6 @@ def main() -> int:
     proof_artifact_dir = repo_root / "target" / "release-dry-run-proof"
     package_stage_dir = proof_artifact_dir / "python-package-stage"
     dist_dir = package_stage_dir / "dist"
-    generated_user_rows_output = proof_artifact_dir / "generated-user-rows.jsonl"
-    generated_range_output = proof_artifact_dir / "generated-range.jsonl"
     clean_conda_status = "not_run_prerequisite_failed"
     clean_conda_tool: Path | None = None
     try:
@@ -803,10 +843,12 @@ def main() -> int:
             cwd=repo_root,
         )
     )
-    steps.append(
-        stage_python_package_with_bundled_cli(repo_root, package_stage_dir, binary)
-    )
+    staged = stage_python_package_with_bundled_cli(repo_root, package_stage_dir, binary)
+    steps.append(staged)
     if all(step["returncode"] == 0 for step in steps):
+        # Keep smoke and provenance on the exact copy supplied to the wheel.
+        # Another checkout can replace the shared Cargo binary during this run.
+        binary = repo_root / staged["bundled_cli_resource"]
         steps.append(build_python_artifacts(repo_root, package_stage_dir, dist_dir, package_python))
     steps.append(
         run_step(
@@ -861,19 +903,7 @@ def main() -> int:
             command=[
                 str(clean_python),
                 "-c",
-                            (
-                                "from shardloom import ShardLoomClient; "
-                                "client=ShardLoomClient(); "
-                                "binary=client.binary_command()[0]; "
-                                "is_bundled='/shardloom/bin/' in binary.replace('\\\\\\\\', '/'); "
-                                "assert is_bundled, binary; "
-                                "smoke=client.smoke_check(); "
-                                "caps=client.capabilities(); "
-                                "print('bundled_cli_resolved=' + str(is_bundled)); "
-                                "print('binary_command=' + binary); "
-                                "print('fallback_attempted=' + str(smoke.fallback_attempted)); "
-                                "print('capabilities_command=' + caps.command)"
-                ),
+                bundled_client_smoke(capabilities=True),
             ],
             cwd=repo_root,
             env=smoke_env,
@@ -924,16 +954,7 @@ def main() -> int:
                         command=[
                             str(clean_conda_python),
                             "-c",
-                            (
-                                "from shardloom import ShardLoomClient; "
-                                "client=ShardLoomClient(); "
-                                "binary=client.binary_command()[0]; "
-                                "is_bundled='/shardloom/bin/' in binary.replace('\\\\\\\\', '/'); "
-                                "assert is_bundled, binary; "
-                                "smoke=client.smoke_check(); "
-                                "print('bundled_cli_resolved=' + str(is_bundled)); "
-                                "print('fallback_attempted=' + str(smoke.fallback_attempted))"
-                            ),
+                            bundled_client_smoke(capabilities=False),
                         ],
                         cwd=repo_root,
                         env=smoke_env,
@@ -977,30 +998,7 @@ def main() -> int:
             cwd=repo_root,
         )
     )
-    steps.append(
-        run_step(
-            name="generated_source_user_rows_local_output_runtime",
-            command=[
-                str(clean_python),
-                "-c",
-                generated_user_rows_runtime_script(generated_user_rows_output),
-            ],
-            cwd=repo_root,
-            env=smoke_env,
-        )
-    )
-    steps.append(
-        run_step(
-            name="generated_source_range_local_output_runtime",
-            command=[
-                str(clean_python),
-                "-c",
-                generated_range_runtime_script(generated_range_output),
-            ],
-            cwd=repo_root,
-            env=smoke_env,
-        )
-    )
+    steps.extend(generated_output_steps(repo_root, proof_artifact_dir, clean_python, smoke_env))
     if args.include_benchmark_smoke:
         steps.append(
             run_step(
@@ -1035,6 +1033,8 @@ def main() -> int:
                 "--repo-root",
                 str(repo_root),
                 "--skip-build",
+                "--packaged-cli",
+                str(binary.relative_to(repo_root)),
             ],
             cwd=repo_root,
         )
