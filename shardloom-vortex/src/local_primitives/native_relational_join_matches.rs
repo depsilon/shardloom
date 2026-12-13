@@ -44,7 +44,7 @@ impl Join<'_> {
         right.reserve(batch_rows)?;
         // Match the ordinary admission order: mandatory keys/coordinates first.
         self.integer
-            .prepare_once(self.spec, &self.right, &self.index, left, context)?;
+            .prepare_once(&self.spec, &self.right, &self.index, left, context)?;
         let integer = self.integer.probe(left)?;
         for position in 0..left.len() {
             if position.is_multiple_of(1024) {

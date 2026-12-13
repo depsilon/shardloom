@@ -238,6 +238,38 @@ fn every_native_join_kind_preserves_duplicates_nulls_order_and_integer_payload_w
 }
 
 #[test]
+fn outer_match_storage_charges_one_bit_per_build_row_rounded_to_words() {
+    const ROWS: u32 = 4097;
+    let session = ResidentVortexSession::new(16 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let array = input(
+                &(0..ROWS).map(|i| Some(u64::from(i))).collect::<Vec<_>>(),
+                &(0..ROWS).collect::<Vec<_>>(),
+            );
+            let initial = memory.snapshot().reserved_bytes;
+            let credit = |kind| -> Result<u64> {
+                let binding = spec(kind);
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(array.clone(), context, 64)?;
+                join.finish_build(context)?;
+                Ok(memory.snapshot().reserved_bytes - initial)
+            };
+            let base = credit(Kind::Left)?;
+            for kind in [Kind::Right, Kind::Full] {
+                let extra = credit(kind)? - base;
+                assert_eq!(extra, u64::from(ROWS).div_ceil(64) * 8, "{kind:?}");
+                assert_eq!(memory.snapshot().reserved_bytes, initial);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn empty_sides_null_extension_and_cancellation_have_no_leaked_native_state() {
     for kind in [
         Kind::Inner,

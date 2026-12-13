@@ -4,7 +4,7 @@
 
 use super::super::{
     native_relational_aggregate::{Aggregate, Spec as AggregateSpec},
-    native_relational_join::SealedJoin,
+    native_relational_join::Join,
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -12,7 +12,7 @@ use super::batch_input::parallel as parquet;
 use super::{
     ArrayRef, DType, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
     NativeExecutionContext, Node, NodeKind, PipelineKind, PipelineStage, PreparedVortexRelational,
-    PreparedVortexSource, ReservedVec, Result, ScanSource, add, failed, ranges, scan,
+    PreparedVortexSource, Result, ScanSource, add, failed, ranges, scan,
     source_path::{self, Probes, Step},
 };
 use std::{ops::Range, sync::Arc};
@@ -376,26 +376,20 @@ impl Operator for PartialAggregate {
     }
 }
 
-impl Operator for Arc<SealedJoin> {
-    type State = Option<ReservedVec<bool>>;
-    fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
-        self.new_worker_matched(context.memory())
+impl Operator for Arc<Join<'static>> {
+    type State = ();
+    fn begin(&self, _: &NativeExecutionContext<'_>) -> Result<()> {
+        Ok(())
     }
     fn consume(
         &self,
-        state: &mut Self::State,
+        (): &mut (),
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         emit: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        self.consume_sealed(
-            array,
-            state.as_mut().map(|bits| bits.values.as_mut_slice()),
-            context,
-            batch_rows,
-            emit,
-        )?;
+        self.consume_shared(array, context, batch_rows, emit)?;
         Ok(())
     }
 }
@@ -574,13 +568,13 @@ pub(super) fn run_parallel_aggregate(
 pub(super) fn try_run_parallel_join<'a>(
     prepared: &PreparedVortexRelational,
     left: &Node,
-    join: super::native_relational_join::Join<'a>,
+    join: Join<'a>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
     left_filters: &[ProbeRuntimeFilter],
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<Option<super::native_relational_join::Join<'a>>> {
+) -> Result<Option<Join<'a>>> {
     if context.cpu_lanes() <= 1 {
         return Ok(Some(join));
     }
@@ -590,29 +584,18 @@ pub(super) fn try_run_parallel_join<'a>(
     let Some(admitted) = chain.admit(prepared, context, metrics)? else {
         return Ok(Some(join));
     };
-    let mut sealed = Arc::new(join.into_sealed_parallel(&left.fields, context)?);
-    let mut matches = Vec::new();
+    let join = Arc::new(join.into_shared(&left.fields, context)?);
     admitted.execute(
         &chain,
         prepared,
         context,
         metrics,
         batch_rows,
-        Arc::clone(&sealed),
+        Arc::clone(&join),
         Some(consume),
-        |matched, _| {
-            if let Some(bits) = matched {
-                matches.push(bits);
-            }
-            Ok(())
-        },
+        |(), _| Ok(()),
     )?;
-    let state = Arc::get_mut(&mut sealed)
-        .ok_or_else(|| failed("parallel join workers still retain sealed state"))?;
-    for matched in matches {
-        state.merge_matched(&matched.values)?;
-    }
-    state.finish(context, batch_rows, consume)?;
-    context.record_native_join_work(&state.join_work()?)?;
+    join.finish(context, batch_rows, consume)?;
+    context.record_native_join_work(&join.join_work()?)?;
     Ok(None)
 }
