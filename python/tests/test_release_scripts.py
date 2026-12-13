@@ -5298,8 +5298,14 @@ jobs:
             self.assertIn(f"test_{suite}.py", suites)
         job = module.workflow_job_section(workflow, lane.job_id)
         self.assertNotIn("unittest discover -s scripts", job)
-        commands = [command for command in lane.commands if "local_io" in command or "--script-tests" in command]
-        self.assertEqual(len(commands), 2)
+        commands = [command for command in lane.commands if "local_io" in command
+                    or "ci-local-io-replay" in command or "--script-tests" in command]
+        self.assertEqual(len(commands), 3)
+        install = next(command for command in commands if "ci-local-io-replay" in command)
+        self.assertLess(job.index(install), job.index(" --script-tests"))
+        # An inline unquoted colon followed by a space prevents Actions from creating any jobs.
+        broken = workflow.replace(f"run: |\n          {install}", f"run: {install}")
+        self.assertEqual(module.lane_status(lane, broken, doc)["status"], "failed")
         for command in commands:
             for replacement in ("echo omitted", f"echo skipped  # {command}", f"{command}\n        run: {command}"):
                 with self.subTest(command=command, replacement=replacement):

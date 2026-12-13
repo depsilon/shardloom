@@ -191,6 +191,7 @@ read-only during verification.
 The Python job runs the following checks.
 
 - `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`
+- `python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt`
 - `python -B scripts/run_python_test_shard.py --script-tests`
 - `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03`
 - `python scripts/merge_python_test_shard_evidence.py`

@@ -393,7 +393,8 @@ jobs:
       - name: Python compile check
         run: python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics
       - name: Install locked replay dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt
       - name: Script tests and saved evidence checks
         run: python -B scripts/run_python_test_shard.py --script-tests
       - name: Local I/O complete saved-evidence replay
