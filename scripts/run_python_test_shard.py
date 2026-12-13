@@ -1,11 +1,14 @@
 #!/usr/bin/env python
 # SPDX-License-Identifier: Apache-2.0
-"""Run one CI Python unittest shard and emit machine-readable evidence."""
+"""Run a CI Python unittest shard or the isolated script test suites."""
 
 from __future__ import annotations
 
 import argparse
+from fnmatch import fnmatchcase
+from glob import escape
 import json
+import subprocess
 import sys
 import time
 import unittest
@@ -14,8 +17,6 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON_SRC = ROOT / "python" / "src"
-TEST_ROOT = ROOT / "python" / "tests"
 SCHEMA_VERSION = "shardloom.python_test_shard_evidence.v1"
 DEFAULT_OUTPUT_DIR = ROOT / "target" / "python-test-shards"
 SHARDS: dict[str, tuple[str, ...]] = {
@@ -27,15 +28,57 @@ SHARD_ORDER = ("core", "front_door_benchmark_publication", "release_scripts")
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--script-tests", action="store_true", help="Discover and run script tests.")
+    action.add_argument(
         "--shard",
-        required=True,
         choices=SHARD_ORDER,
         help="Shard id to run.",
     )
     parser.add_argument("--repo-root", type=Path, default=ROOT)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     return parser.parse_args()
+
+
+# These tests run in jobs that supply their platform, site or workflow inputs.
+# Everything else in scripts/test_*.py belongs to the Python tests job.
+DEDICATED_PATTERNS = (
+    "test_ci_*.py",
+    "test_*native_python*.py",
+    "test_python_license_bundle.py",
+    "test_website_links.py",
+)
+
+
+def script_test_files(repo_root: Path) -> list[str]:
+    return [
+        path.name for path in sorted((repo_root / "scripts").glob("test_*.py"))
+        if path.is_file() and not any(fnmatchcase(path.name, pattern) for pattern in DEDICATED_PATTERNS)
+    ]
+
+
+def run_script_tests(repo_root: Path) -> int:
+    files = script_test_files(repo_root)
+    if not files:
+        raise SystemExit("No script test files were discovered")
+    # A packet suite can retain a large expanded archive in class fixtures.
+    # Keep the existing process boundary and release it before the next suite.
+    failed = []
+    for name in files:
+        print(f"::group::{name}", flush=True)
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts", "-p", escape(name), "-v"],
+            cwd=repo_root,
+            check=False,
+        )
+        print("::endgroup::", flush=True)
+        if result.returncode:
+            failed.append(name)
+    if failed:
+        print(f"Failed script suites {', '.join(failed)}", file=sys.stderr)
+        return 1
+    print(f"Passed all {len(files)} script suites")
+    return 0
 
 
 def discover_test_modules(repo_root: Path) -> list[str]:
@@ -107,6 +150,8 @@ def write_evidence(
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
+    if args.script_tests:
+        return run_script_tests(repo_root)
     ensure_import_paths(repo_root)
     modules = module_names_for_shard(args.shard, repo_root)
     result, elapsed_seconds, test_count = run_unittest_modules(modules)

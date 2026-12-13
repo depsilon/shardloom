@@ -416,70 +416,29 @@ jobs:
           merge-multiple: true
       - name: Python compile check
         run: python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics
-      - name: Local UAT storage safety
-        run: python -B -m unittest discover -s scripts -p test_local_uat_storage.py -v
-      - name: ClickBench result and timing harness
-        run: python -B -m unittest discover -s scripts -p 'test_*clickbench*.py' -v
-      - name: Resident public call path harness
-        run: python -B -m unittest discover -s scripts -p test_resident_call_path_uat.py -v
-      - name: Held-out native operator harness
-        run: python -B -m unittest discover -s scripts -p test_heldout_operator_uat.py -v
-      - name: Native output acceptance harness
-        run: python -B -m unittest discover -s scripts -p test_native_output_uat.py -v
-      - name: Native regression family coverage and supervision
-        run: python -B -m unittest discover -s scripts -p test_native_relational_suite.py -v
-      - name: Parquet completion portable evidence and corruption controls
-        run: |
-          python -B -m unittest discover -s scripts -p test_parquet_demand_completion_packet.py -v
-          python -B -m unittest discover -s scripts -p test_direct_source_count_evidence.py -v
-          python -B -m unittest discover -s scripts -p test_native_saved_operations.py -v
-      - name: Local I/O complete saved-evidence replay and corruption controls
+      - name: Install locked replay dependencies
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt
-          python -B -m unittest discover -s scripts -p test_local_io_packet.py -v
-          python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03
-      - name: Temporal fidelity portable evidence and corruption controls
-        run: python -B -m unittest discover -s scripts -p test_native_temporal_fidelity_packet.py -v
-      - name: Rich bounded retention portable evidence and corruption controls
-        run: python -B -m unittest discover -s scripts -p test_rich_bounded_retention_packet.py -v
-      - name: Shared key lookup portable evidence and corruption controls
-        run: python -B -m unittest discover -s scripts -p test_shared_key_lookup_packet.py -v
-      - name: Shared numeric values portable evidence and corruption controls
-        run: python -B -m unittest discover -s scripts -p test_shared_numeric_values_packet.py -v
-      - name: Shared performance evidence corruption controls
-        run: python -B -m unittest discover -s scripts -p test_shared_performance_packet.py -v
+      - name: Script tests and saved evidence checks
+        run: python -B scripts/run_python_test_shard.py --script-tests
+      - name: Local I/O complete saved-evidence replay
+        run: python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03
       - name: Shared performance complete saved-result replay
         run: python -B scripts/verify_shared_performance_packet.py docs/benchmarks/evidence/native-shared-performance-2026-10-30
-      - name: Shared performance follow-through corruption controls
-        run: python -B -m unittest discover -s scripts -p test_shared_followthrough_packet.py -v
       - name: Shared performance follow-through complete saved-result replay
         run: python -B scripts/verify_shared_followthrough_packet.py docs/benchmarks/evidence/native-shared-followthrough-2026-10-30
-      - name: Rejected single-predicate mask corruption controls
-        run: python -B -m unittest discover -s scripts -p test_single_predicate_mask_packet.py -v
       - name: Rejected single-predicate mask complete saved-result replay
         run: python -B scripts/verify_single_predicate_mask_packet.py docs/benchmarks/evidence/native-single-predicate-masks-2026-10-30
-      - name: Grouped attribution rejection controls
-        run: python -B -m unittest discover -s scripts -p test_native_grouped_cost_diagnostic.py -v
       - name: Grouped attribution complete saved-result replay
         run: python -B scripts/verify_grouped_cost_packet.py docs/benchmarks/evidence/native-grouped-cost-2026-10-31
-      - name: Compact grouped-state corruption controls
-        run: python -B -m unittest discover -s scripts -p test_grouped_state_packet.py -v
       - name: Compact grouped-state complete saved-result replay
         run: python -B scripts/verify_grouped_state_packet.py docs/benchmarks/evidence/native-grouped-state-access-2026-10-31
-      - name: Rejected adjacent-read corruption controls
-        run: python -B -m unittest discover -s scripts -p test_adjacent_reads_packet.py -v
       - name: Rejected adjacent-read complete saved-result replay
         run: python -B scripts/verify_adjacent_reads_packet.py docs/benchmarks/evidence/native-adjacent-parquet-reads-2026-10-31
-      - name: Ordered-input corruption controls
-        run: python -B -m unittest discover -s scripts -p test_ordered_input_packet.py -v
       - name: Ordered-input complete saved-result replay
         run: python -B scripts/verify_ordered_input_packet.py docs/benchmarks/evidence/native-ordered-inputs-2026-10-31
-      - name: Rejected typed-ordering corruption controls
-        run: python -B -m unittest discover -s scripts -p test_typed_ordering_packet.py -v
       - name: Rejected typed-ordering complete saved-result replay
         run: python -B scripts/verify_typed_ordering_packet.py docs/benchmarks/evidence/native-typed-ordering-2026-10-31
-      - name: Native performance batch and retained composition corruption controls
-        run: python -B -m unittest discover -s scripts -p 'test_native_performance_batch*_packet.py' -v
       - name: Combined native performance batch complete saved-result replay
         run: python -B scripts/verify_native_performance_batch_packet.py docs/benchmarks/evidence/native-performance-batch-2026-10-31
       - name: Expanded analytical case and preparation replay

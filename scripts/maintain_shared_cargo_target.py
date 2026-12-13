@@ -274,24 +274,34 @@ def ensure_worktree_cargo_config(
     return config_path
 
 
-def _open_paths_under(root: Path) -> set[str]:
-    if sys.platform not in {"darwin", "linux"} or not root.exists():
-        return set()
+def _profile_is_idle(lock: Path) -> bool:
+    """Require a successful handle inventory that includes our held lock."""
+    if sys.platform not in {"darwin", "linux"}:
+        return False
+    # Some lsof builds return failure for +D even when they print our
+    # lock. Enumerate open descriptors once without walking the whole
+    # target and discard unrelated records without logging them.
     try:
         completed = subprocess.run(
-            ["lsof", "+D", str(root)],
-            capture_output=True,
-            text=True,
-            check=False,
+            ["lsof", "-nP", "-Fn"], capture_output=True, text=True, check=False,
         )
-    except OSError:
-        return set()
-    busy: set[str] = set()
-    for line in completed.stdout.splitlines()[1:]:
-        parts = line.split(None, 8)
-        if len(parts) >= 9:
-            busy.add(parts[8])
-    return busy
+    except (OSError, UnicodeError):
+        return False
+    if completed.stderr or completed.returncode:
+        return False
+    own_pid = f"p{os.getpid()}"
+    root = f"n{lock.parent}"
+    own_lock = f"n{lock}"
+    ours = False
+    found = False
+    for line in completed.stdout.splitlines():
+        if line.startswith("p"):
+            ours = line == own_pid
+        elif line == own_lock and ours:
+            found = True
+        elif line == root or line.startswith(root + os.sep):
+            return False
+    return found
 
 
 @contextmanager
@@ -338,11 +348,8 @@ def _is_safe_contained_path(path: Path, real_target: Path) -> bool:
     return resolved != real_target and resolved.is_relative_to(real_target)
 
 
-def _remove_file(path: Path, busy: set[str], real_target: Path) -> tuple[int, int]:
+def _remove_file(path: Path, real_target: Path) -> tuple[int, int]:
     if path.is_symlink():
-        return 0, 0
-    resolved_str = str(path)
-    if resolved_str in busy:
         return 0, 0
     if not _is_safe_contained_path(path, real_target):
         return 0, 0
@@ -359,7 +366,6 @@ def _remove_file(path: Path, busy: set[str], real_target: Path) -> tuple[int, in
 
 def _remove_tree_scandir(
     dir_path: Path,
-    busy: set[str],
     real_target: Path,
     skipped_symlinks: list[str],
 ) -> tuple[int, int, bool]:
@@ -380,19 +386,16 @@ def _remove_tree_scandir(
             skipped_symlinks.append(entry.path)
             had_skipped = True
             continue
-        if str(entry_path) in busy:
-            had_skipped = True
-            continue
         if entry.is_dir(follow_symlinks=False):
             cnt, sz, sub_clean = _remove_tree_scandir(
-                entry_path, busy, real_target, skipped_symlinks
+                entry_path, real_target, skipped_symlinks
             )
             files_removed += cnt
             bytes_reclaimed += sz
             if not sub_clean:
                 had_skipped = True
         elif entry.is_file(follow_symlinks=False):
-            cnt, sz = _remove_file(entry_path, busy, real_target)
+            cnt, sz = _remove_file(entry_path, real_target)
             files_removed += cnt
             bytes_reclaimed += sz
             if cnt == 0:
@@ -408,7 +411,6 @@ def _remove_tree_scandir(
 
 def _remove_tree(
     path: Path,
-    busy: set[str],
     real_target: Path,
     skipped_symlinks: list[str],
 ) -> tuple[int, int]:
@@ -417,15 +419,109 @@ def _remove_tree(
         return 0, 0
     if not path.exists():
         return 0, 0
-    prefix = str(path)
-    if any(b == prefix or b.startswith(prefix + os.sep) for b in busy):
-        return 0, 0
     if not _is_safe_contained_path(path, real_target):
         return 0, 0
     if path.is_file():
-        return _remove_file(path, busy, real_target)
-    cnt, sz, _ = _remove_tree_scandir(path, busy, real_target, skipped_symlinks)
+        return _remove_file(path, real_target)
+    cnt, sz, _ = _remove_tree_scandir(path, real_target, skipped_symlinks)
     return cnt, sz
+
+
+# Cargo names the fingerprint after the package and the executable after
+# the target. Integration tests often have entirely different names.
+_TestTarget = tuple[str, str, str]
+
+
+def _workspace_tests(repo_root: Path, target_dir: Path) -> set[_TestTarget]:
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=repo_root, text=True,
+    ))
+    if Path(metadata["target_directory"]).resolve() != target_dir.resolve():
+        raise ValueError("Cargo metadata and the selected target directory disagree")
+    tests = set()
+    for package in metadata["packages"]:
+        if package["id"] not in metadata["workspace_members"]:
+            continue
+        for target in package["targets"]:
+            if not target["test"]:
+                continue
+            kinds = target["kind"]
+            if "test" in kinds:
+                kind = "integration-test"
+            elif "bin" in kinds:
+                kind = "bin"
+            elif set(kinds).intersection({"lib", "rlib", "cdylib"}):
+                kind = "lib"
+            else:
+                continue
+            tests.add((package["name"], kind, target["name"].replace("-", "_")))
+    return tests
+
+
+def _test_fingerprints(directory: Path, skipped_symlinks: list[str]) -> dict[str, Path | None]:
+    """Index by Cargo hash. Ambiguous, damaged or linked builds are ineligible."""
+    builds: dict[str, Path | None] = {}
+    seen = set()
+    for entry in directory.iterdir():
+        package, _, suffix = entry.name.rpartition("-")
+        if not package or not re.fullmatch("[0-9a-f]{16}", suffix):
+            continue
+        if suffix in seen or entry.is_symlink() or not entry.is_dir():
+            if entry.is_symlink():
+                skipped_symlinks.append(str(entry))
+            builds[suffix] = None
+        elif any(path.name.startswith(("test-", "dep-test-", "output-test-")) for path in entry.iterdir()):
+            builds[suffix] = entry
+        seen.add(suffix)
+    return builds
+
+
+def _test_build(
+    fingerprint: Path,
+    files: list[Path],
+    debug_tests: set[_TestTarget] | None,
+) -> tuple[tuple, int] | None:
+    """Prove that an executable exists and identify interchangeable builds."""
+    package, _, suffix = fingerprint.name.rpartition("-")
+    entries = list(fingerprint.iterdir())
+    manifests = [p for p in entries if p.name.startswith("test-") and p.suffix == ".json"]
+    if len(manifests) != 1:
+        return None
+    manifest = manifests[0]
+    match = re.fullmatch(r"test-(lib|integration-test|bin)-([\w-]+)\.json", manifest.name)
+    if not match:
+        return None
+    name = match[2].replace("-", "_")
+    identity = (package, match[1], name)
+    if debug_tests is not None and identity not in debug_tests:
+        return None
+    executable = fingerprint.parent.parent / "deps" / f"{name}-{suffix}"
+    marker = manifest.with_suffix("")
+    if executable not in files or executable.with_suffix(".d") not in files or not os.access(executable, os.X_OK):
+        return None
+    required = {marker.name, manifest.name, "dep-" + marker.name, "invoked.timestamp"}
+    names = {path.name for path in entries}
+    if not required <= names <= required | {"output-" + marker.name}:
+        return None
+    member = re.compile(re.escape(executable.name) + r"(?:\.d|\.[\w.-]+\.rcgu\.o)?")
+    if any(not member.fullmatch(p.name) for p in files):
+        return None
+    try:
+        if any(p.is_symlink() or not p.is_file() or p.stat().st_nlink != 1 for p in entries + files):
+            return None
+        if not executable.stat().st_size or marker.stat().st_size != 16 or not re.fullmatch(
+            rb"[0-9a-f]{16}", marker.read_bytes()
+        ):
+            return None
+        # Check-only metadata and incomplete links can be newer than a working
+        # binary. Only the executable participates in the retention order.
+        data = json.loads(manifest.read_bytes())
+        fields = ("target", "profile", "path", "features", "rustc", "rustflags", "config", "compile_kind")
+        signature = json.dumps([data[key] for key in fields], sort_keys=True)
+        return (*identity, signature), executable.stat().st_mtime_ns
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _prune_profile_dir(
@@ -434,16 +530,17 @@ def _prune_profile_dir(
     *,
     keep_workspace_hashes: int,
     keep_dep_hashes: int,
-    busy: set[str],
+    debug_tests: set[_TestTarget] | None,
     skipped_symlinks: list[str],
 ) -> tuple[int, int]:
     files_removed = 0
     bytes_reclaimed = 0
 
     inc_dir = profile_dir / "incremental"
-    if not inc_dir.is_symlink() and _is_safe_contained_path(inc_dir, real_target) and inc_dir.is_dir():
+    if (debug_tests is None and not inc_dir.is_symlink()
+            and _is_safe_contained_path(inc_dir, real_target) and inc_dir.is_dir()):
         for entry in inc_dir.iterdir():
-            cnt, sz = _remove_tree(entry, busy, real_target, skipped_symlinks)
+            cnt, sz = _remove_tree(entry, real_target, skipped_symlinks)
             files_removed += cnt
             bytes_reclaimed += sz
 
@@ -452,46 +549,56 @@ def _prune_profile_dir(
     if deps_dir.is_symlink() or not _is_safe_contained_path(deps_dir, real_target) or not deps_dir.is_dir():
         return files_removed, bytes_reclaimed
 
-    grouped: dict[str, dict[str, tuple[float, list[Path]]]] = {}
-    for entry in deps_dir.iterdir():
-        if entry.is_symlink() or not entry.is_file():
-            continue
-        match = _HASHED_ARTIFACT_RE.match(entry.name)
-        if not match:
-            continue
-        prefix, hash_hex = match.group(1), match.group(2)
-        try:
-            mtime = entry.lstat().st_mtime
-        except OSError:
-            continue
-        bucket = grouped.setdefault(prefix, {})
-        prev_mtime, paths = bucket.get(hash_hex, (0.0, []))
-        paths.append(entry)
-        bucket[hash_hex] = (max(prev_mtime, mtime), paths)
-
     fp_safe = (
         not fp_dir.is_symlink()
         and _is_safe_contained_path(fp_dir, real_target)
         and fp_dir.is_dir()
     )
-    for prefix, by_hash in grouped.items():
-        keep_n = (
-            keep_workspace_hashes
-            if _WORKSPACE_PREFIX_RE.match(prefix)
-            else keep_dep_hashes
-        )
-        ordered = sorted(by_hash.items(), key=lambda kv: kv[1][0], reverse=True)
-        for hash_hex, (_, paths) in ordered[keep_n:]:
-            for artifact in paths:
-                cnt, sz = _remove_file(artifact, busy, real_target)
+    tests = _test_fingerprints(fp_dir, skipped_symlinks) if fp_safe else {}
+    artifacts: dict[tuple[str, str], list[Path]] = {}
+    for entry in deps_dir.iterdir():
+        match = _HASHED_ARTIFACT_RE.match(entry.name)
+        if match:
+            artifacts.setdefault(match.groups(), []).append(entry)
+
+    grouped: dict[tuple, list[tuple[int, list[Path], Path | None]]] = {}
+    for (prefix, suffix), files in artifacts.items():
+        if suffix in tests:
+            fingerprint = tests[suffix]
+            if fingerprint is None:
+                continue
+            build = _test_build(fingerprint, files, debug_tests)
+            if not build:
+                continue
+            identity, stamp = build
+            key = (True, *identity)
+        elif debug_tests is None and all(p.is_file() and not p.is_symlink() for p in files):
+            # Keep check results separate from runnable artifacts.
+            kind = "check" if all(p.suffix in {".rmeta", ".d"} for p in files) else "build"
+            key = (bool(_WORKSPACE_PREFIX_RE.match(prefix)), prefix, kind)
+            stamp = max(p.stat().st_mtime_ns for p in files)
+            fingerprint = fp_dir / f"{prefix}-{suffix}" if fp_safe else None
+        else:
+            continue
+        grouped.setdefault(key, []).append((stamp, files, fingerprint))
+
+    for key, builds in grouped.items():
+        keep = keep_workspace_hashes if key[0] else keep_dep_hashes
+        if len(builds) <= keep:
+            continue
+        builds.sort(key=lambda build: build[0], reverse=True)
+        cutoff = builds[keep - 1][0]
+        for stamp, files, fingerprint in builds[keep:]:
+            if stamp >= cutoff:
+                continue
+            for artifact in files:
+                cnt, sz = _remove_file(artifact, real_target)
                 files_removed += cnt
                 bytes_reclaimed += sz
-            if fp_safe:
-                fp_entry = fp_dir / f"{prefix}-{hash_hex}"
-                if fp_entry.is_symlink() or fp_entry.exists():
-                    cnt, sz = _remove_tree(fp_entry, busy, real_target, skipped_symlinks)
-                    files_removed += cnt
-                    bytes_reclaimed += sz
+            if fingerprint is not None and not any(path.exists() for path in files):
+                cnt, sz = _remove_tree(fingerprint, real_target, skipped_symlinks)
+                files_removed += cnt
+                bytes_reclaimed += sz
 
     return files_removed, bytes_reclaimed
 
@@ -520,8 +627,11 @@ def prune_superseded_artifacts(
     keep_workspace_hashes: int = 2,
     keep_dep_hashes: int = 3,
     check_open_handles: bool = True,
+    debug_tests: set[_TestTarget] | None = None,
 ) -> dict[str, object]:
     """Prune superseded hashed build artifacts inside `target_dir` in place."""
+    if min(keep_workspace_hashes, keep_dep_hashes) < 1:
+        raise ValueError("Cargo retention must keep at least one build per configuration")
     if target_dir.is_symlink():
         raise ValueError("Cargo target directory must not be a symlink")
     real_target = target_dir.resolve()
@@ -541,20 +651,26 @@ def prune_superseded_artifacts(
             if not have_maintain or not have_root_cargo:
                 skipped_busy = True
             else:
-                busy = _open_paths_under(real_target) if check_open_handles else set()
                 for profile_dir in _discover_profile_dirs(real_target):
+                    if debug_tests is not None and profile_dir != real_target / "debug":
+                        continue
                     rel_name = str(profile_dir.relative_to(real_target))
                     profile_lock = profile_dir / ".cargo-lock"
-                    with _try_nonblocking_flock(profile_lock, create=False) as have_profile:
+                    with _try_nonblocking_flock(profile_lock, create=True) as have_profile:
                         if not have_profile:
                             skipped_locked_profiles.append(rel_name)
+                            continue
+                        # Inspect while Cargo cannot start a fresh build. A test
+                        # may still be running after Cargo released its lock.
+                        if check_open_handles and not _profile_is_idle(profile_lock):
+                            skipped_busy = True
                             continue
                         cnt, sz = _prune_profile_dir(
                             profile_dir,
                             real_target,
                             keep_workspace_hashes=keep_workspace_hashes,
                             keep_dep_hashes=keep_dep_hashes,
-                            busy=busy,
+                            debug_tests=debug_tests,
                             skipped_symlinks=skipped_symlinks,
                         )
                         total_files += cnt
@@ -584,6 +700,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-workspace-hashes", type=int, default=2)
     parser.add_argument("--keep-dep-hashes", type=int, default=3)
     parser.add_argument("--skip-lsof", action="store_true")
+    parser.add_argument(
+        "--workspace-tests-only", action="store_true",
+        help="Limit cleanup to superseded debug test executables of current workspace targets",
+    )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
@@ -600,6 +720,7 @@ def main(argv: list[str] | None = None) -> int:
         keep_workspace_hashes=args.keep_workspace_hashes,
         keep_dep_hashes=args.keep_dep_hashes,
         check_open_handles=not args.skip_lsof,
+        debug_tests=_workspace_tests(repo_root, target_dir) if args.workspace_tests_only else None,
     )
     if config_path is not None:
         report["cargo_config_path"] = config_path

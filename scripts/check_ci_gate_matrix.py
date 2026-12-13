@@ -281,11 +281,9 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         job_id="python-tests",
         commands=(
             "python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics",
-            "python -B -m unittest discover -s scripts -p test_native_saved_operations.py -v",
-            "python -B -m unittest discover -s scripts -p test_local_io_packet.py -v",
+            "python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt",
+            "python -B scripts/run_python_test_shard.py --script-tests",
             "python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03",
-            "python -B -m unittest discover -s scripts -p test_shared_key_lookup_packet.py -v",
-            "python -B -m unittest discover -s scripts -p test_shared_numeric_values_packet.py -v",
             "python scripts/merge_python_test_shard_evidence.py",
         ),
         artifact_refs=(
@@ -847,6 +845,8 @@ def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
     for command in lane.commands:
         if commands is not None and commands.count(command) != 1:
             blockers.append(f"workflow job {lane.job_id} must run command exactly once: {command}")
+        elif ": " in command and re.search(rf"(?m)^ +run: {re.escape(command)}$", job_section):
+            blockers.append(f"workflow job {lane.job_id} needs a YAML block for command: {command}")
         elif command not in job_section:
             blockers.append(f"workflow job {lane.job_id} missing command: {command}")
         if command not in doc:
