@@ -4,6 +4,66 @@ use super::*;
 use crate::plan_ir::{PlanId, PlanLayer, PlanValidationStatus};
 
 #[test]
+fn cast_comparisons_bind_exact_literal_tokens_in_both_orders() {
+    let decimal = |value| ScalarValue::Decimal128 {
+        value,
+        precision: 24,
+        scale: 2,
+    };
+    for (target, token, expected) in [
+        (
+            "decimal(24,2)",
+            "9007199254740993.01",
+            decimal(900_719_925_474_099_301),
+        ),
+        ("numeric(24,2)", "(-1.2300)", decimal(-123)),
+        ("numeric(24,2)", "-((+1.2300))", decimal(-123)),
+        ("numeric(24,2)", "-(-1.2300)", decimal(123)),
+        ("decimal128(24,2)", "+8", decimal(800)),
+        ("numeric(24,2)", "1e1", decimal(1000)),
+        ("decimal(24,2)", "'0.04'", decimal(4)),
+        (
+            "binary",
+            "'a''東'",
+            ScalarValue::Binary("a'東".as_bytes().to_vec()),
+        ),
+    ] {
+        let cast = format!("TRY_CAST(x AS {target})");
+        for (test, reversed) in [
+            (format!("{cast} >= {token}"), false),
+            (format!("{token} <= {cast}"), true),
+        ] {
+            let sql = format!("SELECT x FROM t WHERE {test}");
+            let LogicalRelation::Project { input, .. } = bind_sql(&sql).unwrap().root else {
+                panic!("{sql}")
+            };
+            let LogicalRelation::Filter { predicate, .. } = input.as_ref() else {
+                panic!("{sql}")
+            };
+            let LogicalExpr::Compare { left, right, .. } = predicate else {
+                panic!("{sql}")
+            };
+            let value = if reversed { left } else { right };
+            assert_eq!(
+                value.as_ref(),
+                &LogicalExpr::Literal(expected.clone()),
+                "{sql}"
+            );
+        }
+    }
+    for literal in ["123.00", "1.001", "-(1.001)", "'1.000'", "'invalid'"] {
+        let sql = format!("SELECT x FROM t WHERE CAST(x AS decimal(4,2)) < {literal}");
+        assert!(
+            matches!(
+                bind_sql_authoritative(&sql),
+                Err(SqlBindErrorKind::AuthoritativeRejection(_))
+            ),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn flat_predicates_keep_term_order_without_linear_nesting() {
     fn visit(expr: &LogicalExpr, depth: usize, names: &mut Vec<String>) {
         assert!(depth <= 8, "a flat predicate acquired linear nesting");

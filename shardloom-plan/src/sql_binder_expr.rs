@@ -24,6 +24,10 @@ use crate::sql_binder::{
     unsupported_sql_error,
 };
 
+#[path = "sql_cast_literal.rs"]
+mod cast_literal;
+pub use cast_literal::decimal_comparison_literal;
+
 /// Canonical AST-bound expression node independent of external engines.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogicalExpr {
@@ -505,27 +509,30 @@ fn bind_predicate_expr(
             right: Box::new(LogicalExpr::Literal(ScalarValue::Boolean(false))),
             negated: false,
         }),
-        SqlExpr::IsDistinctFrom(left, right) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(left, diagnostics, context)?),
-            right: Box::new(bind_ast_expr(right, diagnostics, context)?),
-            negated: false,
-        }),
-        SqlExpr::IsNotDistinctFrom(left, right) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(left, diagnostics, context)?),
-            right: Box::new(bind_ast_expr(right, diagnostics, context)?),
-            negated: true,
-        }),
+        SqlExpr::IsDistinctFrom(left, right) | SqlExpr::IsNotDistinctFrom(left, right) => {
+            let (left, right) = bind_comparison(left, right, diagnostics, context)?;
+            Ok(LogicalExpr::IsDistinctFrom {
+                left,
+                right,
+                negated: matches!(expr, SqlExpr::IsNotDistinctFrom(..)),
+            })
+        }
         SqlExpr::Between {
             expr,
             negated,
             low,
             high,
-        } => Ok(LogicalExpr::Between {
-            expr: Box::new(bind_ast_expr(expr, diagnostics, context)?),
-            low: Box::new(bind_ast_expr(low, diagnostics, context)?),
-            high: Box::new(bind_ast_expr(high, diagnostics, context)?),
-            negated: *negated,
-        }),
+        } => {
+            let expr = Box::new(bind_ast_expr(expr, diagnostics, context)?);
+            let low = Box::new(bind_operand(&expr, low, diagnostics, context)?);
+            let high = Box::new(bind_operand(&expr, high, diagnostics, context)?);
+            Ok(LogicalExpr::Between {
+                expr,
+                low,
+                high,
+                negated: *negated,
+            })
+        }
         SqlExpr::In {
             expr,
             target,
@@ -588,9 +595,12 @@ fn bind_extended_expr(
                 ));
             }
             let try_cast = matches!(kind, CastKind::TryCast | CastKind::SafeCast);
+            let mut input = Box::new(bind_ast_expr(expr, diagnostics, context)?);
+            let target_dtype = normalize_sql_dtype(data_type, diagnostics)?;
+            cast_literal::preserve_number(&target_dtype, expr, &mut input);
             Ok(LogicalExpr::Cast {
-                expr: Box::new(bind_ast_expr(expr, diagnostics, context)?),
-                target_dtype: normalize_sql_dtype(data_type, diagnostics)?,
+                expr: input,
+                target_dtype,
                 try_cast,
             })
         }
@@ -849,6 +859,29 @@ fn bind_unary(
     }
 }
 
+fn bind_operand(
+    peer: &LogicalExpr,
+    raw: &SqlExpr,
+    diagnostics: &mut Vec<Diagnostic>,
+    context: &mut BindContext,
+) -> Result<LogicalExpr> {
+    let mut operand = bind_ast_expr(raw, diagnostics, context)?;
+    cast_literal::comparison(peer, raw, &mut operand, diagnostics)?;
+    Ok(operand)
+}
+
+fn bind_comparison(
+    left: &SqlExpr,
+    right: &SqlExpr,
+    diagnostics: &mut Vec<Diagnostic>,
+    context: &mut BindContext,
+) -> Result<(Box<LogicalExpr>, Box<LogicalExpr>)> {
+    let mut lhs = Box::new(bind_ast_expr(left, diagnostics, context)?);
+    let rhs = Box::new(bind_operand(&lhs, right, diagnostics, context)?);
+    cast_literal::comparison(&rhs, left, &mut lhs, diagnostics)?;
+    Ok((lhs, rhs))
+}
+
 fn bind_binary(
     left: &SqlExpr,
     op: &SqlBinaryOp,
@@ -856,6 +889,19 @@ fn bind_binary(
     diagnostics: &mut Vec<Diagnostic>,
     context: &mut BindContext,
 ) -> Result<LogicalExpr> {
+    let comparison = match op {
+        SqlBinaryOp::Eq => Some(ComparisonOp::Eq),
+        SqlBinaryOp::NotEq => Some(ComparisonOp::NotEq),
+        SqlBinaryOp::Lt => Some(ComparisonOp::Lt),
+        SqlBinaryOp::LtEq => Some(ComparisonOp::LtEq),
+        SqlBinaryOp::Gt => Some(ComparisonOp::Gt),
+        SqlBinaryOp::GtEq => Some(ComparisonOp::GtEq),
+        _ => None,
+    };
+    if let Some(op) = comparison {
+        let (left, right) = bind_comparison(left, right, diagnostics, context)?;
+        return Ok(LogicalExpr::Compare { left, op, right });
+    }
     let lhs = Box::new(bind_ast_expr(left, diagnostics, context)?);
     let rhs = Box::new(bind_ast_expr(right, diagnostics, context)?);
     match op {
@@ -894,36 +940,6 @@ fn bind_binary(
             op: BinaryOp::Or,
             right: rhs,
         }),
-        SqlBinaryOp::Eq => Ok(LogicalExpr::Compare {
-            left: lhs,
-            op: ComparisonOp::Eq,
-            right: rhs,
-        }),
-        SqlBinaryOp::NotEq => Ok(LogicalExpr::Compare {
-            left: lhs,
-            op: ComparisonOp::NotEq,
-            right: rhs,
-        }),
-        SqlBinaryOp::Lt => Ok(LogicalExpr::Compare {
-            left: lhs,
-            op: ComparisonOp::Lt,
-            right: rhs,
-        }),
-        SqlBinaryOp::LtEq => Ok(LogicalExpr::Compare {
-            left: lhs,
-            op: ComparisonOp::LtEq,
-            right: rhs,
-        }),
-        SqlBinaryOp::Gt => Ok(LogicalExpr::Compare {
-            left: lhs,
-            op: ComparisonOp::Gt,
-            right: rhs,
-        }),
-        SqlBinaryOp::GtEq => Ok(LogicalExpr::Compare {
-            left: lhs,
-            op: ComparisonOp::GtEq,
-            right: rhs,
-        }),
         SqlBinaryOp::StringConcat => Ok(LogicalExpr::Function {
             name: "concat".to_string(),
             args: vec![*lhs, *rhs],
@@ -956,11 +972,11 @@ fn bind_in_expr(
     let lhs = Box::new(bind_ast_expr(expr, diagnostics, context)?);
     match target {
         InTarget::List(items) => Ok(LogicalExpr::InList {
-            expr: lhs,
             list: items
                 .iter()
-                .map(|item| bind_ast_expr(item, diagnostics, context))
+                .map(|item| bind_operand(&lhs, item, diagnostics, context))
                 .collect::<Result<Vec<_>>>()?,
+            expr: lhs,
             negated,
         }),
         InTarget::Subquery(query) => Ok(LogicalExpr::InSubquery {

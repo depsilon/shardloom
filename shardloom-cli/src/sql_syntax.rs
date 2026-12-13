@@ -7671,8 +7671,10 @@ fn parse_cast_predicate_literal(
     if matches!(target_dtype, LogicalDType::Binary) {
         return parse_binary_cast_predicate_literal(tokens);
     }
-    if decimal_dtype_precision_scale(target_dtype).is_some() {
-        return parse_decimal_cast_predicate_literal(target_dtype, tokens);
+    if let Some((precision, scale)) =
+        shardloom_core::expression::decimal128_dtype_parts(target_dtype)
+    {
+        return parse_decimal_cast_predicate_literal(precision, scale, tokens);
     }
     let parsed = match tokens {
         [op_raw, date_keyword, literal_raw] if date_keyword.eq_ignore_ascii_case("date") => (
@@ -7701,67 +7703,26 @@ fn parse_cast_predicate_literal(
 }
 
 fn parse_decimal_cast_predicate_literal(
-    target_dtype: &LogicalDType,
+    precision: u8,
+    scale: u8,
     tokens: &[String],
 ) -> Result<(ComparisonOp, ScalarValue), ShardLoomError> {
+    use shardloom_plan::sql_binder::expr::decimal_comparison_literal;
     let [op_raw, literal_raw] = tokens else {
         return Err(unsupported_sql_error(
             "decimal CAST predicates admit CAST(<column> AS decimal128(p,s)) <op> <numeric-or-string-literal> only",
         ));
     };
     let op = parse_comparison_op(op_raw)?;
-    let source = parse_decimal_cast_predicate_literal_source(literal_raw, target_dtype)?;
-    Ok((op, cast_scalar_literal_to_dtype(source, target_dtype)?))
-}
-
-fn parse_decimal_cast_predicate_literal_source(
-    raw: &str,
-    target_dtype: &LogicalDType,
-) -> Result<ScalarValue, ShardLoomError> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("null") {
-        return Ok(ScalarValue::Null);
-    }
-    if trimmed.starts_with('\'') {
-        return parse_sql_string_literal(trimmed).map(ScalarValue::Utf8);
-    }
-    if trimmed.is_empty() {
-        return Err(unsupported_sql_error(
-            "decimal CAST predicate literal must not be empty",
-        ));
-    }
-    if let Some((_, scale)) = decimal_dtype_precision_scale(target_dtype)
-        && let Some(normalized) = normalize_decimal_literal_to_target_scale(trimmed, scale)
-    {
-        return Ok(ScalarValue::Utf8(normalized));
-    }
-    Ok(ScalarValue::Utf8(trimmed.to_string()))
-}
-
-fn normalize_decimal_literal_to_target_scale(raw: &str, target_scale: u8) -> Option<String> {
-    let dot_index = raw.find('.')?;
-    let integer = &raw[..dot_index];
-    let fraction = &raw[dot_index + 1..];
-    let unsigned_integer = integer
-        .strip_prefix('+')
-        .or_else(|| integer.strip_prefix('-'))
-        .unwrap_or(integer);
-    if unsigned_integer.is_empty()
-        || fraction.is_empty()
-        || !unsigned_integer.chars().all(|ch| ch.is_ascii_digit())
-        || !fraction.chars().all(|ch| ch.is_ascii_digit())
-    {
-        return None;
-    }
-    let target_scale = usize::from(target_scale);
-    if fraction.len() <= target_scale || !fraction[target_scale..].chars().all(|ch| ch == '0') {
-        return None;
-    }
-    if target_scale == 0 {
-        Some(integer.to_string())
+    let raw = literal_raw.trim();
+    let value = if raw.eq_ignore_ascii_case("null") {
+        ScalarValue::Null
+    } else if raw.starts_with('\'') {
+        decimal_comparison_literal(&parse_sql_string_literal(raw)?, true, precision, scale)?
     } else {
-        Some(format!("{}.{}", integer, &fraction[..target_scale]))
-    }
+        decimal_comparison_literal(raw, false, precision, scale)?
+    };
+    Ok((op, value))
 }
 
 fn cast_scalar_literal_to_dtype(
@@ -8294,12 +8255,6 @@ fn parse_interval_literal_integer(raw: &str) -> Result<i64, ShardLoomError> {
     trimmed.parse::<i64>().map_err(|_| {
         unsupported_sql_error("ANSI INTERVAL literal value must fit in signed 64-bit units")
     })
-}
-
-fn decimal_dtype_precision_scale(dtype: &LogicalDType) -> Option<(u8, u8)> {
-    parse_decimal_cast_target_dtype(dtype.as_str())
-        .ok()
-        .flatten()
 }
 
 fn parse_numeric_arithmetic_predicate(

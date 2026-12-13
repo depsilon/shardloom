@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn native_cast_comparisons_retain_decimal_precision_and_binary_bytes() {
+    let source = fixture();
+    for test in [
+        "CAST(value AS numeric(10,2)) >= 4.00",
+        "CAST(value AS decimal128(10,2)) >= 4.00000",
+        "4 <= TRY_CAST(value AS decimal(10,2))",
+        "CAST(value AS decimal(10,2)) BETWEEN 4.00 AND 5.00",
+        "CAST(value AS decimal(10,2)) IN (4.00, '5.00', NULL)",
+        "CAST(value AS decimal(10,2)) >= -(-4.00)",
+        "CAST(CAST(value AS utf8) AS binary) >= '4'",
+    ] {
+        verify(
+            &format!("SELECT value FROM '{source}' WHERE {test} ORDER BY value"),
+            &json!([{"value":4},{"value":5}]),
+        );
+    }
+    verify(
+        &format!(
+            "SELECT CAST(9007199254740993.01 AS decimal(24,2)) AS amount, \
+            CAST(-(9007199254740993.01) AS decimal(24,2)) AS debit, \
+            TRY_CAST(1.001 AS decimal(4,2)) AS invalid FROM '{source}' WHERE \
+            CAST('9007199254740993.01' AS decimal(24,2)) = 9007199254740993.01 LIMIT 1"
+        ),
+        &json!([{
+            "amount":"decimal128(24,2):900719925474099301",
+            "debit":"decimal128(24,2):-900719925474099301",
+            "invalid":null
+        }]),
+    );
+    // A computed float or an actual column still needs an explicit conversion.
+    for expression in [
+        "CAST(value AS float64)",
+        "value",
+        "3.0 + 1.0",
+        "-(3.0 + 1.0)",
+    ] {
+        let sql = format!(
+            "SELECT value FROM '{source}' WHERE CAST(value AS decimal(10,2)) = {expression}"
+        );
+        let error = prepare(
+            &sql,
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
+            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+        )
+        .err()
+        .expect("an expression must not be rewritten as a literal");
+        assert!(
+            error.to_string().contains("explicit lossless cast"),
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[test]
 fn native_decimal_output_sql_preserves_aggregate_modes_identity_and_window_finalization() {
     let source = fixture();
     let input =
