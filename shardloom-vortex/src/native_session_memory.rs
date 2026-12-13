@@ -1,12 +1,11 @@
-//! Independent memory configuration for native spill work on the query runtime.
+//! Independent memory configuration for native spill and artifact writers.
 //!
-//! Vortex 0.90 session clones share a mutable configuration cell. Changing an
-//! allocator on a clone also changes existing query contexts and sibling spill
-//! sessions. Start with an independent cell and inherit the native registries,
+//! Vortex session clones share a mutable configuration cell. Changing an
+//! allocator on a clone also changes existing query contexts and future writes
+//! on the same thread. Give each grant its own cell and inherit the native registries,
 //! writer policy and runtime handle explicitly. Most registries remain shared;
-//! allocator-bound dtype plugins and memory configuration do not. This is the
-//! finite local spill environment, not a general fork of arbitrary extension or
-//! external-I/O session state.
+//! allocator-bound dtype plugins and memory configuration stay private. Only
+//! the local writer environment is inherited here.
 
 use std::sync::Arc;
 
@@ -45,10 +44,12 @@ pub(crate) fn with_memory(parent: &VortexSession, memory: LiveMemoryPool) -> Vor
     inherit::<RuntimeSession>(parent, &child);
     #[cfg(all(feature = "native-binary-objects", unix))]
     inherit::<crate::binary_object::Arena>(parent, &child);
+    #[cfg(feature = "vortex-local-primitives")]
     inherit::<crate::native_provider_memory::ProviderMemory>(parent, &child);
     if parent.allows_unknown() {
         child.allow_unknown();
     }
+    #[cfg(feature = "vortex-local-primitives")]
     if parent
         .get_opt::<crate::native_provider_memory::ProviderMemory>()
         .is_some()

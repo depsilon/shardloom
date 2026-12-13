@@ -1,16 +1,25 @@
 use super::*;
 
+struct SourceDirectory(std::path::PathBuf);
+
+impl SourceDirectory {
+    fn new(name: &str) -> Self {
+        let root = unique_vortex_binding_dir(name);
+        std::fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for SourceDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn declared_json_numeric_schema_rejects_incompatible_values_before_publication() {
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = unique_vortex_binding_dir("json-schema-rejection");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let directory = SourceDirectory::new("json-schema-rejection");
+    let root = &directory.0;
     for (case, value, dtype) in [
         ("negative", "-1", "uint64"),
         ("fraction", "1.25", "int64"),
@@ -56,15 +65,8 @@ fn declared_json_numeric_schema_rejects_incompatible_values_before_publication()
 #[test]
 #[allow(clippy::too_many_lines)] // Verify count/aggregate producers and complete typed rows across every sink.
 fn compatibility_sql_reuses_native_producers_and_preserves_path_values_through_every_sink() {
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = unique_vortex_binding_dir("format-strategy");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let directory = SourceDirectory::new("format-strategy");
+    let root = &directory.0;
     let source = root.join("input.csv");
     let source = source.to_str().unwrap();
     std::fs::write(
@@ -227,16 +229,8 @@ fn wildcard_queries_ignore_physical_preparation_metadata_for_public_sources() {
     use arrow_schema::{DataType, Field, Schema};
     use std::{fs::File, sync::Arc};
 
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    let root = unique_vortex_binding_dir("source-schema");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let directory = SourceDirectory::new("source-schema");
+    let root = &directory.0;
     let expected = serde_json::json!([
         {"label":"north","EventTime":61_000_000,"amount":10},
         {"label":null,"EventTime":null,"amount":20},
@@ -357,6 +351,126 @@ fn wildcard_queries_ignore_physical_preparation_metadata_for_public_sources() {
                     );
                 }
             }
+        }
+    }
+}
+
+fn prepared_request(
+    path: &str,
+    sql: &str,
+    action: &str,
+    target: &std::path::Path,
+) -> serde_json::Value {
+    let mut args = vec![
+        "run",
+        "sql",
+        "--input",
+        path,
+        "--input-format",
+        "csv",
+        "--sql",
+        sql,
+        "--execution-policy",
+        "prepare_once",
+        "--request",
+        action,
+        "--bounded",
+        "true",
+        "--memory-gb",
+        "1",
+        "--max-parallelism",
+        "1",
+        "--format",
+        "json",
+    ];
+    if action == "write_jsonl" {
+        args.extend(["--output", target.to_str().unwrap()]);
+    }
+    let (ok, stdout) = run_facade(&args);
+    assert!(ok, "{action} {sql}: {stdout}");
+    serde_json::from_str(&stdout).unwrap()
+}
+
+#[test]
+fn preparation_reports_completed_metadata_work_on_fresh_and_reused_sources() {
+    use serde_json::{Value, json};
+    let directory = SourceDirectory::new("preparation-evidence");
+    for action in ["collect", "write_jsonl"] {
+        let path = directory.0.join(format!("{action}.csv"));
+        std::fs::write(&path, "value,metric\n1,42\n2,13\n3,12\n").unwrap();
+        let path = path.to_str().unwrap();
+        // Availability, consultation and skipping the data scan are independent.
+        for (i, (query, expected, consulted, scans)) in [
+            (
+                "value FROM t LIMIT 2",
+                json!([{"value":1},{"value":2}]),
+                false,
+                1_u64,
+            ),
+            ("count(*) FROM t", json!([{"count_all":3}]), true, 0),
+            (
+                "sum(metric) FROM t",
+                json!([{"sum_metric_0":67.0}]),
+                true,
+                0,
+            ),
+            ("value FROM t WHERE value > 100 LIMIT 1", json!([]), true, 0),
+            (
+                "sum(metric) FROM t WHERE value > 2",
+                json!([{"sum_metric_0":12.0}]),
+                true,
+                1,
+            ),
+            (
+                "value FROM t ORDER BY metric LIMIT 1",
+                json!([{"value":3}]),
+                false,
+                2,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sql = format!(
+                "SELECT {}",
+                query.replace("FROM t", &format!("FROM '{path}'"))
+            );
+            let target = directory.0.join(format!("{i}.jsonl"));
+            let report = prepared_request(path, &sql, action, &target);
+            let field = |name| complete_result::field_value(&report, name);
+            assert_eq!(field("public_workflow_preparation_included"), "true");
+            assert_eq!(
+                field("public_workflow_preparation_prepared_state_reuse_hit"),
+                (i != 0).to_string()
+            );
+            assert_eq!(
+                field("public_workflow_local_source_vortex_ingest_performed"),
+                (i == 0).to_string()
+            );
+            assert_eq!(
+                field("public_workflow_prepared_olap_embedded_layout_metadata_consumed"),
+                consulted.to_string(),
+                "{action} {sql}"
+            );
+            let io: Value =
+                serde_json::from_str(field("local_primitive_native_io_file_scans_json")).unwrap();
+            let observed = io["contracts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["provider_scan_invocations"].as_u64().unwrap())
+                .sum::<u64>();
+            assert_eq!(observed, scans, "{action} {sql}: {io}");
+            let rows = if action == "collect" {
+                complete_result::rows(&report)
+            } else {
+                std::fs::read_to_string(&target)
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                    .collect()
+            };
+            assert_eq!(Value::Array(rows), expected, "{action} {sql}");
         }
     }
 }

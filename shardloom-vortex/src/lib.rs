@@ -126,6 +126,8 @@ pub mod output_window_observation;
 pub mod application_batch;
 #[cfg(all(feature = "native-binary-objects", unix))]
 pub mod binary_object;
+#[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
+mod native_array_storage;
 #[cfg(feature = "native-binary-objects")]
 mod native_binary_type;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -136,10 +138,12 @@ mod native_dictionary_expression;
 mod native_embedding;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
 mod native_extensions;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+mod native_mask;
+#[cfg(feature = "vortex-write")]
+mod native_session_memory;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
 mod native_spatial;
-#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write"))]
-mod native_spill_session;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
 mod native_temporal;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
@@ -148,7 +152,10 @@ mod native_tensor;
 mod native_uuid;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
 mod native_variable_tensor;
-#[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(feature = "vortex-write", any(test, feature = "universal-format-io"))
+))]
 mod native_variant;
 #[cfg(any(feature = "vortex-local-primitives", feature = "vortex-write"))]
 mod native_vector;

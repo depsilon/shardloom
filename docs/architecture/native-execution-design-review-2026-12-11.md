@@ -5,8 +5,11 @@
 December 11, 2026 · Source review at `ae3fe3508`. December 12 follow-up on
 [PR #1732](https://github.com/depsilon/shardloom/pull/1732), merged at `f4af43f0c`,
 and [PR #1733](https://github.com/depsilon/shardloom/pull/1733), merged at `c4a3ad108`.
-[PR #1734](https://github.com/depsilon/shardloom/pull/1734) applies the same
-contract to the operators below.
+[PR #1734](https://github.com/depsilon/shardloom/pull/1734) merged at
+`6e2a1eae7`. The December 13 [public request review](native-request-optimization-coverage-2026-12-12.md)
+follows those operators into source demand, match consumption and delivery.
+It distinguishes applied work from declarations, opportunities declined
+under the execution contract and features that remain advisory.
 The [phase plan](phased-execution-plan.md#current-execution) owns item 20 status
 and sequencing. This document supplies the design, evidence and acceptance tests.
 
@@ -130,9 +133,14 @@ column was excluded by SQL and requested by the equivalent DataFrame. The
 source reader owns demand on its own side. A prepared file on the other side
 retains all its selected and build-side validation obligations.
 
-For a private demand-capable child opposite a single prepared Vortex file,
-remove only the private child's unused output slots. Keep the existing mask
-and validation for the prepared fields, even when no consumer retains them.
+The original correction removed the private child's unused output slots
+opposite a single prepared Vortex file. The [December 13 checks](native-request-optimization-coverage-2026-12-12.md#a-query-that-used-to-miss-the-optimization)
+also allow a single held Vortex probe to drop unused fields with an
+applicable source proof when the build accepts private demand. Follow
+the same projection, filter and limit stages as for two prepared files.
+Stop at another join or an unsupported operation and keep each computed
+expression at its original stage. Keep the
+complete streamed build validation and all unproved selected-value checks.
 Reuse the binder's key, condition, computed-expression and row-carrier rules.
 No pushdown through caller-owned inputs, effect boundaries or unknown ownership.
 Rebind the physical projection through the existing demand union. Excluded

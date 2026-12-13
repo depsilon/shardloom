@@ -408,7 +408,7 @@ pub fn prepare_unary_for_optional_reuse_from_source(
     canonical(request, true)?;
     validate_policy(policy)?;
     cancellation.check()?;
-    let session = super::prepared_dispatch::source_session(&source, request, Some(policy))?;
+    let (session, source) = super::prepared_dispatch::bind_source(source, request, Some(policy))?;
     prepare_candidate_with_source_loader(request, policy, &session, true, cancellation, |_| {
         Ok(source)
     })
@@ -522,7 +522,7 @@ pub fn prepare_unary_from_source(
     canonical(request, true)?;
     validate_policy(policy)?;
     let (policy, physical) = policy.with_physical_policy_for_request(request);
-    let session = super::prepared_dispatch::source_session(&source, request, Some(policy))?;
+    let (session, source) = super::prepared_dispatch::bind_source(source, request, Some(policy))?;
     let metadata = session.memory().reserve(memory::request_bytes(request)?)?;
     bind_unary(
         request,
@@ -574,6 +574,7 @@ impl BoundUnary {
         self.sampling_preparation.as_deref()
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn disable_sampling_preparation(&mut self) {
         self.sampling_preparation = None;
     }
@@ -803,6 +804,7 @@ impl BoundUnary {
                 .and_then(|bytes| bytes.checked_add(sample_preparation::POINTER_BYTES))
                 .ok_or_else(|| failed("metadata size overflow"))?,
         )?;
+        let mut request = request.clone();
         let schema::Binding {
             columns,
             output_columns,
@@ -814,7 +816,7 @@ impl BoundUnary {
             melt,
             explode,
             pivot,
-        } = schema::bind(request, dtype, plan, scope)?;
+        } = schema::bind(&mut request, dtype, plan, scope)?;
         // Validate declared types even for reports and empty sources.
         if request.kind == VortexQueryPrimitiveKind::ExplodeRows {
             drop(super::completed_result::CompletedRows::new_native(
@@ -842,7 +844,7 @@ impl BoundUnary {
             .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &columns))
             .transpose()?;
         Ok(Self {
-            request: request.clone(),
+            request,
             columns,
             output_columns,
             output_indices,

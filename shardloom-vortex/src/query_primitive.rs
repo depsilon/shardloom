@@ -1178,7 +1178,7 @@ pub struct VortexAggregateSpillPolicy {
     pub quota_bytes: u64,
     pub memory_bytes: u64,
     pub(crate) cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(all(feature = "vortex-local-primitives", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     pub(crate) quota_owner: crate::query_spill_quota::Owner,
 }
 
@@ -1208,7 +1208,7 @@ impl VortexAggregateSpillPolicy {
             quota_bytes,
             memory_bytes,
             cancellation: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            #[cfg(all(feature = "vortex-local-primitives", not(target_arch = "wasm32")))]
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
             quota_owner: crate::query_spill_quota::Owner::default(),
         })
     }
@@ -1579,6 +1579,29 @@ pub struct VortexQueryPrimitiveRequest {
     pub diagnostics: Vec<Diagnostic>,
 }
 impl VortexQueryPrimitiveRequest {
+    /// Whole-relation selectors bind once to the fields of the previous stage.
+    /// A projected list or a file primitive still names literal columns.
+    #[must_use]
+    pub fn uses_unary_field_selector(&self) -> bool {
+        if self.source_uri.is_some() || !matches!(self.projection, ProjectionRequest::All) {
+            return false;
+        }
+        match self.kind {
+            VortexQueryPrimitiveKind::ExpressionProjectRows => self
+                .expression_projection
+                .as_ref()
+                .is_some_and(|projection| {
+                    matches!(projection.rewrites.as_slice(),
+                        [VortexExpressionRewrite::ForwardFillNull { target_column, .. }]
+                            if target_column.as_str() == "*")
+                }),
+            VortexQueryPrimitiveKind::MeltRows => self.melt_projection.as_ref().is_some_and(
+                |melt| matches!(melt.value_columns.as_slice(), [name] if name.as_str() == "*"),
+            ),
+            _ => false,
+        }
+    }
+
     /// Declare an operation on a preceding relational stage, without a file URI.
     /// The shared native binder validates operation parameters and schema; this
     /// constructor grants no additional execution capability.

@@ -60,7 +60,7 @@ impl Fixture {
         request.resources.max_parallelism = Some("1".into());
         request.input_uri = Some(path.display().to_string());
         request.input_format = Some(format.into());
-        request.sql_statement = Some(sql.into());
+        request.sql_statement = Some(sql.into().into());
         request.bounded = true;
         request
     }
@@ -282,6 +282,74 @@ fn public_delimited_sources_preserve_all_null_rows_and_skip_empty_lines() {
                 serde_json::json!({"rows":4,"present":1})
             );
         }
+    }
+}
+
+#[test]
+fn inferred_delimited_text_preserves_numeric_tokens_across_projection_and_replay() {
+    let fixture = Fixture::new();
+    for (format, delimiter) in [("csv", ','), ("tsv", '\t')] {
+        let source = fixture.0.join(format!("amounts.{format}"));
+        fs::write(
+            &source,
+            concat!(
+                "id,amount,code,numeric\n",
+                "1,9007199254740993.01,0001,1\n",
+                "2,9007199254740993.02,TRUE,2.25\n",
+                "3,missing,abc,3\n",
+                "4,NULL,1e2,4\n",
+                "5,12.30,\" 42 \",5\n",
+            )
+            .replace(',', &delimiter.to_string()),
+        )
+        .unwrap();
+        let mut request = Fixture::request(
+            &source,
+            format,
+            format!(
+                "SELECT code,amount,numeric FROM '{}' ORDER BY id",
+                source.display()
+            ),
+        );
+        for hint in [None, Some("id:int64"), Some("amount:utf8,code:utf8")] {
+            request.source_schema = hint.map(str::to_owned);
+            let operation = Fixture::prepare(&request).unwrap();
+            for _ in 0..2 {
+                let result = operation
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let rows = result
+                    .result_jsonl
+                    .value()
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    rows,
+                    [
+                        serde_json::json!({"code":"0001","amount":"9007199254740993.01","numeric":1.0}),
+                        serde_json::json!({"code":"TRUE","amount":"9007199254740993.02","numeric":2.25}),
+                        serde_json::json!({"code":"abc","amount":"missing","numeric":3.0}),
+                        serde_json::json!({"code":"1e2","amount":null,"numeric":4.0}),
+                        serde_json::json!({"code":" 42 ","amount":"12.30","numeric":5.0}),
+                    ],
+                    "{format} {hint:?}"
+                );
+            }
+        }
+        let request = Fixture::request(
+            &source,
+            format,
+            format!(
+                "SELECT id FROM '{}' WHERE TRY_CAST(amount AS decimal(24,2)) = 9007199254740993.01",
+                source.display()
+            ),
+        );
+        let result = Fixture::prepare(&request)
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(result.result_jsonl.value().trim(), r#"{"id":1}"#);
     }
 }
 
@@ -760,7 +828,7 @@ fn public_parquet_parallel_aggregate_and_early_join_filter_evidence() {
     let mut join_req = Fixture::request(&fact_path, "parquet", &join_sql);
     join_req.resources.memory_bytes = Some((128_u64 << 20).to_string());
     join_req.resources.max_parallelism = Some("4".into());
-    join_req.source_bindings = BTreeMap::from([
+    *join_req.source_bindings_mut() = BTreeMap::from([
         (
             fact_path.display().to_string(),
             super::super::super::PublicSourceBinding {
@@ -1015,7 +1083,7 @@ fn public_cli_reports_source_and_operator_workers_across_integer_float_and_join(
     );
     join_req.resources.memory_bytes = Some((128_u64 << 20).to_string());
     join_req.resources.max_parallelism = Some("4".into());
-    join_req.source_bindings = BTreeMap::from([
+    *join_req.source_bindings_mut() = BTreeMap::from([
         (
             pq_path.display().to_string(),
             super::super::super::PublicSourceBinding {

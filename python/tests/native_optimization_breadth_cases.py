@@ -28,6 +28,42 @@ def public_source(path, extension, client):
         path, client=client)
 
 
+def check_cast_comparisons(test):
+    """Exercise the same literal domains directly and via SQL token binding."""
+    import shardloom as sl
+
+    key, amount = "東'01", "9007199254740993.01"
+    data = test.pa.table({
+        "id": [0, 1, 2, 3, 4, 5],
+        "code": [key, key, "東'1", None, key, key],
+        "amount": [amount, "9007199254740993.02", amount, amount, "pending", None],
+    })
+    expected = data.slice(0, 1)
+    dtype = "decimal128(24,2)"
+    expr = test.native.Expression
+    typed = (expr.literal(amount) == expr.column("amount").cast(dtype, tolerant=True)) & (
+        expr.literal(key) == expr.column("code").cast("binary")
+    )
+    predicate = (sl.col("amount").try_cast(dtype) == amount) & (sl.col("code").cast("binary") == key)
+    with tempfile.TemporaryDirectory() as directory, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        for extension in ("vortex", "parquet", "arrow"):
+            with test.subTest(extension=extension):
+                path = Path(directory) / f"input.{extension}"
+                write_fixture(test, path, data, extension)
+                frame = ctx.read(path).filter(predicate)
+                relation = test.native.Relation.scan(str(path)).filter(typed)
+                sql_path = str(path).replace("'", "''")
+                statement = (
+                    f"SELECT * FROM '{sql_path}' WHERE "
+                    "TRY_CAST(amount AS numeric(24,2)) = -(-9007199254740993.01) "
+                    "AND '東''01' = CAST(code AS binary)"
+                )
+                for table in test.all_surfaces(frame, relation, statement):
+                    test.assertEqual(table.schema, expected.schema)
+                    test.assertEqual(table.to_pylist(), expected.to_pylist())
+
+
 def check_multi_window_compositions(test):
     """Two window stages, ten framed measures, filtering and finite Sort output."""
     import shardloom as sl

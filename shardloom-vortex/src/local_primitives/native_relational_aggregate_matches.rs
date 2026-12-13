@@ -64,20 +64,18 @@ impl Aggregate<'_> {
                 }
                 continue;
             }
-            let values = origin
-                .map(|origin| {
-                    input
-                        .column(origin)?
-                        .single()
-                        .ok_or_else(|| failed("matched measure is not one native owner"))
-                })
-                .transpose()?;
+            let (values, rows) = match origin {
+                Some(origin) => {
+                    let (values, rows) = input.flat_column(origin)?;
+                    (Some(values), rows)
+                }
+                None => (None, None),
+            };
             let owner = match values {
                 Some(KeyColumn::Numeric(owner)) => Some(owner),
                 None => None,
                 _ => return Err(failed("matched aggregate measure is not numeric")),
             };
-            let rows = input.frame.source_rows(origin.map_or(0, |o| o.source))?;
             if let Some(table) = &mut self.compact {
                 table.consume_selection(
                     measure_index,
@@ -85,7 +83,7 @@ impl Aggregate<'_> {
                     &ordinals,
                     values,
                     owner.map(NativeNumericOwner::validity),
-                    Some(rows),
+                    rows,
                     context,
                 )?;
             } else if measure.function == Function::Count {
@@ -94,7 +92,7 @@ impl Aggregate<'_> {
                 ordinals.count_runs(
                     measure.column.is_some(),
                     owner.map(NativeNumericOwner::validity),
-                    Some(rows),
+                    rows,
                     context,
                     |group, run| {
                         run.apply(&mut self.states.values[group * width + measure_index].count)
@@ -108,7 +106,7 @@ impl Aggregate<'_> {
                     width,
                     measure_index,
                     owner,
-                    Some(rows),
+                    rows,
                     context,
                 )?;
             } else {
@@ -117,7 +115,7 @@ impl Aggregate<'_> {
                         context.check_cancelled()?;
                     }
                     let value = values
-                        .map(|values| values.raw_cell(rows[row]))
+                        .map(|values| values.raw_cell(rows.map_or(row, |rows| rows[row])))
                         .transpose()?;
                     let index = group * width + measure_index;
                     update(&mut self.states.values[index], measure, value, context)?;

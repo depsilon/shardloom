@@ -270,6 +270,7 @@ impl StringCountPartitions {
         })
     }
 
+    #[cfg(any(test, all(feature = "vortex-write", unix)))]
     pub(super) fn reduce(
         &self,
         partial: StringCountPartial,

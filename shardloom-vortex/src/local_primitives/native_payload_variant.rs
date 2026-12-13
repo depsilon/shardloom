@@ -1,6 +1,6 @@
 //! Ordered Variant storage copying through the same native payload driver.
 
-use super::copying::{Frame as Parent, Inputs, Kind, Start, State, Visit};
+use super::copying::{Frame as Parent, Inputs, Kind, RowOwner, Start, State, Visit};
 use super::{CopyPolicy, CopyState, ReservedVec, Value, check, failed, result_batch, vortex_error};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
@@ -191,7 +191,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
         let next = visit.child(
             Some(child),
             visit.dtype.clone(),
-            Some(selected),
+            RowOwner::Temporary(selected),
             visit.copy,
             Kind::Variant(depth + 1),
         );
@@ -227,7 +227,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
         let next = visit.child(
             Some(child),
             visit.dtype.clone(),
-            Some(selected),
+            RowOwner::Temporary(selected),
             visit.copy,
             Kind::Variant(depth + 1),
         );
@@ -267,7 +267,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
         let next = visit.child(
             Some(child),
             visit.dtype.clone(),
-            Some(selected),
+            RowOwner::Temporary(selected),
             visit.copy,
             Kind::Variant(depth + 1),
         );
@@ -301,7 +301,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
         let mut next = visit.child(
             child,
             visit.dtype.clone(),
-            Some(selected),
+            RowOwner::Temporary(selected),
             visit.copy,
             Kind::Variant(depth + 1),
         );
@@ -366,7 +366,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
             let next = visit.child(
                 Some(value.clone()),
                 visit.dtype.clone(),
-                Some(selected),
+                RowOwner::Temporary(selected),
                 visit.copy,
                 Kind::Variant(depth + 1),
             );
@@ -400,7 +400,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
 
 fn chunk(
     source: &ArrayRef,
-    parent: super::copying::RowOwner,
+    parent: RowOwner,
     selected: usize,
     start: usize,
     inputs: &mut Inputs<'_>,
@@ -477,7 +477,7 @@ pub(super) fn resume<'a, const RETAIN: bool>(
                 let mut next = visit.child(
                     child,
                     visit.dtype.clone(),
-                    Some(selected),
+                    RowOwner::Temporary(selected),
                     visit.copy,
                     Kind::Variant(depth + 1),
                 );
@@ -544,7 +544,7 @@ pub(super) fn resume<'a, const RETAIN: bool>(
             let mut next = visit.child(
                 Some(child),
                 child_dtype,
-                Some(visible),
+                RowOwner::Temporary(visible),
                 CopyState {
                     policy: CopyPolicy::PreserveUnobserved,
                     ..visit.copy

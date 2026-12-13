@@ -120,6 +120,14 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         relative = source.relative_to(root).as_posix()
         sources[relative] = digest(source)
         value = resolve_export(name)
+        # Retain the public import path in the inventory and link re-exported
+        # declarations to their implementation, including lazy client reports.
+        if inspect.isclass(value) or inspect.isfunction(value):
+            defining = inspect.getmodule(value)
+            if defining and defining.__name__.startswith("shardloom.") and getattr(defining, "__file__", None):
+                source = Path(defining.__file__).resolve()
+                relative = source.relative_to(root).as_posix()
+                sources[relative] = digest(source)
         signature = None
         if callable(value):
             try:
@@ -133,8 +141,9 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
             "source": relative, "signature": signature,
             "summary": (inspect.getdoc(value) or "").split("\n")[0] if callable(value) else "Package constant.",
         })
-    authority = "python/src/shardloom/_exports.py"
-    sources[authority] = digest(root / authority)
+    for owner in ("_exports", "_client_fields", "_client_reports", "_dataframe_catalog", "_workflow_catalog"):
+        authority = f"python/src/shardloom/{owner}.py"
+        sources[authority] = digest(root / authority)
     for name in ("functions", "types", "adbc", "dbapi", "notebook"):
         module = importlib.import_module(f"shardloom.{name}")
         relative = Path(module.__file__).resolve().relative_to(root).as_posix()

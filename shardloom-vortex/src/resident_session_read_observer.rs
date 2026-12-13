@@ -320,7 +320,7 @@ impl super::ResidentVortexSession {
         self.0
             .source_segments
             .register_layout_pool(Arc::downgrade(&layout_slots));
-        let source = super::PreparedVortexSource(Arc::new(super::PreparedSourceOwner {
+        let source = super::PreparedVortexSource::new(Arc::new(super::PreparedSourceOwner {
             file,
             identity: Some(Arc::clone(&observer.identity)),
             runtime: Arc::clone(&self.0),

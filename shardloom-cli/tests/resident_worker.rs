@@ -329,6 +329,41 @@ fn worker_reuses_prepared_native_execution_and_rebinds_changed_requests() {
 }
 
 #[test]
+fn worker_rechecks_the_requested_alias_while_sharing_the_reader() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("shardloom-alias-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let source = root.join("source.vortex");
+    let alias = root.join("alias.vortex");
+    std::fs::copy(fixture(), &source).unwrap();
+    std::os::unix::fs::symlink(&source, &alias).unwrap();
+    let mut worker = Worker::new();
+    assert_completed(&worker.collect(&source, "metric", "2"), "1", "1");
+    assert_completed(&worker.collect(&alias, "metric", "2"), "1", "2");
+
+    // The original descriptor and pathname still match. Only the name used
+    // by the second declaration changes, to a file with a different schema.
+    std::fs::remove_file(&alias).unwrap();
+    std::fs::copy(
+        fixture().with_file_name("metadata_footer_u64_20000.vortex"),
+        &alias,
+    )
+    .unwrap();
+    let invalidated = worker.collect(&alias, "metric", "2");
+    assert_eq!(invalidated["status"], "error", "{invalidated}");
+    assert!(invalidated.to_string().contains("prepared source changed"));
+    let rebound = worker.count(&alias, "2");
+    assert_eq!(field(&rebound, "count"), "20000");
+    assert_eq!(field(&rebound, "resident_source_opens"), "2");
+    assert_completed(&worker.collect(&source, "metric", "2"), "2", "4");
+    drop(worker);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn worker_rejects_replaced_source_then_reprepares_without_stale_answers() {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -409,26 +444,42 @@ fn worker_releases_retained_source_before_binding_error_or_directory_dispatch() 
 
 #[test]
 fn worker_collects_fresh_typed_memory_without_durable_publication() {
+    fn args_for<'a>(binding: &'a str, policy: &'a str) -> [&'a str; 16] {
+        [
+            "run",
+            "dataframe",
+            "--source-bindings",
+            binding,
+            "--sql",
+            "SELECT id,label FROM 'memory://inline'",
+            "--request",
+            "collect",
+            "--bounded",
+            "true",
+            "--execution-policy",
+            policy,
+            "--memory-gb",
+            "1",
+            "--max-parallelism",
+            "2",
+        ]
+    }
     let mut worker = Worker::new();
     let binding = serde_json::json!({"memory://inline":{"input_format":"memory","memory_input":{"kind":"rows","schema":[["id","int64"],["label","utf8"]],"rows":[["9223372036854775807","λ"],["-9223372036854775808","hello"]]}}}).to_string();
-    let args = [
-        "run",
-        "dataframe",
-        "--source-bindings",
-        &binding,
-        "--sql",
-        "SELECT id,label FROM 'memory://inline'",
-        "--request",
-        "collect",
-        "--bounded",
-        "true",
-        "--execution-policy",
-        "native_vortex",
-        "--memory-gb",
-        "1",
-        "--max-parallelism",
-        "2",
-    ];
+    let blocked = worker.request(&args_for(&binding, "native_vortex"));
+    assert_eq!(blocked["status"], "unsupported");
+    assert_eq!(
+        field(&blocked, "public_workflow_blocker_id"),
+        "cg21.route.native_vortex_input_required"
+    );
+    for key in [
+        "source_io_performed",
+        "output_io_performed",
+        "fallback_attempted",
+    ] {
+        assert_eq!(field(&blocked, key), "false");
+    }
+    let args = args_for(&binding, "vortex_middle");
     for executions in ["1", "2"] {
         let result = worker.request(&args);
         assert_eq!(result["status"], "success", "{result}");
@@ -451,24 +502,7 @@ fn worker_collects_fresh_typed_memory_without_durable_publication() {
         );
     }
     let changed_binding = serde_json::json!({"memory://inline":{"input_format":"memory","memory_input":{"kind":"rows","schema":[["id","int64"],["label","utf8"]],"rows":[["17","fresh"]]}}}).to_string();
-    let changed = [
-        "run",
-        "dataframe",
-        "--source-bindings",
-        &changed_binding,
-        "--sql",
-        "SELECT id,label FROM 'memory://inline'",
-        "--request",
-        "collect",
-        "--bounded",
-        "true",
-        "--execution-policy",
-        "native_vortex",
-        "--memory-gb",
-        "1",
-        "--max-parallelism",
-        "2",
-    ];
+    let changed = args_for(&changed_binding, "vortex_middle");
     let result = worker.request(&changed);
     assert_eq!(result["status"], "success", "{result}");
     assert_eq!(field(&result, "resident_completed_executions"), "3");

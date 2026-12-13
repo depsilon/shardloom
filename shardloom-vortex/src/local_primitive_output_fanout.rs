@@ -230,8 +230,11 @@ fn plan_targets(
     overwrite: bool,
     mut validate: impl FnMut(&Path) -> Result<()>,
 ) -> Result<Vec<shardloom_core::WorkspaceSafeLocalWritePlan>> {
-    if targets.is_empty() || targets.len() > 32 {
-        return Err(failed("output fanout requires between 1 and 32 targets"));
+    if targets.is_empty() || targets.len() > super::MAX_OUTPUT_TARGETS {
+        return Err(failed(&format!(
+            "output fanout requires between 1 and {} targets",
+            super::MAX_OUTPUT_TARGETS
+        )));
     }
     let mut seen = BTreeSet::new();
     let mut plans = Vec::with_capacity(targets.len());

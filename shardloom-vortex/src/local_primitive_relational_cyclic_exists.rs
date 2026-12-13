@@ -129,7 +129,7 @@ impl<'a> Plan<'a> {
         parameter: Option<&ArrayRef>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "vortex-write"))]
         observation::record(|counts| counts.executions += 1);
         let mut work = NativeCyclicExistenceWork {
             executions: 1,
@@ -146,7 +146,7 @@ impl<'a> Plan<'a> {
             parameter,
             &mut |array| {
                 add_work(&mut work.last_build_rows, array.len())?;
-                #[cfg(test)]
+                #[cfg(all(test, feature = "vortex-write"))]
                 observation::record(|counts| counts.last_rows += array.len());
                 last.build(
                     metrics.detach_join_build(array, context)?,
@@ -174,7 +174,7 @@ impl<'a> Plan<'a> {
             &mut |array| {
                 let start = middle.table.rows();
                 add_work(&mut work.middle_build_rows, array.len())?;
-                #[cfg(test)]
+                #[cfg(all(test, feature = "vortex-write"))]
                 observation::record(|counts| counts.middle_rows += array.len());
                 middle.build(
                     metrics.detach_join_build(array, context)?,
@@ -209,12 +209,12 @@ impl<'a> Plan<'a> {
                     if row.is_multiple_of(1024) {
                         context.check_cancelled()?;
                     }
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "vortex-write"))]
                     observation::record(|counts| counts.outer_rows += 1);
                     add_work(&mut work.outer_rows, 1)?;
                     if has_witness(&outer, row, &middle, &last, context, &mut work)? {
                         add_work(&mut work.witness_exits, 1)?;
-                        #[cfg(test)]
+                        #[cfg(all(test, feature = "vortex-write"))]
                         observation::record(|counts| counts.witness_exits += 1);
                         selected.values.push(row);
                         if selected.values.len() == batch_rows {
@@ -394,7 +394,7 @@ fn has_witness(
         if visited.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "vortex-write"))]
         observation::record(|counts| counts.middle_visits += 1);
         add_work(&mut work.middle_visits, 1)?;
         let (c, local) = middle.table.key(candidate, 1)?;
@@ -402,7 +402,7 @@ fn has_witness(
         if !a.hash_into(row, &mut hash)? || !c.hash_into(local, &mut hash)? {
             continue;
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "vortex-write"))]
         observation::record(|counts| counts.last_probes += 1);
         add_work(&mut work.last_probes, 1)?;
         if last
@@ -463,14 +463,14 @@ fn gather(
     )
     .map_err(vortex_error)?
     .into_array();
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     observation::record(|counts| counts.gathered_rows += selected.len());
     add_work(&mut work.gathered_rows, selected.len())?;
     consume(output)?;
     context.check_cancelled()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 pub(super) mod observation {
     use shardloom_exec::compute_pool::CancellationToken;
     use std::cell::RefCell;

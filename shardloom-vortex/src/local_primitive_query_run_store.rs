@@ -1,6 +1,6 @@
 //! Private native query-run storage, extracted from numeric sort (RFC 0044).
 //!
-//! Pinned Vortex 0.90 supplies the file writer, native arrays/Flat layout and
+//! The pinned Vortex provider supplies the file writer, native arrays/Flat layout and
 //! exact row-range scan task. This module owns only temporary file admission,
 //! overlapping disk quota, checksums, held-generation reads and owned cleanup.
 //! Ordering, equality, row conversion, merge geometry and public spill admission
@@ -15,18 +15,20 @@
 //! against hostile same-user replacement between an identity check and unlink.
 
 use super::{Result, ShardLoomError, native_flat_layout, vortex_error};
-use sha2::{Digest, Sha256};
+#[path = "local_primitive_query_run_writer.rs"]
+mod writer;
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 #[cfg(feature = "vortex-write")]
 use std::io::Read;
+#[cfg(feature = "vortex-write")]
+use std::sync::atomic::AtomicBool;
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 use vortex::{
@@ -36,6 +38,7 @@ use vortex::{
     layout::scan::split_by::SplitBy,
     session::VortexSession,
 };
+use writer::QuotaWriter;
 
 pub(super) const MAX_LIVE_RUNS: usize = 64;
 pub(super) const OWNERSHIP_MARKER: &str = "owner.json";
@@ -109,6 +112,7 @@ enum RunNamespace {
     NumericSort,
     #[cfg(all(feature = "vortex-write", unix))]
     RelationalOrder,
+    #[cfg(feature = "vortex-write")]
     ExactIntegerDistinct,
     #[cfg(all(feature = "vortex-write", unix))]
     WeightedUtf8Count,
@@ -116,18 +120,21 @@ enum RunNamespace {
 
 impl RunNamespace {
     fn context(self, error: ShardLoomError) -> ShardLoomError {
-        if matches!(self, Self::NumericSort) {
-            return error;
-        }
         // Keep the existing error category/cause, including source failures.
         // Context is never used to classify or retry an operation.
-        let operator = match self {
-            Self::NumericSort => unreachable!("numeric errors returned above"),
+        let operator: Option<&str> = match self {
+            Self::NumericSort => None,
             #[cfg(all(feature = "vortex-write", unix))]
-            Self::RelationalOrder => "native relational ordering spill run store",
-            Self::ExactIntegerDistinct => "native exact integer COUNT DISTINCT spill run store",
+            Self::RelationalOrder => Some("native relational ordering spill run store"),
+            #[cfg(feature = "vortex-write")]
+            Self::ExactIntegerDistinct => {
+                Some("native exact integer COUNT DISTINCT spill run store")
+            }
             #[cfg(all(feature = "vortex-write", unix))]
-            Self::WeightedUtf8Count => "native weighted complete-key COUNT spill run store",
+            Self::WeightedUtf8Count => Some("native weighted complete-key COUNT spill run store"),
+        };
+        let Some(operator) = operator else {
+            return error;
         };
         let prefix = |message| format!("{operator}: {message}");
         match error {
@@ -150,6 +157,7 @@ impl RunNamespace {
             Self::NumericSort => "shardloom-query-sort-",
             #[cfg(all(feature = "vortex-write", unix))]
             Self::RelationalOrder => "shardloom-query-relational-order-",
+            #[cfg(feature = "vortex-write")]
             Self::ExactIntegerDistinct => "shardloom-query-integer-distinct-",
             #[cfg(all(feature = "vortex-write", unix))]
             Self::WeightedUtf8Count => "shardloom-query-weighted-count-",
@@ -161,6 +169,7 @@ impl RunNamespace {
             Self::NumericSort => "shardloom.native_numeric_sort_workspace.v1",
             #[cfg(all(feature = "vortex-write", unix))]
             Self::RelationalOrder => "shardloom.native_relational_order_workspace.v1",
+            #[cfg(feature = "vortex-write")]
             Self::ExactIntegerDistinct => "shardloom.native_integer_distinct_workspace.v1",
             #[cfg(all(feature = "vortex-write", unix))]
             Self::WeightedUtf8Count => "shardloom.native_weighted_count_workspace.v1",
@@ -219,7 +228,7 @@ impl QueryRunStorePolicy {
         }
     }
 
-    #[cfg_attr(not(feature = "vortex-write"), allow(dead_code))]
+    #[cfg(feature = "vortex-write")]
     pub(super) fn exact_integer_distinct(
         workspace: PathBuf,
         quota_bytes: u64,
@@ -234,6 +243,7 @@ impl QueryRunStorePolicy {
         }
     }
 
+    #[cfg(all(feature = "vortex-write", unix))]
     pub(super) fn with_quota_owner(mut self, owner: crate::query_spill_quota::Owner) -> Self {
         self.quota_owner = owner;
         self
@@ -269,8 +279,6 @@ pub(super) struct NativeQueryRun {
     generation: RunFileGeneration,
     head_digest: [u8; 32],
     tail_digest: [u8; 32],
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) digest: [u8; 32],
     metadata: Arc<MemoryLease>,
 }
 
@@ -534,11 +542,10 @@ impl QueryRunStore {
             bytes: completed.bytes,
             head_digest: completed.head_digest,
             tail_digest: completed.tail_digest,
-            digest: completed.digest,
             metadata,
             block_rows: spec.block_rows,
         };
-        validate_written_run(&run)?;
+        validate_run_generation(&run)?;
         self.snapshot.runs_written += 1;
         self.snapshot.runs_validated += 1;
         #[cfg(all(test, feature = "vortex-write", unix))]
@@ -770,131 +777,6 @@ impl Drop for QueryRunStore {
     }
 }
 
-struct WrittenQueryRun {
-    bytes: u64,
-    generation: RunFileGeneration,
-    digest: [u8; 32],
-    head_digest: [u8; 32],
-    tail_digest: [u8; 32],
-}
-
-struct QuotaWriter {
-    file: File,
-    quota: Arc<crate::query_spill_quota::Quota>,
-    remaining: u64,
-    written: u64,
-    digest: Sha256,
-    head_digest: Sha256,
-    head_hashed: usize,
-    tail_ring: Box<[u8]>,
-    tail_pos: usize,
-}
-impl QuotaWriter {
-    fn new(file: File, quota: Arc<crate::query_spill_quota::Quota>, remaining: u64) -> Self {
-        #[cfg(unix)]
-        {
-            const _: () =
-                assert!(BOUNDED_HEAD_BYTES == crate::resident_session::BOUNDED_ENVELOPE_HEAD_BYTES);
-            const _: () = assert!(
-                CHECKSUM_SCRATCH_BYTES == crate::resident_session::BOUNDED_ENVELOPE_TAIL_BYTES
-            );
-        }
-        Self {
-            file,
-            quota,
-            remaining,
-            written: 0,
-            digest: Sha256::new(),
-            head_digest: Sha256::new(),
-            head_hashed: 0,
-            tail_ring: vec![0_u8; CHECKSUM_SCRATCH_BYTES].into_boxed_slice(),
-            tail_pos: 0,
-        }
-    }
-
-    fn record_tail(&mut self, chunk: &[u8]) {
-        if chunk.is_empty() {
-            return;
-        }
-        let capacity = self.tail_ring.len();
-        if chunk.len() >= capacity {
-            self.tail_ring
-                .copy_from_slice(&chunk[chunk.len() - capacity..]);
-            self.tail_pos = 0;
-            return;
-        }
-        let first = chunk.len().min(capacity - self.tail_pos);
-        self.tail_ring[self.tail_pos..self.tail_pos + first].copy_from_slice(&chunk[..first]);
-        if first < chunk.len() {
-            let rem = chunk.len() - first;
-            self.tail_ring[..rem].copy_from_slice(&chunk[first..]);
-        }
-        self.tail_pos = (self.tail_pos + chunk.len()) % capacity;
-    }
-
-    fn finish(mut self) -> Result<WrittenQueryRun> {
-        self.file.flush().map_err(io_error)?;
-        let generation = capture_run_generation(&self.file.metadata().map_err(io_error)?)?;
-        let bytes = self.written;
-        let (digest, head_digest, tail_digest) = self.finish_digests();
-        Ok(WrittenQueryRun {
-            bytes,
-            generation,
-            digest,
-            head_digest,
-            tail_digest,
-        })
-    }
-
-    fn finish_digests(self) -> ([u8; 32], [u8; 32], [u8; 32]) {
-        let mut tail_digest = Sha256::new();
-        let capacity = self.tail_ring.len();
-        if self.written < capacity as u64 {
-            let valid = usize::try_from(self.written).unwrap_or(capacity);
-            tail_digest.update(&self.tail_ring[..valid]);
-        } else {
-            tail_digest.update(&self.tail_ring[self.tail_pos..]);
-            tail_digest.update(&self.tail_ring[..self.tail_pos]);
-        }
-        (
-            self.digest.finalize().into(),
-            self.head_digest.finalize().into(),
-            tail_digest.finalize().into(),
-        )
-    }
-}
-impl Write for QuotaWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.remaining {
-            return Err(std::io::Error::other(
-                "native sort spill byte quota exhausted",
-            ));
-        }
-        let pending = self
-            .quota
-            .reserve(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-            .map_err(std::io::Error::other)?;
-        let count = self.file.write(bytes)?;
-        pending
-            .commit(count as u64)
-            .map_err(std::io::Error::other)?;
-        let chunk = &bytes[..count];
-        self.digest.update(chunk);
-        if self.head_hashed < BOUNDED_HEAD_BYTES {
-            let take = chunk.len().min(BOUNDED_HEAD_BYTES - self.head_hashed);
-            self.head_digest.update(&chunk[..take]);
-            self.head_hashed += take;
-        }
-        self.record_tail(chunk);
-        self.remaining -= count as u64;
-        self.written += count as u64;
-        Ok(count)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-}
-
 fn validate_run_identity_and_len(run: &NativeQueryRun) -> Result<()> {
     if file_identity(&run.path)? != run.identity {
         return Err(spill_error("native sort run file identity changed"));
@@ -913,10 +795,6 @@ fn validate_run_generation(run: &NativeQueryRun) -> Result<()> {
         return Err(spill_error("native sort run generation changed"));
     }
     Ok(())
-}
-
-fn validate_written_run(run: &NativeQueryRun) -> Result<()> {
-    validate_run_generation(run)
 }
 
 /// The 64 KiB checksum buffer verifies the bounded head and tail envelopes on open

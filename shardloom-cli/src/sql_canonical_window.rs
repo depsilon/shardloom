@@ -3,7 +3,7 @@
 use super::{
     CanonicalLowering, ColumnRef, Expression, NativeResult, NativeWindowFunction, Plan, Project,
     ScopeColumn, ScopedRelation, Window, WindowExpression, agg_call_admitted, column,
-    fresh_col_names, make_order_key, rewrite_agg_and_group_expr, unsupported_sql_error,
+    fresh_col_names, make_order_key, unsupported_sql_error,
 };
 use shardloom_core::ScalarValue;
 use shardloom_plan::sql_binder::{
@@ -120,98 +120,9 @@ pub(super) fn convert_window_frame(
 }
 
 fn collect_expr_window_calls(expr: &LogicalExpr, out: &mut Vec<LogicalExpr>) {
-    match expr {
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over: Some(spec),
-            ..
-        } => {
-            for arg in args {
-                collect_expr_window_calls(arg, out);
-            }
-            if let Some(f) = filter {
-                collect_expr_window_calls(f, out);
-            }
-            for key in order_by {
-                collect_expr_window_calls(&key.expr, out);
-            }
-            for p in &spec.partition_by {
-                collect_expr_window_calls(p, out);
-            }
-            for k in &spec.order_by {
-                collect_expr_window_calls(&k.expr, out);
-            }
-            if !out.iter().any(|existing| existing == expr) {
-                out.push(expr.clone());
-            }
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_expr_window_calls(arg, out);
-            }
-            if let Some(f) = filter {
-                collect_expr_window_calls(f, out);
-            }
-            for key in order_by {
-                collect_expr_window_calls(&key.expr, out);
-            }
-        }
-        LogicalExpr::Unary { expr: inner, .. } | LogicalExpr::Cast { expr: inner, .. } => {
-            collect_expr_window_calls(inner, out);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            collect_expr_window_calls(left, out);
-            collect_expr_window_calls(right, out);
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            collect_expr_window_calls(expr, out);
-            collect_expr_window_calls(low, out);
-            collect_expr_window_calls(high, out);
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            collect_expr_window_calls(expr, out);
-            for item in list {
-                collect_expr_window_calls(item, out);
-            }
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                collect_expr_window_calls(op, out);
-            }
-            for (w, t) in when_then {
-                collect_expr_window_calls(w, out);
-                collect_expr_window_calls(t, out);
-            }
-            if let Some(e) = else_expr {
-                collect_expr_window_calls(e, out);
-            }
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                collect_expr_window_calls(item, out);
-            }
-        }
-        _ => {}
+    expr.for_each_child(|child| collect_expr_window_calls(child, out));
+    if matches!(expr, LogicalExpr::Function { over: Some(_), .. }) && !out.contains(expr) {
+        out.push(expr.clone());
     }
 }
 
@@ -254,67 +165,6 @@ impl CanonicalLowering<'_, '_, '_> {
         Ok(win_scope)
     }
 
-    /// Lowers `Project -> Window -> Aggregate` in canonical SQL evaluation order.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lower_window_aggregate_project(
-        &mut self,
-        agg_input: &LogicalRelation,
-        group_by: &[LogicalExpr],
-        having: Option<&LogicalExpr>,
-        items: &[LogicalProjectionItem],
-        distinct: bool,
-        outer_sort: Option<&[LogicalSortKey]>,
-    ) -> NativeResult<ScopedRelation> {
-        let (mut post_scope, agg_map, group_map, alias_exprs) =
-            self.lower_aggregate_prefix(agg_input, group_by, having, items, outer_sort, &[])?;
-        post_scope =
-            self.materialize_having(post_scope, having, &alias_exprs, &agg_map, &group_map)?;
-        let rewritten_items: Vec<LogicalProjectionItem> = items
-            .iter()
-            .enumerate()
-            .map(|(idx, item)| match item {
-                LogicalProjectionItem::Wildcard { .. } => {
-                    LogicalProjectionItem::Wildcard { qualifier: None }
-                }
-                LogicalProjectionItem::Expr { expr, alias } => {
-                    let out_alias = alias.clone().unwrap_or_else(|| match expr.as_ref() {
-                        LogicalExpr::Column { name, .. } => name.clone(),
-                        _ => format!("col_{idx}"),
-                    });
-                    LogicalProjectionItem::Expr {
-                        expr: Box::new(rewrite_agg_and_group_expr(expr, &agg_map, &group_map)),
-                        alias: Some(out_alias),
-                    }
-                }
-            })
-            .collect();
-        let rewritten_sort = outer_sort.map(|keys| {
-            keys.iter()
-                .map(|key| LogicalSortKey {
-                    expr: if let LogicalExpr::Column {
-                        qualifier: None,
-                        name,
-                    } = &key.expr
-                        && super::items_has_alias(items, name)
-                    {
-                        key.expr.clone()
-                    } else {
-                        let aliased = super::substitute_alias_expr(&key.expr, &alias_exprs);
-                        rewrite_agg_and_group_expr(&aliased, &agg_map, &group_map)
-                    },
-                    descending: key.descending,
-                    nulls_first: key.nulls_first,
-                })
-                .collect::<Vec<_>>()
-        });
-        self.lower_window_project_over_scope(
-            post_scope,
-            &rewritten_items,
-            distinct,
-            rewritten_sort.as_deref(),
-        )
-    }
-
     /// Lowers a `Project` stage over an already-lowered input scope that may include window calls.
     pub(super) fn lower_window_project_over_scope(
         &mut self,
@@ -323,52 +173,46 @@ impl CanonicalLowering<'_, '_, '_> {
         distinct: bool,
         outer_sort: Option<&[LogicalSortKey]>,
     ) -> NativeResult<ScopedRelation> {
-        let wildcard_entries = scope.entries.clone();
-        let mut materialized_items = items.to_vec();
-        for item in &mut materialized_items {
-            if let LogicalProjectionItem::Expr { expr, .. } = item {
-                scope = super::subquery::materialize_expr_subqueries(self, scope, expr)?;
+        use super::subquery::{expr_has_subquery, materialize_expr_subqueries};
+        use std::borrow::Cow;
+
+        // Subquery and window helpers only append columns. A wildcard is
+        // restricted to the input prefix, without copying that input schema.
+        let visible = scope.entries.len();
+        let mut projected = Cow::Borrowed(items);
+        let mut sorted = Cow::Borrowed(outer_sort.unwrap_or_default());
+        for (idx, item) in items.iter().enumerate() {
+            if let LogicalProjectionItem::Expr { expr, .. } = item
+                && expr_has_subquery(expr)
+                && let LogicalProjectionItem::Expr { expr, .. } = &mut projected.to_mut()[idx]
+            {
+                scope = materialize_expr_subqueries(self, scope, expr)?;
             }
         }
-        let mut materialized_sort = outer_sort.map(ToOwned::to_owned);
-        if let Some(keys) = materialized_sort.as_mut() {
-            for key in keys {
-                scope = super::subquery::materialize_expr_subqueries(self, scope, &mut key.expr)?;
+        for (idx, key) in outer_sort.unwrap_or_default().iter().enumerate() {
+            if expr_has_subquery(&key.expr) {
+                scope = materialize_expr_subqueries(self, scope, &mut sorted.to_mut()[idx].expr)?;
             }
         }
-        let (win_scope, win_map) =
-            self.apply_window_stage(scope, &materialized_items, materialized_sort.as_deref())?;
-        let final_items: Vec<LogicalProjectionItem> = materialized_items
-            .iter()
-            .map(|item| match item {
-                LogicalProjectionItem::Wildcard { qualifier } => LogicalProjectionItem::Wildcard {
-                    qualifier: qualifier.clone(),
-                },
-                LogicalProjectionItem::Expr { expr, alias } => LogicalProjectionItem::Expr {
-                    expr: Box::new(rewrite_window_calls(expr, &win_map)),
-                    alias: alias.clone(),
-                },
-            })
-            .collect();
-        let final_sort = materialized_sort.map(|keys| {
-            keys.iter()
-                .map(|key| LogicalSortKey {
-                    expr: rewrite_window_calls(&key.expr, &win_map),
-                    descending: key.descending,
-                    nulls_first: key.nulls_first,
-                })
-                .collect::<Vec<_>>()
-        });
-        let (expanded, expressions, visible_entries) =
-            self.expand_projection_items(&final_items, &wildcard_entries, &win_scope)?;
-        self.finish_projection(
-            win_scope,
-            &expanded,
-            expressions,
-            visible_entries,
-            distinct,
-            final_sort.as_deref(),
-        )
+
+        let (scope, windows) = self.apply_window_stage(scope, &projected, Some(&sorted))?;
+        if !windows.is_empty() {
+            for item in projected.to_mut() {
+                if let LogicalProjectionItem::Expr { expr, .. } = item {
+                    **expr = rewrite_window_calls(expr, &windows);
+                }
+            }
+            for key in sorted.to_mut() {
+                key.expr = rewrite_window_calls(&key.expr, &windows);
+            }
+        }
+        let projection = self.expand_projection_items(
+            &projected,
+            &scope.entries[..visible],
+            &scope,
+            !sorted.is_empty(),
+        )?;
+        self.finish_projection(scope, projection, distinct, &sorted)
     }
 
     fn apply_window_stage(
@@ -448,11 +292,7 @@ impl CanonicalLowering<'_, '_, '_> {
             expressions: window_exprs,
         }));
         for (_, out_col) in &win_map {
-            scope.entries.push(ScopeColumn {
-                internal: out_col.clone(),
-                qualifier: None,
-                output: out_col.clone(),
-            });
+            scope.entries.push(ScopeColumn::named(out_col));
         }
         Ok((scope, win_map))
     }

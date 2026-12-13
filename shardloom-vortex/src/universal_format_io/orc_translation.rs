@@ -416,6 +416,7 @@ fn narrow_offsets(values: &[i64]) -> Result<(OffsetBuffer<i32>, usize, usize)> {
 /// ORC stores neither Arrow nullability nor list element names/offset width nor
 /// timestamp units. Check the physical schema before supplying exact units to
 /// the reader; a supplied schema alone is not a file-schema validation.
+#[cfg(any(all(feature = "vortex-local-primitives", unix), test))]
 pub(crate) fn wire_schema_matches(actual: &Schema, expected: &Schema) -> bool {
     fn compatible(actual: &DataType, expected: &DataType) -> bool {
         let mut stack = vec![(actual, expected)];

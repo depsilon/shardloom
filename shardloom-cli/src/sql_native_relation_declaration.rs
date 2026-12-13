@@ -4,16 +4,36 @@
 use super::{
     BTreeMap, BTreeSet, BoundRelations, DatasetUri, Expression, Lowered, Lowerer, NativeResult,
     ParsedRelationLeaf, ParsedRelationQuery, Plan, VortexRelationalPreparation, dynamic,
-    observation, parsed_native_query, predicate, relation_sources, scalar, unsupported_sql_error,
-    validate_sql_identifier, visit,
+    parsed_native_query, predicate, relation_sources, scalar, unsupported_sql_error, visit,
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::Arc;
 
-pub(crate) struct ResolvedSources {
-    pub(crate) uris: BTreeMap<ParsedRelationLeaf, Vec<DatasetUri>>,
-    pub(crate) native_files: Vec<DatasetUri>,
+/// Every alias borrows the exact listing admitted at the source boundary.
+/// Only a direct single-file Vortex binding can supply file column names.
+#[derive(Clone)]
+pub(crate) struct ResolvedSource {
+    pub(crate) uris: Arc<[DatasetUri]>,
+    single_native_file: bool,
 }
+
+impl ResolvedSource {
+    pub(crate) fn new(uris: Vec<DatasetUri>, single_native_file: bool) -> Self {
+        Self {
+            uris: uris.into(),
+            single_native_file,
+        }
+    }
+
+    pub(crate) fn native_file(&self) -> Option<&DatasetUri> {
+        match self.uris.as_ref() {
+            [uri] if self.single_native_file => Some(uri),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) type ResolvedSources = BTreeMap<ParsedRelationLeaf, ResolvedSource>;
 
 pub(crate) struct NativeSqlLowering {
     pub(crate) aliases: Vec<(usize, String)>,
@@ -27,10 +47,9 @@ pub(crate) struct NativeSqlLowering {
 enum SqlDeclarationBody {
     Legacy(ParsedRelationQuery),
     Canonical {
-        plan: Box<shardloom_plan::sql_binder::BoundSqlPlan>,
+        plan: Box<super::canonical::CanonicalPlan>,
         requirements: super::canonical::Requirements,
         bound_names: Vec<String>,
-        raw_sql: String,
     },
 }
 
@@ -43,13 +62,20 @@ pub(crate) struct NativeSqlDeclaration {
     pub(crate) recursive_depth: usize,
     pub(crate) dynamic: bool,
     parameters: BTreeMap<String, Expression>,
-    observation: Option<String>,
 }
 
 impl NativeSqlDeclaration {
     pub(crate) fn has_unnamed_aggregate(&self) -> bool {
-        matches!(&self.query, SqlDeclarationBody::Legacy(ParsedRelationQuery::Select(select))
-            if select.aggregates.iter().any(|measure| measure.alias.is_none()))
+        match &self.query {
+            SqlDeclarationBody::Canonical { plan, .. } => {
+                super::canonical::has_unnamed_aggregate(plan)
+            }
+            SqlDeclarationBody::Legacy(ParsedRelationQuery::Select(select)) => select
+                .aggregates
+                .iter()
+                .any(|measure| measure.alias.is_none()),
+            SqlDeclarationBody::Legacy(_) => false,
+        }
     }
 
     pub(crate) fn parameter_names(raw: &str) -> NativeResult<Vec<String>> {
@@ -57,17 +83,26 @@ impl NativeSqlDeclaration {
         Ok(super::parameters::names(raw)?.into_iter().collect())
     }
 
+    #[cfg(test)]
     pub(crate) fn new(
         raw: &str,
         relations: &[(String, Arc<crate::native::NativeRelationDeclaration>)],
         parameters: BTreeMap<String, Expression>,
     ) -> NativeResult<Self> {
-        super::parameters::validate(raw, &parameters)?;
+        Self::bind(raw, relations, parameters, None)
+    }
+
+    pub(crate) fn bind(
+        raw: &str,
+        relations: &[(String, Arc<crate::native::NativeRelationDeclaration>)],
+        parameters: BTreeMap<String, Expression>,
+        route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
+    ) -> NativeResult<Self> {
         let names = relations
             .iter()
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
-        let mut legacy = match super::native_syntax(raw)? {
+        let mut legacy = match super::bind_syntax(raw, Some(&parameters), route)? {
             super::NativeSyntax::Legacy(query) => query,
             super::NativeSyntax::Canonical(plan) => {
                 let summary = super::canonical::inspect_canonical_plan(&plan, &names)?;
@@ -86,7 +121,6 @@ impl NativeSqlDeclaration {
                             plan,
                             requirements: summary.requirements,
                             bound_names: names,
-                            raw_sql: raw.to_owned(),
                         },
                         metadata_bytes: summary.metadata_bytes,
                         sources: summary.sources,
@@ -95,7 +129,6 @@ impl NativeSqlDeclaration {
                         recursive_depth: 0,
                         dynamic: false,
                         parameters,
-                        observation: None,
                     });
                 }
             }
@@ -121,7 +154,6 @@ impl NativeSqlDeclaration {
             recursive_depth,
             dynamic,
             parameters,
-            observation: None,
         })
     }
 
@@ -142,33 +174,6 @@ impl NativeSqlDeclaration {
         }
     }
 
-    pub(crate) fn observe(&mut self, name: &str) -> NativeResult<()> {
-        validate_sql_identifier(name)?;
-        match &self.query {
-            SqlDeclarationBody::Legacy(query) => {
-                observation::validate(query)?;
-                self.observation = Some(name.to_ascii_lowercase());
-                Ok(())
-            }
-            SqlDeclarationBody::Canonical {
-                bound_names,
-                raw_sql,
-                ..
-            } => {
-                let Ok(mut legacy) = parsed_native_query(raw_sql) else {
-                    return Err(unsupported_sql_error(
-                        "OBSERVE is not admitted on canonical multi-join plans",
-                    ));
-                };
-                relation_sources::scopes::bind_inputs(&mut legacy, bound_names)?;
-                observation::validate(&legacy)?;
-                self.query = SqlDeclarationBody::Legacy(legacy);
-                self.observation = Some(name.to_ascii_lowercase());
-                Ok(())
-            }
-        }
-    }
-
     pub(crate) fn lower(
         &self,
         schemas: &mut VortexRelationalPreparation<'_>,
@@ -176,21 +181,11 @@ impl NativeSqlDeclaration {
         state: NativeSqlLowering,
         memo: &mut super::LoweringMemo,
     ) -> NativeResult<Lowered> {
-        let mut resolver =
-            |leaf: &ParsedRelationLeaf, _: Option<&shardloom_exec::live_memory::LiveMemoryPool>| {
-                state
-                    .sources
-                    .uris
-                    .get(leaf)
-                    .cloned()
-                    .ok_or_else(|| unsupported_sql_error("bound SQL source was not declared"))
-            };
         let mut lowerer = Lowerer {
             schemas,
             memo,
             frontier: None,
             serial: 0,
-            resolve_source: &mut resolver,
             declaration: Some(dynamic::Declaration {
                 sources: state.sources.clone(),
                 bytes: state.declaration_bytes,
@@ -218,23 +213,18 @@ impl NativeSqlDeclaration {
                 *name = alias;
             }
             let query = ParsedRelationQuery::Select(select);
-            return match &self.observation {
-                Some(name) => lowerer.observation(&query, name),
-                None => lowerer.query(&query),
-            };
+            return lowerer.query(&query);
         }
-        match (&self.query, &self.observation) {
-            (SqlDeclarationBody::Legacy(query), Some(name)) => lowerer.observation(query, name),
-            (SqlDeclarationBody::Legacy(query), None) => lowerer.query(query),
-            (
-                SqlDeclarationBody::Canonical {
-                    plan, bound_names, ..
-                },
-                None,
-            ) => super::canonical::lower_bound_sql_plan(plan, bound_names, &mut lowerer),
-            (SqlDeclarationBody::Canonical { .. }, Some(_)) => Err(unsupported_sql_error(
-                "OBSERVE is not admitted on canonical multi-join plans",
-            )),
+        match &self.query {
+            SqlDeclarationBody::Legacy(query) => lowerer.query(query),
+            SqlDeclarationBody::Canonical {
+                plan, bound_names, ..
+            } => super::canonical::lower_bound_sql_plan(
+                plan,
+                bound_names,
+                state.aliases,
+                &mut lowerer,
+            ),
         }
     }
 }
@@ -255,19 +245,12 @@ pub(crate) fn prune_bound_plan(
     schemas: &mut VortexRelationalPreparation<'_>,
     cancellation: &CancellationToken,
 ) -> NativeResult<()> {
-    let mut resolver =
-        |_: &ParsedRelationLeaf, _: Option<&shardloom_exec::live_memory::LiveMemoryPool>| {
-            Err(unsupported_sql_error(
-                "source resolution is not part of bound-plan pruning",
-            ))
-        };
     let mut memo = super::LoweringMemo::new(schemas)?;
     let mut lowerer = Lowerer {
         schemas,
         memo: &mut memo,
         frontier: None,
         serial: 0,
-        resolve_source: &mut resolver,
         declaration: None,
         outer: None,
         bound_inputs: BoundRelations::new(),
@@ -291,6 +274,24 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_statements_keep_the_authoritative_plan_through_native_declaration() {
+        for raw in [
+            "SELECT id FROM orders WHERE id > 3 LIMIT 10",
+            "SELECT id,COUNT(*) AS n,SUM(amount+1) AS total FROM orders GROUP BY id ORDER BY total DESC",
+            "SELECT a.id,b.id FROM orders AS a JOIN orders AS b ON a.id=b.id",
+            "SELECT COUNT(*) FROM 'absent.vortex'",
+            "SELECT * EXCLUDE (private) FROM orders",
+        ] {
+            let declared =
+                NativeSqlDeclaration::new(raw, &[binding("orders")], BTreeMap::new()).unwrap();
+            let SqlDeclarationBody::Canonical { plan, .. } = &declared.query else {
+                panic!("admitted SQL must not be reparsed with another grammar: {raw}");
+            };
+            assert_eq!(plan.sql_bytes, raw.len());
+        }
+    }
+
+    #[test]
     fn named_sources_keep_one_syntax_decision_and_lexical_scope() {
         let names = [binding("Orders"), binding("recent")];
         let statement = "WITH recent AS MATERIALIZED (SELECT id FROM orders)
@@ -305,8 +306,7 @@ mod tests {
         let path = declared.sources.keys().next().unwrap();
         assert!(!path.declared_identifier);
         assert_eq!(path.path, std::path::Path::new("orders"));
-        assert!(super::super::is_relational(statement).unwrap());
-        assert!(!super::super::is_plain_select(statement).unwrap());
+        assert_eq!(super::super::source_count(statement).unwrap(), 1);
 
         let statement = "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM 'orders'";
         let paths = super::super::source_leaves(statement).unwrap();
@@ -365,8 +365,7 @@ mod tests {
         let sql = "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM orders QUALIFY pos = 1";
         let error = super::super::source_leaves(sql).unwrap_err();
         assert!(error.to_string().contains("QUALIFY"));
-        assert_eq!(super::super::is_plain_select(sql).unwrap_err(), error);
-        assert_eq!(super::super::is_relational(sql).unwrap_err(), error);
+        assert_eq!(super::super::source_count(sql).unwrap_err(), error);
         for names in [vec![], vec![binding("orders")]] {
             assert_eq!(
                 NativeSqlDeclaration::new(sql, &names, BTreeMap::new())

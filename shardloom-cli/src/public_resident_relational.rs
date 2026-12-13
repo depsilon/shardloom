@@ -1,18 +1,16 @@
 //! Public SQL uses the same retained native relational plan for collect and sinks.
 
 use super::{
-    CommandStatus, Diagnostic, DiagnosticCode, ExitCode, OutputFormat, PublicExecutionSession,
-    PublicSourcePreparations, PublicWorkflowRoutePlan, PublicWorkflowRouteRequest, ShardLoomError,
-    admitted_route, append_native_result_schema_fields, blocked_route, emit, emit_error,
+    CommandStatus, Diagnostic, DiagnosticCode, ExitCode, OutputFormat, PublicWorkflowRoutePlan,
+    PublicWorkflowRouteRequest, ShardLoomError, WorkflowAction, admitted_route,
+    append_native_result_schema_fields, blocked_route, emit, emit_error,
     execution_attachment_fields, is_write_request, native_vortex_materializing_policy,
-    native_vortex_row_export_format_for_output_request, output_required_route,
     sql_local_source_runtime::native_relational, vortex_primitive_execution,
 };
 #[cfg(feature = "vortex-write")]
 use super::{
     append_native_vortex_primitive_row_export_fields,
     append_native_vortex_primitive_row_export_target_fields,
-    native_vortex_primitive_row_export_targets,
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_vortex::local_primitives::prepared_relational::{
@@ -24,12 +22,14 @@ mod batches;
 #[path = "public_relational_sources.rs"]
 mod sources;
 pub(super) use batches::run as run_batches;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use sources::prepare_in_session_with_reuse;
+#[cfg(test)]
+pub(crate) use sources::prepare_sql_fixture;
 pub(super) use sources::{
     has_file_collection, prepare_declared_primitive, prepare_in_session, prepare_native_in_session,
-    source_kinds,
+    prepare_workflow_in_session, source_kinds, visit_declared_files,
 };
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-pub(super) use sources::{prepare_in_session_with_reuse, prepare_workflow_in_session};
 
 /// The caller owns a prepared handle and decides whether it may survive
 /// delivery. A fresh footer and reuse of a prepared declaration are different
@@ -53,54 +53,42 @@ impl HandleUse {
     }
 }
 
-pub(super) struct PreparedPublicRelational {
-    pub(super) request: PublicWorkflowRouteRequest,
-    pub(super) operation: PreparedVortexRelational,
-    /// An explicit primitive can carry advisory SQL in the same request.
-    /// Preserve which declaration produced this handle when checking reuse.
-    pub(super) primitive_source: Option<shardloom_core::DatasetUri>,
-    prepared_sources: usize,
-    preparations: PublicSourcePreparations,
-}
-
-impl PreparedPublicRelational {
-    pub(super) fn primitive(
-        request: &PublicWorkflowRouteRequest,
-        uri: shardloom_core::DatasetUri,
-        operation: PreparedVortexRelational,
-        preparations: PublicSourcePreparations,
-    ) -> Self {
-        Self {
-            request: request.clone(),
-            operation,
-            primitive_source: Some(uri),
-            prepared_sources: 1,
-            preparations,
-        }
-    }
-
-    pub(super) fn matches(
-        &self,
-        request: &PublicWorkflowRouteRequest,
-        preparations: &PublicSourcePreparations,
-    ) -> bool {
-        self.request == *request && self.preparations.same_generations(preparations)
-    }
-}
-
-pub(super) fn route(request: &PublicWorkflowRouteRequest) -> Option<PublicWorkflowRoutePlan> {
-    let statement = request.sql_statement.as_deref()?;
-    match native_relational::is_relational(statement) {
-        Ok(false) => return None,
-        Ok(true) => {}
-        Err(error) => return Some(denied(&error.to_string())),
-    }
-    route_admitted_statement(request)
-}
-
-pub(super) fn route_admitted_statement(
+/// SQL shape never selects an executor. Only an explicit storage boundary
+/// (prepare once), a restricted input policy or a primitive can change admission.
+pub(super) fn route(
     request: &PublicWorkflowRouteRequest,
+    delivery: super::Delivery,
 ) -> Option<PublicWorkflowRoutePlan> {
+    if request.requested_output == "prepare" {
+        return None;
+    }
+    let local = request
+        .input_format
+        .as_deref()
+        .is_some_and(super::is_local_file_format);
+    let automatic_sql = request.sql_statement.is_some()
+        && request.native_operator_options == super::NativeOperatorOptions::Automatic;
+    if local
+        && (request.execution_policy == "direct"
+            || delivery == super::Delivery::Command
+                && request.execution_policy == "prepare_once"
+                && request
+                    .sql_statement
+                    .as_ref()
+                    .is_none_or(|sql| sql.syntax().single_source.is_some()))
+    {
+        return None;
+    }
+    let compatibility_primitive = local
+        && request.execution_policy == "vortex_middle"
+        && super::uses_primitive_source_demand(request);
+    let memory = request
+        .source_bindings
+        .values()
+        .any(|binding| binding.input_format == "memory");
+    if !(automatic_sql || compatibility_primitive || memory) {
+        return None;
+    }
     if super::uses_primitive_source_demand(request)
         && let Some(primitive) = super::normalized_vortex_primitive(request)
         && let Some(blocked) = super::native_vortex_primitive_payload_blocker(request, primitive)
@@ -110,16 +98,11 @@ pub(super) fn route_admitted_statement(
     if request.sql_statement.is_none() && !super::uses_primitive_source_demand(request) {
         return None;
     }
-    let statement = match sources::source_statement(request) {
-        Ok(statement) => statement,
+    let kinds = match sources::declared_source_kinds(request) {
+        Ok(kinds) => kinds,
         Err(error) => return Some(denied(&error.to_string())),
     };
-    let statement = statement.as_ref();
-    let normalization_required = match sources::normalization_required(statement, request) {
-        Ok(required) => required,
-        Err(error) => return Some(denied(&error.to_string())),
-    };
-    Some(route_for_sources(request, normalization_required))
+    Some(route_for_sources(request, kinds))
 }
 
 // A bound relation already owns its source identities. Inspect those same leaves
@@ -128,34 +111,32 @@ pub(super) fn bound_route(
     sources: super::native::BoundSourceKinds,
     request: &PublicWorkflowRouteRequest,
 ) -> PublicWorkflowRoutePlan {
-    if request.requested_output == "collect" && !request.bounded {
-        return super::unbounded_collect_blocked_route();
+    if let Some(blocked) = super::admission::collection_blocker(request) {
+        return blocked;
     }
     if request.materialization_policy != "bounded"
-        || !(request.execution_policy == "vortex_middle"
-            || request.execution_policy == "native_vortex"
-                && sources.vortex
-                && !sources.memory
-                && !sources.compatibility)
+        || !matches!(
+            request.execution_policy.as_str(),
+            "vortex_middle" | "native_vortex"
+        )
     {
         return denied("connected plans require the native bounded execution policy");
     }
-    route_for_sources(request, sources.compatibility)
+    route_for_sources(request, sources)
 }
 
 fn route_for_sources(
     request: &PublicWorkflowRouteRequest,
-    normalization_required: bool,
+    sources: super::native::BoundSourceKinds,
 ) -> PublicWorkflowRoutePlan {
-    if normalization_required
-        && !cfg!(all(
-            feature = "vortex-write",
-            feature = "universal-format-io"
-        ))
+    if request.execution_policy == "native_vortex"
+        && (!sources.vortex || sources.memory || sources.compatibility)
     {
-        return denied(
-            "relational compatibility normalization requires vortex-write and universal-format-io",
-        );
+        return super::native_vortex_input_required_route();
+    }
+    let normalization_required = sources.compatibility;
+    if normalization_required && !super::RequiredFeatures::LocalPreparation.enabled() {
+        return super::local_file_vortex_ingest_feature_gated_route(request);
     }
     // A native file already satisfies the direct policy. A compatibility
     // input or a registered relation still needs ordinary source admission.
@@ -176,31 +157,16 @@ fn route_for_sources(
             "relational keys, computed columns and result delivery require explicit materialization; choose bounded materialization",
         );
     }
-    let write = is_write_request(request);
-    if write {
-        if !cfg!(feature = "vortex-write") {
-            return denied("native relational writers require vortex-write");
-        }
-        if let Err(blocked) = native_vortex_row_export_format_for_output_request(request) {
-            return *blocked;
-        }
-        if request
-            .output_ref
-            .as_deref()
-            .is_none_or(|path| path.trim().is_empty())
-        {
-            return output_required_route("route", "native relational write");
-        }
-    } else if request.requested_output != "collect" || request.output_ref.is_some() {
+    if !is_write_request(request)
+        && (request.requested_output != "collect" || request.output_ref.is_some())
+    {
         return denied("native relational execution requires collect or an explicit write request");
     }
     admitted_route(
-        if write {
-            "native_vortex_relational_write"
-        } else {
-            "native_vortex_relational_collect"
+        match WorkflowAction::query(request, None) {
+            Ok(action) => action,
+            Err(blocked) => return *blocked,
         },
-        "native-vortex-relational",
         "declared_local_sources",
         "source_schemas_bound_before_native_demand;compatibility_conversion_is_an_admitted_source_boundary",
         "native_vortex",
@@ -222,124 +188,18 @@ fn denied(reason: &str) -> PublicWorkflowRoutePlan {
     )
 }
 
-pub(super) fn run(
+pub(super) fn deliver(
+    #[cfg_attr(not(feature = "vortex-write"), allow(unused_variables))]
     request: &PublicWorkflowRouteRequest,
     plan: &PublicWorkflowRoutePlan,
     format: OutputFormat,
-    session: &mut PublicExecutionSession,
-    admission: &crate::command_context::CommandAdmission<'_>,
-) -> ExitCode {
-    run_with_preparations(
-        request,
-        plan,
-        format,
-        session,
-        Vec::new(),
-        PublicSourcePreparations::default(),
-        admission,
-    )
-}
-
-pub(super) fn run_with_preparations(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    session: &mut PublicExecutionSession,
-    extra_fields: Vec<(String, String)>,
-    preparations: PublicSourcePreparations,
-    admission: &crate::command_context::CommandAdmission<'_>,
-) -> ExitCode {
-    match execute(
-        request,
-        plan,
-        format,
-        session,
-        extra_fields,
-        preparations,
-        admission,
-    ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            session.clear_operation_slots();
-            sources::evict_statement_sources(request, session);
-            emit_error("run", format, "native relational execution failed", &error)
-        }
-    }
-}
-
-fn execute(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    session: &mut PublicExecutionSession,
-    extra_fields: Vec<(String, String)>,
-    preparations: PublicSourcePreparations,
-    admission: &crate::command_context::CommandAdmission<'_>,
+    prepared: &super::prepared_command::BoundCommand,
+    mut fields: super::DeliveryFields,
+    handle: HandleUse,
+    cancellation: &CancellationToken,
 ) -> Result<(), ShardLoomError> {
-    admission.check()?;
-    let reused = session.relational.as_ref().is_some_and(|entry| {
-        entry.primitive_source.is_none() && entry.matches(request, &preparations)
-    }) && !sources::has_file_collection(
-        &sources::source_statement(request)?,
-        request,
-        admission,
-        &admission.cancellation(),
-    )?;
-    let opens_before = admission.native_session()?.snapshot().prepared_source_opens;
-    let mut transient = None;
-    if !reused {
-        session.clear_operation_slots();
-        let native_session = admission.native_session()?.clone();
-        let cancellation = admission.cancellation();
-        let cache_enabled = preparations.is_empty() && request.execution_policy != "prepare_once";
-        let mut cache_lookup = |uri: &shardloom_core::DatasetUri| {
-            if !cache_enabled {
-                return Ok(None);
-            }
-            session
-                .get_or_prepare_uri_source(uri, &native_session, &cancellation)
-                .map(|opt| opt.map(|(cached, _)| cached))
-        };
-        let (operation, reusable, prepared_sources) = sources::prepare_workflow_in_session(
-            request,
-            preparations.clone(),
-            &native_session,
-            &cancellation,
-            Some(&mut cache_lookup),
-        )?;
-        let entry = PreparedPublicRelational {
-            primitive_source: None,
-            request: request.clone(),
-            operation,
-            prepared_sources,
-            preparations,
-        };
-        if reusable {
-            session.relational = Some(entry);
-        } else {
-            transient = Some(entry);
-        }
-    }
-    let handle = HandleUse {
-        reused,
-        retained: transient.is_none(),
-        footer_opened_this_call: Some(
-            !reused && admission.native_session()?.snapshot().prepared_source_opens > opens_before,
-        ),
-    };
-    let prepared = session
-        .relational
-        .as_ref()
-        .or(transient.as_ref())
-        .ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "native relational preparation did not complete".into(),
-            )
-        })?;
     let operation = &prepared.operation;
-    let mut fields = execution_attachment_fields("run", request, plan);
-    fields.extend(extra_fields);
-    fields.extend([
+    fields.values.extend([
         (
             "relational_normalized_source_count".into(),
             prepared.prepared_sources.to_string(),
@@ -349,37 +209,37 @@ fn execute(
             "all_source_leaves_resolved_during_native_binding".into(),
         ),
     ]);
-    fields.retain(|(key, _)| key != "public_workflow_preparation_included");
-    fields.push((
+    fields
+        .values
+        .retain(|(key, _)| key != "public_workflow_preparation_included");
+    fields.values.push((
         "public_workflow_preparation_included".into(),
-        (plan.preparation_included && !reused).to_string(),
+        (plan.preparation_included && !handle.reused).to_string(),
     ));
-    if is_write_request(request) {
-        #[cfg(feature = "vortex-write")]
+    #[cfg(feature = "vortex-write")]
+    if let Some(targets) = plan.action.targets() {
         return execute_write_controlled(
-            request,
+            targets,
+            request.allow_overwrite,
             format,
             operation,
             fields,
             handle,
-            &admission.cancellation(),
+            cancellation,
         );
-        #[cfg(not(feature = "vortex-write"))]
-        return Err(ShardLoomError::InvalidOperation(
-            "native relational writers require vortex-write".into(),
-        ));
     }
-    execute_collect(format, operation, fields, handle, &admission.cancellation())
+    execute_collect(format, operation, fields, handle, cancellation)
 }
 
 fn execute_collect(
     format: OutputFormat,
     operation: &PreparedVortexRelational,
-    fields: Vec<(String, String)>,
+    fields: super::DeliveryFields,
     handle: HandleUse,
     cancellation: &CancellationToken,
 ) -> Result<(), ShardLoomError> {
     let collected = operation.collect_jsonl(cancellation)?;
+    let fields = fields.completed(&collected.execution);
     emit_collected(format, collected, fields, handle);
     Ok(())
 }
@@ -417,30 +277,21 @@ fn emit_collected(
 
 #[cfg(feature = "vortex-write")]
 fn execute_write_controlled(
-    request: &PublicWorkflowRouteRequest,
+    targets: &[super::NativeVortexPrimitiveRowExportTarget],
+    allow_overwrite: bool,
     format: OutputFormat,
     operation: &PreparedVortexRelational,
-    fields: Vec<(String, String)>,
+    fields: super::DeliveryFields,
     handle: HandleUse,
     cancellation: &CancellationToken,
 ) -> Result<(), ShardLoomError> {
-    let targets =
-        native_vortex_primitive_row_export_targets(request, "run").map_err(|blocked| {
-            ShardLoomError::InvalidOperation(format!(
-                "{}: {:?}",
-                blocked.blocker_reason, blocked.diagnostics
-            ))
-        })?;
     let written = operation.write_many_shared_controlled(
-        &targets
-            .iter()
-            .map(|target| (target.path.clone(), target.format))
-            .collect::<Vec<_>>(),
-        request.allow_overwrite,
+        &super::workflow_outputs::writer_targets(targets),
+        allow_overwrite,
         cancellation,
     )?;
-    let mut fields = fields;
-    let primary = append_written_fanout(&mut fields, &targets, written, handle);
+    let mut fields = fields.completed(&written.execution);
+    let primary = append_written_fanout(&mut fields, targets, written, handle);
     emit(
         "run",
         format,

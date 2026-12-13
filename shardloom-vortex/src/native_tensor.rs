@@ -228,6 +228,10 @@ pub(crate) fn element_admitted(dtype: &DType) -> bool {
     matches!(dtype, DType::Bool(_)) || matches!(dtype, DType::Primitive(_, _))
 }
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 pub(crate) fn storage(dtype: &DType) -> Option<&DType> {
     let DType::Extension(extension) = dtype else {
         return None;

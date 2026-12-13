@@ -122,6 +122,7 @@ impl<'a> Node<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn sources(self, paths: &mut BTreeSet<ParsedRelationLeaf>) {
         for node in self.walk() {
             if let Self::Source(Source::Local(leaf)) = node {
@@ -377,10 +378,18 @@ mod tests {
         let wide = super::super::parsed_native_query(&repeated_query(64)).unwrap();
         assert!(Node::Query(&wide).walk().count() < 1024);
         assert!(!Node::Query(&wide).dynamic());
-        assert_eq!(super::super::source_count(&repeated_query(64)).unwrap(), 1);
+        let mut leaves = std::collections::BTreeSet::new();
+        Node::Query(&wide).sources(&mut leaves);
+        assert_eq!(leaves.len(), 1);
         let error = Admission::inspect(&wide, &CancellationToken::default())
             .err()
             .expect("expanded metadata cannot fit usize");
+        // Public evidence must share the executable declaration's denial, even
+        // though a bare graph traversal can still describe the unique leaf.
+        assert_eq!(
+            super::super::source_count(&repeated_query(64)).unwrap_err(),
+            error
+        );
         assert!(
             error.to_string().contains("metadata size overflow"),
             "{error}"

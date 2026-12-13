@@ -424,15 +424,16 @@ pub struct PreparedVortexRelational {
         crate::owned_array_source::OwnedArraySource,
     )>,
     batch_sources: Vec<batch_input::Source>,
-    #[cfg_attr(not(feature = "vortex-write"), allow(dead_code))]
     source_paths: Vec<PathBuf>,
     root: PreparedRoot,
-    #[cfg_attr(not(feature = "vortex-write"), allow(dead_code))]
     policy: VortexLocalPrimitiveExecutionPolicy,
     // Every build retains the lease; ranked demand additionally reads its bound.
     #[cfg_attr(
-        not(all(feature = "vortex-write", feature = "universal-format-io")),
-        allow(dead_code)
+        not(all(feature = "vortex-write", any(feature = "universal-format-io", test))),
+        expect(
+            dead_code,
+            reason = "the binding owns its reservation even without ranked source demand"
+        )
     )]
     binding_metadata: MemoryLease,
     #[cfg(feature = "vortex-write")]

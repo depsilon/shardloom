@@ -30,7 +30,6 @@ impl NativeWorkflowDeclaration {
             .and_then(|bytes| bytes.checked_add(8192))
             .ok_or_else(|| failed("declaration metadata estimate overflow"))?;
         let request = workflow::PublicWorkflowRouteRequest::parse(arguments.into_iter())?;
-        let request = workflow::effective_public_workflow_request(&request);
         if request.native_operator_options == workflow::NativeOperatorOptions::Explicit
             && workflow::normalized_vortex_primitive(&request).is_none()
         {
@@ -58,11 +57,15 @@ impl NativeWorkflowDeclaration {
         cancellation.check()?;
         let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(resources)?;
         prepared_relational::validate_session_policy(policy, session)?;
+        // The declaration and provider were admitted at construction. Only
+        // the execution grant can change between then and preparation.
+        if let Some(spill) = &self.request.spill {
+            spill.validate_budget(resources.memory_bytes())?;
+        }
         let _metadata = session.reserve_input_scratch(self.control_bytes)?;
         let mut request = self.request.clone();
         request.resources =
             crate::execution_resources::ResourceArguments::from_resources(resources);
-        validate_route(&request)?;
         if session.float_policy() == shardloom_core::FloatPolicy::Extended
             && request.native_operator_options == workflow::NativeOperatorOptions::Explicit
         {
@@ -83,28 +86,15 @@ impl NativeWorkflowDeclaration {
 }
 
 fn validate_route(request: &workflow::PublicWorkflowRouteRequest) -> Result<()> {
-    if request.materialization_policy == "zero_decode"
-        && workflow::normalized_vortex_primitive(request)
-            .is_some_and(workflow::native_vortex_primitive_materializes)
-    {
-        return Err(failed(
-            "native row computation requires admitted materialization; use --materialization-policy bounded",
-        ));
-    }
-    if let Some(primitive) = workflow::normalized_vortex_primitive(request)
-        && let Some(plan) = workflow::native_vortex_primitive_payload_blocker(request, primitive)
-    {
-        return Err(failed(plan.blocker_reason));
-    }
     let plan = workflow::plan_public_workflow_route(request);
     if plan.status != workflow::CommandStatus::Success {
-        let message = plan
-            .diagnostics
-            .first()
-            .map_or(plan.blocker_reason, |diagnostic| {
-                diagnostic.message.as_str()
-            });
-        return Err(failed(message));
+        // Constructor summaries can be generic. Propagate the same specific
+        // reason and recovery guidance as the public command, without ruling
+        // on materialization or payload admission a second time.
+        return Err(plan.diagnostics.first().map_or_else(
+            || failed(plan.blocker_reason),
+            |diagnostic| failed(&diagnostic.to_human_text()),
+        ));
     }
     Ok(())
 }

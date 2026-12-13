@@ -1,9 +1,9 @@
 //! Optional direct addressing into the existing sealed, duplicate-preserving index.
 
-use super::super::{native_capacity::bytes, native_relational_keys::KeyColumn};
-use super::{
-    Batch, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed,
+use super::super::{
+    native_capacity::bytes, native_relational_keys::KeyColumn, native_relational_matches::ProbeRows,
 };
+use super::{Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed};
 use vortex::mask::Mask;
 
 const MIN_KEYS: usize = 128;
@@ -61,10 +61,10 @@ impl State {
         spec: &Spec,
         right: &Table,
         index: &RowIndex,
-        left: &Batch,
+        left: &impl ProbeRows,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if self.considered || left.array.is_empty() {
+        if self.considered || left.len() == 0 {
             return Ok(());
         }
         self.considered = true;
@@ -92,19 +92,18 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn probe<'a>(&'a self, left: &'a Batch) -> Result<Option<Probe<'a>>> {
+    pub(super) fn probe<'a>(&'a self, left: &'a impl ProbeRows) -> Result<Option<Probe<'a>>> {
         let Some(directory) = &self.directory else {
             return Ok(None);
         };
         // A changed physical key domain retains ordinary native lookup for
         // that batch. It never reconstructs or mutates the completed directory.
-        let Some((values, valid)) = i64_values(left)? else {
+        let Some(key) = i64_values(left)? else {
             return Ok(None);
         };
         Ok(Some(Probe {
             directory,
-            values,
-            valid,
+            key,
             #[cfg(test)]
             work: std::cell::Cell::new((0, 0, 0)),
         }))
@@ -186,47 +185,60 @@ impl Directory {
     }
 }
 
-fn i64_values(batch: &Batch) -> Result<Option<(&[i64], &Mask)>> {
-    let KeyColumn::Numeric(owner) = batch.key(0)? else {
+struct IntegerKey<'a> {
+    values: &'a [i64],
+    valid: &'a Mask,
+    selection: Option<&'a [usize]>,
+}
+
+fn i64_values(batch: &impl ProbeRows) -> Result<Option<IntegerKey<'_>>> {
+    let (KeyColumn::Numeric(owner), selection) = batch.first_key()? else {
         return Ok(None);
     };
     let Some((values, valid)) = owner.i64_values_with_validity() else {
         return Ok(None);
     };
-    if values.len() != batch.array.len() || valid.len() != values.len() {
+    if selection.map_or(values.len(), <[usize]>::len) != batch.len() || valid.len() != values.len()
+    {
         return Err(failed("integer join key owner changed row count"));
     }
-    Ok(Some((values, valid)))
+    Ok(Some(IntegerKey {
+        values,
+        valid,
+        selection,
+    }))
 }
 
 fn representative(right: &Table, row: usize) -> Result<Option<i64>> {
     let (batch, local) = right.locate_batch(row)?;
-    let Some((values, valid)) = i64_values(batch)? else {
+    let Some(key) = i64_values(batch)? else {
         return Ok(None);
     };
-    if !valid.value(local) {
+    if !key.valid.value(local) {
         return Err(failed("integer join index retained a null representative"));
     }
-    Ok(Some(values[local]))
+    Ok(Some(key.values[local]))
 }
 
 pub(super) struct Probe<'a> {
     directory: &'a Directory,
-    values: &'a [i64],
-    valid: &'a Mask,
+    key: IntegerKey<'a>,
     #[cfg(test)]
     work: std::cell::Cell<(u64, u64, u64)>,
 }
 
 impl Probe<'_> {
     pub(super) fn entry(&self, row: usize) -> Option<usize> {
-        let valid = self.valid.value(row);
+        let row = self.key.selection.map_or(row, |rows| rows[row]);
+        let valid = self.key.valid.value(row);
         let entry = valid
             .then(|| {
-                usize::try_from(i128::from(self.values[row]) - i128::from(self.directory.minimum))
-                    .ok()
-                    .and_then(|offset| self.directory.entries.values.get(offset).copied())
-                    .filter(|entry| *entry != EMPTY)
+                usize::try_from(
+                    i128::from(self.key.values[row]) - i128::from(self.directory.minimum),
+                )
+                .ok()
+                .and_then(|offset| self.directory.entries.values.get(offset).copied())
+                .filter(|entry| *entry != EMPTY)
             })
             .flatten();
         #[cfg(test)]

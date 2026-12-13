@@ -39,16 +39,6 @@ pub(super) struct DictionaryPreservingStrategy {
 }
 
 impl DictionaryPreservingStrategy {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn new(
-        retained: impl LayoutStrategy,
-        row_block_size: usize,
-        timings: IngestStageTimings,
-        session: &VortexSession,
-    ) -> Self {
-        Self::with_concurrency(retained, row_block_size, 1, timings, session)
-    }
-
     pub(super) fn with_concurrency(
         retained: impl LayoutStrategy,
         row_block_size: usize,

@@ -1,17 +1,18 @@
 //! Gather already resident primitive leaves into their final credited buffers.
 
 use crate::local_primitives::{
-    native_capacity::ReservedVec, native_numeric_owner::NativeNumericOwner, result_batch,
-    vortex_error,
+    native_capacity::ReservedVec,
+    native_numeric_owner::NativeNumericOwner,
+    native_payload::{Positions, Rows, primitive_leaf},
+    result_batch,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use vortex::array::{
     ArrayRef, VortexSessionExecute as _,
-    arrays::{Bool, Chunked, Primitive, chunked::ChunkedArrayExt},
+    arrays::{Chunked, Primitive, chunked::ChunkedArrayExt},
     dtype::{DType, NativePType, PType, half::f16},
     memory::{HostBufferElement, HostMemorySessionExt as _},
-    validity::Validity,
 };
 
 #[cfg(test)]
@@ -21,89 +22,6 @@ mod tests;
 struct Chunk {
     start: usize,
     values: NativeNumericOwner,
-}
-
-// Inspect only physical storage whose value and validity access cannot execute
-// another provider. Encoded leaves retain selected-input provider evaluation.
-pub(super) fn primitive_leaf(mut array: &ArrayRef) -> Option<&ArrayRef> {
-    for _ in 0..8 {
-        let Some(chunked) = array.as_opt::<Chunked>() else {
-            break;
-        };
-        if chunked.nchunks() != 1 {
-            return None;
-        }
-        array = array
-            .slots()
-            .get(vortex::array::arrays::chunked::ChunkedSlots::CHUNKS_OFFSET)?
-            .as_ref()?;
-    }
-    let primitive = array.as_opt::<Primitive>()?;
-    if !array.is_host() {
-        return None;
-    }
-    match vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&primitive) {
-        Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => Some(array),
-        Validity::Array(mask) if mask.is::<Bool>() && mask.is_host() => Some(array),
-        Validity::Array(_) => None,
-    }
-}
-
-/// Positions for already admitted host integer indices. Validate the entire
-/// index domain before observing any source value. A full input needs no
-/// position storage and has no null indices.
-pub(super) struct Positions {
-    indices: Option<NativeNumericOwner>,
-    pub(super) len: usize,
-}
-
-impl Positions {
-    pub(super) fn new(
-        indices: Option<&ArrayRef>,
-        source_len: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Self> {
-        let Some(indices) = indices else {
-            return Ok(Self {
-                indices: None,
-                len: source_len,
-            });
-        };
-        let len = indices.len();
-        let indices = NativeNumericOwner::new(
-            indices
-                .as_opt::<Primitive>()
-                .expect("admitted primitive indices")
-                .into_owned(),
-            &mut context.native_session().create_execution_ctx(),
-        )?;
-        for (row, &position) in indices.primitive().as_slice::<u64>().iter().enumerate() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if indices.validity().value(row)
-                && usize::try_from(position).map_or(true, |position| position >= source_len)
-            {
-                return Err(super::failed("gather index exceeds native input"));
-            }
-        }
-        Ok(Self {
-            indices: Some(indices),
-            len,
-        })
-    }
-
-    pub(super) fn position(&self, row: usize) -> Result<Option<usize>> {
-        let Some(indices) = &self.indices else {
-            return Ok(Some(row));
-        };
-        if !indices.validity().value(row) {
-            return Ok(None);
-        }
-        usize::try_from(indices.primitive().as_slice::<u64>()[row])
-            .map(Some)
-            .map_err(vortex_error)
-    }
 }
 
 pub(super) fn try_copy<'a>(
@@ -138,7 +56,8 @@ pub(super) fn try_copy<'a>(
         return Ok(None);
     }
     let mut execution = context.native_session().create_execution_ctx();
-    let selection = Positions::new(indices, array.len(), context)?;
+    let positions = Positions::gather(indices, array.len(), context)?;
+    let selection = positions.rows();
     let mut owners = ReservedVec::new(context.memory())?;
     owners.reserve(chunks)?;
     let mut start = 0;
@@ -161,7 +80,7 @@ pub(super) fn try_copy<'a>(
     }
     macro_rules! copy {
         ($type:ty, $validate:expr) => {
-            copy::<$type>(dtype, &owners.values, &selection, context, $validate)
+            copy::<$type>(dtype, &owners.values, selection, context, $validate)
         };
     }
     let output = match ptype {
@@ -188,15 +107,15 @@ pub(super) fn try_copy<'a>(
     }?;
     #[cfg(test)]
     crate::local_primitives::native_relational_join_cost::direct_numeric_gather(
-        selection.len,
+        selection.len(),
         chunks,
     );
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
         counts.numeric_output_copy_batches += 1;
-        counts.numeric_output_copy_rows += selection.len as u64;
+        counts.numeric_output_copy_rows += selection.len() as u64;
         counts.numeric_gather_direct_batches += 1;
-        counts.numeric_gather_direct_rows += selection.len as u64;
+        counts.numeric_gather_direct_rows += selection.len() as u64;
     });
     context.check_cancelled()?;
     Ok(Some(output))
@@ -205,19 +124,19 @@ pub(super) fn try_copy<'a>(
 fn copy<T: NativePType + HostBufferElement + Copy>(
     dtype: &DType,
     sources: &[Chunk],
-    selection: &Positions,
+    selection: Rows<'_>,
     context: &NativeExecutionContext<'_>,
     validate: impl Fn(T) -> Result<()>,
 ) -> Result<ArrayRef> {
     result_batch::build_numeric_column::<T>(
         dtype,
-        selection.len,
+        selection.len(),
         &context.native_session().host_allocator(),
         |row| {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let Some(position) = selection.position(row)? else {
+            let Some(position) = selection.at(row) else {
                 return Ok(None);
             };
             let index = sources.partition_point(|source| source.start <= position) - 1;

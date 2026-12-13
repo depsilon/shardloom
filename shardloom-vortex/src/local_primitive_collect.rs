@@ -60,7 +60,7 @@ pub fn prepare_count_from_source(
 ) -> Result<PreparedVortexCount> {
     cancellation.check()?;
     validate_count_request(request)?;
-    super::prepared_dispatch::source_session(source, request, None)?;
+    let (_, source) = super::prepared_dispatch::bind_source(source.clone(), request, None)?;
     let count = source.prepare_count();
     cancellation.check()?;
     Ok(count)

@@ -3,8 +3,12 @@
 
 use super::duration::Duration;
 use arrow_array::{Array, ArrayRef as ArrowArray, make_array};
-use arrow_schema::{DataType, Field, Schema, extension::EXTENSION_TYPE_NAME_KEY};
-use std::{borrow::Cow, sync::Arc};
+#[cfg(any(feature = "vortex-write", test))]
+use arrow_schema::Schema;
+use arrow_schema::{DataType, Field, extension::EXTENSION_TYPE_NAME_KEY};
+#[cfg(any(feature = "vortex-write", test))]
+use std::borrow::Cow;
+use std::sync::Arc;
 use vortex::{
     array::{
         ArrayRef, ExecutionCtx, IntoArray,
@@ -181,6 +185,7 @@ fn validate_field_metadata(field: &Field) -> shardloom_core::Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "vortex-write", test))]
 fn needs_annotation(field: &Field) -> shardloom_core::Result<bool> {
     let mut stack = vec![field];
     let mut needed = false;
@@ -207,6 +212,7 @@ fn needs_annotation(field: &Field) -> shardloom_core::Result<bool> {
 }
 
 /// Reuse the authoritative schema when dispatch needs no metadata changes.
+#[cfg(any(feature = "vortex-write", test))]
 pub(crate) fn schema(schema: &Schema) -> shardloom_core::Result<Cow<'_, Schema>> {
     let mut needed = false;
     for field in schema.fields() {

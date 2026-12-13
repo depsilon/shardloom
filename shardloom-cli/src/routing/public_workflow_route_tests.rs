@@ -12,6 +12,24 @@ fn native_sql_pipeline_route(legacy: &str) -> &str {
     native_sql_pipeline_field("native_vortex_relational_collect", legacy)
 }
 
+fn assert_query_owner(plan: &PublicWorkflowRoutePlan, expected: &str) {
+    if cfg!(all(feature = "vortex-local-primitives", unix)) {
+        assert_eq!(plan.status, CommandStatus::Success, "{plan:?}");
+        assert_eq!(plan.route_id(), expected);
+    } else {
+        assert_eq!(plan.status, CommandStatus::Unsupported);
+        assert_eq!(plan.route_id(), "blocked");
+        assert_eq!(
+            plan.blocker_id,
+            if cfg!(feature = "vortex-local-primitives") {
+                "cg21.route.native_execution_unavailable"
+            } else {
+                "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
+            }
+        );
+    }
+}
+
 #[test]
 fn sql_predicate_summary_requires_lossless_literal_representation() {
     for (sql, expected) in [
@@ -250,6 +268,164 @@ fn complete_partition_observations_preserve_each_provided_counter() {
 use super::*;
 
 #[test]
+fn explicit_row_bounds_agree_before_admitting_a_source() {
+    for (primitive, flag, body) in [
+        (
+            "sort_rows",
+            "--vortex-sort-rows",
+            r#""order_by":[{"column":"value","descending":true}]"#,
+        ),
+        (
+            "aggregate",
+            "--vortex-aggregate",
+            r#""measures":[{"function":"count","alias":"n"}]"#,
+        ),
+    ] {
+        let parse = |bounds: &str, extra: &[&str]| {
+            let payload = format!("{{{body},{bounds}}}");
+            let args = [
+                "dataframe",
+                "--input",
+                "absent.vortex",
+                "--request",
+                "collect",
+                "--bounded",
+                "true",
+                "--vortex-primitive",
+                primitive,
+                flag,
+                &payload,
+            ];
+            PublicWorkflowRouteRequest::parse(
+                args.into_iter()
+                    .chain(extra.iter().copied())
+                    .map(str::to_owned),
+            )
+        };
+        for spelling in ["limit", "source_order_limit"] {
+            let bounds = format!(r#""{spelling}":2"#);
+            for extra in [&[][..], &["--vortex-source-order-limit", "2"][..]] {
+                let request = parse(&bounds, extra).unwrap();
+                assert_eq!(request.vortex_source_order_limit.as_deref(), Some("2"));
+                let (bound, _) = bind_native_vortex_request(
+                    &request,
+                    normalized_vortex_primitive(&request).unwrap(),
+                    DatasetUri::new("absent.vortex").unwrap(),
+                )
+                .unwrap();
+                assert_eq!(bound.source_order_limit, Some(2));
+            }
+            let error = parse(&bounds, &["--vortex-source-order-limit", "3"]).unwrap_err();
+            assert!(
+                error.to_string().contains("conflicting row limits"),
+                "{error}"
+            );
+        }
+        for bounds in [
+            r#""limit":1,"source_order_limit":2"#,
+            r#""limit":0"#,
+            r#""limit":-1"#,
+            r#""limit":null"#,
+        ] {
+            assert!(parse(bounds, &[]).is_err(), "{primitive} {bounds}");
+        }
+    }
+}
+
+#[test]
+fn native_operation_names_are_bound_once_without_hiding_conflicts() {
+    let parse = |options: &[&str]| {
+        PublicWorkflowRouteRequest::parse(
+            [
+                "dataframe",
+                "--input",
+                "missing.vortex",
+                "--bounded",
+                "true",
+            ]
+            .into_iter()
+            .chain(options.iter().copied())
+            .map(str::to_owned),
+        )
+    };
+    let aliases = parse(&[
+        "--vortex-primitive",
+        "Project_Columns",
+        "--vortex-primitive",
+        "project",
+        "--operation-family",
+        "project",
+        "--native-vortex-operation-family",
+        "filter-project-limit",
+        "--vortex-columns",
+        "id",
+        "--vortex-columns",
+        "id",
+    ])
+    .unwrap();
+    assert_eq!(
+        normalized_vortex_primitive(&aliases),
+        Some(PublicVortexPrimitive::Project)
+    );
+    assert_eq!(
+        normalized_native_vortex_operation_family(&aliases),
+        Ok(Some(NativeVortexOperationFamily::FilterProjectLimit))
+    );
+    for (left, a, right, b) in [
+        (
+            "--vortex-primitive",
+            "project",
+            "--vortex-primitive",
+            "count",
+        ),
+        (
+            "--operation-family",
+            "project",
+            "--native-vortex-operation-family",
+            "sample",
+        ),
+        ("--vortex-columns", "id", "--vortex-columns", "metric"),
+        (
+            "--vortex-predicate",
+            "eq:id:1",
+            "--vortex-predicate",
+            "eq:id:2",
+        ),
+        (
+            "--vortex-source-order-limit",
+            "1",
+            "--vortex-source-order-limit",
+            "10",
+        ),
+        (
+            "--vortex-deduplicate-key-columns",
+            "id",
+            "--vortex-drop-duplicate-key-columns",
+            "name",
+        ),
+        (
+            "--vortex-sort-rows",
+            "{}",
+            "--vortex-sort-rows",
+            r#"{"limit":3}"#,
+        ),
+    ] {
+        let error = parse(&[left, a, right, b]).unwrap_err().to_string();
+        assert!(
+            error.contains("conflicting declarations") && error.contains(right),
+            "{error}"
+        );
+    }
+    for name in ["--vortex-primitive", "--operation-family"] {
+        let unknown = parse(&[name, "unknown"]).unwrap();
+        assert_eq!(
+            plan_public_workflow_route(&unknown).status,
+            CommandStatus::Unsupported
+        );
+    }
+}
+
+#[test]
 fn sql_operation_payload_must_preserve_the_declared_semantics() {
     let sort = "SELECT * FROM 'orders.vortex' ORDER BY value DESC LIMIT 3 OFFSET 2";
     let aggregate = "SELECT SUM(value) AS total FROM 'orders.vortex'";
@@ -331,11 +507,14 @@ fn sql_cannot_supply_a_missing_primitive_for_explicit_payloads() {
             {
                 let command = PublicWorkflowRouteRequest::parse_execution(args.clone().into_iter())
                     .unwrap_err();
-                let embedded = native::NativeWorkflowDeclaration::new(args.to_vec())
-                    .err()
-                    .expect("ambiguous workflow must fail before any input is opened");
                 assert_eq!(command.to_string(), reason);
-                assert_eq!(embedded.to_string(), reason);
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                {
+                    let embedded = native::NativeWorkflowDeclaration::new(args.to_vec())
+                        .err()
+                        .expect("ambiguous workflow must fail before any input is opened");
+                    assert_eq!(embedded.to_string(), reason);
+                }
             }
         }
     }
@@ -1168,7 +1347,7 @@ fn prepared_local_route_marks_admitted_olap_state_attached_to_embedded_layout_me
             &fields,
             "public_workflow_prepared_olap_embedded_layout_metadata_consumed"
         ),
-        "true"
+        "false"
     );
     assert_eq!(
         field(
@@ -1365,13 +1544,12 @@ fn assert_incomplete_native_plan_blocked(plan: &PublicWorkflowRoutePlan) {
 #[test]
 fn flat_aggregate_and_sort_sql_preserve_explicit_null_order() {
     let lower = |statement: &str| {
-        let request = PublicWorkflowRouteRequest::parse(
+        PublicWorkflowRouteRequest::parse(
             ["sql", "--sql", statement, "--bounded", "true"]
                 .into_iter()
                 .map(str::to_owned),
         )
-        .unwrap();
-        effective_public_workflow_request(&request)
+        .unwrap()
     };
     for descending in [false, true] {
         for nulls in ["FIRST", "LAST"] {
@@ -1394,7 +1572,10 @@ fn flat_aggregate_and_sort_sql_preserve_explicit_null_order() {
             let scalar = lower(&format!(
                 "SELECT AVG(reading) AS mean FROM 'absent.vortex' ORDER BY mean {direction} NULLS {nulls} LIMIT 1"
             ));
-            assert_eq!(scalar.vortex_primitive.as_deref(), Some("aggregate"));
+            assert_eq!(
+                scalar.vortex_primitive,
+                Some(Ok(PublicVortexPrimitive::Aggregate))
+            );
             let sorted = lower(&format!(
                 "SELECT metric FROM 'absent.vortex' ORDER BY metric {direction} NULLS {nulls} LIMIT 10"
             ));
@@ -1417,7 +1598,10 @@ fn flat_aggregate_and_sort_sql_preserve_explicit_null_order() {
     let request = lower(
         "SELECT group_key, count(*) AS rows, sum(metric) AS total_metric FROM 'absent.vortex' GROUP BY group_key ORDER BY total_metric DESC NULLS FIRST LIMIT 10",
     );
-    assert_eq!(request.vortex_primitive.as_deref(), Some("aggregate"));
+    assert_eq!(
+        request.vortex_primitive,
+        Some(Ok(PublicVortexPrimitive::Aggregate))
+    );
     let request = lower(
         "SELECT COUNT(*) AS n FROM 'absent.vortex' WHERE nested_payload LIKE '%target%' ORDER BY n NULLS MIDDLE LIMIT 10",
     );
@@ -1447,8 +1631,8 @@ fn flat_source_bindings_retain_schema_and_reject_conflicts_without_io() {
         assert_eq!(request.source_schema.as_deref(), Some("label:utf8"));
         let prepared = prepared_local_workflow_native_request(&request).unwrap();
         assert_eq!(
-            prepared.request.vortex_primitive.as_deref(),
-            Some("aggregate")
+            prepared.request.vortex_primitive,
+            Some(Ok(PublicVortexPrimitive::Aggregate))
         );
         assert!(!prepared.left_target.exists());
         let native_bindings = &prepared.request.source_bindings;
@@ -1510,11 +1694,13 @@ fn flat_source_bindings_accept_zero_limit_and_offset_without_io() {
             assert_eq!(request.input_uri.as_deref(), Some(source));
             assert_eq!(request.input_format.as_deref(), Some(input_format));
             if input_format == "vortex" {
-                let lowered = effective_public_workflow_request(&request);
                 if suffix.starts_with("LIMIT 0") {
-                    assert!(lowered.vortex_primitive.is_none());
+                    assert!(request.vortex_primitive.is_none());
                 } else {
-                    assert_eq!(lowered.vortex_primitive.as_deref(), Some("aggregate"));
+                    assert_eq!(
+                        request.vortex_primitive,
+                        Some(Ok(PublicVortexPrimitive::Aggregate))
+                    );
                 }
             }
         }
@@ -1522,7 +1708,12 @@ fn flat_source_bindings_accept_zero_limit_and_offset_without_io() {
     for invalid in ["-1", "+1", "1.0", "1 trailing", "18446744073709551616"] {
         for keyword in ["LIMIT", "OFFSET"] {
             let statement = format!("SELECT value FROM 'absent.vortex' {keyword} {invalid}");
-            assert!(parse_native_vortex_sql_single_source_shape(&statement).is_none());
+            assert!(
+                WorkflowSql::from(statement.as_str())
+                    .syntax()
+                    .single_source
+                    .is_none()
+            );
         }
     }
 }
@@ -1609,8 +1800,8 @@ fn prepared_dataframe_preserves_lowered_sql_alongside_its_operation_summary() {
     );
     assert!(prepared.request.source_schema.is_none());
     assert_eq!(
-        prepared.request.vortex_primitive.as_deref(),
-        Some("aggregate")
+        prepared.request.vortex_primitive,
+        Some(Ok(PublicVortexPrimitive::Aggregate))
     );
     assert!(prepared.request.vortex_aggregate.is_some());
     assert!(
@@ -1662,12 +1853,12 @@ fn source_rebinding_changes_only_relation_source_tokens() {
             Some(expected),
             "{statement}",
         );
-        let spans = sql_source_ref_ranges(statement);
+        let spans = &request.sql_statement.as_ref().unwrap().syntax().sources;
         assert_eq!(spans.len(), 1, "{statement}");
-        assert_eq!(
-            extract_first_sql_source_ref(statement, false).as_deref(),
-            Some(spans[0].value.as_str()),
-        );
+        request.input_uri = None;
+        let expected_source = spans[0].value.clone();
+        request.infer_defaults();
+        assert_eq!(request.input_uri.as_deref(), Some(expected_source.as_str()));
     }
     let mut request = PublicWorkflowRouteRequest::new("sql".into());
     request.input_uri = Some("left.csv".into());
@@ -1722,9 +1913,7 @@ fn sql_native_strategy_inference_is_independent_of_input_format() {
         if output != "collect" {
             arguments.extend(["--output", "target/result"]);
         }
-        effective_public_workflow_request(
-            &PublicWorkflowRouteRequest::parse(arguments.into_iter().map(str::to_string)).unwrap(),
-        )
+        PublicWorkflowRouteRequest::parse(arguments.into_iter().map(str::to_string)).unwrap()
     };
     for sql in queries {
         let collected = make_request("vortex", sql, "collect");
@@ -1779,7 +1968,7 @@ fn sql_native_strategy_inference_is_independent_of_input_format() {
                 let plan = plan_public_workflow_route(&request);
                 assert_eq!(plan.status, CommandStatus::Success, "{plan:?}");
                 assert_eq!(
-                    plan.route_id,
+                    plan.route_id(),
                     match output {
                         "collect" => "native_vortex_relational_collect",
                         _ => "native_vortex_relational_write",
@@ -1787,10 +1976,9 @@ fn sql_native_strategy_inference_is_independent_of_input_format() {
                     "format={format} output={output} sql={sql}",
                 );
                 let prepared = prepared_local_workflow_native_request(&request).unwrap();
-                let prepared_plan = plan_public_workflow_route(&prepared.request);
                 assert_eq!(
-                    prepared_plan.route_id,
-                    plan_public_workflow_route(&native).route_id
+                    prepared.plan.route_id(),
+                    plan_public_workflow_route(&native).route_id()
                 );
             }
         }
@@ -1814,25 +2002,20 @@ fn native_source_binding_inference_honors_declared_format_without_filename_hint(
             ("SELECT COUNT(*) FROM 'declared.data'", "count"),
             ("SELECT SUM(value) FROM 'declared.data'", "aggregate"),
         ] {
-            // Embedded SQL declarations have no separately supplied primary
-            // input; the binding is authoritative even with an opaque name.
-            let mut request = PublicWorkflowRouteRequest::new("python".into());
-            request.sql_statement = Some(sql.into());
-            request.source_bindings.insert(
-                "declared.data".into(),
-                PublicSourceBinding {
-                    input_format: format.into(),
-                    source_schema: None,
-                    memory_input: None,
-                    table_snapshot: None,
-                },
-            );
-            request.infer_defaults();
-            let request = effective_public_workflow_request(&request);
+            // The binding alone supplies the source format. Use the public
+            // parser so both defaulting and operation inference are exercised.
+            let bindings =
+                serde_json::json!({"declared.data": {"input_format": format}}).to_string();
+            let request = PublicWorkflowRouteRequest::parse(
+                ["python", "--sql", sql, "--source-bindings", &bindings]
+                    .into_iter()
+                    .map(str::to_owned),
+            )
+            .unwrap();
             assert_eq!(request.input_uri.as_deref(), Some("declared.data"));
             assert_eq!(request.input_format.as_deref(), Some(format));
             assert_eq!(
-                request.vortex_primitive.as_deref(),
+                normalized_vortex_primitive(&request).map(PublicVortexPrimitive::as_str),
                 Some(expected),
                 "{format} {sql}"
             );
@@ -1858,15 +2041,15 @@ fn sql_source_alias_inference_does_not_reinterpret_quoted_paths() {
             Some("SELECT COUNT(*) FROM 'input'")
         );
         for alias in ["input", "hits"] {
-            request.sql_statement = Some(format!(
-                "SELECT COUNT(*) FROM {alias} WHERE label = '{alias}'"
-            ));
+            request.sql_statement =
+                Some(format!("SELECT COUNT(*) FROM {alias} WHERE label = '{alias}'").into());
             request.infer_defaults();
             assert_eq!(
-                request.sql_statement,
-                Some(format!(
-                    "SELECT COUNT(*) FROM 'target/input.{format}' WHERE label = '{alias}'"
-                ))
+                request.sql_statement.as_deref(),
+                Some(
+                    format!("SELECT COUNT(*) FROM 'target/input.{format}' WHERE label = '{alias}'")
+                        .as_str()
+                )
             );
             assert!(
                 infer_native_vortex_sql_payload(&request).is_some(),
@@ -1910,7 +2093,10 @@ fn route_planner_admits_equivalent_sql_and_dataframe_direct_local_file_routes() 
     let sql_plan = plan_public_workflow_route(&sql);
     let dataframe_plan = plan_public_workflow_route(&dataframe);
 
-    if !shardloom_vortex::vortex_ingest_write_feature_enabled() {
+    if !cfg!(all(
+        feature = "vortex-write",
+        feature = "universal-format-io"
+    )) {
         assert_eq!(sql_plan.status, CommandStatus::Unsupported);
         assert_eq!(
             sql_plan.blocker_id,
@@ -1924,8 +2110,8 @@ fn route_planner_admits_equivalent_sql_and_dataframe_direct_local_file_routes() 
     if cfg!(feature = "vortex-local-primitives") {
         for plan in [&sql_plan, &dataframe_plan] {
             assert_eq!(plan.status, CommandStatus::Success);
-            assert_eq!(plan.route_id, "native_vortex_relational_collect");
-            assert_eq!(plan.resolved_internal_command, "native-vortex-relational");
+            assert_eq!(plan.route_id(), "native_vortex_relational_collect");
+            assert_eq!(plan.resolved_internal_command(), "native-vortex-relational");
             assert_eq!(
                 plan.vortex_normalization_point,
                 "source_schemas_bound_before_native_demand;compatibility_conversion_is_an_admitted_source_boundary"
@@ -2044,7 +2230,7 @@ fn route_planner_blocks_explicit_direct_local_file_policy() {
     let fields = route_fields(&request, &plan);
 
     assert_eq!(plan.status, CommandStatus::Unsupported);
-    assert_eq!(plan.route_id, "blocked");
+    assert_eq!(plan.route_id(), "blocked");
     assert_eq!(plan.blocker_id, "cg21.route.direct_local_file_blocked");
     assert_eq!(
         field(&fields, "route_support_status"),
@@ -2061,6 +2247,124 @@ fn route_planner_blocks_explicit_direct_local_file_policy() {
     );
     assert_eq!(field(&fields, "fallback_attempted"), "false");
     assert_eq!(field(&fields, "external_engine_invoked"), "false");
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
+fn session_sql_enforces_the_same_request_guards_before_delivery() {
+    let parse = |sql: &str, policy: &str| {
+        PublicWorkflowRouteRequest::parse(
+            [
+                "sql",
+                "--sql",
+                sql,
+                "--request",
+                "collect",
+                "--execution-policy",
+                policy,
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap()
+    };
+    let denied = |request: &PublicWorkflowRouteRequest, expected: &str| {
+        for delivery in [Delivery::Command, Delivery::ResidentSql] {
+            let plan = plan_for_delivery(request, delivery);
+            assert_eq!(plan.status, CommandStatus::Unsupported);
+            assert_eq!(plan.blocker_id, expected);
+            assert!(!plan.preparation_included);
+            assert!(!plan.diagnostics[0].fallback.attempted);
+        }
+    };
+    let mut request = parse("SELECT v FROM 'missing.vortex'", "vortex_middle");
+    denied(&request, "cg21.route.unbounded_collect_blocked");
+    request.bounded = true;
+    for delivery in [Delivery::Command, Delivery::ResidentSql] {
+        let plan = plan_for_delivery(&request, delivery);
+        assert_eq!(plan.route_id(), "native_vortex_relational_collect");
+    }
+    request.fanout_outputs.push("csv:unused.csv".into());
+    denied(&request, "cg21.route.collect_fanout_blocked");
+    denied(
+        &parse("SELECT v FROM 'missing.csv' LIMIT 1", "native_vortex"),
+        "cg21.route.native_vortex_input_required",
+    );
+    denied(
+        &parse("SELECT v FROM 'missing.csv' LIMIT 1", "direct"),
+        "cg21.route.direct_local_file_blocked",
+    );
+    let mut csv = parse("SELECT v FROM 'missing.csv' LIMIT 1", "vortex_middle");
+    csv.materialization_policy = "zero_decode".into();
+    denied(&csv, "cg21.route.source_materialization_required");
+    request.fanout_outputs.clear();
+    request.native_operator_options = NativeOperatorOptions::Explicit;
+    let rejected = plan_for_delivery(&request, Delivery::ResidentSql);
+    assert_eq!(rejected.status, CommandStatus::Unsupported);
+    assert!(
+        rejected.diagnostics[0]
+            .message
+            .contains("explicit primitive options")
+    );
+    request.native_operator_options = NativeOperatorOptions::Automatic;
+    request.sql_statement = None;
+    assert_eq!(
+        plan_for_delivery(&request, Delivery::ResidentSql).status,
+        CommandStatus::Unsupported
+    );
+}
+
+#[test]
+fn summaries_and_nested_limits_cannot_bound_a_complete_sql_collect() {
+    for statement in [
+        "SELECT v FROM 'first.vortex' /* LIMIT 1 */",
+        "SELECT v FROM (SELECT v FROM 'first.vortex' LIMIT 1) AS q",
+        "SELECT 'LIMIT 1' AS v FROM 'first.vortex'",
+    ] {
+        let request = PublicWorkflowRouteRequest::parse(
+            [
+                "sql",
+                "--sql",
+                statement,
+                "--request",
+                "collect",
+                "--plan",
+                "read_vortex(first.vortex) -> limit(1)",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(!request.bounded, "{statement}");
+        assert_eq!(
+            plan_public_workflow_route(&request).blocker_id,
+            "cg21.route.unbounded_collect_blocked"
+        );
+    }
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
+fn native_only_policy_checks_every_declared_leaf_without_io() {
+    let request = PublicWorkflowRouteRequest::parse(
+        [
+            "sql",
+            "--sql",
+            "SELECT id FROM 'left.vortex' UNION ALL SELECT id FROM 'right.parquet' LIMIT 1",
+            "--request",
+            "collect",
+            "--execution-policy",
+            "native_vortex",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert_eq!(request.input_format.as_deref(), Some("vortex"));
+    assert_eq!(
+        plan_public_workflow_route(&request).blocker_id,
+        "cg21.route.native_vortex_input_required"
+    );
 }
 
 #[test]
@@ -2194,7 +2498,7 @@ fn route_planner_blocks_unbounded_collect_before_execution() {
     let fields = route_fields(&request, &plan);
 
     assert_eq!(plan.status, CommandStatus::Unsupported);
-    assert_eq!(plan.route_id, "blocked");
+    assert_eq!(plan.route_id(), "blocked");
     assert_eq!(
         field(&fields, "blocker_id"),
         "cg21.route.unbounded_collect_blocked"
@@ -2265,7 +2569,7 @@ fn route_planner_does_not_infer_scalar_path_literals_as_sources() {
     assert!(request.source_bindings.is_empty());
     if cfg!(all(feature = "vortex-local-primitives", unix)) {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.resolved_internal_command, "native-vortex-relational");
+        assert_eq!(plan.resolved_internal_command(), "native-vortex-relational");
         assert!(!plan.preparation_included);
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
@@ -2406,8 +2710,10 @@ fn route_planner_preserves_count_producer_for_output() {
     )
     .expect("native output route request");
 
-    let request = effective_public_workflow_request(&request);
-    assert_eq!(request.vortex_primitive.as_deref(), Some("count"));
+    assert_eq!(
+        request.vortex_primitive,
+        Some(Ok(PublicVortexPrimitive::Count))
+    );
     assert!(request.vortex_aggregate.is_none());
     let plan = plan_public_workflow_route(&request);
     if cfg!(feature = "vortex-local-primitives") {
@@ -2468,12 +2774,33 @@ fn route_planner_attaches_native_vortex_contract_for_primitive() {
     let fields = route_fields(&request, &plan);
     let attachments = execution_attachment_fields("run", &request, &plan);
 
-    assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(plan.route_id, "native_vortex_filter_project");
+    assert_query_owner(&plan, "native_vortex_filter_project");
     assert_eq!(
         field(&fields, "native_vortex_user_route_contract_schema_version"),
         NATIVE_VORTEX_USER_ROUTE_CONTRACT_SCHEMA_VERSION
     );
+    if !cfg!(all(feature = "vortex-local-primitives", unix)) {
+        assert_eq!(
+            field(&fields, "native_vortex_required_feature_gate"),
+            "vortex-local-primitives"
+        );
+        assert_eq!(
+            field(&fields, "native_vortex_capability_status"),
+            "feature_gated"
+        );
+        assert_eq!(
+            field(&fields, "decode_materialization_boundary"),
+            "not_executed"
+        );
+        assert_eq!(
+            field(
+                &attachments,
+                "public_workflow_native_vortex_plan_contract_status"
+            ),
+            "blocked_before_execution"
+        );
+        return;
+    }
     assert_native_vortex_plan_contract_fields(
         &fields,
         "native_vortex_filter_project",
@@ -2491,7 +2818,7 @@ fn route_planner_attaches_native_vortex_contract_for_primitive() {
     );
     assert_eq!(
         field(&fields, "native_vortex_required_feature_gate"),
-        "default"
+        "vortex-local-primitives"
     );
     assert_eq!(
         field(&fields, "typed_result_contract"),
@@ -2499,7 +2826,7 @@ fn route_planner_attaches_native_vortex_contract_for_primitive() {
     );
     assert_eq!(
         field(&fields, "decode_materialization_boundary"),
-        "native_vortex_zero_decode_runtime_with_bounded_python_materialization_boundary"
+        "bounded_result_materialization;provider_decode_bytes_unobserved"
     );
     assert_eq!(
         field(
@@ -2552,7 +2879,7 @@ fn route_planner_preserves_explicit_runtime_parallelism_ceiling_with_evidence() 
     let fields = route_fields(&request, &plan);
     let attachments = execution_attachment_fields("run", &request, &plan);
 
-    assert_eq!(plan.status, CommandStatus::Success);
+    assert_query_owner(&plan, "native_vortex_filter_project");
     assert_eq!(field(&fields, "requested_max_parallelism"), "1");
     assert_eq!(field(&fields, "max_parallelism"), "1");
     assert_eq!(field(&fields, "dynamic_parallelism_floor_applied"), "false");
@@ -2577,10 +2904,16 @@ fn route_planner_preserves_explicit_runtime_parallelism_ceiling_with_evidence() 
     let mut invalid = request.clone();
     invalid.resources.max_parallelism = Some("0".into());
     assert!(public_workflow_effective_resource_envelope(&invalid).is_err());
-    assert_eq!(
-        public_workflow_effective_max_parallelism_label(&invalid),
-        "invalid"
-    );
+    let invalid_plan = plan_public_workflow_route(&invalid);
+    let route = route_fields(&invalid, &invalid_plan);
+    let execution = execution_attachment_fields("run", &invalid, &invalid_plan);
+    for key in ["memory_gb", "max_parallelism", "requested_max_parallelism"] {
+        assert_eq!(field(&route, key), "invalid");
+        assert_eq!(
+            field(&execution, &format!("public_workflow_{key}")),
+            "invalid"
+        );
+    }
     let mut incomplete = request;
     incomplete.resources.max_parallelism = None;
     let error = public_workflow_effective_resource_envelope(&incomplete).unwrap_err();
@@ -2614,11 +2947,10 @@ fn route_planner_infers_payloadless_native_vortex_primitive_facade_route() {
     let fields = route_fields(&request, &plan);
     let attachments = execution_attachment_fields("run", &request, &plan);
 
-    assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(plan.route_id, "native_vortex_filter_project");
+    assert_query_owner(&plan, "native_vortex_filter_project");
     assert_eq!(
         field(&fields, "route_runtime_status"),
-        "global_runtime_supported"
+        native_sql_pipeline_field("global_runtime_supported", "blocked_before_execution")
     );
     assert_eq!(field(&fields, "vortex_primitive"), "filter_project");
     assert_eq!(
@@ -2755,11 +3087,7 @@ fn route_planner_infers_native_vortex_sql_not_equal_count_where_route() {
     let fields = route_fields(&request, &plan);
     let attachments = execution_attachment_fields("run", &request, &plan);
 
-    assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(
-        plan.route_id,
-        native_sql_pipeline_route("native_vortex_count_where")
-    );
+    assert_query_owner(&plan, "native_vortex_relational_collect");
     assert_eq!(field(&fields, "vortex_primitive"), "count_where");
     assert_eq!(
         field(&fields, "native_vortex_operation_family"),
@@ -2802,7 +3130,7 @@ fn route_planner_infers_payloadless_native_vortex_tail_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_tail");
+        assert_eq!(plan.route_id(), "native_vortex_tail");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -2813,7 +3141,7 @@ fn route_planner_infers_payloadless_native_vortex_tail_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -2872,7 +3200,7 @@ fn route_planner_infers_payloadless_native_vortex_duplicate_mask_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_duplicate_mask");
+        assert_eq!(plan.route_id(), "native_vortex_duplicate_mask");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -2883,7 +3211,7 @@ fn route_planner_infers_payloadless_native_vortex_duplicate_mask_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -2942,10 +3270,10 @@ fn route_planner_separates_payloadless_duplicate_keep_policy_from_columns() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_duplicate_mask");
+        assert_eq!(plan.route_id(), "native_vortex_duplicate_mask");
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
     }
     assert_eq!(field(&fields, "vortex_primitive"), "duplicate_mask");
     assert_eq!(field(&fields, "vortex_columns"), "id");
@@ -2986,7 +3314,7 @@ fn route_planner_infers_payloadless_native_vortex_drop_duplicates_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_drop_duplicates");
+        assert_eq!(plan.route_id(), "native_vortex_drop_duplicates");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -2997,7 +3325,7 @@ fn route_planner_infers_payloadless_native_vortex_drop_duplicates_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -3056,7 +3384,7 @@ fn route_planner_blocks_native_vortex_drop_duplicates_without_key_columns() {
     let fields = route_fields(&request, &plan);
 
     assert_eq!(plan.status, CommandStatus::Unsupported);
-    assert_eq!(plan.route_id, "blocked");
+    assert_eq!(plan.route_id(), "blocked");
     assert_eq!(plan.blocker_id, "cg21.route.native_vortex_payload_invalid");
     assert_eq!(
         plan.diagnostics
@@ -3106,7 +3434,7 @@ fn route_planner_attaches_native_vortex_expression_project_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_expression_project");
+        assert_eq!(plan.route_id(), "native_vortex_expression_project");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -3117,7 +3445,7 @@ fn route_planner_attaches_native_vortex_expression_project_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -3210,7 +3538,7 @@ fn route_planner_attaches_native_vortex_melt_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_melt");
+        assert_eq!(plan.route_id(), "native_vortex_melt");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -3221,7 +3549,7 @@ fn route_planner_attaches_native_vortex_melt_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -3297,7 +3625,7 @@ fn route_planner_attaches_native_vortex_explode_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_explode");
+        assert_eq!(plan.route_id(), "native_vortex_explode");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -3308,7 +3636,7 @@ fn route_planner_attaches_native_vortex_explode_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -3377,9 +3705,9 @@ fn route_planner_passes_explode_projection_columns_to_primitive_arg() {
     )
     .expect("native explode route request");
 
-    let primitive_arg =
-        native_vortex_primitive_arg_for_request(&request, PublicVortexPrimitive::Explode)
-            .expect("primitive arg");
+    let primitive_arg = native_vortex_primitive_input(&request, PublicVortexPrimitive::Explode)
+        .and_then(vortex_primitive_execution::PrimitiveInput::report_argument)
+        .expect("primitive arg");
 
     assert!(primitive_arg.starts_with("explode:"));
     assert!(primitive_arg.contains(r#""column":"items""#));
@@ -3420,52 +3748,30 @@ fn native_source_expression_predicate_survives_export_and_collect_normalization(
         .map(str::to_owned),
     )
     .unwrap();
-    let uri = DatasetUri::new("target/input.vortex").unwrap();
-    let exported = native_vortex_primitive_row_export_execution(
-        &request,
-        "target/input.vortex".to_owned(),
-        PublicVortexPrimitive::ExpressionProject,
-    )
-    .unwrap();
-    let (collected, _) = native_vortex_request_and_arg(
-        &request,
-        PublicVortexPrimitive::ExpressionProject,
-        uri.clone(),
-    )
-    .unwrap();
-    for parsed in [exported, collected] {
+    let parse = |mut request: PublicWorkflowRouteRequest, output: &str| {
+        request.requested_output = output.into();
+        if output == "collect" {
+            request.output_ref = None;
+        }
+        let (parsed, _) = bind_native_vortex_request(
+            &request,
+            PublicVortexPrimitive::ExpressionProject,
+            DatasetUri::new("target/input.vortex").unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             parsed.predicate,
             Some(vortex_primitive_execution::parse_tiny_predicate("gte:filter_only:3").unwrap())
         );
         assert_eq!(parsed.source_order_limit, Some(2));
-        assert_eq!(
-            parsed.structured_projection.unwrap().output_columns(),
-            ["renamed"]
-        );
-    }
-    let mut constructed = request.clone();
-    constructed.vortex_expression_projection =
-        Some(r#"{"structured_columns":[{"name":"renamed","source":"source_value"},{"name":"constructed","array":[1]}]}"#.to_owned());
-    let exported = native_vortex_primitive_row_export_execution(
-        &constructed,
-        "target/input.vortex".to_owned(),
-        PublicVortexPrimitive::ExpressionProject,
-    )
-    .unwrap();
-    let (collected, _) =
-        native_vortex_request_and_arg(&constructed, PublicVortexPrimitive::ExpressionProject, uri)
-            .unwrap();
-    for parsed in [exported, collected] {
-        assert_eq!(
-            parsed.predicate,
-            Some(vortex_primitive_execution::parse_tiny_predicate("gte:filter_only:3").unwrap())
-        );
-        assert_eq!(parsed.source_order_limit, Some(2));
-        assert_eq!(
-            parsed.structured_projection.unwrap().output_columns(),
-            ["renamed", "constructed"]
-        );
+        parsed.structured_projection.unwrap().output_columns()
+    };
+    for output in ["collect", "write_vortex"] {
+        assert_eq!(parse(request.clone(), output), ["renamed"]);
+        let mut constructed = request.clone();
+        constructed.vortex_expression_projection =
+            Some(r#"{"structured_columns":[{"name":"renamed","source":"source_value"},{"name":"constructed","array":[1]}]}"#.to_owned());
+        assert_eq!(parse(constructed, output), ["renamed", "constructed"]);
     }
 }
 
@@ -3507,7 +3813,7 @@ fn route_planner_attaches_native_vortex_pivot_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_pivot");
+        assert_eq!(plan.route_id(), "native_vortex_pivot");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -3518,7 +3824,7 @@ fn route_planner_attaches_native_vortex_pivot_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -3586,14 +3892,14 @@ fn route_planner_attaches_native_vortex_pivot_row_export_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_primitive_row_export");
+        assert_eq!(plan.route_id(), "native_vortex_primitive_row_export");
         assert_eq!(
-            plan.resolved_internal_command,
+            plan.resolved_internal_command(),
             "vortex-local-primitive-row-export"
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_primitive_row_export_feature_gated"
@@ -3642,28 +3948,39 @@ fn assert_structured_export_route(
 ) {
     let request = structured_export_request(request_output, output_path);
 
-    let effective = effective_public_workflow_request(&request);
     let plan = plan_public_workflow_route(&request);
     let fields = route_fields(&request, &plan);
 
     assert_eq!(
-        effective.vortex_primitive.as_deref(),
-        Some("expression_project")
+        request.vortex_primitive,
+        Some(Ok(PublicVortexPrimitive::ExpressionProject))
     );
     assert_eq!(
-        effective.native_vortex_operation_family.as_deref(),
-        Some("expression_project")
+        request.native_vortex_operation_family,
+        Some(Ok(NativeVortexOperationFamily::ExpressionProject))
     );
     assert!(
-        effective
+        request
             .vortex_expression_projection
             .as_deref()
             .is_some_and(native_vortex_expression_projection_is_structured)
     );
-    if cfg!(feature = "vortex-local-primitives") {
+    let enabled = cfg!(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        unix
+    )) && (request_output == "write_vortex" || cfg!(feature = "universal-format-io"));
+    if enabled {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_primitive_row_export");
+        assert_eq!(plan.route_id(), "native_vortex_primitive_row_export");
         assert_eq!(field(&fields, "typed_sink_contract"), expected_contract);
+        assert_eq!(
+            field(&fields, "native_vortex_required_feature_gate"),
+            expected_feature_gate
+        );
+    } else if cfg!(all(feature = "vortex-local-primitives", unix)) {
+        assert_eq!(plan.status, CommandStatus::Unsupported);
+        assert_eq!(plan.blocker_id, "cg21.route.output_feature_gated");
         assert_eq!(
             field(&fields, "native_vortex_required_feature_gate"),
             expected_feature_gate
@@ -3690,7 +4007,7 @@ fn route_planner_infers_structured_binary_export_from_plan_summary() {
         "write_parquet",
         "target/nested.parquet",
         "native_vortex_structured_row_stream_to_parquet_arrow_avro_compatibility_sink",
-        "vortex-local-primitives,universal-format-io",
+        "vortex-local-primitives,vortex-write,universal-format-io",
     );
 }
 
@@ -3700,7 +4017,7 @@ fn route_planner_infers_structured_vortex_export_from_plan_summary() {
         "write_vortex",
         "target/nested.vortex",
         "native_vortex_structured_row_stream_to_vortex_sink",
-        "vortex-local-primitives,vortex-write,universal-format-io",
+        "vortex-local-primitives,vortex-write",
     );
 }
 
@@ -3725,12 +4042,23 @@ fn route_planner_lowers_sql_star_projection_for_collection_and_export() {
         }
         let request = PublicWorkflowRouteRequest::parse(args.into_iter().map(str::to_string))
             .expect("star projection route");
-        let effective = effective_public_workflow_request(&request);
-        let plan = plan_public_workflow_route(&effective);
-        let fields = route_fields(&effective, &plan);
+        let plan = plan_public_workflow_route(&request);
+        let fields = route_fields(&request, &plan);
         assert_eq!(field(&fields, "vortex_primitive"), "project", "{operation}");
-        if cfg!(feature = "vortex-local-primitives") {
-            assert_eq!(plan.status, CommandStatus::Success, "{operation}");
+        let enabled = cfg!(all(feature = "vortex-local-primitives", unix))
+            && (operation == "collect" || cfg!(feature = "vortex-write"))
+            && (operation != "write_parquet" || cfg!(feature = "universal-format-io"));
+        assert_eq!(
+            plan.status,
+            if enabled {
+                CommandStatus::Success
+            } else {
+                CommandStatus::Unsupported
+            },
+            "{operation}"
+        );
+        if !enabled {
+            assert_eq!(field(&fields, "source_io_performed"), "false");
         }
     }
 }
@@ -3767,8 +4095,16 @@ fn route_planner_admits_plain_projection_binary_export() {
     let plan = plan_public_workflow_route(&request);
     let fields = route_fields(&request, &plan);
 
-    if cfg!(feature = "vortex-local-primitives") {
+    if cfg!(all(
+        feature = "vortex-local-primitives",
+        feature = "vortex-write",
+        feature = "universal-format-io",
+        unix
+    )) {
         assert_eq!(plan.status, CommandStatus::Success);
+    } else if cfg!(all(feature = "vortex-local-primitives", unix)) {
+        assert_eq!(plan.status, CommandStatus::Unsupported);
+        assert_eq!(plan.blocker_id, "cg21.route.output_feature_gated");
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
         assert_eq!(
@@ -3818,7 +4154,7 @@ fn route_planner_attaches_native_vortex_rolling_window_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_rolling_window");
+        assert_eq!(plan.route_id(), "native_vortex_rolling_window");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -3829,7 +4165,7 @@ fn route_planner_attaches_native_vortex_rolling_window_route() {
         );
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
-        assert_eq!(plan.route_id, "blocked");
+        assert_eq!(plan.route_id(), "blocked");
         assert_eq!(
             plan.blocker_id,
             "py-vortex-route-unify-1.native_vortex_materializing_primitive_feature_gated"
@@ -4007,7 +4343,7 @@ fn route_planner_does_not_infer_top_n_provider_with_noncanonical_limit() {
     let fields = route_fields(&request, &plan);
 
     assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(plan.route_id, "native_vortex_sort_rows");
+    assert_eq!(plan.route_id(), "native_vortex_sort_rows");
     assert_eq!(field(&fields, "resolved_internal_command"), "vortex-run");
     assert_eq!(field(&fields, "native_vortex_operation_family"), "top_n");
     assert_eq!(field(&fields, "vortex_primitive"), "sort_rows");
@@ -4050,7 +4386,7 @@ fn route_planner_does_not_infer_provider_from_sql_literals() {
     let fields = route_fields(&request, &plan);
 
     assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(plan.route_id, "native_vortex_relational_collect");
+    assert_eq!(plan.route_id(), "native_vortex_relational_collect");
     assert_eq!(plan.diagnostics, [] as [shardloom_core::Diagnostic; 0]);
     assert_eq!(
         field(&fields, "resolved_internal_command"),
@@ -4167,7 +4503,7 @@ fn route_planner_attaches_native_vortex_scalar_aggregate_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_aggregate");
+        assert_eq!(plan.route_id(), "native_vortex_aggregate");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -4231,7 +4567,7 @@ fn route_planner_attaches_native_vortex_scalar_aggregate_row_export_route() {
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "native_vortex_primitive_row_export");
+        assert_eq!(plan.route_id(), "native_vortex_primitive_row_export");
         assert_eq!(
             field(&fields, "route_runtime_status"),
             "production_admitted_local_workflow"
@@ -4268,14 +4604,13 @@ fn route_planner_infers_native_vortex_sql_scalar_aggregate_route() {
         .map(str::to_string),
     )
     .expect("native SQL aggregate route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4313,10 +4648,9 @@ fn route_planner_infers_native_vortex_sql_wide_sum_offset_aggregate_route() {
         .map(str::to_string),
     )
     .expect("native SQL wide aggregate route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -4324,7 +4658,7 @@ fn route_planner_infers_native_vortex_sql_wide_sum_offset_aggregate_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4367,14 +4701,13 @@ fn route_planner_infers_native_vortex_sql_grouped_aggregate_route() {
         .map(str::to_string),
     )
     .expect("native SQL grouped aggregate route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
 
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4413,10 +4746,9 @@ fn route_planner_infers_native_vortex_sql_grouped_count_distinct_route() {
         .map(str::to_string),
     )
     .expect("native SQL grouped count-distinct route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -4424,7 +4756,7 @@ fn route_planner_infers_native_vortex_sql_grouped_count_distinct_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4469,10 +4801,9 @@ fn route_planner_infers_native_vortex_sql_filtered_grouped_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL filtered grouped top-K route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -4480,7 +4811,7 @@ fn route_planner_infers_native_vortex_sql_filtered_grouped_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4525,15 +4856,10 @@ fn route_planner_infers_native_vortex_sql_like_count_as_count_where_route() {
         .map(str::to_string),
     )
     .expect("native SQL LIKE count route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
 
-    assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(
-        plan.route_id,
-        native_sql_pipeline_route("native_vortex_count_where")
-    );
+    assert_query_owner(&plan, "native_vortex_relational_collect");
     assert_eq!(field(&fields, "vortex_primitive"), "count_where");
     assert_eq!(field(&fields, "vortex_predicate"), "contains:URL:google");
     assert_eq!(field(&fields, "vortex_aggregate_present"), "false");
@@ -4570,17 +4896,16 @@ fn route_planner_infers_native_vortex_sql_nested_payload_shared_filter_route() {
 
     assert_eq!(plan.status, CommandStatus::Success);
     assert_eq!(
-        plan.route_id,
+        plan.route_id(),
         native_sql_pipeline_route("native_vortex_filter_project")
     );
     assert_eq!(field(&fields, "vortex_primitive"), "filter_project");
-    let lowered = effective_public_workflow_request(&request);
     assert_eq!(
-        lowered.vortex_predicate.as_deref(),
+        request.vortex_predicate.as_deref(),
         Some("contains:nested_payload:target")
     );
-    assert_eq!(lowered.vortex_columns.as_deref(), Some("id,nested_payload"));
-    assert_eq!(lowered.vortex_source_order_limit.as_deref(), Some("100"));
+    assert_eq!(request.vortex_columns.as_deref(), Some("id,nested_payload"));
+    assert_eq!(request.vortex_source_order_limit.as_deref(), Some("100"));
     assert_eq!(field(&fields, "fallback_attempted"), "false");
     assert_eq!(field(&fields, "external_engine_invoked"), "false");
 }
@@ -4605,10 +4930,9 @@ fn route_planner_infers_native_vortex_sql_like_grouped_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL LIKE grouped route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -4616,7 +4940,7 @@ fn route_planner_infers_native_vortex_sql_like_grouped_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4661,15 +4985,10 @@ fn route_planner_binds_clickbench_bare_table_to_declared_vortex_input_for_like_c
         .map(str::to_string),
     )
     .expect("native SQL LIKE count route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
 
-    assert_eq!(plan.status, CommandStatus::Success);
-    assert_eq!(
-        plan.route_id,
-        native_sql_pipeline_route("native_vortex_count_where")
-    );
+    assert_query_owner(&plan, "native_vortex_relational_collect");
     assert_eq!(field(&fields, "vortex_primitive"), "count_where");
     assert_eq!(field(&fields, "vortex_predicate"), "contains:URL:google");
     assert_eq!(field(&fields, "fallback_attempted"), "false");
@@ -4701,16 +5020,21 @@ fn local_file_prepare_once_rewrites_bare_declared_sql_source_to_prepared_vortex(
     let plan = plan_public_workflow_route(&request);
 
     if cfg!(all(
+        feature = "vortex-local-primitives",
         feature = "vortex-write",
-        feature = "vortex-local-primitives"
+        feature = "universal-format-io",
+        unix
     )) {
         assert_eq!(plan.status, CommandStatus::Success);
-        assert_eq!(plan.route_id, "local_file_prepare_once_first_query");
+        assert_eq!(plan.route_id(), "local_file_prepare_once_first_query");
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
         assert_eq!(
             plan.blocker_id,
-            if cfg!(feature = "vortex-write") {
+            if cfg!(all(
+                feature = "vortex-write",
+                feature = "universal-format-io"
+            )) {
                 "cg21.route.local_file_vortex_primitive_feature_gated"
             } else {
                 "cg21.route.local_file_vortex_ingest_feature_gated"
@@ -4729,8 +5053,8 @@ fn local_file_prepare_once_rewrites_bare_declared_sql_source_to_prepared_vortex(
     assert!(!rewritten.contains("FROM hits"));
     assert_eq!(prepared.request.input_format.as_deref(), Some("vortex"));
     assert_eq!(
-        prepared.request.vortex_primitive.as_deref(),
-        Some("count_where")
+        prepared.request.vortex_primitive,
+        Some(Ok(PublicVortexPrimitive::CountWhere))
     );
     assert_eq!(
         prepared.request.vortex_predicate.as_deref(),
@@ -4785,18 +5109,7 @@ fn prepare_profile_runtime_request_reuses_prepared_target_for_sql_count_profile(
     assert_eq!(native.requested_output, "collect");
     assert_eq!(native.execution_policy, "native_vortex");
     assert_eq!(native.resources.max_parallelism.as_deref(), Some("2"));
-    assert_eq!(
-        plan.status,
-        CommandStatus::Success,
-        "route={} blocker={} reason={}",
-        plan.route_id,
-        plan.blocker_id,
-        plan.blocker_reason
-    );
-    assert_eq!(
-        plan.route_id,
-        native_sql_pipeline_route("native_vortex_count_where")
-    );
+    assert_query_owner(&plan, "native_vortex_relational_collect");
     assert_eq!(field(&fields, "vortex_primitive"), "count_where");
     assert_eq!(field(&fields, "vortex_predicate"), "contains:URL:google");
 }
@@ -4842,12 +5155,12 @@ fn prepare_profile_runtime_request_reuses_prepared_target_for_sql_aggregate_prof
             plan.status,
             CommandStatus::Success,
             "route={} blocker={} reason={}",
-            plan.route_id,
+            plan.route_id(),
             plan.blocker_id,
             plan.blocker_reason
         );
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -4899,11 +5212,11 @@ fn prepare_profile_runtime_request_reuses_prepared_target_for_dataframe_topn_pro
             plan.status,
             CommandStatus::Success,
             "route={} blocker={} reason={}",
-            plan.route_id,
+            plan.route_id(),
             plan.blocker_id,
             plan.blocker_reason
         );
-        assert_eq!(plan.route_id, "native_vortex_sort_rows");
+        assert_eq!(plan.route_id(), "native_vortex_sort_rows");
     } else {
         assert_eq!(plan.status, CommandStatus::Unsupported);
     }
@@ -4963,10 +5276,9 @@ fn route_planner_binds_clickbench_bare_table_to_declared_vortex_input_for_like_g
         .map(str::to_string),
     )
     .expect("native SQL LIKE grouped route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -4974,7 +5286,7 @@ fn route_planner_binds_clickbench_bare_table_to_declared_vortex_input_for_like_g
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -5016,10 +5328,9 @@ fn route_planner_infers_native_vortex_sql_in_list_grouped_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL IN-list grouped route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5027,7 +5338,7 @@ fn route_planner_infers_native_vortex_sql_in_list_grouped_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -5069,10 +5380,9 @@ fn route_planner_infers_native_vortex_sql_raw_order_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL raw top-K route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let sort_rows = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let sort_rows = request
         .vortex_sort_rows
         .as_ref()
         .expect("sort rows payload");
@@ -5080,7 +5390,7 @@ fn route_planner_infers_native_vortex_sql_raw_order_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_sort_rows")
         );
     } else {
@@ -5124,10 +5434,9 @@ fn route_planner_infers_native_vortex_sql_length_having_grouped_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL length/HAVING route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5135,7 +5444,7 @@ fn route_planner_infers_native_vortex_sql_length_having_grouped_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5168,10 +5477,9 @@ fn route_planner_infers_native_vortex_sql_regex_domain_grouped_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL regex-domain route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5179,7 +5487,7 @@ fn route_planner_infers_native_vortex_sql_regex_domain_grouped_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5235,10 +5543,9 @@ fn shared_pipeline_admits_extract_minute_sql_syntax() {
         .map(str::to_string),
     )
     .expect("native SQL extract-minute route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5246,7 +5553,7 @@ fn shared_pipeline_admits_extract_minute_sql_syntax() {
     if cfg!(all(feature = "vortex-local-primitives", unix)) {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5277,10 +5584,9 @@ fn route_planner_infers_native_vortex_sql_arithmetic_group_key_route() {
         .map(str::to_string),
     )
     .expect("native SQL arithmetic group route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5288,7 +5594,7 @@ fn route_planner_infers_native_vortex_sql_arithmetic_group_key_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5321,10 +5627,9 @@ fn shared_pipeline_admits_date_trunc_minute_sql_syntax() {
         .map(str::to_string),
     )
     .expect("native SQL date-trunc route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5332,7 +5637,7 @@ fn shared_pipeline_admits_date_trunc_minute_sql_syntax() {
     if cfg!(all(feature = "vortex-local-primitives", unix)) {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5364,10 +5669,9 @@ fn route_planner_infers_native_vortex_sql_case_grouped_topk_route() {
         .map(str::to_string),
     )
     .expect("native SQL CASE grouped route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5375,7 +5679,7 @@ fn route_planner_infers_native_vortex_sql_case_grouped_topk_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5408,10 +5712,9 @@ fn route_planner_infers_native_vortex_sql_ordinal_constant_group_key_route() {
         .map(str::to_string),
     )
     .expect("native SQL ordinal constant group route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5419,7 +5722,7 @@ fn route_planner_infers_native_vortex_sql_ordinal_constant_group_key_route() {
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     }
@@ -5450,10 +5753,9 @@ fn route_planner_infers_native_vortex_sql_conjunctive_filtered_grouped_topk_rout
         .map(str::to_string),
     )
     .expect("native SQL conjunctive filtered grouped top-K route request");
-    let effective_request = effective_public_workflow_request(&request);
-    let plan = plan_public_workflow_route(&effective_request);
-    let fields = route_fields(&effective_request, &plan);
-    let aggregate = effective_request
+    let plan = plan_public_workflow_route(&request);
+    let fields = route_fields(&request, &plan);
+    let aggregate = request
         .vortex_aggregate
         .as_ref()
         .expect("aggregate payload");
@@ -5461,7 +5763,7 @@ fn route_planner_infers_native_vortex_sql_conjunctive_filtered_grouped_topk_rout
     if cfg!(feature = "vortex-local-primitives") {
         assert_eq!(plan.status, CommandStatus::Success);
         assert_eq!(
-            plan.route_id,
+            plan.route_id(),
             native_sql_pipeline_route("native_vortex_aggregate")
         );
     } else {
@@ -5594,8 +5896,9 @@ fn runtime_args_forward_declared_local_input_format() {
     let mut args = vec![
         request
             .sql_statement
-            .clone()
-            .expect("request carries SQL statement"),
+            .as_deref()
+            .expect("request carries SQL statement")
+            .to_owned(),
     ];
     append_declared_local_input_format_args(&mut args, &request);
 
@@ -5636,14 +5939,10 @@ fn route_infers_vortex_manifest_as_native_vortex_input() {
         Some("target/hits_parts.vortex-manifest")
     );
     assert_eq!(request.input_format.as_deref(), Some("vortex"));
-    assert_eq!(plan.status, CommandStatus::Success);
+    assert_query_owner(&plan, "native_vortex_relational_collect");
     assert_eq!(
-        plan.route_id,
-        native_sql_pipeline_route("native_vortex_count_all")
-    );
-    assert_eq!(
-        plan.resolved_internal_command,
-        native_sql_pipeline_field("native-vortex-relational", "vortex-run")
+        plan.resolved_internal_command(),
+        native_sql_pipeline_field("native-vortex-relational", "not_resolved")
     );
 }
 
@@ -5669,11 +5968,12 @@ fn route_planner_admits_prepare_once_policy_without_execution() {
     .expect("prepare route request");
     let plan = plan_public_workflow_route(&request);
 
-    assert_eq!(plan.route_id, "blocked");
+    assert_eq!(plan.route_id(), "blocked");
     assert!(
         matches!(
             plan.blocker_id,
             "cg21.route.local_file_vortex_ingest_feature_gated"
+                | "cg21.route.local_file_vortex_primitive_feature_gated"
                 | "cg21.route.local_file_vortex_middle_required"
         ),
         "unexpected blocker: {}",

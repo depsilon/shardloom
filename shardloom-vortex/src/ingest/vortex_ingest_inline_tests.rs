@@ -4,6 +4,10 @@ use super::*;
 
 #[test]
 fn buffered_scalar_writer_shares_retained_source_credits_and_retries_after_release() {
+    use vortex::array::memory::HostMemorySessionExt as _;
+    let writer_allocator =
+        || LOCAL_VORTEX_WRITE_CONTEXT.with(|context| context.borrow().session.host_allocator());
+    let original = writer_allocator();
     let root = temp_test_root("buffered-shared-source-owner");
     std::fs::create_dir_all(&root).unwrap();
     let existing = root.join("existing.vortex");
@@ -39,6 +43,7 @@ fn buffered_scalar_writer_shares_retained_source_credits_and_retries_after_relea
         assert_eq!(memory.snapshot().reserved_bytes, retained_source.bytes());
         assert_eq!(std::fs::read(&existing).unwrap(), b"keep existing output");
         assert!(!absent.parent().unwrap().exists());
+        assert!(Arc::ptr_eq(&original, &writer_allocator()));
     }
     drop(retained_source);
     let other_source = memory.reserve(128).unwrap();
@@ -47,6 +52,7 @@ fn buffered_scalar_writer_shares_retained_source_credits_and_retries_after_relea
             .unwrap();
     assert_eq!(report.row_count, 1);
     assert_eq!(report.reopen_row_count, 1);
+    assert!(Arc::ptr_eq(&original, &writer_allocator()));
     let ownership = report.shared_native_memory.unwrap();
     assert_eq!(ownership.final_reserved_bytes, 128);
     assert_eq!(ownership.denied_reservations, 2);

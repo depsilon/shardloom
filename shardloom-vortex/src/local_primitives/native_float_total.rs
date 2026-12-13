@@ -19,10 +19,12 @@ pub(super) struct Specials {
 }
 
 impl Specials {
+    #[cfg(feature = "vortex-write")]
     pub(super) fn parts(self) -> [u64; 3] {
         [self.nan, self.positive, self.negative]
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn from_parts(parts: [u64; 3], count: u64) -> Result<Self> {
         let [nan, positive, negative] = parts;
         if nan

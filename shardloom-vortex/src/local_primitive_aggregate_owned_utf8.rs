@@ -8,10 +8,7 @@ use super::{
     failed, vortex_error,
 };
 use vortex::{
-    array::{
-        IntoArray as _, VortexSessionExecute as _, arrays::VarBinArray,
-        memory::HostMemorySessionExt as _,
-    },
+    array::{IntoArray as _, arrays::VarBinArray},
     buffer::Alignment,
 };
 
@@ -143,9 +140,7 @@ impl OwnedAggregateFinalizer {
             data.freeze(),
             DType::Utf8(Nullability::NonNullable),
             Validity::NonNullable,
-            &mut vortex::session::VortexSession::empty()
-                .with_host_allocator(self.allocator.clone())
-                .create_execution_ctx(),
+            &mut crate::owned_buffers::construction_context(&self.allocator),
         )
         .map_err(vortex_error)?
         .into_array();

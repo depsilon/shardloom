@@ -5,14 +5,12 @@
 use super::{
     ArrayRef, BinaryOp, ComparisonOp, DType, Expression, KeyColumn, Kind, NativeExecutionContext,
     PType, Result, UnaryOp, failed, floating_binary, integer_binary, keys, parent_validity,
-    predicate_block::{mask_bit_word, read_bit_word},
-    result_batch,
-    scalar::TemporalCast,
-    signed_result, unsigned_result, vortex_error,
+    result_batch, scalar::TemporalCast, signed_result, unsigned_result, vortex_error,
 };
 use crate::local_primitives::{
     native_numeric_owner::NativeNumericOwner, native_relational_keys::validate_float_scalar,
 };
+use crate::native_mask::{mask_bit_word, read_bit_word};
 use shardloom_core::{FloatPolicy, float_policy::canonicalize_f64_result};
 use std::cmp::Ordering;
 use vortex::array::{

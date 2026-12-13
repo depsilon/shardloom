@@ -4,18 +4,19 @@
 
 use super::{BTreeMap, BTreeSet, NativeResult, unsupported_sql_error, validate_sql_identifier};
 
-pub(super) fn validate<T>(raw: &str, values: &BTreeMap<String, T>) -> NativeResult<()> {
-    let expected = names(raw)?;
+pub(super) fn validate<T>(
+    expected: &BTreeSet<String>,
+    values: &BTreeMap<String, T>,
+) -> NativeResult<()> {
     for name in values.keys() {
         validate_sql_identifier(name)?;
     }
-    let supplied = values.keys().cloned().collect::<BTreeSet<_>>();
-    if let Some(name) = expected.difference(&supplied).next() {
+    if let Some(name) = expected.iter().find(|name| !values.contains_key(*name)) {
         return Err(unsupported_sql_error(&format!(
             "missing scalar parameter :{name}"
         )));
     }
-    if let Some(name) = supplied.difference(&expected).next() {
+    if let Some(name) = values.keys().find(|name| !expected.contains(*name)) {
         return Err(unsupported_sql_error(&format!(
             "extra scalar parameter :{name}"
         )));

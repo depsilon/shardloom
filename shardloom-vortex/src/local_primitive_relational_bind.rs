@@ -23,6 +23,8 @@ mod dynamic;
 mod expression;
 #[path = "local_primitive_relational_grouping_bind.rs"]
 mod grouping;
+#[path = "local_primitive_relational_join_demand.rs"]
+mod join_demand;
 pub(in crate::local_primitives) use expression::{arithmetic_dtype, literal_dtype};
 #[path = "local_primitive_relational_scan_bind.rs"]
 mod scan;
@@ -228,35 +230,49 @@ impl<'a> Binder<'a> {
         })
     }
 
-    fn has_owned_array_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
+    // Registration and plan binding must agree about URI identity, including
+    // collisions across the memory, batch, and owned-array input adapters.
+    fn registered_input(&self, uri: &shardloom_core::DatasetUri) -> Option<SourceIndex> {
+        if let Some(index) = self
+            .batch_sources
+            .values
+            .iter()
+            .position(|source| &source.uri == uri)
+        {
+            return Some(SourceIndex::Batch(index));
+        }
+        if let Some(index) = self
+            .memory_sources
+            .values
+            .iter()
+            .position(|(prior, _)| prior == uri)
+        {
+            return Some(SourceIndex::Memory(index));
+        }
         #[cfg(feature = "vortex-write")]
+        if let Some(index) = self
+            .owned_array_sources
+            .values
+            .iter()
+            .position(|(prior, _)| prior == uri)
         {
-            self.owned_array_sources
-                .values
-                .iter()
-                .any(|(prior, _)| prior == uri)
+            return Some(SourceIndex::OwnedArray(index));
         }
-        #[cfg(not(feature = "vortex-write"))]
-        {
-            let _ = uri;
-            false
-        }
+        None
     }
 
-    fn find_owned_array_source(&self, uri: &shardloom_core::DatasetUri) -> Option<SourceIndex> {
-        #[cfg(feature = "vortex-write")]
-        {
-            self.owned_array_sources
-                .values
-                .iter()
-                .position(|(prior, _)| prior == uri)
-                .map(SourceIndex::OwnedArray)
-        }
-        #[cfg(not(feature = "vortex-write"))]
-        {
-            let _ = uri;
-            None
-        }
+    fn accepts_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
+        self.execution.is_none()
+            && self.source_count() < 128
+            && uri.as_str().len() <= 16_384
+            && self.registered_input(uri).is_none()
+    }
+
+    fn accepts_memory_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
+        uri.as_str()
+            .strip_prefix("memory://")
+            .is_some_and(|name| !name.is_empty())
+            && self.accepts_source(uri)
     }
 
     pub(super) fn register_memory_source(
@@ -264,23 +280,7 @@ impl<'a> Binder<'a> {
         uri: shardloom_core::DatasetUri,
         build: impl FnOnce(&ResidentVortexSession) -> Result<ResidentMemorySource>,
     ) -> Result<()> {
-        if self.execution.is_some()
-            || self
-                .batch_sources
-                .values
-                .iter()
-                .any(|source| source.uri == uri)
-            || !uri.as_str().starts_with("memory://")
-            || uri.as_str().len() <= "memory://".len()
-            || uri.as_str().len() > 16_384
-            || self
-                .memory_sources
-                .values
-                .iter()
-                .any(|(prior, _)| *prior == uri)
-            || self.has_owned_array_source(&uri)
-            || self.source_count() >= 128
-        {
+        if !self.accepts_memory_source(&uri) {
             return Err(failed(
                 "memory source requires a unique bounded memory URI before execution",
             ));
@@ -301,23 +301,7 @@ impl<'a> Binder<'a> {
         uri: shardloom_core::DatasetUri,
         source: crate::owned_array_source::OwnedArraySource,
     ) -> Result<()> {
-        if self.execution.is_some()
-            || self
-                .batch_sources
-                .values
-                .iter()
-                .any(|source| source.uri == uri)
-            || !uri.as_str().starts_with("memory://")
-            || uri.as_str().len() <= "memory://".len()
-            || uri.as_str().len() > 16_384
-            || self
-                .memory_sources
-                .values
-                .iter()
-                .any(|(prior, _)| *prior == uri)
-            || self.has_owned_array_source(&uri)
-            || self.source_count() >= 128
-        {
+        if !self.accepts_memory_source(&uri) {
             return Err(failed(
                 "owned array source requires a unique bounded memory URI before execution",
             ));
@@ -338,23 +322,7 @@ impl<'a> Binder<'a> {
         uri: shardloom_core::DatasetUri,
         build_schema: impl FnOnce(&ResidentVortexSession) -> Result<ResidentMemorySource>,
     ) -> Result<()> {
-        if self.execution.is_some()
-            || self
-                .batch_sources
-                .values
-                .iter()
-                .any(|source| source.uri == uri)
-            || self
-                .memory_sources
-                .values
-                .iter()
-                .any(|(prior, _)| *prior == uri)
-            || self.has_owned_array_source(&uri)
-            || self.source_count() >= 128
-            || !uri.as_str().starts_with("memory://")
-            || uri.as_str().len() <= "memory://".len()
-            || uri.as_str().len() > 16_384
-        {
+        if !self.accepts_memory_source(&uri) {
             return Err(super::batch_input::failed(
                 "streaming input requires a unique bounded memory URI before execution",
             ));
@@ -386,22 +354,7 @@ impl<'a> Binder<'a> {
         uri: shardloom_core::DatasetUri,
         source: std::sync::Arc<crate::universal_format_io::demanded::LocalColumnarSource>,
     ) -> Result<()> {
-        if self.execution.is_some()
-            || self.source_count() >= 128
-            || uri.as_str().len() > 16_384
-            || uri.as_str().starts_with("memory://")
-            || self
-                .batch_sources
-                .values
-                .iter()
-                .any(|source| source.uri == uri)
-            || self
-                .memory_sources
-                .values
-                .iter()
-                .any(|(prior, _)| *prior == uri)
-            || self.has_owned_array_source(&uri)
-        {
+        if uri.as_str().starts_with("memory://") || !self.accepts_source(&uri) {
             return Err(failed(
                 "local source requires a unique bounded file URI before execution",
             ));
@@ -446,24 +399,9 @@ impl<'a> Binder<'a> {
     }
 
     fn input(&mut self, uri: &shardloom_core::DatasetUri) -> Result<SourceIndex> {
-        let source = if let Some(index) = self
-            .batch_sources
-            .values
-            .iter()
-            .position(|source| &source.uri == uri)
-        {
-            SourceIndex::Batch(index)
-        } else if let Some(index) = self
-            .memory_sources
-            .values
-            .iter()
-            .position(|(prior, _)| prior == uri)
-        {
-            SourceIndex::Memory(index)
-        } else if let Some(source) = self.find_owned_array_source(uri) {
-            source
-        } else {
-            SourceIndex::File(self.source(uri)?)
+        let source = match self.registered_input(uri) {
+            Some(source) => source,
+            None => SourceIndex::File(self.source(uri)?),
         };
         if self
             .source_scope
@@ -621,17 +559,13 @@ impl<'a> Binder<'a> {
         if uri.as_str().len() > 16_384 {
             return Err(failed("source URI exceeds 16384 bytes"));
         }
-        let request = VortexQueryPrimitiveRequest::project(
-            uri.clone(),
-            shardloom_plan::ProjectionRequest::All,
-        );
-        let session = super::super::prepared_dispatch::source_session(&source, &request, None)?;
-        if !session.same_owner(self.session) {
+        if !source.same_session_owner(self.session) {
             return Err(failed("retained source belongs to another resource owner"));
         }
-        let path = super::super::local_vortex_path(uri, request.kind)?
+        let path = super::super::local_vortex_path(uri, VortexQueryPrimitiveKind::ProjectColumns)?
             .ok_or_else(|| failed("relational scans require local Vortex input"))?;
         let path = std::path::absolute(path).map_err(vortex_error)?;
+        let source = source.bind_file_path(&path, None)?;
         self.charge(
             uri.as_str()
                 .len()

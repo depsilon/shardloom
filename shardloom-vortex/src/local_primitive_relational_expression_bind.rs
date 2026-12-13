@@ -8,6 +8,7 @@ use crate::local_primitives::native_relational_expression::scalar::{
     Function, TemporalCast, decimal_operand,
 };
 use crate::local_primitives::native_relational_expression::{Expression, Kind, PREPARATION_BYTES};
+use shardloom_core::expression::ComparisonLiteral;
 use shardloom_core::expression::builtins::{
     self, ScalarDefinition, ScalarNullRule, ScalarTypeRule,
 };
@@ -106,6 +107,16 @@ impl Binder<'_> {
         fields: &[(String, DType)],
         depth: usize,
     ) -> Result<Expression> {
+        self.bind_expression(input, fields, depth, None)
+    }
+
+    fn bind_expression(
+        &mut self,
+        input: &Input,
+        fields: &[(String, DType)],
+        depth: usize,
+        comparison_peer: Option<&Input>,
+    ) -> Result<Expression> {
         if depth > crate::relational_query::NATIVE_RECURSION_LIMIT {
             return Err(failed("recursive scalar expression exceeds 24 levels"));
         }
@@ -121,7 +132,19 @@ impl Binder<'_> {
                 )
             }
             ExpressionKind::Alias { expr, .. } => return self.expression(expr, fields, depth + 1),
-            ExpressionKind::Literal(value) => return self.literal_expression(value),
+            ExpressionKind::Literal(value) => {
+                return match comparison_peer.and_then(|peer| input.comparison_literal(peer)) {
+                    Some(ComparisonLiteral::Binary(bytes)) => self.binary_literal(bytes),
+                    Some(literal) => {
+                        let _scratch = self.reserve_input_scratch(literal.scratch_bytes())?;
+                        let resolved = literal.resolve().map_err(|reason| {
+                            failed(&format!("invalid comparison literal: {reason}"))
+                        })?;
+                        self.literal_expression(&resolved)
+                    }
+                    None => self.literal_expression(value),
+                };
+            }
             ExpressionKind::List { values } => {
                 return self.list_expression(values, fields, depth, false);
             }
@@ -144,9 +167,9 @@ impl Binder<'_> {
                 (dtype, Kind::Binary(left, *op, right))
             }
             ExpressionKind::Compare { left, op, right } => {
-                let left = self.expression(left, fields, depth + 1)?;
-                let right = self.expression(right, fields, depth + 1)?;
-                let (left, right) = comparison_operands(self, left, right)?;
+                let lhs = self.bind_expression(left, fields, depth + 1, Some(right))?;
+                let rhs = self.bind_expression(right, fields, depth + 1, Some(left))?;
+                let (left, right) = comparison_operands(self, lhs, rhs)?;
                 (
                     DType::Bool(nullable(&left.dtype, &right.dtype)),
                     Expression::comparison(left, *op, right),
@@ -481,7 +504,7 @@ impl Binder<'_> {
         }
         let bytes = match value {
             ScalarValue::Utf8(text) => text.len(),
-            ScalarValue::Binary(bytes) => bytes.len(),
+            ScalarValue::Binary(bytes) => return self.binary_literal(bytes),
             ScalarValue::Temporal(value) => value.dtype().heap_bytes(),
             _ => 0,
         };
@@ -501,12 +524,18 @@ impl Binder<'_> {
                     Nullability::NonNullable,
                 )
             }
-            ScalarValue::Binary(bytes) => {
-                Scalar::binary(self.literal_buffer(bytes)?, Nullability::NonNullable)
-            }
             _ => literal(value)?,
         };
         Ok(Expression::new(dtype, Kind::Literal(scalar)))
+    }
+
+    fn binary_literal(&mut self, bytes: &[u8]) -> Result<Expression> {
+        self.charge_items(bytes.len(), 8)?;
+        let scalar = Scalar::binary(self.literal_buffer(bytes)?, Nullability::NonNullable);
+        Ok(Expression::new(
+            DType::Binary(Nullability::NonNullable),
+            Kind::Literal(scalar),
+        ))
     }
 
     fn literal_buffer(&self, value: &[u8]) -> Result<vortex::buffer::ByteBuffer> {
@@ -632,11 +661,6 @@ fn literal(value: &ScalarValue) -> Result<Scalar> {
         ScalarValue::Int64(value) | ScalarValue::TimestampMicros(value) => Scalar::from(*value),
         ScalarValue::UInt64(value) => Scalar::from(*value),
         ScalarValue::Float64(value) => Scalar::from(*value),
-        ScalarValue::Utf8(value) => Scalar::from(value.as_str()),
-        ScalarValue::Binary(value) => Scalar::binary(
-            vortex::buffer::ByteBuffer::copy_from(value.as_slice()),
-            Nullability::NonNullable,
-        ),
         ScalarValue::Decimal128 {
             value,
             precision,

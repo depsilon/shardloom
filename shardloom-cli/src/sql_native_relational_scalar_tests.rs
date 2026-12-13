@@ -240,7 +240,7 @@ fn native_scalar_subqueries_preserve_cardinality_types_and_expression_compositio
             json!([{"scalar":8}]),
         ),
     ] {
-        assert!(is_relational(sql).unwrap(), "{sql}");
+        assert!(source_count(sql).is_ok(), "{sql}");
         verify_memory(sql, &expected);
     }
 }

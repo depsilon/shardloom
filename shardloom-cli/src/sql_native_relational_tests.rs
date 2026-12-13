@@ -7,10 +7,13 @@ use shardloom_vortex::resident_session::ResidentVortexSession;
 mod aggregate_expression_tests;
 #[path = "sql_native_relational_aggregate_filter_tests.rs"]
 mod aggregate_filter_tests;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "sql_canonical_plan_lowering_tests.rs"]
 mod canonical_plan_lowering_tests;
 #[path = "sql_native_relational_dynamic_tests.rs"]
 mod dynamic_tests;
+#[path = "sql_canonical_grouped_projection_tests.rs"]
+mod grouped_projection;
 #[path = "sql_native_relational_grouping_tests.rs"]
 mod grouping_tests;
 #[path = "sql_native_relational_memory_tests.rs"]
@@ -29,6 +32,104 @@ mod unary_tests;
 mod window_frame_tests;
 #[path = "sql_native_workload_tests.rs"]
 mod workload_tests;
+
+#[test]
+fn canonical_bound_parameters_and_inputs_execute_through_declaration() {
+    use crate::native::NativeRelationDeclaration;
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources, ScalarValue};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let left = Arc::new(
+        NativeRelationDeclaration::sql(
+            "SELECT 1 AS k, 10 AS v UNION ALL SELECT 2 AS k, 20 AS v",
+            vec![],
+        )
+        .unwrap(),
+    );
+    let mid = Arc::new(
+        NativeRelationDeclaration::sql(
+            "SELECT 1 AS k, 100 AS m UNION ALL SELECT 2 AS k, 200 AS m",
+            vec![],
+        )
+        .unwrap(),
+    );
+    let right = Arc::new(
+        NativeRelationDeclaration::sql(
+            "SELECT 1 AS k, 5 AS w UNION ALL SELECT 3 AS k, 9 AS w",
+            vec![],
+        )
+        .unwrap(),
+    );
+    let sql = "SELECT l.k AS k, l.v + m.m + r.w AS total \
+               FROM left_in AS l \
+               INNER JOIN mid_in AS m ON l.k = m.k \
+               INNER JOIN right_in AS r ON r.k = m.k \
+               WHERE l.v >= :min_v";
+    let decl = NativeRelationDeclaration::sql_with_parameters(
+        sql,
+        vec![
+            ("left_in".into(), left),
+            ("mid_in".into(), mid),
+            ("right_in".into(), right),
+        ],
+        BTreeMap::from([("min_v".into(), ScalarValue::Int64(5))]),
+    )
+    .unwrap();
+
+    let resources =
+        ExecutionResources::from_bytes(64 << 20, 2, ExecutionResourceOrigin::Context).unwrap();
+    let session = ResidentVortexSession::new(64 << 20, 2).unwrap();
+    let token = CancellationToken::default();
+    let (prepared, _) = decl
+        .prepare(resources, &session, &[], None, &token)
+        .unwrap();
+    let rows: Vec<Value> = prepared
+        .collect_jsonl(&token)
+        .unwrap()
+        .result_jsonl
+        .value()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows, vec![json!({"k": 1, "total": 115})]);
+}
+
+fn try_prepare_file_sql(
+    statement: &str,
+) -> NativeResult<(ResidentVortexSession, PreparedVortexRelational)> {
+    use crate::native::{SqlSource, SqlSourceBinding, prepare_sql};
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+
+    let resources =
+        ExecutionResources::from_bytes(64 << 20, 2, ExecutionResourceOrigin::Context).unwrap();
+    let session = ResidentVortexSession::new(64 << 20, 2).unwrap();
+    let bindings: Vec<SqlSourceBinding> = source_leaves(statement)?
+        .into_iter()
+        .map(|leaf| {
+            let path_str = leaf.path.to_string_lossy().into_owned();
+            let format = if path_str.ends_with(".parquet") {
+                "parquet"
+            } else {
+                "vortex"
+            };
+            SqlSourceBinding {
+                reference: path_str,
+                source: SqlSource::File {
+                    format: format.to_string(),
+                    schema: None,
+                },
+            }
+        })
+        .collect();
+    let prepared = prepare_sql(
+        statement,
+        resources,
+        &session,
+        &bindings,
+        &CancellationToken::default(),
+    )?;
+    Ok((session, prepared))
+}
 
 fn fixture() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -218,7 +319,7 @@ fn native_relational_sql_column_null_selection_preserves_values_and_bind_errors(
         .is_err()
     );
     let statement = "SELECT COALESCE(first,second) AS chosen FROM '/missing/native.vortex' LIMIT 0";
-    assert!(is_plain_select(statement).unwrap());
+    assert_eq!(source_count(statement).unwrap(), 1);
 }
 
 #[test]
@@ -254,6 +355,54 @@ fn native_relational_sql_trailing_offset_preserves_order_and_empty_binding() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn native_relational_sql_wildcard_edits_resolve_the_immediate_input_once() {
+    let source = fixture();
+    verify(
+        &format!("SELECT * RENAME (value AS metric, metric AS value) FROM '{source}' LIMIT 2"),
+        &json!([{"metric":1,"value":10},{"metric":2,"value":20}]),
+    );
+    verify(
+        &format!(
+            "SELECT * EXCLUDE (metric) FROM (SELECT * RENAME (value AS first_key) FROM '{source}' LIMIT 2) AS renamed ORDER BY first_key DESC"
+        ),
+        &json!([{"first_key":2},{"first_key":1}]),
+    );
+    verify(
+        &format!(
+            "SELECT SUM(adjusted) AS total FROM (SELECT * RENAME (metric AS adjusted) FROM '{source}' LIMIT 2) AS scaled WHERE adjusted > 5"
+        ),
+        &json!([{"total":30.0}]),
+    );
+    for modifier in [
+        "RENAME (value AS metric)",
+        "RENAME (missing AS key)",
+        "RENAME (value AS key,metric AS key)",
+        "RENAME (value AS first,value AS second)",
+        "RENAME (metric alias)",
+        "RENAME (metric + value AS key)",
+        "RENAME ()",
+        "EXCLUDE (value,metric)",
+        "EXCLUDE (missing)",
+        "EXCLUDE (value,value)",
+        "EXCLUDE (value AS key)",
+        "EXCLUDE ()",
+        "EXCLUDE (value) RENAME (metric AS key)",
+        "REPLACE OR ADD (* EXCLUDE (value))",
+    ] {
+        let sql = format!("SELECT * {modifier} FROM '{source}' LIMIT 0");
+        assert!(
+            prepare(
+                &sql,
+                VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
+                |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            )
+            .is_err(),
+            "accepted {modifier}"
+        );
+    }
 }
 
 #[test]
@@ -294,7 +443,7 @@ fn native_relational_sql_replace_or_add_binds_the_previous_schema() {
         "ROW_NUMBER() OVER (ORDER BY value) AS rn",
     ] {
         assert!(
-            is_relational(&format!(
+            source_count(&format!(
                 "SELECT * REPLACE OR ADD ({projection}) FROM 'missing.vortex'"
             ))
             .is_err(),
@@ -370,7 +519,6 @@ fn native_relational_sql_derived_windows_aggregates_and_set_branches_compose() {
 #[test]
 fn native_relational_sql_derived_discovery_and_binding_are_scope_aware() {
     let statement = "SELECT x.value FROM (SELECT value FROM 'missing-a.vortex' UNION ALL SELECT value FROM 'missing-b.vortex') AS x WHERE value IN (SELECT value FROM (SELECT value FROM 'missing-c.vortex') AS y)";
-    assert!(is_relational(statement).unwrap());
     assert_eq!(source_count(statement).unwrap(), 3);
     let source = fixture();
     for (sql, message) in [
@@ -682,6 +830,47 @@ fn native_relational_sql_literal_on_precedes_full_join_null_extension() {
 }
 
 #[test]
+fn sql_equijoin_whitespace_keeps_the_same_match_consumer_and_real_residuals() {
+    let source = fixture();
+    for (condition, rows, considered) in [
+        ("l.value = r.value", 5, 1),
+        ("l.value=r.value", 5, 1),
+        ("r.value = l.value", 5, 1),
+        ("l.value =r.value", 5, 1),
+        ("l.value= r.value", 5, 1),
+        ("(r.value=l.value)", 5, 1),
+        ("l.value=r.value AND r.value=l.value", 5, 1),
+        ("l.value=r.value AND l.value > 3", 2, 0),
+        ("l.value>3 AND l.value=r.value", 2, 0),
+        ("l.value=r.value OR r.value=1", 9, 0),
+    ] {
+        let sql = format!(
+            "SELECT COUNT(*) AS hits FROM '{source}' AS l JOIN '{source}' AS r ON {condition}"
+        );
+        let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap();
+        policy.resource_envelope.memory_budget_bytes = 32 << 20;
+        let operation = prepare(&sql, policy, |path| {
+            DatasetUri::new(path.path.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let result = operation
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        assert_eq!(
+            serde_json::from_str::<Value>(result.result_jsonl.value()).unwrap(),
+            json!({"hits": rows}),
+            "{sql}",
+        );
+        let work = result
+            .execution
+            .native_io_certificate
+            .join_work
+            .direct_aggregate;
+        assert_eq!(work.chains_considered, considered, "{sql}");
+    }
+}
+
+#[test]
 fn native_relational_sql_extracts_only_unconditional_cross_input_equality_keys() {
     for (condition, expected) in [
         (
@@ -719,7 +908,10 @@ fn native_relational_sql_extracts_only_unconditional_cross_input_equality_keys()
         })
         .unwrap();
         let mut keys = Vec::new();
-        append_equality_keys(&expression, &mut keys).unwrap();
+        assert_eq!(
+            join_residual(Some(expression.clone()), &mut keys).unwrap(),
+            Some(expression)
+        );
         assert_eq!(
             keys.iter()
                 .map(|key| (key.left.as_str(), key.right.as_str()))
@@ -893,9 +1085,12 @@ fn native_relational_sql_projected_correlated_aggregate_and_predicate_projection
 
 #[test]
 fn native_relational_sql_shape_inspection_does_not_open_missing_sources() {
-    assert!(is_relational("SELECT l.value FROM '/missing/left.vortex' AS l JOIN '/missing/right.vortex' AS r ON l.value = r.value").unwrap());
-    assert!(is_relational("SELECT value FROM '/missing/left.vortex' UNION SELECT value FROM '/missing/right.vortex'").unwrap());
-    assert!(!is_relational("SELECT value FROM '/missing/left.vortex' LIMIT 1").unwrap());
+    assert_eq!(source_count("SELECT l.value FROM '/missing/left.vortex' AS l JOIN '/missing/right.vortex' AS r ON l.value = r.value").unwrap(), 2);
+    assert_eq!(source_count("SELECT value FROM '/missing/left.vortex' UNION SELECT value FROM '/missing/right.vortex'").unwrap(), 2);
+    assert_eq!(
+        source_count("SELECT value FROM '/missing/left.vortex' LIMIT 1").unwrap(),
+        1
+    );
     assert_eq!(source_count("SELECT value FROM '/missing/left.csv' WHERE value IN (SELECT value FROM '/missing/right.vortex' WHERE value IN (SELECT value FROM '/missing/nested.jsonl'))").unwrap(), 3);
     assert_eq!(source_count("SELECT value FROM '/missing/left.vortex' UNION SELECT value FROM '/missing/left.vortex' UNION SELECT value FROM '/missing/right.vortex'").unwrap(), 2);
     assert_eq!(source_count("SELECT CASE WHEN EXISTS (SELECT l.value FROM '/missing/left.vortex' AS l JOIN '/missing/right.vortex' AS r ON l.value = r.value) THEN 1 ELSE 0 END AS present FROM '/missing/outer.vortex'").unwrap(), 3);

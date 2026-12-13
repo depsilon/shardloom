@@ -9,6 +9,9 @@ use crate::{
 use serde_json::json;
 use shardloom_core::{ExprId, Expression, ExpressionKind};
 
+#[path = "local_primitive_relational_join_selected_tests.rs"]
+mod selected_tests;
+
 fn uri(name: &str) -> DatasetUri {
     DatasetUri::new(format!("memory://join-aggregate/{name}")).unwrap()
 }

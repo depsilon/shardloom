@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from importlib import import_module
 from types import MappingProxyType
-from typing import Final
+from typing import Callable, Final, Mapping
 
 # Each entry preserves the historical top-level source module and declares its audience.
 # The testing audience contains maintainer/report surfaces retained for compatibility.
@@ -302,3 +302,23 @@ def resolve_export(name: str) -> object:
         raise AttributeError(f"module 'shardloom' has no attribute {name!r}") from error
     module = import_module(f".{module_name}", "shardloom")
     return getattr(module, name)
+
+
+def deferred_exports(
+    namespace: dict[str, object], owners: Mapping[str, str],
+) -> tuple[Callable[[str], object], Callable[[], list[str]], tuple[str, ...]]:
+    """Keep direct, star and legacy module imports lazy until first use."""
+
+    def resolve(name: str) -> object:
+        module = owners.get(name)
+        if module is None:
+            raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
+        value = getattr(import_module(f".{module}", __package__), name)
+        namespace[name] = value
+        return value
+
+    def names() -> list[str]:
+        return sorted(set(namespace).union(owners))
+
+    public = tuple(name for name in names() if not name.startswith("_"))
+    return resolve, names, public

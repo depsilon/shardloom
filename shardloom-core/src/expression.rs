@@ -4,6 +4,7 @@
 //! kernel capability metadata, deterministic no-fallback selection results, and
 //! a small shared semantics baseline for local fixture/runtime promotion work.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[path = "expression_builtins.rs"]
@@ -11,6 +12,10 @@ pub mod builtins;
 
 #[path = "expression_decimal_output.rs"]
 mod explicit_decimal;
+
+#[path = "expression_comparison_literal.rs"]
+mod comparison_literal;
+pub use comparison_literal::ComparisonLiteral;
 
 #[path = "expression_batch.rs"]
 mod batch;
@@ -814,9 +819,17 @@ fn eval_expression_with_policy(
             eval_binary_with_policy(left, *op, right, float_policy)
         }
         ExpressionKind::Compare { left, op, right } => {
-            let left = eval_expression_with_policy(left, row, float_policy)?;
-            let right = eval_expression_with_policy(right, row, float_policy)?;
-            eval_compare_with_policy(&left, *op, &right, float_policy)
+            let operand = |input: &Expression, peer: &Expression| {
+                if let Some(value) = input.eval_comparison_literal(peer)? {
+                    let dtype = value.dtype();
+                    Ok(EvalValue::new(value, dtype, NullBehavior::NullPropagating))
+                } else {
+                    eval_expression_with_policy(input, row, float_policy)
+                }
+            };
+            let lhs = operand(left, right)?;
+            let rhs = operand(right, left)?;
+            eval_compare_with_policy(&lhs, *op, &rhs, float_policy)
         }
         ExpressionKind::FunctionCall { name, args } => {
             eval_function_call(name, args, row, float_policy)
@@ -3395,10 +3408,10 @@ fn decimal128_from_scalar(
         });
     }
     let text = match source {
-        ScalarValue::Utf8(value) => value.clone(),
-        ScalarValue::Int64(value) => value.to_string(),
-        ScalarValue::UInt64(value) => value.to_string(),
-        ScalarValue::Float64(value) if float_policy.admits(*value) => value.to_string(),
+        ScalarValue::Utf8(value) => Cow::Borrowed(value.as_str()),
+        ScalarValue::Int64(value) => Cow::Owned(value.to_string()),
+        ScalarValue::UInt64(value) => Cow::Owned(value.to_string()),
+        ScalarValue::Float64(value) if float_policy.admits(*value) => Cow::Owned(value.to_string()),
         other => {
             return Err(EvalFailure::unsupported(
                 "cast",

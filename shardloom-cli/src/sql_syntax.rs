@@ -13,6 +13,9 @@ use shardloom_vortex::{
 
 #[path = "sql_grouping_syntax.rs"]
 mod grouping_syntax;
+#[path = "sql_wildcard_projection.rs"]
+mod wildcard_projection;
+use wildcard_projection::Edit as WildcardEdit;
 #[path = "sql_window_frames.rs"]
 pub(super) mod window_frames;
 
@@ -36,13 +39,6 @@ use relation_sources::{ParsedRelationLeaf, ParsedRelationSource};
 #[path = "sql_native_relational.rs"]
 pub(crate) mod native_relational;
 
-#[allow(dead_code)] // Canonical SQL AST entrypoint exposed for phased binder adoption.
-pub(crate) fn bind_canonical_plan(
-    raw: &str,
-) -> Result<shardloom_plan::sql_binder::BoundSqlPlan, ShardLoomError> {
-    shardloom_plan::sql_binder::bind_sql(raw)
-}
-
 fn find_top_level_numeric_operator(
     raw: &str,
     operators: &[char],
@@ -57,7 +53,7 @@ const MAX_TIMESTAMP_ARITHMETIC_SECONDS: i64 = (MAX_DATE_ARITHMETIC_DAYS as i64) 
 #[derive(Debug, Clone, PartialEq)]
 struct ParsedSqlLocalSource {
     distinct_projection: bool,
-    replace_or_add_projection: bool,
+    wildcard_edit: Option<WildcardEdit>,
     projection_order: Vec<ParsedProjectionOutput>,
     projections: Vec<String>,
     literal_projections: Vec<ParsedLiteralProjection>,
@@ -100,11 +96,11 @@ struct ParsedSqlLocalSource {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct ParsedAggregate {
+struct ParsedAggregate<T = ParsedAggregateArgument> {
     function: AggregateFunction,
-    argument: ParsedAggregateArgument,
-    secondary_argument: Option<ParsedAggregateArgument>,
-    filter: Option<ParsedAggregateArgument>,
+    argument: T,
+    secondary_argument: Option<T>,
+    filter: Option<T>,
     quantile_level: Option<VortexQuantileLevel>,
     decimal_output: Option<shardloom_core::decimal_output::DecimalOutput>,
     order_by: Option<ParsedOrderBy>,
@@ -421,7 +417,6 @@ struct ParsedJoin {
     right_alias: String,
     key_pairs: Vec<ParsedJoinKeyPair>,
     on_predicate: Option<ParsedPredicate>,
-    on_predicate_family: ParsedJoinOnPredicateFamily,
     asof: Option<ParsedAsOfJoin>,
 }
 
@@ -442,15 +437,6 @@ enum ParsedJoinType {
     Cross,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ParsedJoinOnPredicateFamily {
-    NotApplicable,
-    EquiKeys,
-    ColumnCompare,
-    GenericExpression,
-    Logical,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedJoinKeyPair {
     left: QualifiedColumn,
@@ -461,7 +447,6 @@ struct ParsedJoinKeyPair {
 struct ParsedJoinOn {
     key_pairs: Vec<ParsedJoinKeyPair>,
     predicate: Option<ParsedPredicate>,
-    predicate_family: ParsedJoinOnPredicateFamily,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -516,7 +501,7 @@ enum SortNullOrdering {
 
 #[derive(Debug, Clone, PartialEq)]
 struct ParsedProjectionList {
-    replace_or_add: bool,
+    wildcard_edit: Option<WildcardEdit>,
     projection_order: Vec<ParsedProjectionOutput>,
     projections: Vec<String>,
     literal_projections: Vec<ParsedLiteralProjection>,
@@ -1336,23 +1321,43 @@ impl ParsedAggregate {
         if let Some(alias) = self.alias.as_ref() {
             return alias.clone();
         }
-        if self.secondary_argument.is_some()
+        if matches!(&self.argument, ParsedAggregateArgument::Computed { .. })
+            || self.has_modifiers()
+        {
+            return self.expression_output_name();
+        }
+        simple_aggregate_name(self.function, self.column(), self.distinct)
+    }
+}
+
+impl AsRef<str> for ParsedAggregateArgument {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::All => "*",
+            Self::Column(name) => name,
+            Self::Computed { raw, .. } => raw,
+        }
+    }
+}
+
+impl<T: AsRef<str>> ParsedAggregate<T> {
+    fn has_modifiers(&self) -> bool {
+        self.secondary_argument.is_some()
             || self.quantile_level.is_some()
             || self.decimal_output.is_some()
             || self.order_by.is_some()
             || self.separator.is_some()
             || self.filter.is_some()
-        {
-            use sha2::{Digest as _, Sha256};
+    }
+
+    fn expression_output_name(&self) -> String {
+        use sha2::{Digest as _, Sha256};
+        if self.has_modifiers() {
             let mut hash = Sha256::new();
             if let Some(filter) = &self.filter {
                 hash.update(b"aggregate_filter");
                 hash.update([u8::from(self.distinct)]);
-                let raw = match filter {
-                    ParsedAggregateArgument::All => "*",
-                    ParsedAggregateArgument::Column(name) => name,
-                    ParsedAggregateArgument::Computed { raw, .. } => raw,
-                };
+                let raw = filter.as_ref();
                 hash.update(
                     u64::try_from(raw.len())
                         .expect("SQL filter fits memory")
@@ -1360,12 +1365,8 @@ impl ParsedAggregate {
                 );
                 hash.update(raw.as_bytes());
             }
-            for argument in self.arguments() {
-                let raw = match argument {
-                    ParsedAggregateArgument::All => "*",
-                    ParsedAggregateArgument::Column(name) => name,
-                    ParsedAggregateArgument::Computed { raw, .. } => raw,
-                };
+            for argument in std::iter::once(&self.argument).chain(&self.secondary_argument) {
+                let raw = argument.as_ref();
                 hash.update(
                     u64::try_from(raw.len())
                         .expect("SQL names fit addressable memory")
@@ -1416,25 +1417,26 @@ impl ParsedAggregate {
                 bytes_to_hex(&hash.finalize())
             );
         }
-        if let ParsedAggregateArgument::Computed { raw, .. } = &self.argument {
-            use sha2::{Digest as _, Sha256};
-            // Bound the schema name independently of expression length. Existing
-            // output-name validation rejects duplicate or colliding names.
-            return format!(
-                "{}{}_expr_{}",
-                self.function.as_str(),
-                if self.distinct { "_distinct" } else { "" },
-                bytes_to_hex(&Sha256::digest(raw.as_bytes()))
-            );
-        }
-        match (self.function, self.column(), self.distinct) {
-            (AggregateFunction::Count, None, _) => "count_all".to_string(),
-            (function, Some(column), true) => {
-                format!("{}_distinct_{}", function.as_str(), column)
-            }
-            (function, Some(column), false) => format!("{}_{}", function.as_str(), column),
-            (function, None, _) => function.as_str().to_string(),
-        }
+        // Bound the schema name independently of expression length.
+        format!(
+            "{}{}_expr_{}",
+            self.function.as_str(),
+            if self.distinct { "_distinct" } else { "" },
+            bytes_to_hex(&Sha256::digest(self.argument.as_ref().as_bytes()))
+        )
+    }
+}
+
+fn simple_aggregate_name(
+    function: AggregateFunction,
+    column: Option<&str>,
+    distinct: bool,
+) -> String {
+    match (function, column, distinct) {
+        (AggregateFunction::Count, None, _) => "count_all".to_string(),
+        (function, Some(column), true) => format!("{}_distinct_{}", function.as_str(), column),
+        (function, Some(column), false) => format!("{}_{}", function.as_str(), column),
+        (function, None, _) => function.as_str().to_string(),
     }
 }
 
@@ -3065,7 +3067,7 @@ fn parsed_sql_local_source_from_parts(parts: ParsedSqlLocalSourceParts) -> Parse
     } = parts;
     ParsedSqlLocalSource {
         distinct_projection,
-        replace_or_add_projection: projection_list.replace_or_add,
+        wildcard_edit: projection_list.wildcard_edit,
         projection_order: projection_list.projection_order,
         projections: projection_list.projections,
         literal_projections: projection_list.literal_projections,
@@ -3586,43 +3588,8 @@ fn sanitize_having_aggregate_alias(value: &str) -> String {
 
 #[allow(clippy::too_many_lines)]
 fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomError> {
-    const KEYWORD: &str = "replace or add";
-    if let Some(modifier) = raw.trim().strip_prefix('*') {
-        let modifier = modifier.trim_start();
-        if modifier
-            .get(..KEYWORD.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(KEYWORD))
-        {
-            let entries = modifier[KEYWORD.len()..].trim();
-            if !entries.starts_with('(')
-                || matching_closing_parenthesis(entries, 0)? != Some(entries.len() - 1)
-            {
-                return Err(unsupported_sql_error(
-                    "REPLACE OR ADD requires one parenthesized expression list",
-                ));
-            }
-            let mut parsed = parse_projection_list(&entries[1..entries.len() - 1])?;
-            let mut aliases = BTreeSet::new();
-            if parsed.replace_or_add
-                || !parsed.aggregates.is_empty()
-                || !parsed.window_projections.is_empty()
-                || parsed.projection_order.iter().any(|output| {
-                    output
-                        .computed_alias()
-                        .is_none_or(|alias| !aliases.insert(alias.to_owned()))
-                })
-            {
-                return Err(unsupported_sql_error(
-                    "REPLACE OR ADD requires scalar expressions with distinct explicit aliases",
-                ));
-            }
-            parsed.replace_or_add = true;
-            parsed
-                .projection_order
-                .insert(0, ParsedProjectionOutput::Raw("*".into()));
-            parsed.projections.insert(0, "*".into());
-            return Ok(parsed);
-        }
+    if let Some(parsed) = wildcard_projection::parse(raw)? {
+        return Ok(parsed);
     }
     let entries = split_sql_csv(raw)?;
     if entries.is_empty() {
@@ -3819,7 +3786,7 @@ fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomErr
         }
     }
     Ok(ParsedProjectionList {
-        replace_or_add: false,
+        wildcard_edit: None,
         projection_order,
         projections,
         literal_projections,
@@ -3847,25 +3814,31 @@ fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomErr
     })
 }
 
+fn literal_projection_name(value: &ScalarValue) -> Option<String> {
+    Some(match value {
+        ScalarValue::Int64(n) if *n < 0 => format!("literal_neg{}", n.unsigned_abs()),
+        ScalarValue::Int64(n) => format!("literal_{n}"),
+        ScalarValue::Null => "null".into(),
+        ScalarValue::Boolean(value) => value.to_string(),
+        _ => return None,
+    })
+}
+
 fn parse_literal_projection(raw: &str) -> Result<Option<ParsedLiteralProjection>, ShardLoomError> {
-    if let Ok(value) = raw.parse::<i64>() {
-        return Ok(Some(ParsedLiteralProjection {
-            alias: if value < 0 {
-                format!("literal_neg{}", value.unsigned_abs())
-            } else {
-                format!("literal_{value}")
-            },
-            value: ScalarValue::Int64(value),
-        }));
-    }
-    if ["null", "true", "false"]
+    let value = if let Ok(value) = raw.parse::<i64>() {
+        Some(ScalarValue::Int64(value))
+    } else if ["null", "true", "false"]
         .iter()
         .any(|literal| raw.eq_ignore_ascii_case(literal))
     {
-        return Ok(Some(ParsedLiteralProjection {
-            alias: raw.to_ascii_lowercase(),
-            value: parse_top_level_projection_literal_value(raw)?,
-        }));
+        Some(parse_top_level_projection_literal_value(raw)?)
+    } else {
+        None
+    };
+    if let Some(value) = value
+        && let Some(alias) = literal_projection_name(&value)
+    {
+        return Ok(Some(ParsedLiteralProjection { alias, value }));
     }
     let Some(as_index) = find_keyword_outside_quotes(raw, "as") else {
         return Ok(None);
@@ -4290,6 +4263,16 @@ fn parse_numeric_arithmetic_projection(
     }))
 }
 
+fn additive_projection_name(column: &str, offset: i64) -> String {
+    let name = column.strip_prefix("f.").unwrap_or(column);
+    format!(
+        "{}_{}{}",
+        name.replace('.', "_"),
+        if offset < 0 { "minus" } else { "plus" },
+        offset.unsigned_abs()
+    )
+}
+
 /// Preserve the established SQL names for unaliased column +/- integer keys
 /// while putting their evaluation through the ordinary typed expression IR.
 fn parse_unaliased_additive_projection(raw: &str) -> Option<ParsedNumericArithmeticProjection> {
@@ -4308,16 +4291,7 @@ fn parse_unaliased_additive_projection(raw: &str) -> Option<ParsedNumericArithme
         BinaryOp::Subtract => (NumericArithmeticOp::Subtract, value.checked_neg()?),
         _ => return None,
     };
-    let name = column
-        .as_str()
-        .strip_prefix("f.")
-        .unwrap_or(column.as_str());
-    let alias = format!(
-        "{}_{}{}",
-        name.replace('.', "_"),
-        if offset < 0 { "minus" } else { "plus" },
-        offset.unsigned_abs()
-    );
+    let alias = additive_projection_name(column.as_str(), offset);
     Some(ParsedNumericArithmeticProjection {
         alias,
         column: column.as_str().to_owned(),
@@ -4747,29 +4721,9 @@ fn parse_predicate_projection(
 }
 
 fn is_explicit_predicate_projection_shape(raw: &str) -> Result<bool, ShardLoomError> {
-    // A scalar SELECT owns the predicates within its relation. Removing its
-    // enclosing parentheses must not promote an inner comparison to this SELECT.
     let inner = trim_enclosing_scalar_expression_parentheses(raw)?;
-    if find_keyword_outside_quotes_and_parentheses(inner, "select")? == Some(0) {
-        return Ok(false);
-    }
-    if inner
-        .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("case "))
-    {
-        return Ok(false);
-    }
-    if parse_regex_function_prefix(inner).is_some() {
-        return Ok(true);
-    }
-    for keyword in [
-        "is", "not", "in", "exists", "like", "rlike", "regexp", "between", "and", "or",
-    ] {
-        if find_keyword_outside_quotes_and_parentheses(inner, keyword)?.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(find_top_level_comparison_operator(inner)?.is_some())
+    Ok(parse_regex_function_prefix(inner).is_some()
+        || shardloom_plan::sql_binder::has_top_level_predicate(inner)?)
 }
 
 fn parse_generic_expression_projection(
@@ -6338,6 +6292,26 @@ fn parse_timestamp_extract_projection(
 }
 
 fn parse_aggregate_projection(raw: &str) -> Result<Option<ParsedAggregate>, ShardLoomError> {
+    parse_aggregate_parts(raw, ParsedAggregateArgument::All, parse_aggregate_argument)
+}
+
+// Bind the normalized expression exactly once. An unaliased expression only
+// needs the source spelling of its arguments to retain its public hash.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+fn aggregate_spelling_name(raw: &str) -> Result<Option<String>, ShardLoomError> {
+    let Some(open) = raw.find('(') else {
+        return Ok(None);
+    };
+    let end = aggregate_expression_end(raw, open)?;
+    let measure = parse_aggregate_parts(&raw[..=end], "*".to_owned(), |arg| Ok(arg.to_owned()))?;
+    Ok(measure.map(|measure| measure.expression_output_name()))
+}
+
+fn parse_aggregate_parts<T>(
+    raw: &str,
+    all: T,
+    parse_argument: impl Fn(&str) -> Result<T, ShardLoomError>,
+) -> Result<Option<ParsedAggregate<T>>, ShardLoomError> {
     let (expression_raw, alias_raw) =
         if let Some(as_index) = find_keyword_outside_quotes_and_parentheses(raw, "as")? {
             let expression_raw = raw[..as_index].trim();
@@ -6368,7 +6342,9 @@ fn parse_aggregate_projection(raw: &str) -> Result<Option<ParsedAggregate>, Shar
         matching_closing_parenthesis(expression_raw, open_index)?.ok_or_else(|| {
             unsupported_sql_error("aggregate expression requires closing parentheses")
         })?;
-    let filter = parse_aggregate_filter(expression_raw[close_index + 1..].trim())?;
+    let filter = parse_aggregate_filter(expression_raw[close_index + 1..].trim())?
+        .map(&parse_argument)
+        .transpose()?;
     let argument = expression_raw[open_index + 1..close_index].trim();
     if argument.is_empty() {
         return Err(unsupported_sql_error(
@@ -6413,15 +6389,15 @@ fn parse_aggregate_projection(raw: &str) -> Result<Option<ParsedAggregate>, Shar
                 "only COUNT(*) is admitted in this scoped aggregate smoke",
             ));
         }
-        ParsedAggregateArgument::All
+        all
     } else {
-        parse_aggregate_argument(argument)?
+        parse_argument(argument)?
     };
     Ok(Some(ParsedAggregate {
         function,
         argument,
         secondary_argument: if function.requires_secondary() {
-            Some(parse_aggregate_argument(&arguments[1])?)
+            Some(parse_argument(&arguments[1])?)
         } else {
             None
         },
@@ -6495,7 +6471,7 @@ fn aggregate_expression_end(raw: &str, open: usize) -> Result<usize, ShardLoomEr
         .ok_or_else(|| unsupported_sql_error("aggregate FILTER requires closing parentheses"))
 }
 
-fn parse_aggregate_filter(raw: &str) -> Result<Option<ParsedAggregateArgument>, ShardLoomError> {
+fn parse_aggregate_filter(raw: &str) -> Result<Option<&str>, ShardLoomError> {
     if raw.is_empty() {
         return Ok(None);
     }
@@ -6517,7 +6493,7 @@ fn parse_aggregate_filter(raw: &str) -> Result<Option<ParsedAggregateArgument>, 
             "aggregate FILTER requires a Boolean predicate",
         ));
     }
-    parse_aggregate_argument(predicate).map(Some)
+    Ok(Some(predicate))
 }
 
 fn parse_aggregate_order(
@@ -6843,165 +6819,6 @@ fn find_join_keyword(raw: &str) -> Result<Option<(usize, usize, ParsedJoinType)>
     Ok(best)
 }
 
-fn parse_join_on(raw: &str) -> Result<ParsedJoinOn, ShardLoomError> {
-    parse_join_on_complex_key_blocker(raw)?;
-    match parse_join_on_key_pairs(raw) {
-        Ok(key_pairs) => Ok(ParsedJoinOn {
-            key_pairs,
-            predicate: None,
-            predicate_family: ParsedJoinOnPredicateFamily::EquiKeys,
-        }),
-        Err(key_error) => {
-            let predicate = parse_join_on_predicate(raw)?;
-            if predicate.columns().is_empty() {
-                return Err(key_error);
-            }
-            let predicate_family = join_on_predicate_family(&predicate);
-            Ok(ParsedJoinOn {
-                key_pairs: Vec::new(),
-                predicate: Some(predicate),
-                predicate_family,
-            })
-        }
-    }
-}
-
-fn parse_join_on_complex_key_blocker(raw: &str) -> Result<(), ShardLoomError> {
-    if contains_array_literal_outside_quotes(raw)
-        || contains_function_call_outside_quotes(raw, "struct")
-        || contains_function_call_outside_quotes(raw, "row")
-    {
-        return Err(unsupported_sql_error(
-            "JOIN ON complex key expressions are not admitted by the current join profile; use scalar qualified columns or admitted scalar expression predicates",
-        ));
-    }
-    Ok(())
-}
-
-fn parse_join_on_key_pairs(raw: &str) -> Result<Vec<ParsedJoinKeyPair>, ShardLoomError> {
-    let tokens = split_whitespace_outside_quotes(raw)?;
-    if tokens.len() < 3 {
-        return Err(unsupported_sql_error(
-            "JOIN smoke ON clause must be <left_alias>.<column> = <right_alias>.<column>",
-        ));
-    }
-    let mut key_pairs = Vec::new();
-    let mut index = 0;
-    loop {
-        if index + 2 >= tokens.len() {
-            return Err(unsupported_sql_error(
-                "JOIN smoke ON clause must be one or more equi-join predicates joined by AND",
-            ));
-        }
-        let left = &tokens[index];
-        let op = &tokens[index + 1];
-        let right = &tokens[index + 2];
-        if op != "=" {
-            return Err(unsupported_sql_error(
-                "JOIN smoke admits equi-join ON predicates only",
-            ));
-        }
-        key_pairs.push(ParsedJoinKeyPair {
-            left: parse_qualified_column_ref(left)?,
-            right: parse_qualified_column_ref(right)?,
-        });
-        index += 3;
-        if index == tokens.len() {
-            break;
-        }
-        if !tokens[index].eq_ignore_ascii_case("and") {
-            return Err(unsupported_sql_error(
-                "JOIN smoke ON clause must be one or more equi-join predicates joined by AND",
-            ));
-        }
-        index += 1;
-    }
-    Ok(key_pairs)
-}
-
-fn parse_join_on_predicate(raw: &str) -> Result<ParsedPredicate, ShardLoomError> {
-    let raw = trim_enclosing_predicate_parentheses(raw)?;
-    if let Some(predicate) = parse_join_on_logical_predicate(raw)? {
-        return Ok(predicate);
-    }
-    if let Some(predicate) = parse_join_on_column_compare_predicate(raw)? {
-        return Ok(predicate);
-    }
-    if let Some(predicate) = parse_generic_expression_predicate(raw)? {
-        return Ok(predicate);
-    }
-    // A qualified column compared with a literal is an ON residual, evaluated
-    // before outer null extension just like a column-to-column comparison.
-    parse_token_predicate(raw)
-}
-
-fn parse_join_on_logical_predicate(raw: &str) -> Result<Option<ParsedPredicate>, ShardLoomError> {
-    if let Some(or_index) = find_keyword_outside_quotes_and_parentheses(raw, "or")? {
-        return parse_join_on_logical_binary_predicate(raw, or_index, "or", LogicalPredicateOp::Or)
-            .map(Some);
-    }
-    if let Some(and_index) = find_keyword_outside_quotes_and_parentheses(raw, "and")? {
-        return parse_join_on_logical_binary_predicate(
-            raw,
-            and_index,
-            "and",
-            LogicalPredicateOp::And,
-        )
-        .map(Some);
-    }
-    Ok(None)
-}
-
-fn parse_join_on_logical_binary_predicate(
-    raw: &str,
-    keyword_index: usize,
-    keyword: &str,
-    op: LogicalPredicateOp,
-) -> Result<ParsedPredicate, ShardLoomError> {
-    let left_raw = raw[..keyword_index].trim();
-    let right_raw = raw[keyword_index + keyword.len()..].trim();
-    if left_raw.is_empty() || right_raw.is_empty() {
-        return Err(unsupported_sql_error(
-            "JOIN ON logical predicates require non-empty predicates on both sides",
-        ));
-    }
-    Ok(ParsedPredicate::Logical {
-        op,
-        left: Box::new(parse_join_on_predicate(left_raw)?),
-        right: Box::new(parse_join_on_predicate(right_raw)?),
-    })
-}
-
-fn parse_join_on_column_compare_predicate(
-    raw: &str,
-) -> Result<Option<ParsedPredicate>, ShardLoomError> {
-    let tokens = split_whitespace_outside_quotes(raw)?;
-    let [left, op_raw, right] = tokens.as_slice() else {
-        return Ok(None);
-    };
-    if parse_sql_literal(left).is_ok() || parse_sql_literal(right).is_ok() {
-        return Ok(None);
-    }
-    validate_sql_column_ref(left)?;
-    validate_sql_column_ref(right)?;
-    Ok(Some(ParsedPredicate::ColumnCompare {
-        left_column: left.clone(),
-        op: parse_comparison_op(op_raw)?,
-        right_column: right.clone(),
-    }))
-}
-
-fn join_on_predicate_family(predicate: &ParsedPredicate) -> ParsedJoinOnPredicateFamily {
-    match predicate {
-        ParsedPredicate::ColumnCompare { .. } => ParsedJoinOnPredicateFamily::ColumnCompare,
-        ParsedPredicate::GenericExpressionCompare { .. } => {
-            ParsedJoinOnPredicateFamily::GenericExpression
-        }
-        ParsedPredicate::Logical { .. } => ParsedJoinOnPredicateFamily::Logical,
-        _ => ParsedJoinOnPredicateFamily::GenericExpression,
-    }
-}
-
 fn parse_source_path(raw: &str) -> Result<PathBuf, ShardLoomError> {
     let path = if raw.starts_with('\'') {
         parse_sql_string_literal(raw)?
@@ -7132,7 +6949,11 @@ fn parse_scalar_null_or_boolean_predicate(
         );
         expression
     } else {
-        if find_top_level_comparison_operator(raw)?.is_some()
+        // A scalar expression hands an explicit predicate back to this
+        // parser. Only enter it on the same text when it will consume a
+        // scalar node. A signed BETWEEN bound is not top-level arithmetic.
+        if (is_explicit_predicate_projection_shape(raw)?
+            && scalar_expression::registered_call(raw)?.is_none())
             || !(scalar_expression::composed(raw)? || parse_cast_call_expression(raw)?.is_some())
         {
             return Ok(None);
@@ -7850,8 +7671,10 @@ fn parse_cast_predicate_literal(
     if matches!(target_dtype, LogicalDType::Binary) {
         return parse_binary_cast_predicate_literal(tokens);
     }
-    if decimal_dtype_precision_scale(target_dtype).is_some() {
-        return parse_decimal_cast_predicate_literal(target_dtype, tokens);
+    if let Some((precision, scale)) =
+        shardloom_core::expression::decimal128_dtype_parts(target_dtype)
+    {
+        return parse_decimal_cast_predicate_literal(precision, scale, tokens);
     }
     let parsed = match tokens {
         [op_raw, date_keyword, literal_raw] if date_keyword.eq_ignore_ascii_case("date") => (
@@ -7880,67 +7703,26 @@ fn parse_cast_predicate_literal(
 }
 
 fn parse_decimal_cast_predicate_literal(
-    target_dtype: &LogicalDType,
+    precision: u8,
+    scale: u8,
     tokens: &[String],
 ) -> Result<(ComparisonOp, ScalarValue), ShardLoomError> {
+    use shardloom_plan::sql_binder::expr::decimal_comparison_literal;
     let [op_raw, literal_raw] = tokens else {
         return Err(unsupported_sql_error(
             "decimal CAST predicates admit CAST(<column> AS decimal128(p,s)) <op> <numeric-or-string-literal> only",
         ));
     };
     let op = parse_comparison_op(op_raw)?;
-    let source = parse_decimal_cast_predicate_literal_source(literal_raw, target_dtype)?;
-    Ok((op, cast_scalar_literal_to_dtype(source, target_dtype)?))
-}
-
-fn parse_decimal_cast_predicate_literal_source(
-    raw: &str,
-    target_dtype: &LogicalDType,
-) -> Result<ScalarValue, ShardLoomError> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("null") {
-        return Ok(ScalarValue::Null);
-    }
-    if trimmed.starts_with('\'') {
-        return parse_sql_string_literal(trimmed).map(ScalarValue::Utf8);
-    }
-    if trimmed.is_empty() {
-        return Err(unsupported_sql_error(
-            "decimal CAST predicate literal must not be empty",
-        ));
-    }
-    if let Some((_, scale)) = decimal_dtype_precision_scale(target_dtype)
-        && let Some(normalized) = normalize_decimal_literal_to_target_scale(trimmed, scale)
-    {
-        return Ok(ScalarValue::Utf8(normalized));
-    }
-    Ok(ScalarValue::Utf8(trimmed.to_string()))
-}
-
-fn normalize_decimal_literal_to_target_scale(raw: &str, target_scale: u8) -> Option<String> {
-    let dot_index = raw.find('.')?;
-    let integer = &raw[..dot_index];
-    let fraction = &raw[dot_index + 1..];
-    let unsigned_integer = integer
-        .strip_prefix('+')
-        .or_else(|| integer.strip_prefix('-'))
-        .unwrap_or(integer);
-    if unsigned_integer.is_empty()
-        || fraction.is_empty()
-        || !unsigned_integer.chars().all(|ch| ch.is_ascii_digit())
-        || !fraction.chars().all(|ch| ch.is_ascii_digit())
-    {
-        return None;
-    }
-    let target_scale = usize::from(target_scale);
-    if fraction.len() <= target_scale || !fraction[target_scale..].chars().all(|ch| ch == '0') {
-        return None;
-    }
-    if target_scale == 0 {
-        Some(integer.to_string())
+    let raw = literal_raw.trim();
+    let value = if raw.eq_ignore_ascii_case("null") {
+        ScalarValue::Null
+    } else if raw.starts_with('\'') {
+        decimal_comparison_literal(&parse_sql_string_literal(raw)?, true, precision, scale)?
     } else {
-        Some(format!("{}.{}", integer, &fraction[..target_scale]))
-    }
+        decimal_comparison_literal(raw, false, precision, scale)?
+    };
+    Ok((op, value))
 }
 
 fn cast_scalar_literal_to_dtype(
@@ -8473,12 +8255,6 @@ fn parse_interval_literal_integer(raw: &str) -> Result<i64, ShardLoomError> {
     trimmed.parse::<i64>().map_err(|_| {
         unsupported_sql_error("ANSI INTERVAL literal value must fit in signed 64-bit units")
     })
-}
-
-fn decimal_dtype_precision_scale(dtype: &LogicalDType) -> Option<(u8, u8)> {
-    parse_decimal_cast_target_dtype(dtype.as_str())
-        .ok()
-        .flatten()
 }
 
 fn parse_numeric_arithmetic_predicate(

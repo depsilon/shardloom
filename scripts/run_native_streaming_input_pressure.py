@@ -18,8 +18,10 @@ import sys
 import time
 
 from local_uat_storage import GIB, require_local_path
+from native_python_sources import python_source_hash, verify_python_source
 from native_report_evidence import require_native_allocation_peak
 from run_native_streaming_input_uat import Harness, sha
+import shardloom as sl
 from shardloom.errors import ShardLoomCommandError
 
 ROWS_PER_BATCH = 1024
@@ -62,15 +64,17 @@ def main():
     if args.require_fourfold_input:
         assert logical_bytes >= 4 * args.memory_gb * GIB
     code = Path(__file__).resolve()
-    root_source = code.parents[1]
+    python_root = Path(sl.__file__).resolve(strict=True).parent
+    python_digest = python_source_hash(python_root)
     sources = [code, code.with_name("run_native_streaming_input_uat.py"),
-               *[root_source / "python/src/shardloom" / name for name in
+               *[python_root / name for name in
                  ("query.py", "client.py", "context.py", "_batches.py", "_result_schema.py", "models.py")]]
     source_hashes = {str(path): sha(path) for path in sources}
     for path in sources:
         with (harness.logs / path.name).open("xb") as copy:
             copy.write(path.read_bytes())
     protocol = {"binary": str(binary), "binary_sha256": sha(binary), "source_hashes": source_hashes,
+                "python_source_sha256": python_digest,
                 "input_mode": args.input_mode, "output_mode": args.output_mode,
                 "memory_grant_bytes": args.memory_gb * GIB, "max_parallelism": 1,
                 "operation_timeout_seconds": args.operation_timeout,
@@ -163,6 +167,7 @@ def main():
             report["complete_output_rows_verified"] = len(observed)
             report["peak_reserved_bytes"] = envelope.field_int("resident_peak_reserved_buffer_bytes")
             report["allocation_peak_reserved_bytes"] = allocation_peak
+        verify_python_source(python_digest, root=python_root, loaded=sl.__file__)
         assert all(sha(Path(path)) == digest for path, digest in source_hashes.items())
         assert sha(binary) == protocol["binary_sha256"]
         harness.guard()

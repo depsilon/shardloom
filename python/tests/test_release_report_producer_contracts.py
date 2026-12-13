@@ -75,7 +75,7 @@ class ReleaseReportProducerContractsTests(unittest.TestCase):
         from python.tests.test_release_scripts import ReleaseScriptTests
 
         rows = list(producer._load_dataframe_method_rows_from_source(
-            REPO_ROOT / "python/src/shardloom/context.py"
+            REPO_ROOT / "python/src/shardloom/_dataframe_catalog.py"
         ))
         self.assertEqual(len(rows), conformance.EXPECTED_PYTHON_USER_SURFACE_METHOD_ROWS)
         with tempfile.TemporaryDirectory() as directory:

@@ -6,13 +6,15 @@ import hashlib
 import os
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any, Literal, Mapping, Sequence, overload
 
 from ._compat import dataclass
+from . import client as _client
+from ._exports import deferred_exports as _deferred_exports
 from .client import (
     FanoutOutputs,
     ShardLoomClient,
-    VortexIngestSmokeReport,
 )
 from .models import RuntimeEnvelopeValidationReport
 from .execution_resources import (
@@ -78,7 +80,7 @@ class SessionPreparedState:
     """Prepared-state handle returned by a `ShardLoomSession` prepare call."""
 
     session_id: str
-    report: VortexIngestSmokeReport
+    report: _client.VortexIngestSmokeReport
     reuse_hit: bool
     reuse_reason: str
     source_fingerprint: LocalFileFingerprint
@@ -358,7 +360,7 @@ class SessionSqlResult(Result):
 
 @dataclass(frozen=True, slots=True)
 class _PreparedCacheEntry:
-    report: VortexIngestSmokeReport
+    report: _client.VortexIngestSmokeReport
     source_fingerprint: LocalFileFingerprint
     target_fingerprint: LocalFileFingerprint
 
@@ -1133,3 +1135,17 @@ def _require_non_empty(label: str, value: str) -> str:
     if not text:
         raise ValueError(f"{label} must not be empty")
     return text
+
+
+# Keep existing module imports available without loading reports on every request.
+if _TYPE_CHECKING:
+    from .client import (
+        VortexIngestSmokeReport as VortexIngestSmokeReport,
+    )
+
+__getattr__, __dir__, __all__ = _deferred_exports(
+    globals(),
+    {
+        "VortexIngestSmokeReport": "client",
+    },
+)

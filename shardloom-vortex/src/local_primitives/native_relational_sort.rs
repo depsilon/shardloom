@@ -189,6 +189,7 @@ impl<'a> Sort<'a> {
         )
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(super) fn finish(
         &self,
         context: &NativeExecutionContext<'_>,
@@ -297,6 +298,7 @@ pub(super) fn compare_key(
         .compare(key.descending, left_null, right_null, || values))
 }
 
+#[cfg(feature = "vortex-write")]
 pub(super) fn gather(
     table: &Table,
     rows: &[Option<usize>],

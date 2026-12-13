@@ -399,6 +399,157 @@ fn typed_snapshot_copies_borrowed_input_and_preserves_complete_scalar_values() {
     assert_eq!(session.snapshot().completed_executions, 3);
 }
 
+#[cfg(feature = "vortex-write")]
+#[test]
+fn completed_selection_keeps_schema_order_and_owners_even_when_empty() {
+    use shardloom_exec::compute_pool::CancellationToken;
+
+    let session = ResidentVortexSession::new(2 << 20, 2).unwrap();
+    let completed = fixture(&session, MemorySourceBounds::default())
+        .prepare_projection(&["identifier", "label"], None, None)
+        .unwrap()
+        .execute_arrays()
+        .unwrap();
+    let cancellation = CancellationToken::default();
+    let all = serde_json::json!([
+        {"identifier": i64::MAX, "label": "λ\"\n東京"},
+        {"identifier": null, "label": null},
+        {"identifier": i64::MIN, "label": "kept"},
+        {"identifier": 7, "label": ""}
+    ]);
+    for (flags, expected) in [
+        ([1, 0, 1, 0], serde_json::json!([all[0], all[2]])),
+        ([0, 1, 0, 1], serde_json::json!([all[1], all[3]])),
+        ([0; 4], serde_json::json!([])),
+        ([1; 4], all),
+    ] {
+        let selected =
+            ResidentMemorySource::from_selected_result(&session, &completed, &flags, &cancellation)
+                .unwrap();
+        assert_eq!(selected.dtype(), completed.dtype());
+        assert_eq!(selected.row_count(), expected.as_array().unwrap().len());
+        let result = selected
+            .prepare_projection(&["identifier", "label"], None, None)
+            .unwrap()
+            .execute()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(result.values_json.value()).unwrap(),
+            expected
+        );
+    }
+    drop(completed);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[cfg(feature = "vortex-write")]
+#[test]
+fn completed_selection_rejects_malformed_cross_session_and_unfunded_work() {
+    use shardloom_exec::compute_pool::CancellationToken;
+
+    let session = ResidentVortexSession::new(2 << 20, 2).unwrap();
+    let other = ResidentVortexSession::new(2 << 20, 2).unwrap();
+    let completed = fixture(&session, MemorySourceBounds::default())
+        .prepare_projection(&["identifier"], None, None)
+        .unwrap()
+        .execute_arrays()
+        .unwrap();
+    let cancellation = CancellationToken::default();
+    let before = session.memory().snapshot();
+    let reject = |owner: &ResidentVortexSession, flags: &[u8]| {
+        ResidentMemorySource::from_selected_result(owner, &completed, flags, &cancellation)
+            .err()
+            .expect("invalid selection was published")
+            .to_string()
+    };
+    for flags in [&[1_u8; 3][..], &[0; 5]] {
+        assert!(reject(&session, flags).contains("one flag per result row"));
+    }
+    assert!(reject(&session, &[1, 0, 1, 2]).contains("zero or one"));
+    assert!(reject(&other, &[1; 4]).contains("another resource owner"));
+    assert_eq!(other.snapshot().memory.reserved_bytes, 0);
+    assert_eq!(
+        session.snapshot().memory.reserved_bytes,
+        before.reserved_bytes
+    );
+    let held = session
+        .memory()
+        .reserve(before.limit_bytes - before.reserved_bytes)
+        .unwrap();
+    assert!(reject(&session, &[1; 4]).contains("memory reservation denied"));
+    drop(held);
+    cancellation.cancel();
+    assert!(
+        reject(&session, &[1; 4])
+            .to_ascii_lowercase()
+            .contains("cancel")
+    );
+    assert_eq!(
+        session.snapshot().memory.reserved_bytes,
+        before.reserved_bytes
+    );
+    drop(completed);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn native_mask_truth_excludes_nulls_across_unaligned_word_and_tail_slices() {
+    use vortex::array::arrays::struct_::StructArrayExt as _;
+
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let values = (0_i64..150).collect::<Vec<_>>();
+    let admitted = values
+        .iter()
+        .map(|row| match row % 5 {
+            0 => None,
+            2 | 4 => Some(false),
+            _ => Some(true),
+        })
+        .collect::<Vec<_>>();
+    let source = ResidentMemorySource::from_columns(
+        &session,
+        &[
+            MemoryColumn {
+                name: "id",
+                values: MemoryColumnValues::Int64NonNullable(&values),
+            },
+            MemoryColumn {
+                name: "flag",
+                values: MemoryColumnValues::Bool(&admitted),
+            },
+        ],
+        MemorySourceBounds::default(),
+    )
+    .unwrap();
+    let bound = get_item("flag", root()).bind(source.dtype()).unwrap();
+    let provider = VortexSession::default();
+    let mut context = provider.create_execution_ctx();
+    for offset in [0, 1, 3, 7, 8, 13] {
+        for len in [0, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129] {
+            let range = offset..offset + len;
+            let slice = source.0.array.slice(range.clone()).unwrap();
+            let filtered =
+                filter_bound_array(&slice, &bound, &mut context, &session.native_allocator())
+                    .unwrap()
+                    .execute::<StructArray>(&mut context)
+                    .unwrap();
+            let expected = range
+                .filter(|&i| admitted[i] == Some(true))
+                .collect::<Vec<_>>();
+            assert_eq!(filtered.len(), expected.len(), "offset={offset} len={len}");
+            let ids = filtered.unmasked_field_by_name("id").unwrap();
+            for (i, row) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    ids.execute_scalar(i, &mut context).unwrap(),
+                    values[row].into()
+                );
+            }
+        }
+    }
+    drop(source);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
 #[test]
 fn nullable_native_filter_and_limit_keep_source_order_and_real_array_ownership() {
     let session = ResidentVortexSession::new(2 * 1024 * 1024, 2).unwrap();

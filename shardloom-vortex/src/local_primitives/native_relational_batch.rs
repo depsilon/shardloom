@@ -859,13 +859,12 @@ fn take_column_with_policy(
     } else {
         None
     };
-    let allocator = context.native_session().host_allocator();
     let output = if let Some(numeric) = &numeric {
         result_batch::copy_numeric_column(
             dtype,
             numeric.primitive(),
             numeric.validity(),
-            &allocator,
+            &execution.host_allocator(),
             context.float_policy(),
             || context.check_cancelled(),
         )?
@@ -874,14 +873,14 @@ fn take_column_with_policy(
         #[cfg(test)]
         super::native_relational_join_cost::leaf_copy(selected.len(), variable.is_some());
         if let Some(variable) = variable {
-            variable.copy_column(dtype, selected.len(), &allocator, || {
+            variable.copy_column(dtype, selected.len(), &mut execution, || {
                 context.check_cancelled()
             })?
         } else {
             result_batch::build_column_with_float_policy(
                 dtype,
                 selected.len(),
-                &allocator,
+                &execution.host_allocator(),
                 context.float_policy(),
                 |row| {
                     if row.is_multiple_of(1024) {

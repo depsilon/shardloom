@@ -556,12 +556,8 @@ pub(super) fn prepare_aggregate_from_source_with_context(
     source: PreparedVortexSource,
     context: Option<&NativeExecutionContext<'_>>,
 ) -> Result<PreparedVortexAggregate> {
-    let session = super::prepared_dispatch::source_session_with_context(
-        &source,
-        request,
-        Some(policy),
-        context,
-    )?;
+    let (session, source) =
+        super::prepared_dispatch::bind_source_with_context(source, request, Some(policy), context)?;
     let (policy, _) = prepared_policy(request, policy, &session)?;
     prepare_bound_aggregate(
         request,

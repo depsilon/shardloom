@@ -20,6 +20,7 @@ import time
 import zlib
 
 from local_uat_storage import GIB, MIB, check_budgets, require_local_path
+from native_python_sources import python_source_hash, verify_python_source
 from native_streaming_input_cases import run as public_cases
 from native_input_growth_cases import run as growth_cases
 from native_typed_input_cases import run as typed_cases
@@ -214,6 +215,8 @@ def main():
     harness.guard()
     harness.logs.mkdir(parents=True)
     harness.output.mkdir()
+    python_root = Path(sl.__file__).resolve(strict=True).parent
+    python_digest = python_source_hash(python_root)
     inputs = [binary, Path(__file__).resolve(),
               Path(__file__).with_name("native_streaming_input_cases.py"),
               Path(__file__).with_name("native_input_growth_cases.py"),
@@ -272,11 +275,13 @@ def main():
     try:
         for family in args.families:
             FAMILIES[family](harness)
+        verify_python_source(python_digest, root=python_root, loaded=sl.__file__)
         assert all(sha(Path(path)) == digest for path, digest in sources.items())
         status = "passed"
     finally:
         harness.client.close()
         harness.json(root / "summary.json", {"status": status, "sources": sources,
+                     "python_source_sha256": python_digest,
                      "cases": harness.results, "families": args.families, "operation_timeout_seconds": args.operation_timeout,
                      "compress_logs": args.compress_logs,
                      "compressed_json_files": harness.compressed_json_files,

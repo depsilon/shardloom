@@ -73,9 +73,16 @@ pub(super) fn hidden_ids(plan: VortexRelationalPlan) -> VortexRelationalPlan {
 
 #[test]
 fn cyclic_hidden_inner_payload_checks_unique_matching_rows_before_outer_witnesses() {
+    use vortex::array::arrays::VarBinViewArray;
     let values = nullable_duplicates();
     let expected = existence_reference(&values, JoinKind::LeftSemi);
-    let files = file_relations(&values);
+
+    let files = std::array::from_fn(|i| {
+        let relation = &values[i];
+        let text =
+            VarBinViewArray::from_iter_str((0..relation.id.len()).map(|_| "validate this string"));
+        with_payload(relation, text.into_array())
+    });
     let matched = |left: &Relation, right: &Relation| {
         left.y
             .iter()
@@ -84,31 +91,55 @@ fn cyclic_hidden_inner_payload_checks_unique_matching_rows_before_outer_witnesse
     };
     let middle_rows = matched(&values[1], &values[2]);
     let last_rows = matched(&values[2], &values[1]);
-    let plan = hidden_ids(file_plan(&files));
-    for plan in [plan.clone(), plan.compact_streaming()] {
-        let prepared = prepare_relational(&plan, policy()).unwrap();
-        let memory = prepared.session.memory().clone();
-        for batch_rows in [1, 31] {
-            assert_eq!(
-                complete(&prepared, &expected, batch_rows, false).executions,
-                1
-            );
+    // A hidden integer is infallible. A hidden string still owes a value
+    // check on every unique inner match, including non-witness rows.
+    let strings = observed_inner(
+        file_plan(&files),
+        [
+            column(Side::Left, "payload", "hidden_middle"),
+            column(Side::Right, "payload", "hidden_last"),
+        ],
+    );
+    for (plan, middle_rows, last_rows) in [
+        (hidden_ids(file_plan(&files)), 0, 0),
+        (strings, middle_rows, last_rows),
+    ] {
+        for plan in [plan.clone(), plan.compact_streaming()] {
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let memory = prepared.session.memory().clone();
+            for batch_rows in [1, 31] {
+                assert_eq!(
+                    complete(&prepared, &expected, batch_rows, false).executions,
+                    1
+                );
+            }
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected);
+            let work = result.execution.native_io_certificate.join_work.cyclic;
+            assert_eq!(work.middle_payload_rows_validated, middle_rows);
+            assert_eq!(work.last_payload_rows_validated, last_rows);
+            assert_eq!(work.payload_cells_validated, middle_rows + last_rows);
+            drop(result);
+            drop(prepared);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
-        let result = prepared
-            .collect_jsonl(&CancellationToken::default())
-            .unwrap();
-        assert_eq!(json_rows(&result), expected);
-        let work = result.execution.native_io_certificate.join_work.cyclic;
-        assert_eq!(work.middle_payload_rows_validated, middle_rows);
-        assert_eq!(work.last_payload_rows_validated, last_rows);
-        assert_eq!(work.payload_cells_validated, middle_rows + last_rows);
-        drop(result);
-        drop(prepared);
-        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }
 
 fn payload_file(values: &Relation, invalid: bool) -> Fixture {
+    let payload = PrimitiveArray::from_iter((0..values.id.len()).map(|row| {
+        if invalid && row + 1 == values.id.len() {
+            f64::NAN
+        } else {
+            1.0
+        }
+    }));
+    with_payload(values, payload.into_array())
+}
+
+fn with_payload(values: &Relation, payload: vortex::array::ArrayRef) -> Fixture {
     Fixture::new(
         StructArray::new(
             ["x", "y", "id", "payload"].into(),
@@ -116,14 +147,7 @@ fn payload_file(values: &Relation, invalid: bool) -> Fixture {
                 PrimitiveArray::from_option_iter(values.x.iter().copied()).into_array(),
                 PrimitiveArray::from_option_iter(values.y.iter().copied()).into_array(),
                 PrimitiveArray::new(values.id.clone(), Validity::NonNullable).into_array(),
-                PrimitiveArray::from_iter((0..values.id.len()).map(|row| {
-                    if invalid && row + 1 == values.id.len() {
-                        f64::NAN
-                    } else {
-                        1.0
-                    }
-                }))
-                .into_array(),
+                payload,
             ],
             values.id.len(),
             Validity::NonNullable,

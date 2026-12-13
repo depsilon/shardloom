@@ -9,6 +9,7 @@ use super::{
 use crate::local_primitives::{
     native_numeric_owner::NativeNumericOwner, native_relational_keys::validate_float_scalar,
 };
+use crate::native_mask::{mask_bit_word, read_bit_word, tail_mask};
 use shardloom_core::{FloatPolicy, float_policy::float_key_bits};
 use std::cmp::Ordering;
 use vortex::{
@@ -18,8 +19,7 @@ use vortex::{
         memory::HostMemorySessionExt as _,
         scalar::{PValue, Scalar, ScalarValue},
     },
-    buffer::BitBuffer,
-    mask::{AllOr, Mask},
+    mask::Mask,
 };
 
 #[cfg(test)]
@@ -334,34 +334,20 @@ impl Recipe {
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Mask> {
-        use vortex::array::memory::HostMemorySessionExt as _;
-        use vortex::buffer::Alignment;
-
         context.check_cancelled()?;
         let owners = self.prepare_owners(input, context)?;
         let float_policy = context.float_policy();
-        let mut bits = context
-            .native_session()
-            .host_allocator()
-            .allocate(input.len().div_ceil(8), Alignment::none())
-            .map_err(super::vortex_error)?;
-        for (index, output) in bits.as_mut_slice().chunks_mut(8).enumerate() {
-            context.check_cancelled()?;
-            let start = index * 64;
-            let truth = self.block(
-                &owners,
-                start,
-                input.len().min(start.saturating_add(64)),
-                float_policy,
-            )?;
-            // Vortex bit buffers use least-significant-bit-first byte order.
-            output.copy_from_slice(&truth.yes.to_le_bytes()[..output.len()]);
-        }
-        context.check_cancelled()?;
-        Ok(Mask::from_buffer(BitBuffer::new(
-            bits.freeze(),
+        let mask = crate::native_mask::pack(
             input.len(),
-        )))
+            &context.native_session().host_allocator(),
+            super::vortex_error,
+            |start, end| {
+                context.check_cancelled()?;
+                Ok(self.block(&owners, start, end, float_policy)?.yes)
+            },
+        )?;
+        context.check_cancelled()?;
+        Ok(mask)
     }
 
     fn prepare_owners(
@@ -676,58 +662,6 @@ pub(super) fn reverse(op: ComparisonOp) -> ComparisonOp {
         ComparisonOp::LtEq => ComparisonOp::GtEq,
         ComparisonOp::Gt => ComparisonOp::Lt,
         ComparisonOp::GtEq => ComparisonOp::LtEq,
-    }
-}
-
-#[inline]
-const fn tail_mask(len: usize) -> u64 {
-    if len >= 64 {
-        u64::MAX
-    } else if len == 0 {
-        0
-    } else {
-        (1_u64 << len) - 1
-    }
-}
-
-#[inline]
-pub(super) fn read_bit_word(bytes: &[u8], base_bit_offset: usize, start: usize, end: usize) -> u64 {
-    let len = end.saturating_sub(start);
-    if len == 0 {
-        return 0;
-    }
-    let total_offset = base_bit_offset + start;
-    let first_byte = total_offset / 8;
-    let bit_offset = total_offset % 8;
-    let last_byte = (total_offset + len).div_ceil(8);
-    let byte_count = last_byte - first_byte;
-    let mut lo = [0_u8; 8];
-    let take_lo = byte_count.min(8);
-    lo[..take_lo].copy_from_slice(&bytes[first_byte..first_byte + take_lo]);
-    let raw_lo = u64::from_le_bytes(lo);
-    let word = if bit_offset == 0 {
-        raw_lo
-    } else {
-        let hi = if byte_count > 8 {
-            u64::from(bytes[first_byte + 8])
-        } else {
-            0
-        };
-        (raw_lo >> bit_offset) | (hi << (64 - bit_offset))
-    };
-    word & tail_mask(len)
-}
-
-#[inline]
-pub(super) fn mask_bit_word(valid: &Mask, start: usize, end: usize) -> u64 {
-    let len = end.saturating_sub(start);
-    if len == 0 {
-        return 0;
-    }
-    match valid.bit_buffer() {
-        AllOr::All => tail_mask(len),
-        AllOr::None => 0,
-        AllOr::Some(bits) => read_bit_word(bits.inner().as_slice(), bits.offset(), start, end),
     }
 }
 

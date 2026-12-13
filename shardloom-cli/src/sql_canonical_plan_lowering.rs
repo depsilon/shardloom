@@ -17,14 +17,14 @@ use super::{
     Aggregate, AggregateFunction, ColumnRef, ExprId, Expression, ExpressionKind, Filter, Join,
     JoinColumn, JoinKind, Limit, Lowered, Lowerer, NativeResult, NativeWindowFunction, NullOrder,
     OrderKey, ParsedRelationLeaf, Plan, Project, Set, SetKind, Side, Sort, Subquery, SubqueryKind,
-    VortexSimpleAggregateMeasure, Window, WindowExpression, append_equality_keys, column,
+    VortexSimpleAggregateMeasure, Window, WindowExpression, column, join_residual,
     unsupported_sql_error, validate_sql_identifier,
 };
 use shardloom_core::{BinaryOp, ComparisonOp, ScalarValue, ShardLoomError, UnaryOp};
 use shardloom_plan::sql_binder::{
     BoundSqlPlan, LogicalAggregateSpec, LogicalCte, LogicalExpr, LogicalJoinType,
     LogicalProjectionItem, LogicalRelation, LogicalSetOp, LogicalSortKey, LogicalWindowSpec,
-    expr::parse_core_dtype_label,
+    expr::parse_core_dtype_label, is_sql_agg_name as is_agg_name,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -39,172 +39,159 @@ pub(super) struct CanonicalPlanSummary {
     pub(super) depth: usize,
 }
 
-#[derive(Clone)]
-struct ScopeColumn {
-    internal: String,
-    qualifier: Option<String>,
-    output: String,
+#[path = "sql_canonical_fields.rs"]
+mod fields;
+#[path = "sql_canonical_scope.rs"]
+mod scope;
+use scope::{ScopeColumn, ScopedRelation};
+
+/// Preserve a leaf spelling only when the caller supplied no alias. Physical
+/// aggregate and window rewrites are not user-supplied renames.
+fn implicit_leaf(item: &LogicalProjectionItem, output: &str) -> Option<String> {
+    if let LogicalProjectionItem::Expr { expr, alias: None } = item
+        && let LogicalExpr::Column { name, .. } = expr.as_ref()
+        && name != output
+    {
+        Some(name.clone())
+    } else {
+        None
+    }
 }
 
-type ExpandedProjection = (
-    Vec<LogicalProjectionItem>,
-    Vec<(String, Expression)>,
-    Vec<ScopeColumn>,
-);
+struct ExpandedProjection<'a> {
+    expressions: Vec<(String, Expression)>,
+    visible: Vec<ScopeColumn>,
+    // ORDER BY reuses complete expressions. Match columns by resolved identity.
+    computed: Vec<(usize, &'a LogicalExpr)>,
+}
 type GroupByColumns = (Vec<String>, Vec<(LogicalExpr, String)>);
 type AggregateMeasures = (
     Vec<VortexSimpleAggregateMeasure>,
     Vec<(LogicalExpr, String)>,
 );
 
-#[derive(Clone)]
-struct ScopedRelation {
-    plan: Plan,
-    entries: Vec<ScopeColumn>,
+/// Retain the admitted tree and its naming policy. The original text, source
+/// list and parameter set have already served their purpose at declaration.
+pub(super) struct CanonicalPlan {
+    root: LogicalRelation,
+    pub(super) sql_bytes: usize,
+    pub(super) source_names: bool,
+    unnamed_measures: Vec<usize>,
 }
 
-impl ScopedRelation {
-    fn from_columns(plan: Plan, columns: Vec<String>, qualifier: Option<&str>) -> Self {
-        let qualifier = qualifier.map(str::to_owned);
-        let entries = columns
-            .into_iter()
-            .map(|name| ScopeColumn {
-                internal: name.clone(),
-                qualifier: qualifier.clone(),
-                output: name,
-            })
-            .collect();
-        Self { plan, entries }
-    }
-
-    fn with_qualifier(mut self, qualifier: Option<&str>) -> Self {
-        let qualifier = qualifier.map(str::to_owned);
-        for entry in &mut self.entries {
-            entry.qualifier.clone_from(&qualifier);
-        }
-        self
-    }
-
-    fn resolve(&self, qualifier: Option<&str>, name: &str) -> NativeResult<String> {
-        let mut matches = self.entries.iter().filter(|entry| match qualifier {
-            Some(q) => entry.qualifier.as_deref() == Some(q) && entry.output == name,
-            None => entry.output == name,
-        });
-        if let Some(first) = matches.next() {
-            if matches.next().is_some() {
-                let label = match qualifier {
-                    Some(q) => format!("{q}.{name}"),
-                    None => name.to_string(),
-                };
-                return Err(unsupported_sql_error(&format!(
-                    "column {label:?} is ambiguous; qualify it with a source alias"
-                )));
-            }
-            return Ok(first.internal.clone());
-        }
-        if let Some(q) = qualifier {
-            let exact_name = format!("{q}.{name}");
-            let mut exact = self
-                .entries
-                .iter()
-                .filter(|entry| entry.internal == exact_name);
-            if let Some(first) = exact.next()
-                && exact.next().is_none()
-            {
-                return Ok(first.internal.clone());
-            }
-            return Err(ShardLoomError::missing_input_column(&exact_name));
-        }
-        Err(ShardLoomError::missing_input_column(name))
-    }
-
-    fn into_lowered(self) -> Lowered {
-        let mut qualifiers = BTreeMap::new();
-        for entry in &self.entries {
-            if let Some(q) = &entry.qualifier {
-                qualifiers.insert(format!("{q}.{}", entry.output), entry.internal.clone());
-            }
-        }
-        Lowered {
-            plan: self.plan,
-            columns: self.entries.into_iter().map(|e| e.output).collect(),
-            qualifiers,
-        }
-    }
-}
-
-/// Route outcome separating canonical plans, specialized non-canonical native
-/// SQL forms, and authoritative canonical SQL policy rejections.
-pub(super) enum CanonicalSqlRoute {
-    Admitted(Box<BoundSqlPlan>),
-    LegacyNative,
-    Rejected(ShardLoomError),
-}
-
-/// Classifies SQL through the canonical `shardloom-plan` binder so policy
-/// rejections fail cleanly rather than falling back to legacy syntax errors.
-#[inline(never)]
-pub(super) fn classify_canonical_sql(raw: &str) -> CanonicalSqlRoute {
-    match shardloom_plan::sql_binder::bind_sql_authoritative(raw) {
-        Ok(bound) => {
-            if can_lower_canonically(&bound) {
-                CanonicalSqlRoute::Admitted(Box::new(bound))
-            } else {
-                CanonicalSqlRoute::LegacyNative
-            }
-        }
-        Err(shardloom_plan::sql_binder::SqlBindErrorKind::AuthoritativeRejection(err)) => {
-            CanonicalSqlRoute::Rejected(err)
-        }
-        Err(shardloom_plan::sql_binder::SqlBindErrorKind::SyntaxOrUnrecognized(_)) => {
-            CanonicalSqlRoute::LegacyNative
-        }
-    }
-}
-
-/// Parses SQL with the canonical `shardloom-plan` binder if this slice can execute it natively.
+/// Tests use the same admission decision as native execution.
 #[cfg(test)]
-#[inline(never)]
-pub(super) fn parse_canonical_plan(raw: &str) -> Option<Box<BoundSqlPlan>> {
-    match classify_canonical_sql(raw) {
-        CanonicalSqlRoute::Admitted(bound) => Some(bound),
-        CanonicalSqlRoute::LegacyNative | CanonicalSqlRoute::Rejected(_) => None,
+pub(super) fn parse_canonical_plan(raw: &str) -> Option<Box<CanonicalPlan>> {
+    match super::bind_syntax(raw, None, None).ok()? {
+        super::NativeSyntax::Canonical(plan) => Some(plan),
+        super::NativeSyntax::Legacy(_) => None,
     }
 }
 
-/// Checks whether a canonical `BoundSqlPlan` lies within the canonical native lowering slice.
-pub(super) fn can_lower_canonically(bound: &BoundSqlPlan) -> bool {
-    rel_supported(&bound.root, &BTreeSet::new())
-        && !has_unresolved_outer_qualifier(&bound.root, &BTreeSet::new())
+pub(super) fn admit(
+    mut bound: BoundSqlPlan,
+    syntax: &shardloom_plan::sql_binder::SqlProjectionSyntax,
+) -> NativeResult<Option<Box<CanonicalPlan>>> {
+    if !rel_supported(&bound.root, &BTreeSet::new())
+        || has_unresolved_outer_qualifier(&bound.root, &BTreeSet::new())
+    {
+        return Ok(None);
+    }
+    let source_names = !syntax.positional_names && !rel_uses_positional_names(&bound.root);
+    let unnamed_measures = if source_names {
+        unnamed_measures(&bound.root)
+    } else {
+        Vec::new()
+    };
+    if source_names && !syntax.reduction_offsets.is_empty() {
+        let mut offsets = syntax.reduction_offsets.iter();
+        bind_measure_names(&mut bound.root, &bound.normalized_sql, &mut offsets)?;
+        if offsets.next().is_some() {
+            return Err(missing_aggregate_name());
+        }
+    }
+    Ok(Some(Box::new(CanonicalPlan {
+        root: bound.root,
+        sql_bytes: bound.normalized_sql.len(),
+        source_names,
+        unnamed_measures,
+    })))
 }
 
-/// Only called for admitted plans. Binding a name changes source identity,
-/// never the syntax or lowering selected for an operator.
-pub(super) fn prefers_canonical_lowering(bound: &BoundSqlPlan) -> bool {
-    rel_has_canonical_priority(&bound.root)
+/// Bind only the default names that depend on the text of an argument.
+/// Follow the binder's SELECT order (FROM before items, body before WITH).
+/// No alternate query or expression tree is constructed for naming.
+fn bind_measure_names(
+    rel: &mut LogicalRelation,
+    sql: &str,
+    offsets: &mut std::slice::Iter<'_, usize>,
+) -> NativeResult<()> {
+    match rel {
+        LogicalRelation::Project { input, items, .. } => {
+            bind_measure_names(input, sql, offsets)?;
+            for item in items {
+                if let LogicalProjectionItem::Expr { expr, alias } = item
+                    && alias.is_none()
+                    && expr.needs_aggregate_spelling()
+                {
+                    let raw = offsets
+                        .next()
+                        .and_then(|&at| sql.get(at..))
+                        .ok_or_else(missing_aggregate_name)?;
+                    *alias = Some(
+                        super::aggregate_spelling_name(raw)?.ok_or_else(missing_aggregate_name)?,
+                    );
+                }
+            }
+        }
+        LogicalRelation::Subquery { input, .. }
+        | LogicalRelation::Filter { input, .. }
+        | LogicalRelation::Aggregate { input, .. }
+        | LogicalRelation::Sort { input, .. }
+        | LogicalRelation::Limit { input, .. } => bind_measure_names(input, sql, offsets)?,
+        LogicalRelation::Join { left, right, .. } => {
+            bind_measure_names(left, sql, offsets)?;
+            bind_measure_names(right, sql, offsets)?;
+        }
+        LogicalRelation::WithCte { ctes, body, .. } => {
+            bind_measure_names(body, sql, offsets)?;
+            for cte in ctes {
+                bind_measure_names(&mut cte.query, sql, offsets)?;
+            }
+        }
+        LogicalRelation::Source { .. } => {}
+        _ => return Err(missing_aggregate_name()),
+    }
+    Ok(())
 }
 
-fn rel_has_canonical_priority(rel: &LogicalRelation) -> bool {
+fn missing_aggregate_name() -> ShardLoomError {
+    unsupported_sql_error(
+        "cannot derive aggregate projection name from source text; supply an explicit AS alias",
+    )
+}
+
+fn rel_uses_positional_names(rel: &LogicalRelation) -> bool {
     match rel {
         LogicalRelation::WithCte {
             ctes,
             recursive: false,
             body,
-        } => with_cte_has_canonical_priority(ctes, body),
+        } => with_cte_uses_positional_names(ctes, body),
         LogicalRelation::Window { .. } | LogicalRelation::SetOperation { .. } => true,
         LogicalRelation::Subquery { input, .. } | LogicalRelation::Limit { input, .. } => {
-            rel_has_canonical_priority(input)
+            rel_uses_positional_names(input)
         }
         LogicalRelation::Filter { input, predicate } => {
-            expr_has_canonical_priority(predicate) || rel_has_canonical_priority(input)
+            expr_uses_positional_names(predicate) || rel_uses_positional_names(input)
         }
         LogicalRelation::Project { input, items, .. } => {
-            items.iter().any(|item| {
-                matches!(
-                    item,
-                    LogicalProjectionItem::Expr { expr, .. } if expr_has_canonical_priority(expr)
-                )
-            }) || rel_has_canonical_priority(input)
+            items.iter().any(|item| match item {
+                LogicalProjectionItem::EditedWildcard(_) => true,
+                LogicalProjectionItem::Expr { expr, .. } => expr_uses_positional_names(expr),
+                // Qualified wildcards historically expose leaf labels even through outer SELECTs.
+                LogicalProjectionItem::Wildcard { qualifier } => qualifier.is_some(),
+            }) || rel_uses_positional_names(input)
         }
         LogicalRelation::Aggregate {
             input,
@@ -213,21 +200,24 @@ fn rel_has_canonical_priority(rel: &LogicalRelation) -> bool {
             having,
             ..
         } => {
-            group_by.iter().any(expr_has_canonical_priority)
-                || aggregates.iter().any(agg_has_canonical_priority)
-                || having.as_ref().is_some_and(expr_has_canonical_priority)
-                || rel_has_canonical_priority(input)
+            group_by.iter().any(expr_uses_positional_names)
+                || aggregates.iter().any(agg_uses_positional_names)
+                || having.as_ref().is_some_and(expr_uses_positional_names)
+                || rel_uses_positional_names(input)
         }
         LogicalRelation::Sort { input, keys } => {
-            keys.iter().any(|k| expr_has_canonical_priority(&k.expr))
-                || rel_has_canonical_priority(input)
+            keys.iter().any(|k| {
+                extract_ordinal_literal(&k.expr).is_some() || expr_uses_positional_names(&k.expr)
+            }) || rel_uses_positional_names(input)
         }
         LogicalRelation::Join {
             left, right, on, ..
         } => {
-            on.as_ref().is_some_and(expr_has_canonical_priority)
-                || rel_has_canonical_priority(left)
-                || rel_has_canonical_priority(right)
+            matches!(left.as_ref(), LogicalRelation::Join { .. })
+                || matches!(right.as_ref(), LogicalRelation::Join { .. })
+                || on.as_ref().is_some_and(expr_uses_positional_names)
+                || rel_uses_positional_names(left)
+                || rel_uses_positional_names(right)
         }
         LogicalRelation::Source { .. }
         | LogicalRelation::Values { .. }
@@ -254,89 +244,28 @@ fn cte_references(ctes: &[LogicalCte], body: &LogicalRelation) -> Vec<usize> {
     refs
 }
 
-fn with_cte_has_canonical_priority(ctes: &[LogicalCte], body: &LogicalRelation) -> bool {
+fn with_cte_uses_positional_names(ctes: &[LogicalCte], body: &LogicalRelation) -> bool {
     ctes.iter()
         .zip(cte_references(ctes, body))
         .any(|(cte, refs)| {
-            cte.materialized == Some(true) || refs >= 2 || rel_has_canonical_priority(&cte.query)
+            cte.materialized == Some(true) || refs >= 2 || rel_uses_positional_names(&cte.query)
         })
-        || rel_has_canonical_priority(body)
+        || rel_uses_positional_names(body)
 }
 
-fn agg_has_canonical_priority(spec: &LogicalAggregateSpec) -> bool {
-    spec.args.iter().any(expr_has_canonical_priority)
-        || spec
-            .filter
-            .as_ref()
-            .is_some_and(expr_has_canonical_priority)
+fn agg_uses_positional_names(spec: &LogicalAggregateSpec) -> bool {
+    spec.args.iter().any(expr_uses_positional_names)
+        || spec.filter.as_ref().is_some_and(expr_uses_positional_names)
         || spec
             .order_by
             .iter()
-            .any(|k| expr_has_canonical_priority(&k.expr))
+            .any(|k| expr_uses_positional_names(&k.expr))
 }
 
-fn expr_has_canonical_priority(expr: &LogicalExpr) -> bool {
-    match expr {
-        LogicalExpr::Exists { .. }
-        | LogicalExpr::InSubquery { .. }
-        | LogicalExpr::ScalarSubquery(_)
-        | LogicalExpr::Function { over: Some(_), .. } => true,
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => {
-            expr_has_canonical_priority(expr)
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => expr_has_canonical_priority(left) || expr_has_canonical_priority(right),
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            expr_has_canonical_priority(expr)
-                || expr_has_canonical_priority(low)
-                || expr_has_canonical_priority(high)
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            expr_has_canonical_priority(expr) || list.iter().any(expr_has_canonical_priority)
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            operand.as_deref().is_some_and(expr_has_canonical_priority)
-                || when_then
-                    .iter()
-                    .any(|(w, t)| expr_has_canonical_priority(w) || expr_has_canonical_priority(t))
-                || else_expr
-                    .as_deref()
-                    .is_some_and(expr_has_canonical_priority)
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over: None,
-            ..
-        } => {
-            args.iter().any(expr_has_canonical_priority)
-                || filter.as_deref().is_some_and(expr_has_canonical_priority)
-                || order_by
-                    .iter()
-                    .any(|k| expr_has_canonical_priority(&k.expr))
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            items.iter().any(expr_has_canonical_priority)
-        }
-        LogicalExpr::Literal(_)
-        | LogicalExpr::Column { .. }
-        | LogicalExpr::Parameter(_)
-        | LogicalExpr::Wildcard { .. }
-        | LogicalExpr::Interval { .. } => false,
-    }
+fn expr_uses_positional_names(expr: &LogicalExpr) -> bool {
+    expr.subquery().is_some()
+        || matches!(expr, LogicalExpr::Function { over: Some(_), .. })
+        || expr.any_child(expr_uses_positional_names)
 }
 
 fn rel_output_qualifiers(rel: &LogicalRelation, out: &mut BTreeSet<String>) {
@@ -511,96 +440,16 @@ fn agg_has_unresolved_qualifier(
 }
 
 fn expr_has_unresolved_qualifier(expr: &LogicalExpr, scope: &BTreeSet<String>) -> bool {
-    match expr {
-        LogicalExpr::Column {
-            qualifier: Some(q), ..
-        } => !scope.contains(&q.to_ascii_lowercase()),
-        LogicalExpr::Column {
-            qualifier: None, ..
-        }
-        | LogicalExpr::Literal(_)
-        | LogicalExpr::Parameter(_)
-        | LogicalExpr::Wildcard { .. }
-        | LogicalExpr::Interval { .. } => false,
-        LogicalExpr::InSubquery { expr, subquery, .. } => {
-            expr_has_unresolved_qualifier(expr, scope)
-                || has_unresolved_outer_qualifier(subquery, scope)
-        }
-        LogicalExpr::Exists { subquery, .. } | LogicalExpr::ScalarSubquery(subquery) => {
-            has_unresolved_outer_qualifier(subquery, scope)
-        }
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => {
-            expr_has_unresolved_qualifier(expr, scope)
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            expr_has_unresolved_qualifier(left, scope)
-                || expr_has_unresolved_qualifier(right, scope)
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            expr_has_unresolved_qualifier(expr, scope)
-                || expr_has_unresolved_qualifier(low, scope)
-                || expr_has_unresolved_qualifier(high, scope)
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            expr_has_unresolved_qualifier(expr, scope)
-                || list
-                    .iter()
-                    .any(|item| expr_has_unresolved_qualifier(item, scope))
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            operand
-                .as_deref()
-                .is_some_and(|op| expr_has_unresolved_qualifier(op, scope))
-                || when_then.iter().any(|(w, t)| {
-                    expr_has_unresolved_qualifier(w, scope)
-                        || expr_has_unresolved_qualifier(t, scope)
-                })
-                || else_expr
-                    .as_deref()
-                    .is_some_and(|el| expr_has_unresolved_qualifier(el, scope))
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => {
-            args.iter()
-                .any(|arg| expr_has_unresolved_qualifier(arg, scope))
-                || filter
-                    .as_deref()
-                    .is_some_and(|f| expr_has_unresolved_qualifier(f, scope))
-                || order_by
-                    .iter()
-                    .any(|k| expr_has_unresolved_qualifier(&k.expr, scope))
-                || over.as_ref().is_some_and(|spec| {
-                    spec.partition_by
-                        .iter()
-                        .any(|p| expr_has_unresolved_qualifier(p, scope))
-                        || spec
-                            .order_by
-                            .iter()
-                            .any(|k| expr_has_unresolved_qualifier(&k.expr, scope))
-                })
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => items
-            .iter()
-            .any(|item| expr_has_unresolved_qualifier(item, scope)),
+    if let LogicalExpr::Column {
+        qualifier: Some(q), ..
+    } = expr
+    {
+        return !scope.contains(&q.to_ascii_lowercase());
     }
+    expr.any_child(|child| expr_has_unresolved_qualifier(child, scope))
+        || expr
+            .subquery()
+            .is_some_and(|query| has_unresolved_outer_qualifier(query, scope))
 }
 
 fn rel_supported(rel: &LogicalRelation, forbidden_sources: &BTreeSet<String>) -> bool {
@@ -613,16 +462,19 @@ fn rel_supported(rel: &LogicalRelation, forbidden_sources: &BTreeSet<String>) ->
         LogicalRelation::Subquery { input, .. } => rel_supported(input, forbidden_sources),
         LogicalRelation::Filter { input, predicate } => {
             rel_supported(input, forbidden_sources)
-                && expr_supported_with_sources(predicate, forbidden_sources)
+                && (fields::RowTest::parse(predicate).is_some()
+                    || expr_supported_with_sources(predicate, forbidden_sources))
         }
         LogicalRelation::Project { input, items, .. } => {
             rel_supported(input, forbidden_sources)
-                && items.iter().all(|item| match item {
-                    LogicalProjectionItem::Wildcard { .. } => true,
-                    LogicalProjectionItem::Expr { expr, .. } => {
-                        expr_supported_with_sources(expr, forbidden_sources)
-                    }
-                })
+                && (fields::FieldMap::parse(items).is_some()
+                    || items.iter().all(|item| match item {
+                        LogicalProjectionItem::Wildcard { .. }
+                        | LogicalProjectionItem::EditedWildcard(_) => true,
+                        LogicalProjectionItem::Expr { expr, .. } => {
+                            expr_supported_with_sources(expr, forbidden_sources)
+                        }
+                    }))
         }
         LogicalRelation::Aggregate {
             input,
@@ -798,14 +650,18 @@ pub(super) fn extract_quantile_level_literal(
         .map_err(|err| unsupported_sql_error(&err.to_string()))
 }
 
+fn reduction_kind(name: &str, distinct: bool) -> Option<(AggregateFunction, bool)> {
+    if name.eq_ignore_ascii_case("count_distinct") {
+        Some((AggregateFunction::Count, true))
+    } else if name.eq_ignore_ascii_case("group_concat") {
+        Some((AggregateFunction::StringAgg, distinct))
+    } else {
+        AggregateFunction::parse(name).map(|function| (function, distinct))
+    }
+}
+
 fn agg_call_admitted(name: &str, args: &[LogicalExpr], distinct: bool) -> bool {
-    let lower_name = name.to_ascii_lowercase();
-    let (fn_name, effective_distinct) = match lower_name.as_str() {
-        "count_distinct" => ("count", true),
-        "group_concat" => ("string_agg", distinct),
-        _ => (lower_name.as_str(), distinct),
-    };
-    let Some(agg_fn) = AggregateFunction::parse(fn_name) else {
+    let Some((agg_fn, effective_distinct)) = reduction_kind(name, distinct) else {
         return false;
     };
     if agg_fn.native_name(effective_distinct).is_err() {
@@ -897,7 +753,8 @@ fn in_subquery_projection_admitted(subquery: &LogicalRelation) -> bool {
                     return false;
                 }
                 return match &items[0] {
-                    LogicalProjectionItem::Wildcard { .. } => false,
+                    LogicalProjectionItem::Wildcard { .. }
+                    | LogicalProjectionItem::EditedWildcard(_) => false,
                     LogicalProjectionItem::Expr { expr, .. } => {
                         !matches!(expr.as_ref(), LogicalExpr::Array(_) | LogicalExpr::Tuple(_))
                     }
@@ -1061,7 +918,7 @@ fn function_expr_supported(
 
 /// Inspects source declarations, bound input usage, nesting depth, and metadata size.
 pub(super) fn inspect_canonical_plan(
-    bound: &BoundSqlPlan,
+    bound: &CanonicalPlan,
     bound_names: &[String],
 ) -> NativeResult<CanonicalPlanSummary> {
     let mut bound_lookup = BTreeMap::new();
@@ -1090,8 +947,7 @@ pub(super) fn inspect_canonical_plan(
         ));
     }
     let metadata_bytes = bound
-        .normalized_sql
-        .len()
+        .sql_bytes
         .checked_mul(1024)
         .and_then(|bytes| bytes.checked_add(65_536))
         .ok_or_else(|| unsupported_sql_error("SQL declaration metadata size overflow"))?;
@@ -1103,16 +959,6 @@ pub(super) fn inspect_canonical_plan(
         requirements: dependencies.requirements,
         depth: state.max_depth,
     })
-}
-
-/// Extracts all unique declared source leaves from a canonical plan.
-pub(super) fn extract_source_leaves(
-    bound: &BoundSqlPlan,
-) -> NativeResult<BTreeSet<ParsedRelationLeaf>> {
-    Ok(inspect_canonical_plan(bound, &[])?
-        .sources
-        .into_keys()
-        .collect())
 }
 
 struct InspectState {
@@ -1267,12 +1113,45 @@ fn make_relation_leaf(reference: &str, quoted_path: bool) -> NativeResult<Parsed
     })
 }
 
-/// Lowers a canonical `BoundSqlPlan` into the native `Lowered` relational plan.
+/// Only the outer, directly selected unnamed measures can receive a file
+/// provider's historical names. Capture their slots before assigning any
+/// expression-derived defaults. An explicit alias is never replaceable.
+fn unnamed_measures(mut rel: &LogicalRelation) -> Vec<usize> {
+    while let LogicalRelation::Limit { input, .. } | LogicalRelation::Sort { input, .. } = rel {
+        rel = input;
+    }
+    let LogicalRelation::Project { items, input, .. } = rel else {
+        return Vec::new();
+    };
+    if !matches!(input.as_ref(), LogicalRelation::Aggregate { .. }) {
+        return Vec::new();
+    }
+    items.iter().enumerate().filter_map(|(i, item)| match item {
+        LogicalProjectionItem::Expr { expr, alias: None }
+            if matches!(expr.as_ref(), LogicalExpr::Function { name, over: None, .. } if is_agg_name(name)) => Some(i),
+        _ => None,
+    }).collect()
+}
+
+pub(super) fn has_unnamed_aggregate(bound: &CanonicalPlan) -> bool {
+    !bound.unnamed_measures.is_empty()
+}
+
+/// Lowers an admitted SQL plan into the native `Lowered` relational plan.
 pub(super) fn lower_bound_sql_plan(
-    bound: &BoundSqlPlan,
+    bound: &CanonicalPlan,
     bound_names: &[String],
+    file_names: Vec<(usize, String)>,
     lowerer: &mut Lowerer<'_, '_>,
 ) -> NativeResult<Lowered> {
+    if file_names
+        .iter()
+        .any(|(slot, _)| bound.unnamed_measures.binary_search(slot).is_err())
+    {
+        return Err(unsupported_sql_error(
+            "file measure name does not match an unnamed projection",
+        ));
+    }
     let mut ctx = CanonicalLowering {
         lowerer,
         bound_lookup: bound_names
@@ -1281,6 +1160,8 @@ pub(super) fn lower_bound_sql_plan(
             .map(|(idx, name)| (name.to_ascii_lowercase(), idx))
             .collect(),
         ctes: BTreeMap::new(),
+        source_names: bound.source_names,
+        file_names,
         serial: 0,
     };
     let scoped = ctx.lower_relation(&bound.root)?;
@@ -1293,10 +1174,92 @@ struct CanonicalLowering<'a, 'b, 'session> {
     lowerer: &'a mut Lowerer<'b, 'session>,
     bound_lookup: BTreeMap<String, usize>,
     ctes: BTreeMap<String, ScopedRelation>,
+    source_names: bool,
+    file_names: Vec<(usize, String)>,
     serial: usize,
 }
 
 impl CanonicalLowering<'_, '_, '_> {
+    /// Name the original expression before aggregate/window rewrites introduce
+    /// private columns. A user alias always takes precedence.
+    fn projection_name(&self, idx: usize, expr: &LogicalExpr, alias: Option<&str>) -> String {
+        if let Some(alias) = alias {
+            return alias.to_owned();
+        }
+        if self.source_names {
+            match expr {
+                LogicalExpr::Column {
+                    qualifier: Some(q),
+                    name,
+                } if !name.contains('.') => return format!("{q}.{name}"),
+                LogicalExpr::Literal(value) => {
+                    if let Some(name) = super::literal_projection_name(value) {
+                        return name;
+                    }
+                }
+                LogicalExpr::Unary {
+                    op: UnaryOp::Negate,
+                    expr,
+                } => {
+                    if let LogicalExpr::Literal(ScalarValue::Int64(n)) = expr.as_ref()
+                        && let Some(n) = n.checked_neg()
+                        && let Some(name) = super::literal_projection_name(&ScalarValue::Int64(n))
+                    {
+                        return name;
+                    }
+                }
+                LogicalExpr::Binary { left, op, right }
+                    if let LogicalExpr::Column { qualifier, name } = left.as_ref()
+                        && let LogicalExpr::Literal(ScalarValue::Int64(n)) = right.as_ref() =>
+                {
+                    let offset = match op {
+                        BinaryOp::Add => Some(*n),
+                        BinaryOp::Subtract => n.checked_neg(),
+                        _ => None,
+                    };
+                    if let Some(offset) = offset {
+                        let column = qualifier.as_ref().map(|q| format!("{q}.{name}"));
+                        return super::additive_projection_name(
+                            column.as_deref().unwrap_or(name),
+                            offset,
+                        );
+                    }
+                }
+                LogicalExpr::Function {
+                    name,
+                    args,
+                    distinct,
+                    over: None,
+                    filter: None,
+                    order_by,
+                } if order_by.is_empty() => {
+                    if let Some(function) = AggregateFunction::parse(name) {
+                        match args.as_slice() {
+                            [LogicalExpr::Wildcard { qualifier: None }] => {
+                                return super::simple_aggregate_name(function, None, *distinct);
+                            }
+                            [LogicalExpr::Column { qualifier, name }] => {
+                                let column = qualifier.as_ref().map(|q| format!("{q}.{name}"));
+                                return super::simple_aggregate_name(
+                                    function,
+                                    Some(column.as_deref().unwrap_or(name)),
+                                    *distinct,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match expr {
+            LogicalExpr::Column { name, .. } => name.clone(),
+            _ if self.source_names => format!("expression_{}", idx + 1),
+            _ => format!("col_{idx}"),
+        }
+    }
+
     fn next_id(&mut self, prefix: &str) -> NativeResult<ExprId> {
         let id = format!("{prefix}.{}", self.serial);
         self.serial += 1;
@@ -1410,6 +1373,7 @@ impl CanonicalLowering<'_, '_, '_> {
                 internal: entry.output.clone(),
                 qualifier: None,
                 output: entry.output,
+                implicit_name: entry.implicit_name,
             })
             .collect();
         Ok(ScopedRelation {
@@ -1444,11 +1408,7 @@ impl CanonicalLowering<'_, '_, '_> {
                 let mut renamed = Vec::with_capacity(cte.columns.len());
                 for (entry, alias) in cte_rel.entries.iter().zip(&cte.columns) {
                     expressions.push((alias.clone(), column(&entry.internal)?));
-                    renamed.push(ScopeColumn {
-                        internal: alias.clone(),
-                        qualifier: None,
-                        output: alias.clone(),
-                    });
+                    renamed.push(ScopeColumn::named(alias));
                 }
                 cte_rel = ScopedRelation {
                     plan: Plan::Project(Box::new(Project {
@@ -1542,18 +1502,10 @@ impl CanonicalLowering<'_, '_, '_> {
             )?;
         }
         let mut keys = Vec::new();
-        let condition = match on {
-            Some(expr) => {
-                let lowered_on = self.lower_join_on_expr(expr, &left_rel, &right_rel)?;
-                append_equality_keys(&lowered_on, &mut keys)?;
-                if !keys.is_empty() && is_pure_equi_conjunction(&lowered_on) {
-                    None
-                } else {
-                    Some(lowered_on)
-                }
-            }
-            None => None,
-        };
+        let expression = on
+            .map(|expr| self.lower_join_on_expr(expr, &left_rel, &right_rel))
+            .transpose()?;
+        let condition = join_residual(expression, &mut keys)?;
         if !matches!(kind, JoinKind::Cross) && keys.is_empty() && condition.is_none() {
             return Err(unsupported_sql_error("JOIN requires an ON condition"));
         }
@@ -1720,51 +1672,58 @@ impl CanonicalLowering<'_, '_, '_> {
         distinct: bool,
         outer_sort: Option<&[LogicalSortKey]>,
     ) -> NativeResult<ScopedRelation> {
+        let mut renamed;
+        let items = if self.file_names.is_empty() {
+            items
+        } else {
+            renamed = items.to_vec();
+            for (index, name) in std::mem::take(&mut self.file_names) {
+                let Some(LogicalProjectionItem::Expr { expr, alias }) = renamed.get_mut(index)
+                else {
+                    return Err(unsupported_sql_error(
+                        "bound aggregate projection has no matching measure",
+                    ));
+                };
+                if !matches!(expr.as_ref(), LogicalExpr::Function { name, over: None, .. } if is_agg_name(name))
+                {
+                    return Err(unsupported_sql_error(
+                        "bound aggregate projection has no matching measure",
+                    ));
+                }
+                *alias = Some(name);
+            }
+            &renamed
+        };
         super::validate_aliases(items.iter().filter_map(|item| match item {
             LogicalProjectionItem::Expr { alias, .. } => alias.as_deref(),
-            LogicalProjectionItem::Wildcard { .. } => None,
+            LogicalProjectionItem::Wildcard { .. } | LogicalProjectionItem::EditedWildcard(_) => {
+                None
+            }
         }))?;
-        match input {
-            LogicalRelation::Aggregate {
-                input: agg_input,
+        // Window functions are projected after grouping. Both shapes share
+        // the same alias, HAVING and order-key rewriting.
+        let base = match input {
+            LogicalRelation::Window { input, .. } => input.as_ref(),
+            _ => input,
+        };
+        if let LogicalRelation::Aggregate {
+            input,
+            group_by,
+            having,
+            ..
+        } = base
+        {
+            return self.lower_aggregate_project(
+                input,
                 group_by,
-                aggregates,
-                having,
-                ..
-            } => self.lower_aggregate_project(
-                agg_input,
-                group_by,
-                aggregates,
                 having.as_ref(),
                 items,
                 distinct,
                 outer_sort,
-            ),
-            LogicalRelation::Window { input: win_in, .. } => {
-                if let LogicalRelation::Aggregate {
-                    input: agg_input,
-                    group_by,
-                    having,
-                    ..
-                } = win_in.as_ref()
-                {
-                    return self.lower_window_aggregate_project(
-                        agg_input,
-                        group_by,
-                        having.as_ref(),
-                        items,
-                        distinct,
-                        outer_sort,
-                    );
-                }
-                let rel = self.lower_relation(win_in)?;
-                self.lower_window_project_over_scope(rel, items, distinct, outer_sort)
-            }
-            other => {
-                let rel = self.lower_relation(other)?;
-                self.lower_window_project_over_scope(rel, items, distinct, outer_sort)
-            }
+            );
         }
+        let rel = self.lower_relation(base)?;
+        self.lower_window_project_over_scope(rel, items, distinct, outer_sort)
     }
 
     fn count_wildcard_duplicate_outputs(
@@ -1787,131 +1746,197 @@ impl CanonicalLowering<'_, '_, '_> {
         duplicate_outputs
     }
 
-    fn expand_projection_items(
+    fn visit_wildcard(
+        source_names: bool,
+        entries: &[ScopeColumn],
+        qualifier: Option<&str>,
+        duplicates: &BTreeMap<String, usize>,
+        mut append_column: impl FnMut(&ScopeColumn, String) -> NativeResult<()>,
+    ) -> NativeResult<()> {
+        let mut matched = false;
+        for entry in entries {
+            if qualifier.is_some_and(|q| entry.qualifier.as_deref() != Some(q)) {
+                continue;
+            }
+            matched = true;
+            let name = if qualifier.is_none()
+                && (source_names || duplicates.get(&entry.output).copied().unwrap_or(0) > 1)
+            {
+                &entry.internal
+            } else {
+                &entry.output
+            };
+            append_column(entry, name.clone())?;
+        }
+        if let Some(q) = qualifier
+            && !matched
+        {
+            return Err(unsupported_sql_error(&format!(
+                "wildcard qualifier {q:?} matches no columns"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Expand against the FROM scope, before a reduction removes ungrouped
+    /// columns or introduces hidden measures. Each field then needs the same
+    /// group-key proof as a column written out by the caller.
+    fn grouped_projection<'a>(
+        &self,
+        items: &'a [LogicalProjectionItem],
+        raw: &ScopedRelation,
+    ) -> NativeResult<std::borrow::Cow<'a, [LogicalProjectionItem]>> {
+        if !items
+            .iter()
+            .any(|item| matches!(item, LogicalProjectionItem::Wildcard { .. }))
+        {
+            return Ok(std::borrow::Cow::Borrowed(items));
+        }
+        let duplicates = Self::count_wildcard_duplicate_outputs(items, &raw.entries);
+        let mut expanded = Vec::new();
+        for item in items {
+            if let LogicalProjectionItem::Wildcard { qualifier } = item {
+                Self::visit_wildcard(
+                    self.source_names,
+                    &raw.entries,
+                    qualifier.as_deref(),
+                    &duplicates,
+                    |entry, name| {
+                        expanded.push(LogicalProjectionItem::Expr {
+                            expr: Box::new(LogicalExpr::Column {
+                                qualifier: entry.qualifier.clone(),
+                                name: entry.output.clone(),
+                            }),
+                            alias: Some(name),
+                        });
+                        Ok(())
+                    },
+                )?;
+            } else {
+                expanded.push(item.clone());
+            }
+        }
+        Ok(std::borrow::Cow::Owned(expanded))
+    }
+
+    fn expand_projection_items<'a>(
         &mut self,
-        items: &[LogicalProjectionItem],
+        items: &'a [LogicalProjectionItem],
         wildcard_entries: &[ScopeColumn],
         scope: &ScopedRelation,
-    ) -> NativeResult<ExpandedProjection> {
-        let mut expanded = Vec::new();
-        let mut expressions = Vec::new();
-        let mut visible = Vec::new();
+        ordered: bool,
+    ) -> NativeResult<ExpandedProjection<'a>> {
+        const ALL: &[LogicalProjectionItem] =
+            &[LogicalProjectionItem::Wildcard { qualifier: None }];
+        let map = fields::FieldMap::parse(items);
+        let items = if map.is_some() { ALL } else { items };
+        let source_names = self.source_names;
+        let mut computed = Vec::new();
+        let mut expressions = Vec::with_capacity(items.len());
+        let mut visible = Vec::with_capacity(items.len());
         let duplicate_outputs = Self::count_wildcard_duplicate_outputs(items, wildcard_entries);
         let mut used_names = BTreeSet::new();
         for (idx, item) in items.iter().enumerate() {
+            let mut append_column = |entry: &ScopeColumn, out_name: String| -> NativeResult<()> {
+                if !used_names.insert(out_name.clone()) {
+                    return Err(unsupported_sql_error(&format!(
+                        "duplicate projected column name {out_name:?}; assign distinct aliases"
+                    )));
+                }
+                let input = column(&entry.internal)?;
+                let expression = match &map {
+                    Some(op) => op.apply(self, input, scope)?,
+                    None => input,
+                };
+                expressions.push((out_name.clone(), expression));
+                visible.push(ScopeColumn {
+                    internal: out_name.clone(),
+                    qualifier: entry.qualifier.clone(),
+                    implicit_name: if out_name == entry.output {
+                        entry.implicit_name.clone()
+                    } else if matches!(item, LogicalProjectionItem::Wildcard { .. }) {
+                        Some(entry.output.clone())
+                    } else {
+                        None
+                    },
+                    output: out_name,
+                });
+                Ok(())
+            };
             match item {
-                LogicalProjectionItem::Wildcard { qualifier } => {
-                    let mut matched = 0usize;
-                    for entry in wildcard_entries {
-                        if qualifier
-                            .as_deref()
-                            .is_some_and(|q| entry.qualifier.as_deref() != Some(q))
-                        {
-                            continue;
-                        }
-                        matched += 1;
-                        let out_name = if qualifier.is_none()
-                            && duplicate_outputs.get(&entry.output).copied().unwrap_or(0) > 1
-                        {
-                            entry.internal.clone()
-                        } else {
-                            entry.output.clone()
-                        };
-                        if !used_names.insert(out_name.clone()) {
-                            return Err(unsupported_sql_error(&format!(
-                                "duplicate projected column name {out_name:?}; assign distinct aliases"
-                            )));
-                        }
-                        let expr = LogicalExpr::Column {
-                            qualifier: entry.qualifier.clone(),
-                            name: entry.output.clone(),
-                        };
-                        expanded.push(LogicalProjectionItem::Expr {
-                            expr: Box::new(expr),
-                            alias: Some(out_name.clone()),
-                        });
-                        expressions.push((out_name.clone(), column(&entry.internal)?));
-                        visible.push(ScopeColumn {
-                            internal: out_name.clone(),
-                            qualifier: entry.qualifier.clone(),
-                            output: out_name,
-                        });
-                    }
-                    if let Some(q) = qualifier
-                        && matched == 0
-                    {
-                        return Err(unsupported_sql_error(&format!(
-                            "wildcard qualifier {q:?} matches no columns"
-                        )));
+                LogicalProjectionItem::EditedWildcard(edit) => {
+                    let fields = wildcard_entries
+                        .iter()
+                        .map(|entry| (entry.output.clone(), entry))
+                        .collect();
+                    for (name, entry) in edit.apply(fields)? {
+                        append_column(entry, name)?;
                     }
                 }
+                LogicalProjectionItem::Wildcard { qualifier } => {
+                    Self::visit_wildcard(
+                        source_names,
+                        wildcard_entries,
+                        qualifier.as_deref(),
+                        &duplicate_outputs,
+                        append_column,
+                    )?;
+                }
                 LogicalProjectionItem::Expr { expr, alias } => {
-                    let out_name = match alias {
-                        Some(a) => a.clone(),
-                        None => match expr.as_ref() {
-                            LogicalExpr::Column { name, .. } => name.clone(),
-                            _ => format!("col_{idx}"),
-                        },
-                    };
+                    let out_name = self.projection_name(idx, expr, alias.as_deref());
                     if !used_names.insert(out_name.clone()) {
                         return Err(unsupported_sql_error(&format!(
                             "duplicate projected column name {out_name:?}; assign distinct aliases"
                         )));
                     }
                     let lowered = self.lower_expr(expr, scope)?;
-                    expanded.push(LogicalProjectionItem::Expr {
-                        expr: expr.clone(),
-                        alias: Some(out_name.clone()),
-                    });
+                    if ordered && !matches!(expr.as_ref(), LogicalExpr::Column { .. }) {
+                        computed.push((expressions.len(), expr.as_ref()));
+                    }
                     expressions.push((out_name.clone(), lowered));
                     visible.push(ScopeColumn {
                         internal: out_name.clone(),
                         qualifier: None,
+                        implicit_name: implicit_leaf(item, &out_name),
                         output: out_name,
                     });
                 }
             }
         }
-        Ok((expanded, expressions, visible))
+        Ok(ExpandedProjection {
+            expressions,
+            visible,
+            computed,
+        })
     }
 
     fn finish_projection(
         &mut self,
-        source_scope: ScopedRelation,
-        expanded_items: &[LogicalProjectionItem],
-        mut expressions: Vec<(String, Expression)>,
-        visible_entries: Vec<ScopeColumn>,
+        source: ScopedRelation,
+        mut projection: ExpandedProjection<'_>,
         distinct: bool,
-        outer_sort: Option<&[LogicalSortKey]>,
+        keys: &[LogicalSortKey],
     ) -> NativeResult<ScopedRelation> {
-        let mut order_keys = Vec::new();
-        let visible_names: Vec<String> = visible_entries
-            .iter()
-            .map(|entry| entry.output.clone())
-            .collect();
-        let mut projected_names = visible_names.clone();
-        if let Some(keys) = outer_sort {
-            for key in keys {
-                let target_col = self.resolve_sort_key_column(
-                    &key.expr,
-                    expanded_items,
-                    &visible_names,
-                    &source_scope,
-                    distinct,
-                    &mut projected_names,
-                    &mut expressions,
-                )?;
-                order_keys.push(make_order_key(&target_col, key)?);
-            }
+        let mut order_keys = Vec::with_capacity(keys.len());
+        for key in keys {
+            let name =
+                self.resolve_sort_key_column(&key.expr, &source, &mut projection, distinct)?;
+            order_keys.push(make_order_key(&name, key)?);
         }
+        let ExpandedProjection {
+            expressions,
+            visible,
+            ..
+        } = projection;
+        let trim_hidden = expressions.len() > visible.len();
         let mut plan = Plan::Project(Box::new(Project {
-            input: source_scope.plan,
+            input: source.plan,
             expressions,
         }));
         if distinct {
-            let group_by = projected_names
+            let group_by = visible
                 .iter()
-                .map(|name| ColumnRef::new(name.clone()))
+                .map(|entry| ColumnRef::new(entry.output.clone()))
                 .collect::<NativeResult<Vec<_>>>()?;
             plan = Plan::Aggregate(Box::new(Aggregate {
                 grouping_sets: None,
@@ -1926,10 +1951,10 @@ impl CanonicalLowering<'_, '_, '_> {
                 keys: order_keys,
             }));
         }
-        if projected_names != visible_names {
-            let trim = visible_names
-                .into_iter()
-                .map(|name| Ok((name.clone(), column(&name)?)))
+        if trim_hidden {
+            let trim = visible
+                .iter()
+                .map(|entry| Ok((entry.output.clone(), column(&entry.output)?)))
                 .collect::<NativeResult<Vec<_>>>()?;
             plan = Plan::Project(Box::new(Project {
                 input: plan,
@@ -1938,61 +1963,60 @@ impl CanonicalLowering<'_, '_, '_> {
         }
         Ok(ScopedRelation {
             plan,
-            entries: visible_entries,
+            entries: visible,
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_sort_key_column(
         &mut self,
         expr: &LogicalExpr,
-        expanded_items: &[LogicalProjectionItem],
-        visible_names: &[String],
-        source_scope: &ScopedRelation,
+        source: &ScopedRelation,
+        projection: &mut ExpandedProjection<'_>,
         distinct: bool,
-        projected_names: &mut Vec<String>,
-        expressions: &mut Vec<(String, Expression)>,
     ) -> NativeResult<String> {
         if let Some(ord) = extract_ordinal_literal(expr) {
             let idx = usize::try_from(ord)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .filter(|&i| i < visible_names.len())
+                .filter(|&i| i < projection.visible.len())
                 .ok_or_else(|| {
                     unsupported_sql_error(&format!(
                         "ORDER BY ordinal {ord} is outside the 1..={} SELECT list",
-                        visible_names.len()
+                        projection.visible.len()
                     ))
                 })?;
-            return Ok(visible_names[idx].clone());
+            return Ok(projection.visible[idx].output.clone());
         }
-        if let LogicalExpr::Column {
-            qualifier: None,
-            name,
-        } = expr
-            && visible_names.contains(name)
-        {
-            return Ok(name.clone());
-        }
-        for item in expanded_items {
-            if let LogicalProjectionItem::Expr {
-                expr: item_expr,
-                alias: Some(alias),
-            } = item
-                && item_expr.as_ref() == expr
-            {
-                return Ok(alias.clone());
+        if let LogicalExpr::Column { qualifier, name } = expr {
+            if qualifier.is_none() && projection.visible.iter().any(|entry| entry.output == *name) {
+                return Ok(name.clone());
             }
+            let resolved = source.resolve(qualifier.as_deref(), name)?;
+            if let Some((output, _)) = projection.expressions.iter().find(|(_, expr)| {
+                matches!(&expr.kind, ExpressionKind::Column(col) if col.as_str() == resolved)
+            }) {
+                return Ok(output.clone());
+            }
+        } else if let Some((idx, _)) = projection
+            .computed
+            .iter()
+            .find(|(_, projected)| *projected == expr)
+        {
+            return Ok(projection.visible[*idx].output.clone());
         }
         if distinct {
             return Err(unsupported_sql_error(
                 "SELECT DISTINCT requires ORDER BY columns to be projected",
             ));
         }
-        let lowered = self.lower_expr(expr, source_scope)?;
-        let hidden = fresh_col_names(projected_names, &mut self.lowerer.serial);
-        projected_names.push(hidden.clone());
-        expressions.push((hidden.clone(), lowered));
+        let lowered = self.lower_expr(expr, source)?;
+        let hidden = fresh_name(&mut self.lowerer.serial, |candidate| {
+            projection
+                .expressions
+                .iter()
+                .any(|(name, _)| name == candidate)
+        });
+        projection.expressions.push((hidden.clone(), lowered));
         Ok(hidden)
     }
 
@@ -2024,75 +2048,39 @@ impl CanonicalLowering<'_, '_, '_> {
                 alias: spec.alias.clone().or_else(|| Some(format!("agg_{idx}"))),
             });
         }
-        self.lower_aggregate_project(agg_input, group_by, aggregates, having, &items, false, None)
+        self.lower_aggregate_project(agg_input, group_by, having, &items, false, None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lower_aggregate_project(
         &mut self,
         agg_input: &LogicalRelation,
         group_by: &[LogicalExpr],
-        _binder_aggs: &[LogicalAggregateSpec],
         having: Option<&LogicalExpr>,
         items: &[LogicalProjectionItem],
         distinct: bool,
         outer_sort: Option<&[LogicalSortKey]>,
     ) -> NativeResult<ScopedRelation> {
-        let (mut post_scope, agg_map, group_map, alias_exprs) =
-            self.lower_aggregate_prefix(agg_input, group_by, having, items, outer_sort, &[])?;
-        post_scope =
-            self.materialize_having(post_scope, having, &alias_exprs, &agg_map, &group_map)?;
-        self.finish_aggregate_project(
-            post_scope,
-            items,
-            distinct,
-            outer_sort,
-            &alias_exprs,
-            &agg_map,
-            &group_map,
-        )
+        let raw = self.lower_relation(agg_input)?;
+        let expanded = self.grouped_projection(items, &raw)?;
+        let items = expanded.as_ref();
+        let (post, bindings) =
+            self.lower_aggregate_prefix_from_scope(raw, group_by, having, items, outer_sort)?;
+        let post = self.materialize_having(post, having, &bindings)?;
+        self.finish_aggregate_project(post, items, distinct, outer_sort, &bindings)
     }
 
-    #[allow(clippy::type_complexity)]
-    pub(super) fn lower_aggregate_prefix(
+    fn lower_aggregate_prefix_from_scope(
         &mut self,
-        agg_input: &LogicalRelation,
+        raw_scope: ScopedRelation,
         group_by: &[LogicalExpr],
         having: Option<&LogicalExpr>,
         items: &[LogicalProjectionItem],
         outer_sort: Option<&[LogicalSortKey]>,
-        extra_aggs: &[CollectedAgg],
-    ) -> NativeResult<(
-        ScopedRelation,
-        Vec<(LogicalExpr, String)>,
-        Vec<(LogicalExpr, String)>,
-        BTreeMap<String, LogicalExpr>,
-    )> {
-        let raw_scope = self.lower_relation(agg_input)?;
-        self.lower_aggregate_prefix_from_scope(
-            &raw_scope, group_by, having, items, outer_sort, extra_aggs,
-        )
-    }
-
-    #[allow(clippy::type_complexity)]
-    pub(super) fn lower_aggregate_prefix_from_scope(
-        &mut self,
-        raw_scope: &ScopedRelation,
-        group_by: &[LogicalExpr],
-        having: Option<&LogicalExpr>,
-        items: &[LogicalProjectionItem],
-        outer_sort: Option<&[LogicalSortKey]>,
-        extra_aggs: &[CollectedAgg],
-    ) -> NativeResult<(
-        ScopedRelation,
-        Vec<(LogicalExpr, String)>,
-        Vec<(LogicalExpr, String)>,
-        BTreeMap<String, LogicalExpr>,
-    )> {
+    ) -> NativeResult<(ScopedRelation, AggregateBindings)> {
         let alias_exprs = collect_select_alias_map(items);
-        let resolved_group_by = resolve_group_by_aliases(group_by, items, raw_scope, &alias_exprs)?;
-        let agg_specs =
-            collect_all_aggregate_specs(items, having, outer_sort, &alias_exprs, extra_aggs);
+        let resolved_group_by =
+            resolve_group_by_aliases(group_by, items, &raw_scope, &alias_exprs)?;
+        let agg_specs = collect_all_aggregate_specs(items, having, outer_sort, &alias_exprs, self);
         if resolved_group_by.is_empty() && agg_specs.is_empty() && having.is_some() {
             return Err(unsupported_sql_error(
                 "HAVING requires grouped or scalar aggregation",
@@ -2107,19 +2095,20 @@ impl CanonicalLowering<'_, '_, '_> {
         let mut pre_projections = Vec::<(String, Expression)>::new();
         let (group_cols, group_map) = self.lower_group_by_columns(
             &resolved_group_by,
-            raw_scope,
+            items,
+            &raw_scope,
             &mut pre_names,
             &mut pre_projections,
         )?;
         let (measures, agg_map) = self.lower_aggregate_measures(
             &agg_specs,
-            group_cols.is_empty(),
-            raw_scope,
+            &group_cols,
+            &raw_scope,
             &mut pre_names,
             &mut pre_projections,
         )?;
 
-        let mut plan = raw_scope.plan.clone();
+        let mut plan = raw_scope.plan;
         if !pre_projections.is_empty() {
             let mut full_pre = raw_scope
                 .entries
@@ -2143,30 +2132,28 @@ impl CanonicalLowering<'_, '_, '_> {
             measures,
         }));
 
-        let post_entries = group_map
+        let post_entries = group_cols
             .iter()
-            .map(|(_, col)| col)
             .chain(agg_map.iter().map(|(_, col)| col))
-            .map(|col| ScopeColumn {
-                internal: col.clone(),
-                qualifier: None,
-                output: col.clone(),
-            })
+            .map(|col| ScopeColumn::named(col))
             .collect();
         Ok((
             ScopedRelation {
                 plan,
                 entries: post_entries,
             },
-            agg_map,
-            group_map,
-            alias_exprs,
+            AggregateBindings {
+                measures: agg_map,
+                groups: group_map,
+                aliases: alias_exprs,
+            },
         ))
     }
 
     fn lower_group_by_columns(
         &mut self,
         resolved_group_by: &[LogicalExpr],
+        items: &[LogicalProjectionItem],
         raw_scope: &ScopedRelation,
         pre_names: &mut Vec<String>,
         pre_projections: &mut Vec<(String, Expression)>,
@@ -2174,17 +2161,57 @@ impl CanonicalLowering<'_, '_, '_> {
         let mut group_cols = Vec::with_capacity(resolved_group_by.len());
         let mut group_map = Vec::with_capacity(resolved_group_by.len());
         for gb in resolved_group_by {
-            let col_name = if let LogicalExpr::Column { qualifier, name } = gb {
-                raw_scope.resolve(qualifier.as_deref(), name)?
+            if group_map.iter().any(|(prior, _)| prior == gb) {
+                continue;
+            }
+            if let LogicalExpr::Column { qualifier, name } = gb {
+                let col = raw_scope.resolve(qualifier.as_deref(), name)?;
+                if !group_cols.contains(&col) {
+                    group_cols.push(col.clone());
+                }
+                // Only the same resolved field can supply another spelling.
+                // An unqualified name on a join must still be unambiguous.
+                if let Some(source) = raw_scope.entries.iter().find(|entry| entry.internal == col) {
+                    for visible in std::iter::once(&source.output).chain(&source.implicit_name) {
+                        for scope in
+                            std::iter::once(None).chain(source.qualifier.as_deref().map(Some))
+                        {
+                            if scope == qualifier.as_deref() && visible == name {
+                                continue;
+                            }
+                            if ScopeColumn::lookup(&raw_scope.entries, scope, visible)
+                                .is_ok_and(|found| found.is_some_and(|entry| entry.internal == col))
+                            {
+                                group_map.push((
+                                    LogicalExpr::Column {
+                                        qualifier: scope.map(str::to_owned),
+                                        name: visible.clone(),
+                                    },
+                                    col.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                group_map.push((gb.clone(), col));
             } else {
                 let expr = self.lower_expr(gb, raw_scope)?;
-                let col = fresh_col_names(pre_names, &mut self.lowerer.serial);
+                let col = items
+                    .iter()
+                    .enumerate()
+                    .find_map(|(idx, item)| match item {
+                        LogicalProjectionItem::Expr { expr, alias } if expr.as_ref() == gb => {
+                            Some(self.projection_name(idx, expr, alias.as_deref()))
+                        }
+                        _ => None,
+                    })
+                    .filter(|col| !pre_names.contains(col))
+                    .unwrap_or_else(|| fresh_col_names(pre_names, &mut self.lowerer.serial));
                 pre_names.push(col.clone());
                 pre_projections.push((col.clone(), expr));
-                col
-            };
-            group_cols.push(col_name.clone());
-            group_map.push((gb.clone(), col_name));
+                group_cols.push(col.clone());
+                group_map.push((gb.clone(), col));
+            }
         }
         Ok((group_cols, group_map))
     }
@@ -2192,22 +2219,29 @@ impl CanonicalLowering<'_, '_, '_> {
     fn lower_aggregate_measures(
         &mut self,
         agg_specs: &[CollectedAgg],
-        group_empty: bool,
+        group_cols: &[String],
         raw_scope: &ScopedRelation,
         pre_names: &mut Vec<String>,
         pre_projections: &mut Vec<(String, Expression)>,
     ) -> NativeResult<AggregateMeasures> {
         let mut measures = Vec::with_capacity(agg_specs.len());
         let mut agg_map = Vec::with_capacity(agg_specs.len());
+        let mut outputs = group_cols.iter().cloned().collect::<BTreeSet<_>>();
         for spec in agg_specs {
-            let alias = fresh_col_names(pre_names, &mut self.lowerer.serial);
+            let alias = spec
+                .output
+                .as_ref()
+                .filter(|name| !outputs.contains(*name))
+                .cloned()
+                .unwrap_or_else(|| fresh_col_names(pre_names, &mut self.lowerer.serial));
+            outputs.insert(alias.clone());
             pre_names.push(alias.clone());
             let measure =
                 self.lower_single_measure(spec, &alias, raw_scope, pre_names, pre_projections)?;
             measures.push(measure);
             agg_map.push((spec.expr.clone(), alias));
         }
-        if group_empty && measures.is_empty() {
+        if group_cols.is_empty() && measures.is_empty() {
             let dummy = fresh_col_names(pre_names, &mut self.lowerer.serial);
             pre_names.push(dummy.clone());
             measures.push(VortexSimpleAggregateMeasure::new("count", None, dummy));
@@ -2215,19 +2249,16 @@ impl CanonicalLowering<'_, '_, '_> {
         Ok((measures, agg_map))
     }
 
-    pub(super) fn materialize_having(
+    fn materialize_having(
         &mut self,
         mut post_scope: ScopedRelation,
         having: Option<&LogicalExpr>,
-        alias_exprs: &BTreeMap<String, LogicalExpr>,
-        agg_map: &[(LogicalExpr, String)],
-        group_map: &[(LogicalExpr, String)],
+        bindings: &AggregateBindings,
     ) -> NativeResult<ScopedRelation> {
         let Some(having_expr) = having else {
             return Ok(post_scope);
         };
-        let with_aliases = substitute_alias_expr(having_expr, alias_exprs);
-        let mut rewritten = rewrite_agg_and_group_expr(&with_aliases, agg_map, group_map);
+        let mut rewritten = bindings.rewrite_aliases(having_expr);
         let saved_entries = post_scope.entries.clone();
         post_scope = subquery::materialize_expr_subqueries(self, post_scope, &mut rewritten)?;
         let pred = self.lower_expr(&rewritten, &post_scope)?;
@@ -2249,36 +2280,28 @@ impl CanonicalLowering<'_, '_, '_> {
         Ok(post_scope)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn finish_aggregate_project(
+    fn finish_aggregate_project(
         &mut self,
         post_scope: ScopedRelation,
         items: &[LogicalProjectionItem],
         distinct: bool,
         outer_sort: Option<&[LogicalSortKey]>,
-        alias_exprs: &BTreeMap<String, LogicalExpr>,
-        agg_map: &[(LogicalExpr, String)],
-        group_map: &[(LogicalExpr, String)],
+        bindings: &AggregateBindings,
     ) -> NativeResult<ScopedRelation> {
-        let rewritten_items: Vec<LogicalProjectionItem> = items
+        let rewritten_items = items
             .iter()
             .enumerate()
-            .map(|(idx, item)| match item {
-                LogicalProjectionItem::Wildcard { .. } => {
-                    LogicalProjectionItem::Wildcard { qualifier: None }
-                }
-                LogicalProjectionItem::Expr { expr, alias } => {
-                    let out_alias = alias.clone().unwrap_or_else(|| match expr.as_ref() {
-                        LogicalExpr::Column { name, .. } => name.clone(),
-                        _ => format!("col_{idx}"),
-                    });
-                    LogicalProjectionItem::Expr {
-                        expr: Box::new(rewrite_agg_and_group_expr(expr, agg_map, group_map)),
-                        alias: Some(out_alias),
-                    }
-                }
+            .map(|(idx, item)| {
+                let LogicalProjectionItem::Expr { expr, alias } = item else {
+                    return Ok(item.clone());
+                };
+                bindings.check_projection(expr, &post_scope)?;
+                Ok(LogicalProjectionItem::Expr {
+                    alias: Some(self.projection_name(idx, expr, alias.as_deref())),
+                    expr: Box::new(bindings.rewrite(expr)),
+                })
             })
-            .collect();
+            .collect::<NativeResult<Vec<_>>>()?;
         let rewritten_sort = outer_sort.map(|keys| {
             keys.iter()
                 .map(|key| LogicalSortKey {
@@ -2290,20 +2313,23 @@ impl CanonicalLowering<'_, '_, '_> {
                     {
                         key.expr.clone()
                     } else {
-                        let with_aliases = substitute_alias_expr(&key.expr, alias_exprs);
-                        rewrite_agg_and_group_expr(&with_aliases, agg_map, group_map)
+                        bindings.rewrite_aliases(&key.expr)
                     },
                     descending: key.descending,
                     nulls_first: key.nulls_first,
                 })
                 .collect::<Vec<_>>()
         });
-        self.lower_window_project_over_scope(
+        let mut result = self.lower_window_project_over_scope(
             post_scope,
             &rewritten_items,
             distinct,
             rewritten_sort.as_deref(),
-        )
+        )?;
+        for (field, item) in result.entries.iter_mut().zip(items) {
+            field.implicit_name = implicit_leaf(item, &field.output);
+        }
+        Ok(result)
     }
 
     fn lower_agg_filter_and_guard(
@@ -2342,21 +2368,7 @@ impl CanonicalLowering<'_, '_, '_> {
             return raw_scope.resolve(qualifier.as_deref(), name);
         }
         let lowered = self.lower_expr(expr, raw_scope)?;
-        let guarded = if let Some(guard) = filter_guard {
-            Expression::new(
-                self.next_id("canon.agg_filtered")?,
-                ExpressionKind::FunctionCall {
-                    name: "case_when".into(),
-                    args: vec![
-                        guard.clone(),
-                        lowered,
-                        Expression::literal(self.next_id("canon.agg_excluded")?, ScalarValue::Null),
-                    ],
-                },
-            )
-        } else {
-            lowered
-        };
+        let guarded = super::scalar::guard_aggregate_argument(lowered, filter_guard)?;
         let col = fresh_col_names(pre_names, &mut self.lowerer.serial);
         pre_names.push(col.clone());
         pre_projections.push((col.clone(), guarded));
@@ -2371,20 +2383,13 @@ impl CanonicalLowering<'_, '_, '_> {
         pre_names: &mut Vec<String>,
         pre_projections: &mut Vec<(String, Expression)>,
     ) -> NativeResult<VortexSimpleAggregateMeasure> {
-        let lower_name = spec.name.to_ascii_lowercase();
-        let (fn_name, effective_distinct) = if lower_name == "count_distinct" {
-            ("count", true)
-        } else if lower_name == "group_concat" {
-            ("string_agg", spec.distinct)
-        } else {
-            (lower_name.as_str(), spec.distinct)
-        };
-        let agg_fn = AggregateFunction::parse(fn_name).ok_or_else(|| {
-            unsupported_sql_error(&format!(
-                "aggregate function {:?} is not admitted in canonical native lowering",
-                spec.name
-            ))
-        })?;
+        let (agg_fn, effective_distinct) =
+            reduction_kind(&spec.name, spec.distinct).ok_or_else(|| {
+                unsupported_sql_error(&format!(
+                    "aggregate function {:?} is not admitted in canonical native lowering",
+                    spec.name
+                ))
+            })?;
         let native_name = agg_fn.native_name(effective_distinct)?;
 
         let (filter_col, filter_guard) = self.lower_agg_filter_and_guard(
@@ -2611,30 +2616,22 @@ impl CanonicalLowering<'_, '_, '_> {
                     ));
                 }
                 let lhs = self.lower_expr_with_resolver(expr, resolve_col)?;
-                let mut acc: Option<Expression> = None;
-                for item in list {
-                    let rhs = self.lower_expr_with_resolver(item, resolve_col)?;
-                    let eq = Expression::new(
-                        self.next_id("canon.in_eq")?,
-                        ExpressionKind::Compare {
-                            left: Box::new(lhs.clone()),
-                            op: ComparisonOp::Eq,
-                            right: Box::new(rhs),
-                        },
-                    );
-                    acc = Some(match acc {
-                        None => eq,
-                        Some(prev) => Expression::new(
-                            self.next_id("canon.in_or")?,
-                            ExpressionKind::Binary {
-                                left: Box::new(prev),
-                                op: BinaryOp::Or,
-                                right: Box::new(eq),
+                let disjunction = self.balanced_expression(
+                    0..list.len(),
+                    BinaryOp::Or,
+                    "canon.in_or",
+                    &|ctx, index| {
+                        let rhs = ctx.lower_expr_with_resolver(&list[index], resolve_col)?;
+                        Ok(Expression::new(
+                            ctx.next_id("canon.in_eq")?,
+                            ExpressionKind::Compare {
+                                left: Box::new(lhs.clone()),
+                                op: ComparisonOp::Eq,
+                                right: Box::new(rhs),
                             },
-                        ),
-                    });
-                }
-                let disjunction = acc.expect("non-empty IN list produces disjunction");
+                        ))
+                    },
+                )?;
                 if *negated {
                     Ok(Expression::new(
                         self.next_id("canon.not_in")?,
@@ -2916,6 +2913,7 @@ impl CanonicalLowering<'_, '_, '_> {
 #[derive(Clone)]
 struct CollectedAgg {
     expr: LogicalExpr,
+    output: Option<String>,
     name: String,
     args: Vec<LogicalExpr>,
     distinct: bool,
@@ -2941,6 +2939,7 @@ fn push_join_side(
             internal: out_name,
             qualifier: entry.qualifier.clone(),
             output: entry.output.clone(),
+            implicit_name: entry.implicit_name.clone(),
         });
     }
     Ok(())
@@ -2968,27 +2967,6 @@ fn allocate_internal_name(
     }
 }
 
-fn is_pure_equi_conjunction(expr: &Expression) -> bool {
-    match &expr.kind {
-        ExpressionKind::Binary {
-            left,
-            op: BinaryOp::And,
-            right,
-        } => is_pure_equi_conjunction(left) && is_pure_equi_conjunction(right),
-        ExpressionKind::Compare {
-            left,
-            op: ComparisonOp::Eq,
-            right,
-        } => matches!(
-            (&left.kind, &right.kind),
-            (ExpressionKind::Column(l), ExpressionKind::Column(r))
-                if (l.as_str().starts_with("left.") && r.as_str().starts_with("right."))
-                    || (r.as_str().starts_with("left.") && l.as_str().starts_with("right."))
-        ),
-        _ => false,
-    }
-}
-
 fn make_order_key(column: &str, key: &LogicalSortKey) -> NativeResult<OrderKey> {
     Ok(OrderKey {
         column: ColumnRef::new(column)?,
@@ -3004,53 +2982,21 @@ fn make_order_key(column: &str, key: &LogicalSortKey) -> NativeResult<OrderKey> 
 }
 
 fn fresh_col(entries: &[ScopeColumn], serial: &mut usize) -> String {
-    let names: Vec<String> = entries.iter().map(|e| e.internal.clone()).collect();
-    fresh_col_names(&names, serial)
+    fresh_name(serial, |name| entries.iter().any(|e| &e.internal == name))
 }
 
 fn fresh_col_names(existing: &[String], serial: &mut usize) -> String {
+    fresh_name(serial, |name| existing.contains(name))
+}
+
+fn fresh_name(serial: &mut usize, occupied: impl Fn(&String) -> bool) -> String {
     loop {
         let name = format!("__shardloom_expression_{}", *serial);
         *serial += 1;
-        if !existing.contains(&name) {
+        if !occupied(&name) {
             return name;
         }
     }
-}
-
-fn is_agg_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "count"
-            | "count_distinct"
-            | "sum"
-            | "avg"
-            | "mean"
-            | "min"
-            | "max"
-            | "var_pop"
-            | "var_samp"
-            | "variance"
-            | "var"
-            | "stddev_pop"
-            | "stddev_samp"
-            | "stddev"
-            | "std"
-            | "covar_pop"
-            | "covar_samp"
-            | "corr"
-            | "median"
-            | "quantile_cont"
-            | "quantile_disc"
-            | "first"
-            | "last"
-            | "arg_min"
-            | "arg_max"
-            | "list"
-            | "array_agg"
-            | "string_agg"
-            | "group_concat"
-    )
 }
 
 fn collect_expr_aggregates(expr: &LogicalExpr, out: &mut Vec<CollectedAgg>) {
@@ -3066,6 +3012,7 @@ fn collect_expr_aggregates(expr: &LogicalExpr, out: &mut Vec<CollectedAgg>) {
             if !out.iter().any(|existing| existing.expr == *expr) {
                 out.push(CollectedAgg {
                     expr: expr.clone(),
+                    output: None,
                     name: name.clone(),
                     args: args.clone(),
                     distinct: *distinct,
@@ -3074,91 +3021,7 @@ fn collect_expr_aggregates(expr: &LogicalExpr, out: &mut Vec<CollectedAgg>) {
                 });
             }
         }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => collect_fn_aggregates(args, filter.as_deref(), order_by, over.as_ref(), out),
-        LogicalExpr::InSubquery { expr, .. } => {
-            collect_expr_aggregates(expr, out);
-        }
-        LogicalExpr::Unary { expr: inner, .. } | LogicalExpr::Cast { expr: inner, .. } => {
-            collect_expr_aggregates(inner, out);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            collect_expr_aggregates(left, out);
-            collect_expr_aggregates(right, out);
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            collect_expr_aggregates(expr, out);
-            collect_expr_aggregates(low, out);
-            collect_expr_aggregates(high, out);
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            collect_expr_aggregates(expr, out);
-            for item in list {
-                collect_expr_aggregates(item, out);
-            }
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                collect_expr_aggregates(op, out);
-            }
-            for (w, t) in when_then {
-                collect_expr_aggregates(w, out);
-                collect_expr_aggregates(t, out);
-            }
-            if let Some(e) = else_expr {
-                collect_expr_aggregates(e, out);
-            }
-        }
-        LogicalExpr::Array(items) => {
-            for item in items {
-                collect_expr_aggregates(item, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_fn_aggregates(
-    args: &[LogicalExpr],
-    filter: Option<&LogicalExpr>,
-    order_by: &[LogicalSortKey],
-    over: Option<&LogicalWindowSpec>,
-    out: &mut Vec<CollectedAgg>,
-) {
-    for arg in args {
-        collect_expr_aggregates(arg, out);
-    }
-    if let Some(f) = filter {
-        collect_expr_aggregates(f, out);
-    }
-    for k in order_by {
-        collect_expr_aggregates(&k.expr, out);
-    }
-    if let Some(spec) = over {
-        for p in &spec.partition_by {
-            collect_expr_aggregates(p, out);
-        }
-        for k in &spec.order_by {
-            collect_expr_aggregates(&k.expr, out);
-        }
+        _ => expr.for_each_child(|child| collect_expr_aggregates(child, out)),
     }
 }
 
@@ -3167,12 +3030,20 @@ fn collect_all_aggregate_specs(
     having: Option<&LogicalExpr>,
     outer_sort: Option<&[LogicalSortKey]>,
     alias_exprs: &BTreeMap<String, LogicalExpr>,
-    extra_aggs: &[CollectedAgg],
+    lowerer: &CanonicalLowering<'_, '_, '_>,
 ) -> Vec<CollectedAgg> {
     let mut agg_specs = Vec::<CollectedAgg>::new();
-    for item in items {
-        if let LogicalProjectionItem::Expr { expr, .. } = item {
+    for (idx, item) in items.iter().enumerate() {
+        if let LogicalProjectionItem::Expr { expr, alias } = item {
+            let next = agg_specs.len();
             collect_expr_aggregates(expr, &mut agg_specs);
+            // A directly projected measure owns its requested name. The same
+            // reduction used again stays shared, even under another alias.
+            if let Some(spec) = agg_specs.get_mut(next)
+                && spec.expr == **expr
+            {
+                spec.output = Some(lowerer.projection_name(idx, expr, alias.as_deref()));
+            }
         }
     }
     if let Some(having_expr) = having {
@@ -3183,11 +3054,6 @@ fn collect_all_aggregate_specs(
         for key in keys {
             let substituted = substitute_alias_expr(&key.expr, alias_exprs);
             collect_expr_aggregates(&substituted, &mut agg_specs);
-        }
-    }
-    for spec in extra_aggs {
-        if !agg_specs.iter().any(|existing| existing.expr == spec.expr) {
-            agg_specs.push(spec.clone());
         }
     }
     agg_specs
@@ -3233,92 +3099,7 @@ fn extract_ordinal_literal(expr: &LogicalExpr) -> Option<i128> {
 }
 
 fn expr_has_window(expr: &LogicalExpr) -> bool {
-    let mut has_win = false;
-    collect_expr_fn_flag(expr, &mut has_win);
-    has_win
-}
-
-fn collect_expr_fn_flag(expr: &LogicalExpr, has_win: &mut bool) {
-    if *has_win {
-        return;
-    }
-    match expr {
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => {
-            if over.is_some() {
-                *has_win = true;
-                return;
-            }
-            for arg in args {
-                collect_expr_fn_flag(arg, has_win);
-            }
-            if let Some(f) = filter {
-                collect_expr_fn_flag(f, has_win);
-            }
-            for k in order_by {
-                collect_expr_fn_flag(&k.expr, has_win);
-            }
-        }
-        LogicalExpr::Unary { expr: inner, .. } | LogicalExpr::Cast { expr: inner, .. } => {
-            collect_expr_fn_flag(inner, has_win);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            collect_expr_fn_flag(left, has_win);
-            collect_expr_fn_flag(right, has_win);
-        }
-        LogicalExpr::Between {
-            expr: target,
-            low,
-            high,
-            ..
-        } => {
-            collect_expr_fn_flag(target, has_win);
-            collect_expr_fn_flag(low, has_win);
-            collect_expr_fn_flag(high, has_win);
-        }
-        LogicalExpr::InList {
-            expr: target, list, ..
-        } => {
-            collect_expr_fn_flag(target, has_win);
-            for item in list {
-                collect_expr_fn_flag(item, has_win);
-            }
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                collect_expr_fn_flag(op, has_win);
-            }
-            for (w, t) in when_then {
-                collect_expr_fn_flag(w, has_win);
-                collect_expr_fn_flag(t, has_win);
-            }
-            if let Some(el) = else_expr {
-                collect_expr_fn_flag(el, has_win);
-            }
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                collect_expr_fn_flag(item, has_win);
-            }
-        }
-        _ => {}
-    }
+    matches!(expr, LogicalExpr::Function { over: Some(_), .. }) || expr.any_child(expr_has_window)
 }
 
 fn resolve_group_by_aliases(
@@ -3331,10 +3112,13 @@ fn resolve_group_by_aliases(
         .iter()
         .map(|gb| {
             if let Some(ord) = extract_ordinal_literal(gb) {
-                if items
-                    .iter()
-                    .any(|i| matches!(i, LogicalProjectionItem::Wildcard { .. }))
-                {
+                if items.iter().any(|i| {
+                    matches!(
+                        i,
+                        LogicalProjectionItem::Wildcard { .. }
+                            | LogicalProjectionItem::EditedWildcard(_)
+                    )
+                }) {
                     return Err(unsupported_sql_error(
                         "GROUP BY ordinal cannot be combined with wildcard SELECT items",
                     ));
@@ -3367,7 +3151,7 @@ fn resolve_group_by_aliases(
                 qualifier: None,
                 name,
             } = gb
-                && raw_scope.resolve(None, name).is_err()
+                && ScopeColumn::lookup(&raw_scope.entries, None, name)?.is_none()
                 && let Some(expr) = aliases.get(name)
             {
                 return Ok(expr.clone());
@@ -3399,46 +3183,59 @@ fn substitute_alias_expr(
     map_logical_children(expr, &|child| substitute_alias_expr(child, aliases))
 }
 
-fn rewrite_agg_and_group_expr(
-    expr: &LogicalExpr,
-    agg_map: &[(LogicalExpr, String)],
-    group_map: &[(LogicalExpr, String)],
-) -> LogicalExpr {
-    for (agg_expr, col) in agg_map {
-        if expr == agg_expr {
-            return LogicalExpr::Column {
-                qualifier: None,
-                name: col.clone(),
-            };
-        }
+struct AggregateBindings {
+    groups: Vec<(LogicalExpr, String)>,
+    measures: Vec<(LogicalExpr, String)>,
+    aliases: BTreeMap<String, LogicalExpr>,
+}
+
+impl AggregateBindings {
+    fn column(&self, expr: &LogicalExpr) -> Option<&str> {
+        self.measures
+            .iter()
+            .chain(&self.groups)
+            .find(|(key, _)| key == expr)
+            .map(|(_, name)| name.as_str())
     }
-    for (gb_expr, col) in group_map {
-        if expr == gb_expr {
-            return LogicalExpr::Column {
-                qualifier: None,
-                name: col.clone(),
-            };
+
+    // A physical measure may carry its final name for the native reducer.
+    // That does not make it an input to a sibling SELECT expression.
+    fn check_projection(&self, expr: &LogicalExpr, post: &ScopedRelation) -> NativeResult<()> {
+        if self.column(expr).is_some() {
+            return Ok(());
         }
-    }
-    if let LogicalExpr::Column { qualifier, name } = expr {
-        for (gb_expr, col) in group_map {
-            if let LogicalExpr::Column {
-                qualifier: gb_q,
-                name: gb_name,
-            } = gb_expr
-                && gb_name == name
-                && (qualifier.is_none() || qualifier == gb_q)
+        if let LogicalExpr::Column { qualifier, name } = expr {
+            let col = post.resolve(qualifier.as_deref(), name)?;
+            if self
+                .measures
+                .iter()
+                .chain(&self.groups)
+                .any(|(_, output)| *output == col)
             {
-                return LogicalExpr::Column {
-                    qualifier: None,
-                    name: col.clone(),
-                };
+                return Err(unsupported_sql_error(&format!(
+                    "column {name:?} must be grouped or used in an aggregate"
+                )));
             }
+            // Only a reattached outer column can enter the post-aggregate
+            // scope without being a group key or a reduction.
+            return Ok(());
         }
+        expr.try_for_each_child(|child| self.check_projection(child, post))
     }
-    map_logical_children(expr, &|child| {
-        rewrite_agg_and_group_expr(child, agg_map, group_map)
-    })
+
+    fn rewrite(&self, expr: &LogicalExpr) -> LogicalExpr {
+        if let Some(name) = self.column(expr) {
+            return LogicalExpr::Column {
+                qualifier: None,
+                name: name.to_owned(),
+            };
+        }
+        map_logical_children(expr, &|child| self.rewrite(child))
+    }
+
+    fn rewrite_aliases(&self, expr: &LogicalExpr) -> LogicalExpr {
+        self.rewrite(&substitute_alias_expr(expr, &self.aliases))
+    }
 }
 
 fn map_logical_children(

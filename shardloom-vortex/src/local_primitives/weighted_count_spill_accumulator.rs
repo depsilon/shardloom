@@ -108,7 +108,7 @@ impl Accumulator {
             .ok_or_else(|| failed("owner metadata overflowed"))?;
         let metadata = operator_memory.reserve(metadata_bytes)?;
         let run_session =
-            crate::native_spill_session::with_memory(session, operator_memory.clone());
+            crate::native_session_memory::with_memory(session, operator_memory.clone());
         let spill = WeightedCountSpill::new(
             Policy {
                 workspace: policy.workspace.clone(),

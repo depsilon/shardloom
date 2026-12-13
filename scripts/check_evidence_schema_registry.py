@@ -33,11 +33,13 @@ def main() -> int:
     docs_path = repo_root / REGISTRY_DOC
     typed_envelope_path = repo_root / "shardloom-cli/src/typed_envelope.rs"
     client_path = repo_root / "python/src/shardloom/client.py"
+    views_path = client_path.with_name("_client_evidence.py")
 
     source = read_text(source_path)
     docs = read_text(docs_path)
     typed_envelope = read_text(typed_envelope_path)
     client = read_text(client_path)
+    views = read_text(views_path)
 
     blockers: list[str] = []
     for path, label in [
@@ -45,6 +47,7 @@ def main() -> int:
         (docs_path, "registry docs"),
         (typed_envelope_path, "typed envelope source"),
         (client_path, "Python client"),
+        (views_path, "Python evidence views"),
     ]:
         if not path.exists():
             blockers.append(f"missing {label}: {path}")
@@ -79,15 +82,18 @@ def main() -> int:
         if surface_id not in typed_envelope:
             blockers.append(f"typed envelope missing payload surface {surface_id}")
 
-    for required in [
-        "EvidenceSchemaRegistryReport",
-        "def evidence_schema(",
-        "dtype_for",
-        "cardinality_for",
-        "no_fallback_semantics_for",
-    ]:
+    for required in ["def evidence_schema(", "_reports.EvidenceSchemaRegistryReport("]:
         if required not in client:
             blockers.append(f"Python client missing {required}")
+
+    for required in [
+        "class EvidenceSchemaRegistryReport:",
+        "def dtype_for(",
+        "def cardinality_for(",
+        "def no_fallback_semantics_for(",
+    ]:
+        if required not in views:
+            blockers.append(f"Python evidence views missing {required}")
 
     report = {
         "schema_version": "shardloom.evidence_field_schema_registry_validation.v1",

@@ -30,7 +30,7 @@ class TypedExpressionDeclarations(unittest.TestCase):
                 self.assertEqual(result.operations[-2].grouping_clause, clause)
                 self.assertIn(f" GROUP BY {clause}", result._relation_statement())
                 self.assertIn(f" GROUP BY {clause}", result.select("n")._relation_statement())
-                self.assertIsNone(result._sql_local_source_statement())
+                self.assertIn(f" GROUP BY {clause}", result.limit(3).statement)
         self.assertEqual(str(f.grouping("g", "r").alias("mask")), "GROUPING(g,r) AS mask")
         self.assertEqual(str(f.grouping_id("r", "g")), "GROUPING_ID(r,g)")
         with self.assertRaises(ValueError):

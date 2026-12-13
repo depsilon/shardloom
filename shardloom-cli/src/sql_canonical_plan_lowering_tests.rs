@@ -1,11 +1,11 @@
 use super::*;
+
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use serde_json::{Value, json};
-use shardloom_core::{ExecutionResourceOrigin, ExecutionResources, ScalarValue};
 use std::fs::File;
 use std::sync::Arc;
 
@@ -22,42 +22,6 @@ fn write_parquet_rows(path: &Path, batch: &RecordBatch, row_group_rows: usize) {
         writer.write(&batch.slice(offset, len)).unwrap();
     }
     writer.close().unwrap();
-}
-
-fn try_prepare_file_sql(
-    statement: &str,
-) -> NativeResult<(ResidentVortexSession, PreparedVortexRelational)> {
-    use crate::native::{SqlSource, SqlSourceBinding, prepare_sql};
-
-    let resources =
-        ExecutionResources::from_bytes(64 << 20, 2, ExecutionResourceOrigin::Context).unwrap();
-    let session = ResidentVortexSession::new(64 << 20, 2).unwrap();
-    let bindings: Vec<SqlSourceBinding> = source_leaves(statement)?
-        .into_iter()
-        .map(|leaf| {
-            let path_str = leaf.path.to_string_lossy().into_owned();
-            let format = if path_str.ends_with(".parquet") {
-                "parquet"
-            } else {
-                "vortex"
-            };
-            SqlSourceBinding {
-                reference: path_str,
-                source: SqlSource::File {
-                    format: format.to_string(),
-                    schema: None,
-                },
-            }
-        })
-        .collect();
-    let prepared = prepare_sql(
-        statement,
-        resources,
-        &session,
-        &bindings,
-        &CancellationToken::default(),
-    )?;
-    Ok((session, prepared))
 }
 
 fn prepare_file_sql(statement: &str) -> (ResidentVortexSession, PreparedVortexRelational) {
@@ -153,8 +117,6 @@ fn canonical_three_way_mixed_vortex_parquet_star_join_and_runtime_filter_pruning
         vx,
         dim2_pq.display()
     );
-    assert!(is_relational(&sql).unwrap());
-    assert!(!is_plain_select(&sql).unwrap());
     assert_eq!(source_leaves(&sql).unwrap().len(), 3);
 
     let (_session, prepared) = prepare_file_sql(&sql);
@@ -438,65 +400,6 @@ fn canonical_grouping_having_only_agg_distinct_unprojected_sort_cte_and_expressi
     assert!(err.to_string().contains("ambiguous"), "{err}");
 }
 
-#[test]
-fn canonical_bound_parameters_and_inputs_execute_through_declaration() {
-    use crate::native::NativeRelationDeclaration;
-
-    let left = Arc::new(
-        NativeRelationDeclaration::sql(
-            "SELECT 1 AS k, 10 AS v UNION ALL SELECT 2 AS k, 20 AS v",
-            vec![],
-        )
-        .unwrap(),
-    );
-    let mid = Arc::new(
-        NativeRelationDeclaration::sql(
-            "SELECT 1 AS k, 100 AS m UNION ALL SELECT 2 AS k, 200 AS m",
-            vec![],
-        )
-        .unwrap(),
-    );
-    let right = Arc::new(
-        NativeRelationDeclaration::sql(
-            "SELECT 1 AS k, 5 AS w UNION ALL SELECT 3 AS k, 9 AS w",
-            vec![],
-        )
-        .unwrap(),
-    );
-    let sql = "SELECT l.k AS k, l.v + m.m + r.w AS total \
-               FROM left_in AS l \
-               INNER JOIN mid_in AS m ON l.k = m.k \
-               INNER JOIN right_in AS r ON r.k = m.k \
-               WHERE l.v >= :min_v";
-    let decl = NativeRelationDeclaration::sql_with_parameters(
-        sql,
-        vec![
-            ("left_in".into(), left),
-            ("mid_in".into(), mid),
-            ("right_in".into(), right),
-        ],
-        BTreeMap::from([("min_v".into(), ScalarValue::Int64(5))]),
-    )
-    .unwrap();
-
-    let resources =
-        ExecutionResources::from_bytes(64 << 20, 2, ExecutionResourceOrigin::Context).unwrap();
-    let session = ResidentVortexSession::new(64 << 20, 2).unwrap();
-    let token = CancellationToken::default();
-    let (prepared, _) = decl
-        .prepare(resources, &session, &[], None, &token)
-        .unwrap();
-    let rows: Vec<Value> = prepared
-        .collect_jsonl(&token)
-        .unwrap()
-        .result_jsonl
-        .value()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(rows, vec![json!({"k": 1, "total": 115})]);
-}
-
 struct CanonicalTempDir(PathBuf);
 
 impl CanonicalTempDir {
@@ -657,11 +560,11 @@ fn canonical_multi_ref_cte_materializes_shared_plan_and_respects_not_materialize
          FROM c AS a INNER JOIN c AS b ON a.k = b.k ORDER BY a.k",
         path.display()
     );
-    assert!(canonical::prefers_canonical_lowering(
-        canonical::parse_canonical_plan(&mat_sql)
-            .as_deref()
+    assert!(
+        !canonical::parse_canonical_plan(&mat_sql)
             .unwrap()
-    ));
+            .source_names
+    );
     let (_session_m, prep_m) = prepare_file_sql(&mat_sql);
     let res_m = prep_m.collect_jsonl(&token).unwrap();
     let rows_m: Vec<Value> = res_m
@@ -1342,7 +1245,7 @@ fn canonical_aggregate_only_order_by_and_authoritative_rejections_compose_cleanl
             "IGNORE NULLS",
         ),
         (
-            format!("SELECT * EXCLUDE (v) FROM '{}'", data_path.display()),
+            format!("SELECT q.* EXCLUDE (v) FROM '{}' AS q", data_path.display()),
             "wildcard modifiers",
         ),
         (
@@ -1359,7 +1262,7 @@ fn canonical_aggregate_only_order_by_and_authoritative_rejections_compose_cleanl
             super::declaration::NativeSqlDeclaration::new(&sql, &[], BTreeMap::new())
                 .err()
                 .unwrap(),
-            is_relational(&sql).err().unwrap(),
+            source_count(&sql).err().unwrap(),
         ] {
             assert!(
                 err.to_string().contains(expected_fragment),

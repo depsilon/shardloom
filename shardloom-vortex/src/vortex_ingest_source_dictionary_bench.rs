@@ -606,9 +606,10 @@ fn write_and_verify_column(
             1,
             &writer_timing,
         );
-        let preserved = super::DictionaryPreservingStrategy::new(
+        let preserved = super::DictionaryPreservingStrategy::with_concurrency(
             text,
             WRITER_ROW_BLOCK_SIZE,
+            1,
             writer_timing.stages.clone(),
             &memory.session,
         );

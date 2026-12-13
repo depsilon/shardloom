@@ -660,10 +660,7 @@ pub(super) enum PreparedStreamWriter {
         super::VortexLocalPrimitiveRowExportFormat,
     ),
     #[cfg(feature = "universal-format-io")]
-    Compatibility {
-        plan: Box<super::columnar_compat_sink::PreparedCompatibilityExport>,
-        _metadata: shardloom_exec::live_memory::MemoryLease,
-    },
+    Compatibility(super::columnar_compat_sink::PreparedCompatibilityExport),
 }
 
 #[cfg(unix)]
@@ -699,16 +696,10 @@ pub(super) fn prepare_stream(
             plan.row_count,
             cancellation,
         );
-        let metadata = plan.session.memory().reserve(std::mem::size_of::<
-            super::columnar_compat_sink::PreparedCompatibilityExport,
-        >() as u64)?;
         let plan =
             super::columnar_compat_sink::prepare_plan(request, plan, format, policy, limits)?
                 .ok_or_else(|| failed("result schema is outside compatibility output admission"))?;
-        return Ok(PreparedStreamWriter::Compatibility {
-            plan: Box::new(plan),
-            _metadata: metadata,
-        });
+        return Ok(PreparedStreamWriter::Compatibility(plan));
     }
     Err(failed("result stream format is not admitted"))
 }
@@ -749,7 +740,7 @@ impl PreparedStreamWriter {
                 admitted,
             ),
             #[cfg(feature = "universal-format-io")]
-            Self::Compatibility { plan, _metadata } => plan
+            Self::Compatibility(plan) => plan
                 .write_produced(path, overwrite, producer, cancellation, admitted)
                 .map(|completed| completed.report),
         }

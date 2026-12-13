@@ -43,10 +43,11 @@ mod memo;
 #[path = "sql_native_relational_observation.rs"]
 mod observation;
 pub(crate) use memo::LoweringMemo;
+pub(crate) use observation::observation_plan;
 #[path = "sql_native_relational_retained.rs"]
 mod retained;
 pub(crate) use declaration::{
-    NativeSqlDeclaration, NativeSqlLowering, ResolvedSources, prune_bound_plan,
+    NativeSqlDeclaration, NativeSqlLowering, ResolvedSource, ResolvedSources, prune_bound_plan,
 };
 #[path = "sql_native_parameters.rs"]
 mod parameters;
@@ -72,11 +73,8 @@ type NativeResult<T> = Result<T, ShardLoomError>;
 pub(crate) type BoundRelations =
     BTreeMap<usize, std::sync::Arc<crate::native::NativeRelationDeclaration>>;
 
-type SourceResolver<'a> = dyn FnMut(
-        &ParsedRelationLeaf,
-        Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    ) -> NativeResult<Vec<DatasetUri>>
-    + 'a;
+#[cfg(test)]
+pub(crate) use crate::public_workflow_route::prepare_sql_fixture as prepare_in_session;
 
 #[cfg(test)]
 pub(crate) fn prepare(
@@ -106,302 +104,70 @@ pub(crate) fn prepare_with_inputs(
         policy.resource_envelope.memory_budget_bytes,
         policy.max_parallelism,
     )?;
-    prepare_with_owner(
+    prepare_in_session(
         raw,
         policy,
-        Some(&session),
+        &session,
         inputs,
         resolve_source,
         &shardloom_exec::compute_pool::CancellationToken::default(),
     )
 }
 
-#[cfg(test)]
-pub(crate) fn prepare_in_session(
-    raw: &str,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    session: &shardloom_vortex::resident_session::ResidentVortexSession,
-    inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> NativeResult<()>,
-    resolve_source: impl FnMut(
-        &ParsedRelationLeaf,
-        Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    ) -> NativeResult<Vec<DatasetUri>>,
-    cancellation: &shardloom_exec::compute_pool::CancellationToken,
-) -> NativeResult<PreparedVortexRelational> {
-    prepare_with_owner(
-        raw,
-        policy,
-        Some(session),
-        inputs,
-        resolve_source,
-        cancellation,
-    )
-}
-
-#[cfg(test)]
-fn prepare_with_owner(
-    raw: &str,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    session: Option<&shardloom_vortex::resident_session::ResidentVortexSession>,
-    inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> NativeResult<()>,
-    mut resolve_source: impl FnMut(
-        &ParsedRelationLeaf,
-        Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    ) -> NativeResult<Vec<DatasetUri>>,
-    cancellation: &shardloom_exec::compute_pool::CancellationToken,
-) -> NativeResult<PreparedVortexRelational> {
-    cancellation.check()?;
-    let owned_session;
-    let session = if let Some(session) = session {
-        session
-    } else {
-        owned_session = shardloom_vortex::resident_session::ResidentVortexSession::new(
-            policy.resource_envelope.memory_budget_bytes,
-            policy.max_parallelism,
-        )?;
-        &owned_session
-    };
-    // Parser and graph metadata compete with existing live inputs/results before
-    // source resolution. Increase the same credit for per-consumer lowering only
-    // after computing its cost without expanding shared declarations.
-    let parser_bytes = raw
-        .len()
-        .checked_mul(1024)
-        .and_then(|bytes| bytes.checked_add(65_536))
-        .ok_or_else(|| unsupported_sql_error("SQL parser metadata size overflow"))?;
-    let mut metadata = session.reserve_input_scratch(
-        u64::try_from(parser_bytes)
-            .map_err(|_| unsupported_sql_error("SQL parser metadata size overflow"))?,
-    )?;
-    parameters::validate(raw, &BTreeMap::<String, Expression>::new())?;
-    let parsed = match native_syntax(raw)? {
-        NativeSyntax::Legacy(query) => query,
-        NativeSyntax::Canonical(bound) => {
-            return prepare_canonical_with_owner(
-                &bound,
-                policy,
-                session,
-                parser_bytes,
-                &mut metadata,
-                inputs,
-                &mut resolve_source,
-                cancellation,
-            );
-        }
-    };
-    let admission = visit::Admission::inspect(&parsed, cancellation)?;
-    metadata.resize(
-        u64::try_from(parser_bytes.max(admission.bytes))
-            .map_err(|_| unsupported_sql_error("SQL declaration metadata size overflow"))?,
-    )?;
-    if admission.query_depth > 24 {
-        return Err(unsupported_sql_error(
-            "recursive SQL lowering exceeds 24 levels",
-        ));
-    }
-    if dynamic::required(&parsed) {
-        return dynamic::prepare(
-            parsed,
-            policy,
-            Some(session),
-            inputs,
-            &mut resolve_source,
-            cancellation,
-        );
-    }
-    lower_legacy_prepared_relational(
-        &parsed,
-        policy,
-        session,
-        inputs,
-        resolve_source,
-        cancellation,
-    )
-}
-
-#[cfg(test)]
-fn lower_legacy_prepared_relational(
-    parsed: &ParsedRelationQuery,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    session: &shardloom_vortex::resident_session::ResidentVortexSession,
-    inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> NativeResult<()>,
-    mut resolve_source: impl FnMut(
-        &ParsedRelationLeaf,
-        Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    ) -> NativeResult<Vec<DatasetUri>>,
-    cancellation: &shardloom_exec::compute_pool::CancellationToken,
-) -> NativeResult<PreparedVortexRelational> {
-    let lower = |schemas: &mut VortexRelationalPreparation<'_>| {
-        cancellation.check()?;
-        register_sql_memory_inputs(parsed, schemas)?;
-        inputs(schemas)?;
-        let mut memo = LoweringMemo::new(schemas)?;
-        let mut lowerer = Lowerer {
-            schemas,
-            serial: 0,
-            resolve_source: &mut resolve_source,
-            declaration: None,
-            outer: None,
-            bound_inputs: BoundRelations::new(),
-            lowered_input: None,
-            cancellation: cancellation.clone(),
-            parameters: BTreeMap::new(),
-            memo: &mut memo,
-            frontier: None,
-        };
-        let mut query = lowerer.query(parsed)?;
-        lowerer.prune(&mut query.plan, None, &mut BTreeSet::new())?;
-        Ok(query.plan)
-    };
-    shardloom_vortex::local_primitives::prepared_relational::prepare_relational_with_schema_in_session_controlled(
-        policy, session, lower, cancellation,
-    )
-}
-
-#[cfg(test)]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn prepare_canonical_with_owner(
-    bound: &shardloom_plan::sql_binder::BoundSqlPlan,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    session: &shardloom_vortex::resident_session::ResidentVortexSession,
-    parser_bytes: usize,
-    metadata: &mut shardloom_exec::live_memory::MemoryLease,
-    inputs: impl FnOnce(&mut VortexRelationalPreparation<'_>) -> NativeResult<()>,
-    resolve_source: &mut impl FnMut(
-        &ParsedRelationLeaf,
-        Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    ) -> NativeResult<Vec<DatasetUri>>,
-    cancellation: &shardloom_exec::compute_pool::CancellationToken,
-) -> NativeResult<PreparedVortexRelational> {
-    let summary = canonical::inspect_canonical_plan(bound, &[])?;
-    metadata.resize(
-        u64::try_from(parser_bytes.max(summary.metadata_bytes))
-            .map_err(|_| unsupported_sql_error("SQL declaration metadata size overflow"))?,
-    )?;
-    let lower = |schemas: &mut VortexRelationalPreparation<'_>| {
-        cancellation.check()?;
-        inputs(schemas)?;
-        let mut memo = LoweringMemo::new(schemas)?;
-        let mut lowerer = Lowerer {
-            schemas,
-            serial: 0,
-            resolve_source,
-            declaration: None,
-            outer: None,
-            bound_inputs: BoundRelations::new(),
-            lowered_input: None,
-            cancellation: cancellation.clone(),
-            parameters: BTreeMap::new(),
-            memo: &mut memo,
-            frontier: None,
-        };
-        let mut query = canonical::lower_bound_sql_plan(bound, &[], &mut lowerer)?;
-        lowerer.prune(&mut query.plan, None, &mut BTreeSet::new())?;
-        Ok(query.plan)
-    };
-    shardloom_vortex::local_primitives::prepared_relational::prepare_relational_with_schema_in_session_controlled(
-        policy, session, lower, cancellation,
-    )
-}
-
 enum NativeSyntax {
-    Canonical(Box<shardloom_plan::sql_binder::BoundSqlPlan>),
+    Canonical(Box<canonical::CanonicalPlan>),
     Legacy(ParsedRelationQuery),
 }
 
-/// One syntax decision for discovery, source inspection and preparation.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static SQL_BIND_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The specialized grammar still owns some syntax. An authoritative denial
 /// is final, as is every error after this syntax-only boundary.
-fn native_syntax(raw: &str) -> NativeResult<NativeSyntax> {
-    match canonical::classify_canonical_sql(raw) {
-        canonical::CanonicalSqlRoute::Rejected(err) => Err(err),
-        canonical::CanonicalSqlRoute::LegacyNative => {
-            parsed_native_query(raw).map(NativeSyntax::Legacy)
-        }
-        canonical::CanonicalSqlRoute::Admitted(bound) => {
-            if !canonical::prefers_canonical_lowering(&bound)
-                && let Ok(parsed) = parsed_native_query(raw)
-            {
-                return Ok(NativeSyntax::Legacy(parsed));
+fn bind_syntax(
+    raw: &str,
+    values: Option<&BTreeMap<String, Expression>>,
+    route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
+) -> NativeResult<NativeSyntax> {
+    use shardloom_plan::sql_binder::{SqlBindErrorKind, bind_sql_for_route};
+    #[cfg(test)]
+    SQL_BIND_COUNT.set(SQL_BIND_COUNT.get() + 1);
+    match bind_sql_for_route(raw, route) {
+        Err(SqlBindErrorKind::AuthoritativeRejection(error)) => return Err(error),
+        Ok((bound, syntax)) => {
+            if let Some(values) = values {
+                parameters::validate(&bound.named_parameters, values)?;
             }
-            Ok(NativeSyntax::Canonical(bound))
+            if let Some(plan) = canonical::admit(bound, &syntax)? {
+                return Ok(NativeSyntax::Canonical(plan));
+            }
+        }
+        Err(SqlBindErrorKind::SyntaxOrUnrecognized(_)) => {
+            if let Some(values) = values {
+                parameters::validate(&parameters::names(raw)?, values)?;
+            }
         }
     }
+    parsed_native_query(raw).map(NativeSyntax::Legacy)
 }
 
-/// Shape discovery is syntax-only. File/type/resource admission happens at prepare.
-pub(crate) fn is_relational(raw: &str) -> NativeResult<bool> {
-    let NativeSyntax::Legacy(parsed) = native_syntax(raw)? else {
-        return Ok(true);
-    };
-    let ParsedRelationQuery::Select(parsed) = parsed else {
-        return Ok(true);
-    };
-    Ok(matches!(
-        parsed.source,
-        ParsedRelationSource::Derived(_)
-            | ParsedRelationSource::Unary(_)
-            | ParsedRelationSource::GapFill(_)
-    ) || matches!(&parsed.source, ParsedRelationSource::Local(leaf) if leaf.memory_input.is_some())
-        || parsed.replace_or_add_projection
-        || parsed.join.is_some()
-        || !parsed.window_projections.is_empty()
-        || scalar::surfaces(&parsed)
-            .iter()
-            .any(|expression| !expression.bindings.is_empty())
-        || parsed
-            .predicate_surfaces()
-            .into_iter()
-            .any(predicate::has_subquery))
-}
-
-/// Ordinary local SELECT discovery is inert, including on absent source paths.
-pub(crate) fn is_plain_select(raw: &str) -> NativeResult<bool> {
-    Ok(matches!(native_syntax(raw)?,
-        NativeSyntax::Legacy(ParsedRelationQuery::Select(parsed))
-            if matches!(parsed.source, ParsedRelationSource::Local(_))))
-}
-
-/// Count unique declared paths without opening inputs or preparing subqueries.
+/// Exercise the same declaration and source accounting as public workflows.
+#[cfg(test)]
 pub(crate) fn source_count(raw: &str) -> NativeResult<usize> {
-    Ok(source_leaves(raw)?
-        .into_iter()
-        .map(|leaf| leaf.path)
-        .collect::<BTreeSet<_>>()
-        .len())
-}
-
-pub(crate) fn source_leaves(raw: &str) -> NativeResult<BTreeSet<ParsedRelationLeaf>> {
-    let parsed = match native_syntax(raw)? {
-        NativeSyntax::Canonical(bound) => return canonical::extract_source_leaves(&bound),
-        NativeSyntax::Legacy(query) => query,
-    };
-    let mut paths = BTreeSet::new();
-    declared_query_sources(&parsed, &mut paths);
-    Ok(paths)
-}
-
-fn declared_query_sources(query: &ParsedRelationQuery, paths: &mut BTreeSet<ParsedRelationLeaf>) {
-    visit::Node::Query(query).sources(paths);
+    Ok(crate::native::NativeRelationDeclaration::sql(raw, Vec::new())?.source_count())
 }
 
 #[cfg(test)]
-fn register_sql_memory_inputs(
-    parsed: &ParsedRelationQuery,
-    schemas: &mut VortexRelationalPreparation<'_>,
-) -> NativeResult<()> {
-    let mut leaves = BTreeSet::new();
-    declared_query_sources(parsed, &mut leaves);
-    for leaf in leaves {
-        if let Some(input) = leaf.memory_input {
-            schemas.register_memory_source(
-                DatasetUri::new(leaf.path.to_string_lossy())?,
-                |session| input.build(session),
-            )?;
-        }
-    }
-    Ok(())
+pub(crate) fn source_leaves(raw: &str) -> NativeResult<BTreeSet<ParsedRelationLeaf>> {
+    Ok(
+        crate::native::NativeRelationDeclaration::sql(raw, Vec::new())?
+            .sources
+            .keys()
+            .cloned()
+            .collect(),
+    )
 }
 
 fn admitted_statement(raw: &str) -> NativeResult<(String, bool)> {
@@ -529,6 +295,27 @@ impl Lowered {
                     key.column = ColumnRef::new(self.resolve(key.column.as_str())?)?;
                 }
             }
+            Plan::Pipeline(node) => {
+                if let [
+                    shardloom_vortex::relational_query::VortexRelationalStage::Observe(metrics),
+                ] = node.stages.as_mut_slice()
+                {
+                    if metrics.projection.is_empty() {
+                        for measure in &mut metrics.measures {
+                            for field in [&mut measure.column, &mut measure.filter_column]
+                                .into_iter()
+                                .flatten()
+                            {
+                                *field = ColumnRef::new(self.resolve(field.as_str())?)?;
+                            }
+                        }
+                    } else {
+                        for (_, value) in &mut metrics.projection {
+                            map_columns(value, &mut |name| self.resolve(name))?;
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -573,7 +360,6 @@ impl Lowered {
 struct Lowerer<'a, 'session> {
     schemas: &'a mut VortexRelationalPreparation<'session>,
     serial: usize,
-    resolve_source: &'a mut SourceResolver<'a>,
     declaration: Option<dynamic::Declaration>,
     outer: Option<Vec<String>>,
     bound_inputs: BoundRelations,
@@ -696,11 +482,14 @@ impl Lowerer<'_, '_> {
     }
 
     fn scan(&mut self, leaf: &ParsedRelationLeaf) -> NativeResult<Lowered> {
-        let sources = if leaf.memory_input.is_some() {
-            vec![DatasetUri::new(leaf.path.to_string_lossy())?]
-        } else {
-            (self.resolve_source)(leaf, Some(&self.schemas.shared_memory_pool()))?
-        };
+        // Every input, including a literal range or unit row, was registered
+        // by source admission. A scan can only consume those exact URIs.
+        let sources = self
+            .declaration
+            .as_ref()
+            .and_then(|decl| decl.sources.get(leaf))
+            .map(|source| source.uris.as_ref())
+            .ok_or_else(|| unsupported_sql_error("bound SQL source was not declared"))?;
         let source_uri = sources
             .first()
             .ok_or_else(|| unsupported_sql_error("native source has no files"))?;
@@ -719,7 +508,7 @@ impl Lowerer<'_, '_> {
                 qualifiers: BTreeMap::new(),
             });
         }
-        native_source_plan(&scan, &sources, self.schemas)
+        native_source_plan(&scan, sources, self.schemas)
     }
 
     fn relation(&mut self, source: &ParsedRelationSource) -> NativeResult<Lowered> {
@@ -863,9 +652,7 @@ impl Lowerer<'_, '_> {
                 })
             })
             .collect::<NativeResult<_>>()?;
-        if let Some(condition) = &condition {
-            append_equality_keys(condition, &mut keys)?;
-        }
+        let condition = join_residual(condition, &mut keys)?;
         let plan = if let Some(asof) = &join.asof {
             Plan::AsOfJoin(Box::new(AsOfJoin {
                 left: left.plan,
@@ -944,9 +731,9 @@ impl Lowerer<'_, '_> {
         let input = Self::with_outer(input, outer.as_deref())?;
         let mut input = self.filter(input, &parsed.predicate)?;
         let aggregate = parsed.is_aggregate() || !parsed.group_by.is_empty();
-        if aggregate && parsed.replace_or_add_projection {
+        if aggregate && parsed.wildcard_edit.is_some() {
             return Err(unsupported_sql_error(
-                "REPLACE OR ADD must follow aggregation in a derived relation",
+                "wildcard edits must follow aggregation in a derived relation",
             ));
         }
         let mut grouped_projection = None;
@@ -1333,18 +1120,33 @@ fn balanced_scans(scan: &Scan, sources: &[DatasetUri]) -> NativeResult<Plan> {
     }
 }
 
-/// An equality conjunct can narrow the candidate set without moving any ON
-/// predicate past outer null extension. Retain the complete condition for final
-/// evaluation and never extract through OR, NOT, casts or computed expressions.
-fn append_equality_keys(expression: &Expression, keys: &mut Vec<JoinKey>) -> NativeResult<()> {
+/// Both SQL declarations use the same match contract. A pure conjunction
+/// of cross-input equality keys is already enforced by the join. Otherwise
+/// keep the whole ON expression before outer null extension.
+fn join_residual(
+    condition: Option<Expression>,
+    keys: &mut Vec<JoinKey>,
+) -> NativeResult<Option<Expression>> {
+    if let Some(expression) = &condition
+        && append_equality_keys(expression, keys)?
+    {
+        return Ok(None);
+    }
+    Ok(condition)
+}
+
+/// Visit both children even when the first one is a residual. Only
+/// unconditional equalities can narrow the candidate set.
+fn append_equality_keys(expression: &Expression, keys: &mut Vec<JoinKey>) -> NativeResult<bool> {
     match &expression.kind {
         ExpressionKind::Binary {
             left,
             op: BinaryOp::And,
             right,
         } => {
-            append_equality_keys(left, keys)?;
-            append_equality_keys(right, keys)
+            let first = append_equality_keys(left, keys)?;
+            let second = append_equality_keys(right, keys)?;
+            Ok(first && second)
         }
         ExpressionKind::Compare {
             left,
@@ -1354,7 +1156,7 @@ fn append_equality_keys(expression: &Expression, keys: &mut Vec<JoinKey>) -> Nat
             let (ExpressionKind::Column(left), ExpressionKind::Column(right)) =
                 (&left.kind, &right.kind)
             else {
-                return Ok(());
+                return Ok(false);
             };
             let pair = left
                 .as_str()
@@ -1376,9 +1178,9 @@ fn append_equality_keys(expression: &Expression, keys: &mut Vec<JoinKey>) -> Nat
                     right: ColumnRef::new(right)?,
                 });
             }
-            Ok(())
+            Ok(pair.is_some())
         }
-        _ => Ok(()),
+        _ => Ok(false),
     }
 }
 

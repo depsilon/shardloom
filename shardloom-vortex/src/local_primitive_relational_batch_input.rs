@@ -33,14 +33,14 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn external(&self) -> bool {
-        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-        {
-            self.local.is_none()
-        }
-        #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-        {
-            true
-        }
+        matches!(
+            self,
+            Self {
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                local: None,
+                ..
+            }
+        )
     }
 }
 
@@ -121,6 +121,7 @@ impl From<crate::universal_format_io::demanded::BatchFilterSatisfaction>
 
 /// Owned native batch emitted by a local or worker source producer together
 /// with its coordinate identity and early filter/selection witnesses.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(crate) struct OwnedSourceBatch {
     pub(crate) source: ResidentMemorySource,
     pub(crate) transport_bounds: bool,

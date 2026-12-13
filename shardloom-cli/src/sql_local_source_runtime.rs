@@ -1192,10 +1192,7 @@ fn semicolon_evidence_value(raw: &str, key: &str) -> String {
         .map_or_else(|| "not_available".to_string(), ToString::to_string)
 }
 
-#[cfg_attr(
-    not(all(feature = "vortex-write", feature = "universal-format-io")),
-    allow(dead_code)
-)]
+#[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
 fn source_unit_split_row_ranges(
     row_count: usize,
     exact_source_unit_row_ranges: Option<&[(usize, usize)]>,
@@ -2331,11 +2328,7 @@ struct VortexIngestRequest {
     float_policy: shardloom_core::FloatPolicy,
     source_fingerprint_policy: SourceFingerprintPolicy,
     delta: Option<VortexIngestDeltaRequest>,
-    // Retained by the request in every build; only the native writer consumes it.
-    #[cfg_attr(
-        not(all(feature = "vortex-write", feature = "universal-format-io")),
-        allow(dead_code)
-    )]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     prepared_source_binding: Option<String>,
 }
 
@@ -2874,6 +2867,7 @@ pub(crate) fn handle_vortex_prepare_with_facade(
         float_policy: shardloom_core::FloatPolicy::Strict,
         source_fingerprint_policy,
         delta,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         prepared_source_binding: None,
     };
 
@@ -3181,7 +3175,7 @@ pub(crate) fn prepare_local_source_as_vortex_for_public_workflow_with_float_poli
     )?);
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
     drop(binding_control);
-    #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io", unix)))]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io", not(unix)))]
     let prepared_source_binding: Option<String> = None;
     let target_path =
         normalize_local_vortex_ingest_target_path(&target_path.as_ref().display().to_string())?;
@@ -3226,6 +3220,7 @@ pub(crate) fn prepare_local_source_as_vortex_for_public_workflow_with_float_poli
         float_policy,
         source_fingerprint_policy,
         delta: None,
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         prepared_source_binding: prepared_source_binding.clone(),
     };
     let raw_fields = match run_vortex_prepare_with_schema(request, &source_schema_hints)? {
@@ -3368,7 +3363,12 @@ fn public_preparation_identity_fields(
     }
 }
 
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io", unix))]
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io",
+    unix
+))]
 pub(crate) fn source_content_fingerprint_requested(
     policy: Option<&str>,
 ) -> Result<bool, ShardLoomError> {
@@ -3974,6 +3974,7 @@ fn run_vortex_prepare_with_schema(
                 float_policy: base_report.request.float_policy,
                 source_fingerprint_policy: base_report.request.source_fingerprint_policy,
                 delta: None,
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 prepared_source_binding: None,
             },
             source_schema_hints,
@@ -4139,11 +4140,15 @@ fn run_vortex_ingest_prepare_once_with_adapter(
     }
 }
 
-fn require_shared_vortex_preparation_owner() -> Result<(), ShardLoomError> {
-    if cfg!(all(
+pub(crate) const fn compatibility_preparation_enabled() -> bool {
+    cfg!(all(
         feature = "vortex-write",
-        not(feature = "universal-format-io")
-    )) {
+        feature = "universal-format-io"
+    ))
+}
+
+fn require_shared_vortex_preparation_owner() -> Result<(), ShardLoomError> {
+    if cfg!(feature = "vortex-write") && !compatibility_preparation_enabled() {
         return Err(ShardLoomError::NotImplemented(
             "native Vortex compatibility preparation requires universal-format-io for shared resource admission; no input was read, no output was created and no fallback execution was attempted".into(),
         ));
@@ -8635,6 +8640,7 @@ fn vortex_ingest_scout_blocked_request(
             float_policy: request.float_policy,
             source_fingerprint_policy: request.source_fingerprint_policy,
             delta: None,
+            #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             prepared_source_binding: None,
         };
     }

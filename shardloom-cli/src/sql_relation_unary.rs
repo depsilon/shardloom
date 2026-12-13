@@ -180,7 +180,7 @@ fn operation(kind: Kind, value: &str, keep: Option<&str>) -> Result<Request, Sha
                     &["element_output_column", "output_column"],
                 ],
             )?;
-            return parse_explode_primitive_request(None, value);
+            return parse_explode_primitive_request(None, value, None);
         }
         _ => return Err(unsupported_sql_error("unsupported unary table expression")),
     }

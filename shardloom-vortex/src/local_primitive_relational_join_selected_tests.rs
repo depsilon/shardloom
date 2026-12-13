@@ -1,0 +1,258 @@
+//! Exercise the actual prepared reader, match producer and aggregation state.
+
+use super::*;
+use vortex::{array::arrays::FixedSizeListArray, encodings::alp::alp_encode};
+
+fn encoded(values: impl IntoIterator<Item = Option<f64>>) -> ArrayRef {
+    let values = PrimitiveArray::from_option_iter(values);
+    alp_encode(
+        values.as_view(),
+        None,
+        &mut VortexSession::default().create_execution_ctx(),
+    )
+    .unwrap()
+    .into_array()
+}
+
+fn prepared(
+    bad_group: bool,
+    bad_hidden: bool,
+    duplicate: bool,
+) -> (PreparedVortexRelational, [Fixture; 2]) {
+    let group = if bad_group { f64::NAN } else { 1.5 };
+    let hidden = if bad_hidden { f64::NAN } else { 3.0 };
+    let list = FixedSizeListArray::try_new(
+        PrimitiveArray::from_iter([f64::NAN, hidden, 1., 3., 2., f64::NAN]).into_array(),
+        1,
+        Validity::NonNullable,
+        6,
+    )
+    .unwrap()
+    .into_array();
+    let fact = Fixture::new(
+        StructArray::new(
+            ["k", "g", "amount", "hidden"].into(),
+            vec![
+                PrimitiveArray::from_iter([9_i64, 2, 1, 2, 1, 8]).into_array(),
+                encoded([
+                    Some(f64::NAN),
+                    Some(group),
+                    None,
+                    Some(1.5),
+                    None,
+                    Some(f64::INFINITY),
+                ]),
+                encoded([
+                    Some(f64::NAN),
+                    Some(1.25),
+                    None,
+                    Some(3.0),
+                    Some(-7.5),
+                    None,
+                ]),
+                list,
+            ],
+            6,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        6,
+    );
+    let ids = if duplicate {
+        [1_i64, 2, 2]
+    } else {
+        [1_i64, 2, 3]
+    };
+    let dim = Fixture::new(
+        StructArray::new(
+            ["id", "label"].into(),
+            vec![
+                PrimitiveArray::from_iter(ids).into_array(),
+                encoded([Some(10.5), Some(20.5), Some(20.5)]),
+            ],
+            3,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        3,
+    );
+    let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: fact.scan(),
+        right: dim.scan(),
+        kind: JoinKind::Inner,
+        condition: None,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("k").unwrap(),
+            right: ColumnRef::new("id").unwrap(),
+        }],
+        columns: vec![
+            column(Side::Left, "g", "bucket"),
+            column(Side::Left, "amount", "amount"),
+            column(Side::Left, "hidden", "hidden"),
+            column(Side::Right, "label", "label"),
+        ],
+    }));
+    let plan = aggregate(
+        joined,
+        &["bucket", "label"],
+        vec![
+            measure("count", None, "rows"),
+            measure("count", Some("amount"), "valid"),
+            measure("sum", Some("amount"), "total"),
+            measure("avg", Some("amount"), "mean"),
+            measure("min", Some("amount"), "lo"),
+            measure("max", Some("amount"), "hi"),
+        ],
+    );
+    (prepare_relational(&plan, policy()).unwrap(), [fact, dim])
+}
+
+#[test]
+fn encoded_join_consumes_only_matched_values_before_grouping_and_numeric_updates() {
+    for duplicate in [false, true] {
+        let (operation, _files) = prepared(false, false, duplicate);
+        let initial = operation.snapshot().reserved_without_source_segment_cache();
+        for batch_rows in [1, 3, 8] {
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let mut rows = vec![];
+            let result = operation
+                .for_each_json_batch(
+                    &CancellationToken::default(),
+                    batch_rows,
+                    1 << 20,
+                    |batch| {
+                        rows.extend(
+                            serde_json::from_str::<Vec<serde_json::Value>>(
+                                batch.values_json.value(),
+                            )
+                            .unwrap(),
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            let copies = if duplicate { 2 } else { 1 };
+            assert_eq!(
+                rows,
+                vec![
+                    json!({"bucket":1.5,"label":20.5,"rows":2*copies,"valid":2*copies,
+                      "total":4.25*f64::from(copies),"mean":2.125,"lo":1.25,"hi":3.0}),
+                    json!({"bucket":null,"label":10.5,"rows":2,"valid":1,
+                      "total":-7.5,"mean":-7.5,"lo":-7.5,"hi":-7.5}),
+                ]
+            );
+            let work = &result.native_io_certificate.join_work.direct_aggregate;
+            assert_eq!(work.chains_declined_duplicates, u64::from(duplicate));
+            assert_eq!(work.chains_declined_representation, 0);
+            assert_eq!(work.aggregate_rows, if duplicate { 0 } else { 4 });
+            if !duplicate {
+                assert_eq!(work.source_batches_declined, 0);
+                assert_eq!(work.validated_cells, 16);
+            }
+            #[cfg(debug_assertions)]
+            assert_eq!(
+                observation.finish().join_output_rows,
+                if duplicate { 6 } else { 0 }
+            );
+            drop(result);
+            assert_eq!(
+                operation.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        }
+    }
+}
+
+#[test]
+fn encoded_join_does_not_skip_selected_nonfinite_group_or_hidden_children() {
+    for (group, hidden) in [(true, false), (false, true)] {
+        let (operation, _files) = prepared(group, hidden, false);
+        let initial = operation.snapshot().reserved_without_source_segment_cache();
+        let error = operation
+            .collect_jsonl(&CancellationToken::default())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("finite"), "{error}");
+        assert_eq!(operation.snapshot().completed_executions, 0);
+        assert_eq!(
+            operation.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}
+
+#[test]
+fn encoded_join_later_probe_sees_only_validated_coordinates() {
+    for bad_matched in [false, true] {
+        let later = if bad_matched { f64::NAN } else { 1.25 };
+        let fact = Fixture::new(
+            StructArray::from_fields(&[
+                (
+                    "a",
+                    PrimitiveArray::from_iter([9_i64, 1, 1, 1, 9, 1]).into_array(),
+                ),
+                (
+                    "b",
+                    encoded([
+                        Some(f64::NAN),
+                        Some(later),
+                        None,
+                        Some(9.0),
+                        Some(f64::INFINITY),
+                        Some(1.25),
+                    ]),
+                ),
+                (
+                    "value",
+                    encoded([None, Some(1.5), Some(9.0), Some(22.0), None, Some(-4.0)]),
+                ),
+            ])
+            .unwrap()
+            .into_array(),
+            6,
+        );
+        let dimension = |id: ArrayRef, label: i64| {
+            Fixture::new(
+                StructArray::from_fields(&[
+                    ("id", id),
+                    ("label", PrimitiveArray::from_iter([label]).into_array()),
+                ])
+                .unwrap()
+                .into_array(),
+                1,
+            )
+        };
+        let a = dimension(PrimitiveArray::from_iter([1_i64]).into_array(), 10);
+        let b = dimension(PrimitiveArray::from_iter([1.25_f64]).into_array(), 20);
+        let plan = star_sources(false, true, "sum", &|name| match name {
+            "fact" => fact.scan(),
+            "a" => a.scan(),
+            "b" => b.scan(),
+            _ => unreachable!(),
+        });
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let result = prepared.collect_jsonl(&CancellationToken::default());
+        if bad_matched {
+            let error = result.err().unwrap();
+            assert!(error.to_string().contains("finite"), "{error}");
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+            continue;
+        }
+        let result = result.unwrap();
+        assert_eq!(
+            json_rows(&result),
+            vec![json!({"left_group":10, "right_group":20, "total":-2.5})]
+        );
+        let work = result
+            .execution
+            .native_io_certificate
+            .join_work
+            .direct_aggregate;
+        assert_eq!(work.chains_considered, 1);
+        assert_eq!(work.source_batches_declined, 0);
+        assert_eq!(work.aggregate_rows, 2);
+        assert_eq!(work.match_rows, 6);
+    }
+}

@@ -20,7 +20,7 @@ fn compare(source: &ArrayRef, dtype: &DType) {
             let before = context.memory().snapshot().reserved_bytes;
             let expected = build_column(dtype, source.len(), &allocator, |row| values.value(row));
             let mut checks = 0;
-            let actual = values.copy_column(dtype, source.len(), &allocator, || {
+            let actual = values.copy_column(dtype, source.len(), &mut execution, || {
                 checks += 1;
                 Ok(())
             });
@@ -195,7 +195,7 @@ fn variable_copy_preserves_allocation_refusals_and_refunds_before_validation() {
                     let expected = build_column(&dtype, rows, &allocator, |row| values.value(row));
                     let error = expected.as_ref().err().map(ToString::to_string);
                     drop(expected);
-                    let actual = values.copy_column(&dtype, rows, &allocator, || Ok(()));
+                    let actual = values.copy_column(&dtype, rows, &mut execution, || Ok(()));
                     assert_eq!(actual.as_ref().err().map(ToString::to_string), error);
                     drop(actual);
                     drop(held);
@@ -221,18 +221,14 @@ fn variable_copy_cancellation_in_either_pass_releases_temporary_buffers() {
             for at in [1, 2, 3, 4, 5, 6] {
                 let cancellation = CancellationToken::default();
                 let mut checks = 0;
-                let actual = values.copy_column(
-                    source.dtype(),
-                    source.len(),
-                    &context.native_session().host_allocator(),
-                    || {
+                let actual =
+                    values.copy_column(source.dtype(), source.len(), &mut execution, || {
                         checks += 1;
                         if checks == at {
                             cancellation.cancel();
                         }
                         cancellation.check()
-                    },
-                );
+                    });
                 assert!(
                     actual
                         .err()
@@ -275,12 +271,9 @@ fn variable_copy_output_child_keeps_only_receiving_buffer_credit() {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut execution = context.native_session().create_execution_ctx();
             let values = VariableValues::try_new(&source, &mut execution)?.unwrap();
-            values.copy_column(
-                source.dtype(),
-                source.len(),
-                &context.native_session().host_allocator(),
-                || context.check_cancelled(),
-            )
+            values.copy_column(source.dtype(), source.len(), &mut execution, || {
+                context.check_cancelled()
+            })
         })
         .unwrap();
     drop(source);
@@ -322,10 +315,14 @@ fn variable_copy_visits_each_selected_value_once_and_keeps_encoded_selection() {
                 &allocator,
                 |row| values.value(row),
             )?);
-            assert_eq!(counted.finish().variable_result_visits, 6);
+            let work = counted.finish();
+            assert_eq!(work.variable_result_visits, 6);
+            assert_eq!(work.variable_result_fresh_contexts, 1);
             let counted = Session::start();
-            drop(values.copy_column(source.dtype(), source.len(), &allocator, || Ok(()))?);
-            assert_eq!(counted.finish().variable_result_visits, 3);
+            drop(values.copy_column(source.dtype(), source.len(), &mut execution, || Ok(()))?);
+            let work = counted.finish();
+            assert_eq!(work.variable_result_visits, 3);
+            assert_eq!(work.variable_result_fresh_contexts, 0);
             // A selected dictionary whose domain is not smaller than this selection
             // keeps the existing provider path, then reaches the typed copy.
             let encoded =
@@ -335,7 +332,9 @@ fn variable_copy_visits_each_selected_value_once_and_keeps_encoded_selection() {
             let indices = index_array(3, false, context, |row| Ok(Some([1, 2, 0][row])))?;
             let counted = Session::start();
             let output = take_column(&encoded, &indices, encoded.dtype(), context)?;
-            assert_eq!(counted.finish().variable_result_visits, 3);
+            let work = counted.finish();
+            assert_eq!(work.variable_result_visits, 3);
+            assert_eq!(work.variable_result_fresh_contexts, 0);
             for (row, expected) in [Some("東京"), None, Some("text")].into_iter().enumerate() {
                 match scalar_value(&output, row, &mut execution)? {
                     Value::SharedText(value) => assert_eq!(Some(value.as_str()), expected),

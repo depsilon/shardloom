@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     local_primitives::native_capacity::ReservedVec,
+    native_array_storage::VortexEncodedChunkDescriptor as Kind,
     native_payload_schema,
     resident_memory_source::{NativeTransferReport, memory_error, native_error},
     resident_session::NativeExecutionContext,
@@ -56,18 +57,6 @@ pub(super) enum TransferPolicy {
     MinimizeFixedWidthCopies,
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Constant,
-    Sparse,
-    Slice,
-    Shared,
-    AlpRd,
-    Zstd,
-    Parts,
-    Serialized,
-}
-
 struct Node {
     source: ArrayRef,
     kind: Kind,
@@ -97,46 +86,12 @@ impl Plan {
         })
     }
 
-    fn classify_kind(array: &ArrayRef) -> Option<Kind> {
-        Some(match array.encoding_id().as_ref() {
-            "vortex.constant" => Kind::Constant,
-            "vortex.sparse" => Kind::Sparse,
-            "vortex.slice" => Kind::Slice,
-            "vortex.shared" => Kind::Shared,
-            "vortex.alprd" => Kind::AlpRd,
-            "vortex.zstd" => Kind::Zstd,
-            "vortex.alp" | "fastlanes.bitpacked.v2" | "fastlanes.for.v2" => Kind::Parts,
-            "vortex.null"
-            | "vortex.bool"
-            | "vortex.primitive"
-            | "vortex.decimal"
-            | "vortex.varbin"
-            | "vortex.varbinview"
-            | "vortex.list"
-            | "vortex.listview"
-            | "vortex.fixed_size_list"
-            | "vortex.struct"
-            | "vortex.ext"
-            | "vortex.dict"
-            | "vortex.chunked"
-            | "vortex.runend"
-            | "vortex.sequence"
-            | "vortex.zigzag"
-            | "vortex.fsst"
-            | "vortex.bytebool"
-            | "fastlanes.rle"
-            | "fastlanes.delta"
-            | "vortex.masked" => Kind::Serialized,
-            _ => return None,
-        })
-    }
-
     fn admit_node(
         &mut self,
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(usize, Vec<ArrayRef>)>> {
-        let Some(kind) = Self::classify_kind(&array) else {
+        let Some(kind) = Kind::inspect(&array) else {
             return Ok(None);
         };
         let scalar_shape = match kind {

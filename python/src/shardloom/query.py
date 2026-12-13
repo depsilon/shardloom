@@ -15,14 +15,29 @@ import re
 from dataclasses import field, replace as _dataclass_replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from itertools import combinations
 from pathlib import Path
+from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any, Iterable, Mapping, Sequence, Union, cast
 
 from ._compat import dataclass
 from . import _deferred_expression as _deferred
-from . import _sql_ast
+from . import _sql_ast, _workflow_columns
 from ._native_backend import NativePlanState
+from ._workflow_io import (
+    SUPPORTED_SOURCE_FORMATS, _TABLE_SELECTORS, _embedded_vortex_input_uri,
+    _is_declared_local_source, _is_local_vortex_source_ref, _normalize_local_output_format,
+    _normalize_optional_quarantine_output_format, _prepare_vortex_schema_hints,
+    _public_workflow_default_execution_policy, _public_workflow_input_format,
+    _public_write_request_for_format, _source_format_for_local_source_ref,
+    _source_format_for_sql_input_ref, _source_kind_from_path, _workflow_source_bindings,
+)
+from ._workflow_quality import (
+    _parse_data_quality_checks,
+    _validate_workflow_schema,
+    classify as _classify,
+    default_checks as _default_checks,
+    inspect_sample as _inspect_sample,
+)
 from ._query_reports import (
     WorkflowDataQualityCheckResult,
     WorkflowDataQualityReport,
@@ -38,17 +53,17 @@ from ._query_reports import (
 from ._result_schema import ResultType, arrow_table, python_rows, schema_fields
 from ._temporal import parse_temporal_declaration
 from .errors import ShardLoomProtocolError
+from . import client as _client
+from ._exports import deferred_exports as _deferred_exports
 from .client import (
     Binary,
     CommandPart,
     DEFAULT_PROFILE_ORDER,
-    EngineSelectionPlan,
     PublicWorkflowExecution,
     PublicWorkflowRoute,
     ShardLoomClient,
     _jsonl_object_rows,
     _required_field,
-    VortexIngestSmokeReport,
 )
 from .models import (
     ClaimSummary,
@@ -62,11 +77,6 @@ from .execution_resources import (
     optional_resources, resolve_resources,
 )
 
-SUPPORTED_SOURCE_FORMATS = ("vortex", "csv", "tsv", "json", "jsonl", "parquet", "arrow-ipc", "avro", "orc", "iceberg", "delta", "hudi")
-_NATIVE_UNARY_PRIMITIVES = frozenset({
-    "distinct", "drop_duplicates", "duplicate_mask", "tail", "sample",
-    "expression_project", "melt", "explode", "pivot", "rolling_window",
-})
 _NATIVE_USIZE_MAX = (1 << 64) - 1
 MAX_DATE_ARITHMETIC_DAYS = 366_000
 MAX_TIMESTAMP_ARITHMETIC_SECONDS = MAX_DATE_ARITHMETIC_DAYS * 86_400
@@ -336,6 +346,7 @@ class ColumnExpression:
     source_bindings: tuple[WorkflowSource, ...] = ()
     resource_limits: ExecutionResourceLimits | None = None
     _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
+    _cast_target: str = field(default="", init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
         return self.sql
@@ -437,12 +448,18 @@ class ColumnExpression:
     def __ge__(self, value: object) -> PredicateExpression:
         return self._compare(">=", value)
 
+    def _comparison_literal(self, value: object, *, nullable: bool = False) -> str:
+        if value is None and nullable:
+            return "NULL"
+        text = _sql_literal(value)
+        # An untyped SQL number opposite a decimal cast supplies exact digits.
+        # A Python float has already been rounded. Carry its type over the wire.
+        if isinstance(value, float) and self._cast_target.startswith("decimal128("):
+            return f"CAST({text} AS float64)"
+        return text
+
     def _compare(self, operator: str, value: object) -> PredicateExpression:
-        rhs = (
-            _parenthesize_numeric_operand(value.sql)
-            if isinstance(value, ColumnExpression)
-            else _sql_literal(value)
-        )
+        rhs = self._comparison_rhs(value)
         result = PredicateExpression(
             f"{self.sql} {operator} {rhs}", _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
@@ -565,7 +582,7 @@ class ColumnExpression:
         """Return a scoped SQL `IS DISTINCT FROM` null-safe comparison."""
 
         return PredicateExpression(
-            f"{self.sql} IS DISTINCT FROM {self._null_safe_comparison_rhs(value)}",
+            f"{self.sql} IS DISTINCT FROM {self._comparison_rhs(value, nullable=True)}",
             _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
         )
@@ -574,18 +591,16 @@ class ColumnExpression:
         """Return a scoped SQL `IS NOT DISTINCT FROM` null-safe comparison."""
 
         return PredicateExpression(
-            f"{self.sql} IS NOT DISTINCT FROM {self._null_safe_comparison_rhs(value)}",
+            f"{self.sql} IS NOT DISTINCT FROM {self._comparison_rhs(value, nullable=True)}",
             _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
         )
 
-    def _null_safe_comparison_rhs(self, value: object) -> str:
-        if value is None:
-            return "NULL"
+    def _comparison_rhs(self, value: object, *, nullable: bool = False) -> str:
         return (
             _parenthesize_numeric_operand(value.sql)
             if isinstance(value, ColumnExpression)
-            else _sql_literal(value)
+            else self._comparison_literal(value, nullable=nullable)
         )
 
     def is_true(self) -> PredicateExpression:
@@ -818,9 +833,15 @@ class ColumnExpression:
     def isin(self, *values: object) -> PredicateExpression:
         """Return a scoped bounded `IN (...)` predicate."""
 
-        normalized = _normalize_in_values(values)
-        joined = ",".join(_sql_in_literal(value) for value in normalized)
-        return PredicateExpression(f"{self.sql} IN ({joined})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._membership("IN", values)
+
+    def _membership(self, operator: str, values: tuple[object, ...]) -> PredicateExpression:
+        joined = ",".join(
+            self._comparison_literal(value, nullable=True) for value in _normalize_in_values(values)
+        )
+        return PredicateExpression(
+            f"{self.sql} {operator} ({joined})", self.source_bindings, resource_limits=self.resource_limits,
+        )
 
     def isin_source(
         self,
@@ -920,9 +941,7 @@ class ColumnExpression:
     def not_in(self, *values: object) -> PredicateExpression:
         """Return a scoped bounded `NOT IN (...)` predicate."""
 
-        normalized = _normalize_in_values(values)
-        joined = ",".join(_sql_in_literal(value) for value in normalized)
-        return PredicateExpression(f"{self.sql} NOT IN ({joined})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._membership("NOT IN", values)
 
     def not_in_source(
         self,
@@ -963,7 +982,7 @@ class ColumnExpression:
         """
 
         return PredicateExpression(
-            f"({self.sql} >= {_sql_literal(lower)} AND {self.sql} <= {_sql_literal(upper)})",
+            f"({self.sql} >= {self._comparison_literal(lower)} AND {self.sql} <= {self._comparison_literal(upper)})",
             _predicate_sources(self, lower, upper),
             resource_limits=_predicate_limits(self, lower, upper),
         )
@@ -981,8 +1000,12 @@ class ColumnExpression:
     def _cast(self, dtype, *, tolerant):
         normalized_dtype = _normalize_cast_dtype(dtype)
         function = "TRY_CAST" if tolerant else "CAST"
+        result = ColumnExpression(
+            f"{function}({self.sql} AS {normalized_dtype})", self.source_bindings, self.resource_limits,
+        )
+        object.__setattr__(result, "_cast_target", normalized_dtype)
         return _deferred.attach(
-            ColumnExpression(f"{function}({self.sql} AS {normalized_dtype})", self.source_bindings, self.resource_limits),
+            result,
             _deferred.compose(_operator.methodcaller("cast", normalized_dtype, tolerant=tolerant), self._declaration),
         )
 
@@ -1287,8 +1310,6 @@ class UnsupportedWorkflowReport:
                 if "materialization" in key and value not in {"", "false", "none"}:
                     boundaries.append(f"{envelope.command}:{key}={value}")
         return tuple(dict.fromkeys(boundaries))
-
-
 
 
 @dataclass(frozen=True, slots=True)
@@ -2031,88 +2052,6 @@ class RollingFrame:
         return self._aggregate("max", column, alias=alias, check=check, **kwargs)
 
 
-
-
-def _strip_index_metadata_operations(
-    operations: Sequence[WorkflowOperation],
-) -> tuple[WorkflowOperation, ...]:
-    return tuple(operation for operation in operations if operation.kind != "set_index")
-
-
-
-
-
-
-
-
-def _vortex_expression_project_columns_from_payload(payload: str) -> tuple[str, ...] | None:
-    try:
-        decoded = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(decoded, Mapping):
-        return None
-    columns = decoded.get("columns")
-    if isinstance(columns, str):
-        values = tuple(column.strip() for column in columns.split(",") if column.strip())
-    elif _is_non_string_sequence(columns):
-        values = tuple(str(column).strip() for column in columns if str(column).strip())
-    else:
-        return None
-    if not values or any(not _is_sql_identifier(column) for column in values):
-        return None
-    return values
-
-
-def _vortex_melt_projection_columns_from_payload(payload: str) -> tuple[str, ...] | None:
-    try:
-        decoded = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(decoded, Mapping):
-        return None
-    id_columns = _json_column_tuple(decoded.get("id_columns"))
-    value_columns = _json_column_tuple(decoded.get("value_columns"))
-    if id_columns is None or value_columns is None or not value_columns:
-        return None
-    columns = (*id_columns, *value_columns)
-    if any(not _is_sql_identifier(column) for column in columns):
-        return None
-    return columns
-
-
-def _vortex_explode_projection_columns_from_payload(payload: str) -> tuple[str, ...] | None:
-    try:
-        decoded = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(decoded, Mapping):
-        return None
-    raw_columns = (
-        decoded.get("explode_columns")
-        or decoded.get("target_columns")
-        or decoded.get("columns")
-    )
-    if raw_columns is None:
-        raw_columns = (
-            decoded.get("column")
-            or decoded.get("explode_column")
-            or decoded.get("target_column")
-        )
-    try:
-        columns = _normalize_columns((raw_columns,))
-    except (TypeError, ValueError):
-        return None
-    element_field = decoded.get("element_field") or decoded.get("field")
-    if element_field is not None and (
-        not isinstance(element_field, str) or not _is_sql_identifier(element_field)
-    ):
-        return None
-    if not columns or any(not _is_sql_identifier(column) for column in columns):
-        return None
-    return tuple(columns)
-
-
 def _vortex_explode_projection_payload(columns: Sequence[str]) -> str | None:
     if not columns:
         return None
@@ -2147,27 +2086,6 @@ def _split_dotted_field_accessor(value: str) -> tuple[str, str] | None:
     if not _is_sql_identifier(source_column) or not _is_sql_identifier(field):
         return None
     return source_column, field
-
-
-def _vortex_pivot_projection_columns_from_payload(payload: str) -> tuple[str, ...] | None:
-    try:
-        decoded = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(decoded, Mapping):
-        return None
-    index_column = decoded.get("index_column") or decoded.get("index")
-    pivot_column = decoded.get("pivot_column") or decoded.get("columns")
-    value_column = decoded.get("value_column") or decoded.get("values")
-    columns = (index_column, pivot_column, value_column)
-    if not all(isinstance(column, str) and _is_sql_identifier(column) for column in columns):
-        return None
-    if len(set(columns)) != len(columns):
-        return None
-    aggregate = str(decoded.get("aggregate") or decoded.get("aggfunc") or "").strip().lower()
-    if aggregate not in {"first", "first_unique", "sum", "count", "mean", "min", "max"}:
-        return None
-    return tuple(columns)  # type: ignore[return-value]
 
 
 def _vortex_pivot_projection_payload(
@@ -2293,18 +2211,6 @@ def _normalize_pivot_table_single_aggregate(
     return None
 
 
-def _json_column_tuple(value: object) -> tuple[str, ...] | None:
-    if isinstance(value, str):
-        columns = tuple(column.strip() for column in value.split(",") if column.strip())
-    elif _is_non_string_sequence(value):
-        columns = tuple(str(column).strip() for column in value if str(column).strip())
-    else:
-        return None
-    if any(not _is_sql_identifier(column) for column in columns):
-        return None
-    return columns
-
-
 def _vortex_melt_projection_payload(
     *,
     id_vars: object | None,
@@ -2313,22 +2219,22 @@ def _vortex_melt_projection_payload(
     value_name: object | None,
     kwargs: Mapping[str, object],
 ) -> str | None:
-    if kwargs or value_vars is None:
+    if kwargs:
         return None
     try:
         id_columns = _normalize_optional_columns(id_vars)
-        value_columns = _normalize_columns((value_vars,))
+        value_columns = None if value_vars is None else _normalize_columns((value_vars,))
     except (TypeError, ValueError):
         return None
     variable_column = "variable" if var_name is None else str(var_name).strip()
     value_column = "value" if value_name is None else str(value_name).strip()
     if (
-        not value_columns
+        value_columns == ()
         or not variable_column
         or not value_column
         or variable_column == value_column
         or any(not _is_sql_identifier(column) for column in id_columns)
-        or any(not _is_sql_identifier(column) for column in value_columns)
+        or any(not _is_sql_identifier(column) for column in value_columns or ())
         or not _is_sql_identifier(variable_column)
         or not _is_sql_identifier(value_column)
         or variable_column in id_columns
@@ -2337,52 +2243,11 @@ def _vortex_melt_projection_payload(
         return None
     payload = {
         "id_columns": list(id_columns),
-        "value_columns": list(value_columns),
+        "value_columns": "*" if value_columns is None else list(value_columns),
         "variable_column": variable_column,
         "value_column": value_column,
     }
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _vortex_rolling_window_columns_from_payload(payload: str) -> tuple[str, ...] | None:
-    try:
-        decoded = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(decoded, Mapping):
-        return None
-    source_column = decoded.get("source_column") or decoded.get("column") or decoded.get("on")
-    if not isinstance(source_column, str) or not _is_sql_identifier(source_column):
-        return None
-    output_column = decoded.get("output_column") or decoded.get("alias")
-    if not isinstance(output_column, str) or not _is_sql_identifier(output_column):
-        return None
-    if source_column == output_column:
-        return None
-    window_size = decoded.get("window_size") or decoded.get("window")
-    min_periods = decoded.get("min_periods")
-    center = decoded.get("center", False)
-    if not isinstance(center, bool):
-        return None
-    aggregate = str(decoded.get("aggregate") or decoded.get("agg") or "").strip().lower()
-    try:
-        parsed_window = _normalize_positive_int("rolling window", window_size)
-        parsed_min_periods = (
-            parsed_window
-            if min_periods is None
-            else _normalize_positive_int("rolling min_periods", min_periods)
-        )
-    except (TypeError, ValueError):
-        return None
-    if parsed_min_periods > parsed_window or aggregate not in {
-        "sum",
-        "mean",
-        "count",
-        "min",
-        "max",
-    }:
-        return None
-    return (source_column,)
 
 
 def _vortex_rolling_window_payload(
@@ -2486,7 +2351,11 @@ class LazyFrame:
                     tuple(value for index, (_, value) in enumerate(bound) if index in used)
                 ))
                 if limits != frame.resource_limits:
-                    frame = _dataclass_replace(frame, resource_limits=limits)
+                    # Resource inheritance changes the action grant only. Keep
+                    # the exact declaration used to discover the bound inputs.
+                    constrained = _dataclass_replace(frame, resource_limits=limits)
+                    object.__setattr__(constrained, "_native_plan", frame._native_plan)
+                    frame = constrained
         return frame
 
     @property
@@ -2497,14 +2366,17 @@ class LazyFrame:
             raise ValueError("this declaration has no SQL description")
         return statement
 
-    def _declared_input_kwargs(self) -> dict[str, Any]:
-        bindings = _workflow_source_bindings(self._declared_sources())
+    def _declared_input_kwargs(self, *, include_batches: bool = False) -> dict[str, Any]:
+        batches = {} if include_batches else None
+        bindings = _workflow_source_bindings(self._declared_sources(), batches=batches)
         payload: dict[str, Any] = {"source_bindings": bindings} if bindings else {}
+        if batches is not None:
+            payload["input_batches"] = batches
         if self.source.relation is None:
             payload.update(input_uri=self.source.uri, input_format=_public_workflow_input_format(self.source))
         elif self.source.relation.input_uri is not None:
             payload.update(input_uri=self.source.relation.input_uri, input_format=self.source.relation.input_format)
-        elif not payload and (embedded := _embedded_vortex_input_uri(self.source.relation.statement)) is not None:
+        elif not bindings and (embedded := _embedded_vortex_input_uri(self.source.relation.statement)) is not None:
             payload.update(input_uri=embedded, input_format="vortex")
         return payload
 
@@ -2520,10 +2392,8 @@ class LazyFrame:
         statement = self._relation_statement()
         if statement is None and not allow_summary:
             return None
-        inputs = self._declared_input_kwargs()
+        inputs = self._declared_input_kwargs(include_batches=not allow_summary)
         inputs.update(sql_statement=statement, plan_summary=self.operation_summary)
-        if not allow_summary:
-            inputs["input_batches"] = _workflow_batch_inputs(self._declared_sources())
         return inputs
 
     def _action_policy(self, output: str, policy: str | None, bounded: bool | None):
@@ -2671,11 +2541,13 @@ class LazyFrame:
         check: bool = False,
         **named_columns: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a bounded schema-declared projection alias rewrite when admitted."""
+        """Rename columns simultaneously, preserving all other input fields in order."""
 
         items = _normalize_rename_items("rename", columns, named_columns)
-        if projection := self._schema_declared_rename_projection(items):
-            return self._with_rewritten_projection(projection)
+        if all(_is_sql_identifier(source) for source, _ in items) and self._can_pass_relation():
+            projection = _workflow_columns.rename(self, items)
+            edits = ",".join(f"{source} AS {target}" for source, target in items)
+            return self._with_rewritten_projection(projection, wildcard=f"* RENAME ({edits})")
         target_ref = ",".join(f"{source}={target}" for source, target in items)
         return self._unsupported_operation("rename", target_ref, check=check)
 
@@ -2696,11 +2568,14 @@ class LazyFrame:
         columns: object | None = None,
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a bounded schema-declared projection drop rewrite when admitted."""
+        """Exclude the specified columns from the immediate input."""
 
         target_columns = _normalize_drop_columns(labels, columns)
-        if projection := self._schema_declared_drop_projection(target_columns):
-            return self._with_rewritten_projection(projection)
+        if all(_is_sql_identifier(name) for name in target_columns) and self._can_pass_relation():
+            projection = _workflow_columns.drop(self, target_columns)
+            return self._with_rewritten_projection(
+                projection, wildcard=f"* EXCLUDE ({','.join(target_columns)})",
+            )
         target_ref = ",".join(target_columns)
         return self._unsupported_operation("drop", target_ref, check=check)
 
@@ -2732,8 +2607,8 @@ class LazyFrame:
             thresh=thresh,
             kwargs=kwargs,
         )
-        predicate = self._schema_declared_dropna_predicate(
-            subset,
+        predicate = _workflow_columns.dropna_predicate(
+            self, subset,
             how=how,
             axis=axis,
             thresh=thresh,
@@ -2743,14 +2618,6 @@ class LazyFrame:
             if predicate == "":
                 return self
             return self._with_filter_condition(predicate)
-        if self.source.source_format == "vortex" and not kwargs:
-            normalized_how = _normalize_dropna_how(how)
-            if normalized_how == "any" and subset is not None and thresh is None:
-                target_columns = _normalize_columns((subset,))
-                if target_columns and all(_is_sql_identifier(column) for column in target_columns):
-                    return self._with_filter_condition(
-                        " AND ".join(f"{column} IS NOT NULL" for column in target_columns)
-                    )
         return self._unsupported_operation("dropna", target_ref, check=check)
 
     def astype(
@@ -2764,15 +2631,10 @@ class LazyFrame:
         """Return a scoped schema-declared cast projection when admitted."""
 
         target_ref = _normalize_astype_target(dtype=dtype, errors=errors, kwargs=kwargs)
-        projection = self._schema_declared_astype_projection(
-            dtype,
-            errors=errors,
-            kwargs=kwargs,
-        )
-        if projection is not None:
-            return self._with_rewritten_projection(projection)
-        if self.source.source_format == "vortex":
-            return self._unsupported_operation("native-vortex-cast", target_ref, check=check)
+        if not kwargs and _normalize_astype_errors(errors) == "raise":
+            result = _workflow_columns.replace(self, "astype", dtype)
+            if result is not None:
+                return result
         return self._unsupported_operation("astype", target_ref, check=check)
 
     def sample(
@@ -2876,24 +2738,19 @@ class LazyFrame:
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped explicit-key merge alias when admitted."""
 
+        if not kwargs and on is not None and left_on is None and right_on is None:
+            normalized_how = _normalize_join_how(how)
+            try:
+                columns = _join_key_names(on)
+            except (TypeError, ValueError):
+                columns = ""
+            if columns:
+                joined = self._joined_frame(other, columns, normalized_how)
+                if joined is not None:
+                    return joined
         target_ref = _normalize_merge_target(
-            other,
-            on=on,
-            left_on=left_on,
-            right_on=right_on,
-            how=how,
-            kwargs=kwargs,
+            other, on=on, left_on=left_on, right_on=right_on, how=how, kwargs=kwargs,
         )
-        if (
-            not kwargs
-            and on is not None
-            and left_on is None
-            and right_on is None
-            and self._can_lower_merge_to_join(other, on=on, how=how)
-        ):
-            joined = self.join(other, on=on, how=how, check=check)
-            if isinstance(joined, LazyFrame):
-                return joined
         return self._unsupported_operation("merge", target_ref, check=check)
 
     def concat(
@@ -2996,7 +2853,7 @@ class LazyFrame:
         check: bool = False,
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped native Vortex melt plan when explicitly or schema-inferred shaped."""
+        """Reshape explicit value columns or all non-id fields of the preceding stage."""
 
         target_ref = _normalize_melt_target(
             id_vars=id_vars,
@@ -3006,44 +2863,22 @@ class LazyFrame:
             ignore_index=ignore_index,
             kwargs=kwargs,
         )
-        effective_value_vars = value_vars
-        if effective_value_vars is None and not kwargs and ignore_index:
-            effective_value_vars = self._schema_declared_melt_value_columns(id_vars)
-        if not ignore_index and not kwargs:
-            try:
-                original_id_columns = _normalize_optional_columns(id_vars)
-                value_columns = (
-                    _normalize_columns((value_vars,))
-                    if value_vars is not None
-                    else self._schema_declared_melt_value_columns(id_vars)
-                )
-            except (TypeError, ValueError):
-                value_columns = None
-            if value_columns:
-                indexed = self.reset_index()
-                if isinstance(indexed, LazyFrame):
-                    id_columns = ("index", *original_id_columns)
-                    payload = _vortex_melt_projection_payload(
-                        id_vars=id_columns,
-                        value_vars=value_columns,
-                        var_name=var_name,
-                        value_name=value_name,
-                        kwargs=kwargs,
-                    )
-                    if payload is not None:
-                        candidate = indexed._append(WorkflowOperation("melt", (payload,)))
-                        if candidate._relation_statement() is not None:
-                            return candidate
-        if ignore_index and (
-            payload := _vortex_melt_projection_payload(
-                id_vars=id_vars,
-                value_vars=effective_value_vars,
-                var_name=var_name,
-                value_name=value_name,
-                kwargs=kwargs,
+        if not kwargs and self._can_pass_relation():
+            base = self
+            if value_vars is None:
+                value_vars = self._schema_declared_melt_value_columns(id_vars)
+            if not ignore_index:
+                indexed = self._with_row_number()
+                if indexed is None:
+                    return self._unsupported_operation("melt", target_ref, check=check)
+                base, index = indexed
+                id_vars = (index, *_normalize_optional_columns(id_vars))
+            payload = _vortex_melt_projection_payload(
+                id_vars=id_vars, value_vars=value_vars, var_name=var_name,
+                value_name=value_name, kwargs=kwargs,
             )
-        ) is not None:
-            return self._append(WorkflowOperation("melt", (payload,)))
+            if payload is not None:
+                return base._append(WorkflowOperation("melt", (payload,)))
         return self._unsupported_operation("melt", target_ref, check=check)
 
     def rolling(
@@ -3096,7 +2931,7 @@ class LazyFrame:
         target_ref = _normalize_duplicated_target(subset=subset, keep=keep, kwargs=kwargs)
         normalized_keep = _normalize_duplicate_keep_value(keep)
         if not kwargs and normalized_keep in {"first", "last", "false"}:
-            columns = self._duplicate_mask_projection_columns(subset)
+            columns = self._duplicate_keys(subset)
             if columns is not None:
                 return self._append(
                     WorkflowOperation("duplicate_mask", (*columns, f"keep={normalized_keep}"))
@@ -3161,7 +2996,8 @@ class LazyFrame:
             not kwargs
             and dropna is True
             and len(normalized_columns) == 1
-            and self._can_append_nunique(normalized_columns[0])
+            and _is_sql_identifier(normalized_columns[0])
+            and self._can_pass_relation()
         ):
             return self.agg(unique_count=count_distinct(normalized_columns[0]))
         return self._unsupported_operation("nunique", target_ref, check=check)
@@ -3183,7 +3019,8 @@ class LazyFrame:
             kwargs=kwargs,
         )
         normalized_columns = _normalize_columns(columns)
-        if not kwargs and self._can_append_value_counts(normalized_columns):
+        if (not kwargs and normalized_columns and all(_is_sql_identifier(c) for c in normalized_columns)
+                and self._can_pass_relation()):
             frame = self
             if dropna:
                 frame = self._with_filter_condition(
@@ -3328,9 +3165,10 @@ class LazyFrame:
             and limit is None
             and _normalize_dropna_axis(axis) in {"rows", "columns"}
             and not inplace
-            and (projection := self._schema_declared_fillna_projection(value))
         ):
-            return self._with_rewritten_projection(projection)
+            result = _workflow_columns.replace(self, "fillna", value)
+            if result is not None:
+                return result
         return self._unsupported_operation("fillna", target_ref, check=check)
 
     def fill_null(
@@ -3364,7 +3202,7 @@ class LazyFrame:
         """Return a bounded schema-declared `IS NULL` mask projection when admitted."""
 
         target_ref = _normalize_null_mask_target(columns)
-        if projection := self._schema_declared_null_mask_projection(columns, is_not=False):
+        if projection := _workflow_columns.null_mask(self, columns, is_not=False):
             return self._with_rewritten_projection(projection)
         return self._unsupported_operation("isna", target_ref, check=check)
 
@@ -3385,7 +3223,7 @@ class LazyFrame:
         """Return a bounded schema-declared `IS NOT NULL` mask projection when admitted."""
 
         target_ref = _normalize_null_mask_target(columns)
-        if projection := self._schema_declared_null_mask_projection(columns, is_not=True):
+        if projection := _workflow_columns.null_mask(self, columns, is_not=True):
             return self._with_rewritten_projection(projection)
         return self._unsupported_operation("notna", target_ref, check=check)
 
@@ -3732,28 +3570,13 @@ class LazyFrame:
 
         if not kwargs:
             normalized_keep = _normalize_duplicate_keep_value(keep)
-            projection_columns = self._unary_projection_columns()
             try:
-                subset_columns = (
-                    projection_columns
-                    if subset is None and projection_columns is not None
-                    else _normalize_columns((subset,))
-                )
+                keys = self._duplicate_keys(subset)
             except (TypeError, ValueError):
-                subset_columns = ()
-            if (
-                normalized_keep in {"first", "last", "false"}
-                and projection_columns is not None
-                and subset_columns
-                and (subset_columns == ("*",) or all(_is_sql_identifier(column) for column in subset_columns))
-                and all(column == "*" or _is_sql_identifier(column) for column in projection_columns)
-                and (projection_columns == ("*",) or all(column in projection_columns for column in subset_columns))
-            ):
+                keys = None
+            if keys and normalized_keep in {"first", "last", "false"}:
                 return self._append(
-                    WorkflowOperation(
-                        "drop_duplicates",
-                        (*subset_columns, f"keep={normalized_keep}"),
-                    )
+                    WorkflowOperation("drop_duplicates", (*keys, f"keep={normalized_keep}"))
                 )
         target_ref = _normalize_duplicated_target(
             subset=subset,
@@ -3797,35 +3620,13 @@ class LazyFrame:
         """Materialize an explicit source-order row number unless `drop=True` is requested."""
 
         if kwargs == {"drop": True}:
-            if _workflow_index_columns(self.operations):
-                return LazyFrame(
-                    source=self.source,
-                    client=self.client,
-                    operations=_strip_index_metadata_operations(self.operations),
-                    engine_mode=self.engine_mode,
-                    resources=self.resources, resource_limits=self.resource_limits,
-                )
-            return self
+            return self._without_index_metadata()
         if not kwargs or kwargs == {"drop": False}:
-            base = LazyFrame(
-                source=self.source,
-                client=self.client,
-                operations=_strip_index_metadata_operations(self.operations),
-                engine_mode=self.engine_mode,
-                resources=self.resources, resource_limits=self.resource_limits,
-            )
-            projection_columns = base._expression_project_projection_columns(())
-            if projection_columns is not None:
-                target_column = (
-                    "index"
-                    if "index" not in projection_columns
-                    else "__shardloom_row_number"
-                )
-                payload = base._row_number_expression_project_payload(target_column)
-                if payload is not None:
-                    return base._append(WorkflowOperation("expression_project", (payload,)))
+            indexed = self._with_row_number()
+            if indexed is not None:
+                return indexed[0]
             if _workflow_index_columns(self.operations):
-                return base
+                return self._without_index_metadata()
         target_ref = _normalize_index_target("reset_index", keys=None, kwargs=kwargs)
         return self._unsupported_operation("reset-index", target_ref, check=check)
 
@@ -3882,68 +3683,21 @@ class LazyFrame:
                     f"{column_name}={expression_text}",
                     check=check,
                 )
-        if expression_project_payload := self._numeric_scalar_expression_project_payload(
-            column_name,
-            expression_sql,
-        ):
-            return self._append(
-                self._computed_projection_operation(
-                    expression_project_payload, column_name, expression_sql,
-                    source_bindings=expression_sources,
-                    resource_limits=expression_limits,
-                )
+        if self._can_pass_relation():
+            operation = WorkflowOperation(
+                "with_column", (column_name, expression_sql), expression_sources,
+                resource_limits=expression_limits,
             )
-        if expression_project_payload := self._string_replace_expression_project_payload(
-            column_name,
-            expression_sql,
-        ):
-            return self._append(
-                self._computed_projection_operation(
-                    expression_project_payload, column_name, expression_sql,
-                    source_bindings=expression_sources,
-                    resource_limits=expression_limits,
-                )
-            )
-        if (self.source.source_format == "vortex"
-                and isinstance(expression, ComplexProjectionExpression)
-                and self._can_append_projection_column(column_name, allow_vortex=True)):
-            projected = self._append(WorkflowOperation(
-                "with_column", (column_name, expression_sql), expression_sources,
-                resource_limits=expression_limits,
-            ))
-            if projected._has_structured_binary_export_shape():
-                return projected
-        if self._can_append_projection_column(column_name, allow_vortex=True):
-            return self._append(WorkflowOperation(
-                "with_column", (column_name, expression_sql), expression_sources,
-                resource_limits=expression_limits,
-            ))
-        if self.source.source_format == "vortex" and _sql_text_looks_like_cast(expression_sql):
-            return self._append(WorkflowOperation(
-                "with_column", (column_name, expression_sql), expression_sources,
-                resource_limits=expression_limits,
-            ))
+            if (not expression_sources and isinstance(expression, (ColumnExpression, PredicateExpression))
+                    and expression_sql == expression.sql):
+                node = _deferred.alias(expression._declaration, column_name)
+                if node is not None:
+                    _deferred.attach(operation, (node,))
+            return self._append(operation)
         return self._unsupported_operation(
             "with-column",
             f"{column_name}={expression_sql}",
             check=check,
-        )
-
-    def _computed_projection_operation(
-        self, payload: str, name: str, expression: str,
-        *, source_bindings: tuple[WorkflowSource, ...] = (),
-        resource_limits: ExecutionResourceLimits | None = None,
-    ) -> WorkflowOperation:
-        from ._relational_sql import computed_projection
-
-        columns = self._expression_project_projection_columns(())
-        if columns == ("*",):
-            return WorkflowOperation("with_column", (name, expression), source_bindings, resource_limits=resource_limits)
-        return WorkflowOperation(
-            "expression_project", (payload,),
-            source_bindings=source_bindings,
-            projection_sql=computed_projection(columns, name, expression) if columns is not None else None,
-            resource_limits=resource_limits,
         )
 
     def with_columns(
@@ -4054,7 +3808,7 @@ class LazyFrame:
                      bounded=normalized_bounded, spill=spill),
                 allocation, check=check,
             )
-        relational_statement = self._native_relational_statement()
+        relational_statement = self._relation_statement()
         return self.client.public_workflow_route(
             self._surface,
             **self._declared_input_kwargs(),
@@ -4176,7 +3930,7 @@ class LazyFrame:
         return WorkflowProfileReport(
             workflow=self,
             smoke_report=report,
-            schema_report=_workflow_schema_report(self, report),
+            schema_report=_inspect_sample(self, report).schema,
             limit=limit,
         )
 
@@ -4689,7 +4443,7 @@ class LazyFrame:
         allow_overwrite: bool = False,
         certification_level: str = "ingest_certified",
         check: bool = True,
-    ) -> VortexIngestSmokeReport | Result | UnsupportedWorkflowOperationReport:
+    ) -> _client.VortexIngestSmokeReport | Result | UnsupportedWorkflowOperationReport:
         """Prepare this raw local source into a caller-owned `VortexPreparedState`.
 
         When `workspace` is supplied without `target_vortex_path`, the target is derived as
@@ -4875,17 +4629,14 @@ class LazyFrame:
             raise TypeError("allow_exact_matches must be a bool")
         if tolerance is not None and (type(tolerance) is not int or not 0 <= tolerance <= (1 << 64) - 1):
             raise ValueError("as-of tolerance must be a nonnegative uint64 number of ordering-key ticks")
-        if self._relation_statement() is None or other._relation_statement() is None:
+        right_statement = other._join_reference()
+        if right_statement is None or not self._can_pass_relation():
             raise ValueError("join_asof() requires two admitted native relations")
-        right_statement = (
-            f"SELECT * FROM {other._bound_relation_source().uri}"
-            if self.client.transport == "native" else other._relation_statement()
-        )
         return self._append(WorkflowOperation(
             "join_asof",
             (other.source.uri, left_key, right_key, ",".join(left_keys), ",".join(right_keys),
              strategy, "" if tolerance is None else str(tolerance), "true" if allow_exact_matches else "false"),
-            source_bindings=_predicate_sources(other), right_statement=right_statement,
+            source_bindings=self._join_bindings(other), right_statement=right_statement,
             resource_limits=_predicate_limits(other), right_frame=other,
         ))
 
@@ -4908,67 +4659,65 @@ class LazyFrame:
         )
         if normalized_how == "cross" and normalized_condition is not None:
             raise ValueError("cross joins do not accept condition=; use filter() after join()")
-        normalized_columns = (
-            ()
-            if on is None
-            else tuple(
-                _normalize_output_column_name(column)
-                for column in _normalize_columns((on,))
-            )
+        columns = "" if on is None else _join_key_names(on)
+        joined = self._joined_frame(other, columns, normalized_how, normalized_condition, condition)
+        if joined is not None:
+            return joined
+        right_summary = _workflow_target_summary(other)
+        target = f"{normalized_how}:{columns}:{normalized_condition or ''}:{right_summary}"
+        right_vortex = (
+            other.source.source_format == "vortex" if isinstance(other, LazyFrame)
+            else _is_local_vortex_source_ref(right_summary)
         )
-        columns = ",".join(normalized_columns)
-        right_uri: str
-        right_summary: str
-        right_operations: tuple[WorkflowOperation, ...] = ()
-        right_statement: str | None = None
-        right_source_local = False
+        if self.source.source_format == "vortex" or right_vortex:
+            return self._unsupported_operation("native-vortex-join", target, check=check)
+        return self._unsupported_operation("join", target, check=check)
+
+    def _join_bindings(self, other, condition=None) -> tuple[WorkflowSource, ...]:
+        # A native join already retains its right frame in a named slot.
+        # Only an expression using that same frame needs a second name.
+        if getattr(self.client, "transport", None) == "native":
+            return _predicate_sources(condition)
+        return _predicate_sources(other, condition)
+
+    def _join_reference(self) -> str | None:
+        # The native binder retains the frame. Never expand its stages here.
+        if getattr(self.client, "transport", None) == "native":
+            return f"SELECT * FROM {self._bound_relation_source().uri}"
+        return self._relation_statement()
+
+    def _joined_frame(
+        self,
+        other: "LazyFrame | str",
+        columns: str,
+        how: str,
+        predicate: str | None = None,
+        condition: object | None = None,
+    ) -> "LazyFrame | None":
+        right_statement = None
         if isinstance(other, LazyFrame):
             if other.client is not self.client:
                 raise ValueError("joined relation belongs to another context")
             right_uri = other.source.uri
-            right_summary = other.operation_summary
-            right_operations = other.operations
-            if self.client.transport == "native":
-                right_statement = f"SELECT * FROM {other._bound_relation_source().uri}"
-            elif right_operations or other.source.relation is not None:
-                right_statement = other._relation_statement()
-            right_source_local = other._relation_statement() is not None
-            right_source_vortex = other.source.source_format == "vortex"
+            rendered = other._join_reference()
+            if rendered is None:
+                return None
+            if (other.operations or other.source.relation is not None
+                    or getattr(self.client, "transport", None) == "native"):
+                right_statement = rendered
         else:
             right_uri = _require_non_empty("join right source", other)
-            right_summary = right_uri
-            right_source_local = _source_format_for_local_source_ref(right_uri) is not None
-            right_source_vortex = _is_local_vortex_source_ref(right_uri)
-        target = f"{normalized_how}:{columns}:{normalized_condition or ''}:{right_summary}"
-        if (
-            (
-                self._relation_statement() is not None
-                and (right_source_local or right_source_vortex)
-            )
-            and (not right_operations or right_statement is not None)
-            and (normalized_columns or normalized_condition is not None or normalized_how == "cross")
-        ):
-            return self._append(
-                WorkflowOperation(
-                    "join",
-                    (
-                        right_uri,
-                        columns,
-                        columns,
-                        normalized_how,
-                        "f",
-                        "d",
-                        normalized_condition or "",
-                    ),
-                    source_bindings=_predicate_sources(other, condition),
-                    right_statement=right_statement,
-                    resource_limits=_predicate_limits(other, condition),
-                    right_frame=other if isinstance(other, LazyFrame) else None,
-                )
-            )
-        if self.source.source_format == "vortex" or right_source_vortex:
-            return self._unsupported_operation("native-vortex-join", target, check=check)
-        return self._unsupported_operation("join", target, check=check)
+            if not (_source_format_for_local_source_ref(right_uri) or _is_local_vortex_source_ref(right_uri)):
+                return None
+        if not (columns or predicate is not None or how == "cross") or not self._can_pass_relation():
+            return None
+        return self._append(WorkflowOperation(
+            "join", (right_uri, columns, columns, how, "f", "d", predicate or ""),
+            source_bindings=self._join_bindings(other, condition),
+            right_statement=right_statement,
+            resource_limits=_predicate_limits(other, condition),
+            right_frame=other if isinstance(other, LazyFrame) else None,
+        ))
 
     def group_by(self, *columns: object) -> "GroupedLazyFrame":
         """Return a grouped lazy workflow handle for scoped aggregation."""
@@ -5087,7 +4836,7 @@ class LazyFrame:
 
         values = _normalize_columns(expressions)
         target = ",".join(values)
-        if self._can_append_scalar_aggregate():
+        if self._can_pass_relation():
             return self._append(WorkflowOperation(
                 "aggregate", values, _predicate_sources(expressions),
                 resource_limits=_predicate_limits(expressions),
@@ -5154,7 +4903,7 @@ class LazyFrame:
         )
         if not values:
             raise ValueError("aggregate expressions must not be empty")
-        if self._can_append_scalar_aggregate():
+        if self._can_pass_relation():
             return self._append(WorkflowOperation(
                 "aggregate", tuple(values),
                 _predicate_sources(expressions, named_expressions),
@@ -5240,7 +4989,7 @@ class LazyFrame:
 
         values = _normalize_window_expressions(expressions)
         target = ",".join(values)
-        if self._can_append_window(values):
+        if values and self._can_pass_relation():
             return self._append(WorkflowOperation(
                 "window", values, _predicate_sources(expressions),
                 resource_limits=_predicate_limits(expressions),
@@ -5353,10 +5102,11 @@ class LazyFrame:
         normalized_checks = _normalize_columns(checks)
         parsed_checks = _parse_data_quality_checks(normalized_checks)
         if parsed_checks is not None:
-            report = self._bounded_schema_report(check=check, resources=allocation)
-            if isinstance(report, UnsupportedWorkflowOperationReport):
-                return report
-            return _workflow_data_quality_report(report, parsed_checks)
+            result = self._bounded_materialization_report(limit=100, check=check, resources=allocation)
+            if isinstance(result, UnsupportedWorkflowOperationReport):
+                return result
+            quality, _ = _classify(_inspect_sample(self, result), parsed_checks)
+            return quality
         return self._unsupported_operation(
             "data-quality",
             ",".join(normalized_checks),
@@ -5436,35 +5186,32 @@ class LazyFrame:
         report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
-        schema_report = _workflow_schema_report(self, report)
-        parsed_checks = parsed_checks or _workflow_quarantine_checks(schema_report, ())
-        quality_report = _workflow_data_quality_report(schema_report, parsed_checks)
-        rows = _workflow_quarantine_rows(schema_report, parsed_checks)
+        sample = _inspect_sample(self, report)
+        parsed_checks = parsed_checks or _default_checks(sample)
+        quality_report, flags = _classify(sample, parsed_checks, quarantine=True)
+        rows = tuple(row for row, failed in zip(sample.rows, flags) if failed)
         normalized_output_format = _normalize_optional_quarantine_output_format(
-            target_uri,
-            output_format,
+            target_uri, output_format,
         )
         sink_report: Result | None = None
-        if target_uri is not None and rows:
-            pushdown_statement = self._quarantine_pushdown_statement(
-                parsed_checks,
-                limit=limit,
-            )
-            if pushdown_statement is not None and normalized_output_format is not None:
-                sink = LazyFrame.from_sql(
-                    statement=pushdown_statement,
-                    client=self.client,
-                    source_bindings=self._declared_sources(),
-                    resources=self.resources, resource_limits=self.resource_limits,
-                ).write(
-                    target_uri,
-                    output_format=normalized_output_format,
-                    allow_overwrite=allow_overwrite,
-                    check=check,
-                    resources=allocation,
+        if target_uri is not None and rows and normalized_output_format is not None:
+            schema = sample.schema.schema_map
+            # Keep unique and invalid-column checks report-only. A supported
+            # write consumes the same bounded result that was classified.
+            if all(
+                spec.kind in {"not_null", "regex"} and spec.column in schema
+                and (spec.kind != "regex" or schema[spec.column] == "utf8")
+                and _is_sql_identifier(spec.column)
+                for spec in parsed_checks
+            ):
+                selected = _selected_sample_frame(self, report, flags, rows, allocation)
+                sink = selected.write(
+                    target_uri, output_format=normalized_output_format,
+                    allow_overwrite=allow_overwrite, check=check, resources=allocation,
                 )
-                if sink.envelope.status == "success":
-                    sink_report = sink
+                if isinstance(sink, UnsupportedWorkflowOperationReport):
+                    return sink
+                sink_report = sink
         return WorkflowQuarantineReport(
             workflow=self,
             quality_report=quality_report,
@@ -5580,7 +5327,7 @@ class LazyFrame:
         update_mode: str = "snapshot",
         output_mode: str = "snapshot",
         check: bool = False,
-    ) -> EngineSelectionPlan:
+    ) -> _client.EngineSelectionPlan:
         """Return engine selection/rejection for this lazy workflow."""
 
         return self.client.engine_selection_plan(
@@ -5611,8 +5358,18 @@ class LazyFrame:
             resources=self.resources, resource_limits=self.resource_limits,
         )
 
-    def _with_rewritten_projection(self, projection: tuple[str, ...]) -> "LazyFrame":
-        return self._append(WorkflowOperation("select", projection))
+    def _with_rewritten_projection(
+        self, projection: tuple[str, ...] | None, *, wildcard: str | None = None,
+    ) -> "LazyFrame":
+        # A declared list supports name validation while composing. When the real
+        # input is open-ended only the wildcard edit may bind that projection.
+        if projection is None:
+            if wildcard is None:
+                raise ValueError("a column edit requires a projection")
+            return self._append(WorkflowOperation("select", (wildcard,)))
+        return self._append(WorkflowOperation(
+            "select", projection, projection_sql=(wildcard,) if wildcard else None,
+        ))
 
     def _with_filter_condition(self, predicate: str) -> "LazyFrame":
         # The predicate observes this stage's values and evaluation domain.
@@ -5651,12 +5408,10 @@ class LazyFrame:
                     from .session import _session_frame
                     frame = _session_frame(self.source._session, frame)
                 return frame
-            left = self._sql_local_source_union_branch_statement()
-            right = other._sql_local_source_union_branch_statement()
-            if left is None and (complete_left := self._relation_statement()) is not None:
-                left = f"SELECT * FROM ({complete_left}) AS _sl_set_left"
-            if right is None and (complete_right := other._relation_statement()) is not None:
-                right = f"SELECT * FROM ({complete_right}) AS _sl_set_right"
+            from ._relational_sql import render_frame
+
+            left = render_frame(self, set_side="left")
+            right = render_frame(other, set_side="right")
             if left is not None and right is not None:
                 frame = LazyFrame.from_sql(
                     statement=f"{left} {keyword} {right}",
@@ -5739,108 +5494,6 @@ class LazyFrame:
             return "native-vortex-string-contains"
         return operation
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    def _has_structured_binary_export_shape(self) -> bool:
-        if self.source.source_format != "vortex":
-            return False
-        operations = [op for op in self.operations if op.kind != "set_index"]
-        if len(operations) < 1:
-            return False
-        if operations[-1].kind == "limit":
-            limit_parts = _limit_operation_parts(operations[-1].values)
-            if limit_parts is None or limit_parts[1] != "0":
-                return False
-            if int(limit_parts[0]) <= 0:
-                return False
-            operations = operations[:-1]
-        if not operations or operations[0].kind != "select":
-            return False
-        if not all(_is_sql_identifier(column) and column.lower() not in {"null", "true", "false"}
-                   for column in operations[0].values):
-            return False
-        for operation in operations[1:]:
-            if operation.kind != "with_column" or len(operation.values) != 2:
-                return False
-            name, expression = operation.values
-            if not _is_sql_identifier(name):
-                return False
-            expression_text = str(expression).strip()
-            if expression_text.startswith("ARRAY[") and expression_text.endswith("]"):
-                continue
-            if expression_text.startswith("STRUCT(") and expression_text.endswith(")"):
-                inner = expression_text[len("STRUCT(") : -1].strip()
-                try:
-                    columns = _split_projection_function_args(inner)
-                except ValueError:
-                    return False
-                if columns and all(_is_sql_identifier(column) for column in columns):
-                    continue
-            return False
-        return True
-
-    def _can_append_scalar_aggregate(self) -> bool:
-        if self._relation_statement() is not None:
-            return True
-        if _workflow_has_offset(self):
-            return False
-        if not _is_declared_local_source(self.source) and self.source.source_format != "vortex":
-            return False
-        if self.source.source_format == "vortex" and any(
-            operation.kind == "limit" for operation in self.operations
-        ):
-            return False
-        return all(
-            operation.kind not in {"select", "aggregate", "group_by", "sort"}
-            for operation in self.operations
-        )
-
-    def _can_append_group_by_aggregate(self, columns: tuple[str, ...]) -> bool:
-        if self._relation_statement() is not None:
-            return True
-        if _workflow_has_offset(self):
-            return False
-        if not _is_declared_local_source(self.source):
-            return False
-        return all(
-            operation.kind not in {"select", "aggregate", "group_by", "sort"}
-            for operation in self.operations
-        )
-
-    def _can_append_value_counts(self, columns: tuple[str, ...]) -> bool:
-        if not _is_declared_local_source(self.source):
-            return False
-        if not columns or any(not _is_sql_identifier(column) for column in columns):
-            return False
-        filter_count = sum(1 for operation in self.operations if operation.kind == "filter")
-        return filter_count <= 1 and all(
-            operation.kind == "filter" for operation in self.operations
-        )
-
-    def _can_append_nunique(self, column: str) -> bool:
-        if not _is_declared_local_source(self.source) or not _is_sql_identifier(column):
-            return False
-        filter_count = sum(1 for operation in self.operations if operation.kind == "filter")
-        return filter_count <= 1 and all(
-            operation.kind == "filter" for operation in self.operations
-        )
-
     def _explicit_set_operation_projection_columns(self) -> tuple[str, ...] | None:
         projection: tuple[str, ...] | None = None
         for operation in self.operations:
@@ -5855,111 +5508,18 @@ class LazyFrame:
         return projection
 
     def _can_append_sort(self, columns: tuple[str, ...]) -> bool:
-        if not columns:
-            return False
-        if len(set(columns)) != len(columns):
-            return False
-        if self._can_pass_relation():
-            return True
-        if any(operation.kind == "limit" for operation in self.operations):
-            return False
-        if _is_declared_local_source(self.source):
-            return all(operation.kind != "sort" for operation in self.operations)
-        if self.source.source_format == "vortex":
-            return all(
-                operation.kind in {"filter", "select", "set_index", "group_by", "aggregate", "having", "window", "join"}
-                for operation in self.operations
-            )
-        return False
-
-    def _can_append_window(self, expressions: tuple[str, ...]) -> bool:
-        if expressions and self._relation_statement() is not None:
-            return True
-        if (not (_is_declared_local_source(self.source) or self.source.source_format == "vortex")
-                or not expressions):
-            return False
-        for operation in self.operations:
-            if operation.kind in {"select", "filter", "window"}:
-                continue
-            return False
-        return True
+        return bool(columns) and len(set(columns)) == len(columns) and self._can_pass_relation()
 
     def _can_append_having(self) -> bool:
-        if self._can_pass_relation():
-            return bool(self.operations and self.operations[-1].kind == "aggregate")
-        if not _is_declared_local_source(self.source) and self.source.source_format != "vortex":
-            return False
-        saw_aggregate = False
-        for operation in self.operations:
-            if operation.kind == "aggregate":
-                saw_aggregate = True
-                continue
-            if saw_aggregate and operation.kind in {"filter", "having", "sort", "limit"}:
-                return False
-        return saw_aggregate
-
-    def _can_append_projection_column(self, column_name: str, *, allow_vortex: bool = False) -> bool:
-        if self._relation_statement() is not None:
-            return True
-        if (not _is_declared_local_source(self.source)
-                and not (allow_vortex and self.source.source_format == "vortex")):
-            return False
-        saw_join = False
-        saw_projection = False
-        for operation in self.operations:
-            if operation.kind == "join":
-                saw_join = True
-                continue
-            if operation.kind == "select":
-                saw_projection = True
-                if column_name in operation.values:
-                    return False
-            elif operation.kind == "filter":
-                continue
-            elif operation.kind == "with_column":
-                if column_name == operation.values[0]:
-                    return False
-                continue
-            elif operation.kind == "window":
-                return False
-            elif operation.kind == "having":
-                return False
-            else:
-                return False
-        if saw_join and not saw_projection:
-            return False
-        return True
-
-    def _can_lower_merge_to_join(
-        self,
-        other: "LazyFrame | str",
-        *,
-        on: object,
-        how: str,
-    ) -> bool:
-        if self._relation_statement() is None:
-            return False
-        try:
-            normalized_how = _normalize_join_how(how)
-            normalized_columns = tuple(
-                _normalize_output_column_name(column)
-                for column in _normalize_columns((on,))
-            )
-        except (TypeError, ValueError):
-            return False
-        if not normalized_columns:
-            return False
-        if isinstance(other, LazyFrame):
-            return other._relation_statement() is not None
-        return _source_format_for_local_source_ref(str(other)) is not None
+        return bool(self.operations and self.operations[-1].kind == "aggregate") and self._can_pass_relation()
 
     def _unary_projection_columns(self) -> tuple[str, ...] | None:
-        from ._relational_sql import frame_stages
+        from ._workflow_stages import visible_columns
 
-        rendered = frame_stages(self)
-        if rendered is None:
+        if not (self.source.relation is not None or _is_declared_local_source(self.source)
+                or self.source.source_format in {"vortex", "memory"}):
             return None
-        return rendered.columns if rendered.columns is not None else ("*",)
+        return visible_columns(self) or ("*",)
 
     def _expression_project_projection_columns(
         self,
@@ -5975,7 +5535,7 @@ class LazyFrame:
             return None
         return projection_columns
 
-    def _duplicate_mask_projection_columns(
+    def _duplicate_keys(
         self,
         subset: object | None,
     ) -> tuple[str, ...] | None:
@@ -5983,7 +5543,7 @@ class LazyFrame:
         if projection_columns is None:
             return None
         if subset is None:
-            return projection_columns
+            return ("*",)
         subset_columns = _normalize_columns((subset,))
         if not subset_columns or any(not _is_sql_identifier(column) for column in subset_columns):
             return None
@@ -6015,7 +5575,8 @@ class LazyFrame:
         for spec in rewrite_specs:
             kind = str(spec.get("kind", "")).strip()
             target_column = str(spec.get("target_column", "")).strip()
-            if not kind or not target_column or not _is_sql_identifier(target_column):
+            all_fields = kind == "forward_fill_null" and target_column == "*"
+            if not kind or not (all_fields or _is_sql_identifier(target_column)):
                 return None
             if kind == "row_number":
                 start = spec.get("start", 0)
@@ -6063,25 +5624,6 @@ class LazyFrame:
                         "kind": "replace_scalar",
                         "target_column": target_column,
                         "to_replace": to_replace,
-                        "replacement": replacement,
-                    }
-                )
-            elif kind == "string_replace_scalar":
-                dtype = target_dtype.strip().lower().replace("-", "_") if target_dtype else None
-                needle = spec.get("needle")
-                replacement = spec.get("replacement")
-                if (
-                    dtype not in {None, "utf8", "string", "str"}
-                    or not isinstance(needle, str)
-                    or needle == ""
-                    or not isinstance(replacement, str)
-                ):
-                    return None
-                rewrites.append(
-                    {
-                        "kind": "string_replace_scalar",
-                        "target_column": target_column,
-                        "needle": needle,
                         "replacement": replacement,
                     }
                 )
@@ -6139,51 +5681,40 @@ class LazyFrame:
         if not rewrites:
             return None
         payload = {
-            "columns": "*" if projection_columns == ("*",) else list(projection_columns),
+            # Any explicit selection has already been applied by the parent.
+            # Omitted file hints must never narrow the input of a rewrite.
+            "columns": "*",
             "rewrites": rewrites,
         }
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
-    def _row_number_expression_project_payload(
-        self,
-        target_column: str,
-    ) -> str | None:
-        projection_columns = self._expression_project_projection_columns(())
-        if projection_columns is None:
+    def _without_index_metadata(self) -> "LazyFrame":
+        if not _workflow_index_columns(self.operations):
+            return self
+        operations = tuple(op for op in self.operations if op.kind != "set_index")
+        return _dataclass_replace(self, operations=operations)
+
+    def _with_row_number(self) -> tuple["LazyFrame", str] | None:
+        base = self._without_index_metadata()
+        columns = base._unary_projection_columns()
+        if columns is None:
             return None
-        return self._expression_project_payload(
-            (
-                {
-                    "kind": "row_number",
-                    "target_column": target_column,
-                    "start": 0,
-                },
-            ),
+        target = "index" if "index" not in columns else "__shardloom_row_number"
+        payload = base._expression_project_payload(
+            ({"kind": "row_number", "target_column": target, "start": 0},),
             required_columns=(),
         )
+        if payload is None:
+            return None
+        return base._append(WorkflowOperation("expression_project", (payload,))), target
 
     def _forward_fill_null_expression_project_payload(
         self,
         limit: int | None,
     ) -> str | None:
-        projection_columns = self._expression_project_projection_columns(())
-        if projection_columns is None or projection_columns == ("*",):
-            return None
         return self._expression_project_payload(
-            tuple(
-                {
-                    "kind": "forward_fill_null",
-                    "target_column": column,
-                    "limit": limit,
-                }
-                if limit is not None
-                else {
-                    "kind": "forward_fill_null",
-                    "target_column": column,
-                }
-                for column in projection_columns
-            ),
-            required_columns=projection_columns,
+            ({"kind": "forward_fill_null", "target_column": "*", "limit": limit},),
+            required_columns=(),
         )
 
     def _replace_rewrite_specs(
@@ -6201,7 +5732,9 @@ class LazyFrame:
             replacement_map = value if isinstance(value, Mapping) else None
             for raw_column, old_value in to_replace.items():
                 column = str(raw_column).strip()
-                if not _is_sql_identifier(column) or column not in projection_columns:
+                if not _is_sql_identifier(column) or (
+                    projection_columns != ("*",) and column not in projection_columns
+                ):
                     return None
                 if isinstance(old_value, Mapping) and value is None:
                     if not old_value:
@@ -6257,7 +5790,9 @@ class LazyFrame:
             replacement_map = value if isinstance(value, Mapping) else None
             for raw_column, pattern in to_replace.items():
                 column = str(raw_column).strip()
-                if not _is_sql_identifier(column) or column not in projection_columns:
+                if not _is_sql_identifier(column) or (
+                    projection_columns != ("*",) and column not in projection_columns
+                ):
                     return None
                 if not isinstance(pattern, str) or pattern == "":
                     return None
@@ -6294,78 +5829,6 @@ class LazyFrame:
             },
         )
 
-    def _string_replace_expression_project_payload(
-        self,
-        column_name: str,
-        expression_sql: str,
-    ) -> str | None:
-        parsed = _vortex_string_replace_expression_parts(expression_sql)
-        if parsed is None:
-            return None
-        source_column, needle, replacement = parsed
-        if source_column != column_name:
-            return None
-        return self._expression_project_payload(
-            (
-                {
-                    "kind": "string_replace_scalar",
-                    "target_column": column_name,
-                    "needle": needle,
-                    "replacement": replacement,
-                },
-            ),
-            required_columns=(column_name,),
-        )
-
-    def _numeric_scalar_expression_project_payload(
-        self,
-        column_name: str,
-        expression_sql: str,
-    ) -> str | None:
-        rewrite = _numeric_scalar_assignment_rewrite_from_expression(
-            column_name,
-            expression_sql,
-        )
-        if rewrite is None:
-            return None
-        return self._expression_project_payload(
-            (rewrite,),
-            required_columns=(column_name,),
-        )
-
-    def _schema_declared_projection_columns(self) -> tuple[str, ...] | None:
-        from ._relational_sql import frame_stages
-
-        rendered = frame_stages(self)
-        if rendered is None or not rendered.columns:
-            return None
-        if any(not _is_sql_identifier(name) for name in rendered.columns):
-            return None
-        return rendered.columns
-
-    def _projection_columns_for_schema_or_explicit_selection(
-        self,
-        *,
-        allowed_operations: set[str] | None = None,
-    ) -> tuple[str, ...] | None:
-        if self.source.schema:
-            return self._declared_projection_columns(allowed_operations=allowed_operations)
-        projection_columns: tuple[str, ...] | None = None
-        for operation in self.operations:
-            if operation.kind == "select":
-                if any(not _is_sql_identifier(value) for value in operation.values):
-                    return None
-                projection_columns = operation.values
-            elif operation.kind == "set_index":
-                continue
-            elif allowed_operations is not None and operation.kind in allowed_operations:
-                continue
-            else:
-                return None
-        if not projection_columns:
-            return None
-        return projection_columns
-
     def _declared_projection_columns(
         self,
         *,
@@ -6390,116 +5853,6 @@ class LazyFrame:
                 return None
         return projection_columns
 
-    def _schema_declared_rename_projection(
-        self,
-        items: tuple[tuple[str, str], ...],
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._schema_declared_projection_columns()
-        if projection_columns is None:
-            return None
-        rename_map = dict(items)
-        if any(not _is_sql_identifier(source) for source in rename_map):
-            raise ValueError("rename source column names admit only bare SQL identifiers")
-        missing = tuple(source for source in rename_map if source not in projection_columns)
-        if missing:
-            raise ValueError(
-                "rename referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        output_names = tuple(rename_map.get(column, column) for column in projection_columns)
-        if len(set(output_names)) != len(output_names):
-            raise ValueError("rename output column names must be unique")
-        return tuple(
-            column if column == output_name else f"{column} AS {output_name}"
-            for column, output_name in zip(projection_columns, output_names)
-        )
-
-    def _schema_declared_drop_projection(
-        self,
-        columns: tuple[str, ...],
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._schema_declared_projection_columns()
-        if projection_columns is None:
-            return None
-        if any(not _is_sql_identifier(column) for column in columns):
-            return None
-        missing = tuple(column for column in columns if column not in projection_columns)
-        if missing:
-            raise ValueError(
-                "drop referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        remaining = tuple(column for column in projection_columns if column not in set(columns))
-        if not remaining:
-            raise ValueError("drop must leave at least one projected column")
-        return remaining
-
-    def _schema_declared_fillna_projection(
-        self,
-        value: object | None,
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._schema_declared_projection_columns()
-        if projection_columns is None or value is None:
-            return None
-        if isinstance(value, Mapping):
-            if not value:
-                return None
-            fill_values: dict[str, str] = {}
-            for raw_column, raw_value in value.items():
-                column = _require_non_empty("fillna column", raw_column)
-                if not _is_sql_identifier(column):
-                    raise ValueError("fillna column names admit only bare SQL identifiers")
-                fill_literal = _sql_fillna_literal(raw_value)
-                if fill_literal is None:
-                    return None
-                fill_values[column] = fill_literal
-            missing = tuple(column for column in fill_values if column not in projection_columns)
-            if missing:
-                raise ValueError(
-                    "fillna referenced unknown declared/projection column(s): "
-                    + ", ".join(missing)
-                )
-        else:
-            fill_literal = _sql_fillna_literal(value)
-            if fill_literal is None:
-                return None
-            fill_values = {column: fill_literal for column in projection_columns}
-        return tuple(
-            f"COALESCE({column}, {fill_values[column]}) AS {column}"
-            if column in fill_values
-            else column
-            for column in projection_columns
-        )
-
-    def _schema_declared_null_mask_projection(
-        self,
-        columns: tuple[object, ...],
-        *,
-        is_not: bool,
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._schema_declared_projection_columns()
-        if projection_columns is None and not columns:
-            return None
-        target_columns = (
-            _normalize_columns(columns)
-            if columns
-            else projection_columns
-        )
-        if any(not _is_sql_identifier(column) for column in target_columns):
-            return None
-        missing = (
-            tuple(column for column in target_columns if column not in projection_columns)
-            if projection_columns is not None
-            else ()
-        )
-        if missing:
-            raise ValueError(
-                "null-mask referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        null_operator = "IS NOT NULL" if is_not else "IS NULL"
-        return tuple(f"{column} {null_operator} AS {column}" for column in target_columns)
-
     def _schema_declared_melt_value_columns(
         self,
         id_vars: object | None,
@@ -6519,81 +5872,8 @@ class LazyFrame:
                 "melt id_vars referenced unknown declared/projection column(s): "
                 + ", ".join(missing)
             )
-        value_columns = tuple(
-            column for column in projection_columns if column not in set(id_columns)
-        )
-        if not value_columns:
-            return None
-        return value_columns
-
-    def _schema_declared_dropna_predicate(
-        self,
-        subset: object | None,
-        *,
-        how: str,
-        axis: object | None,
-        thresh: int | None,
-        kwargs: Mapping[str, object],
-    ) -> str | None:
-        if kwargs:
-            return None
-        if _normalize_dropna_axis(axis) != "rows":
-            return None
-        if any(operation.kind == "limit" for operation in self.operations):
-            return None
-        normalized_how = _normalize_dropna_how(how)
-        projection_columns = self._schema_declared_projection_columns()
-        if projection_columns is None and subset is None:
-            return None
-        target_columns = _normalize_columns((subset,)) if subset is not None else projection_columns
-        if any(not _is_sql_identifier(column) for column in target_columns):
-            return None
-        missing = (
-            tuple(column for column in target_columns if column not in projection_columns)
-            if projection_columns is not None
-            else ()
-        )
-        if missing:
-            raise ValueError(
-                "dropna referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        if thresh is not None:
-            threshold = _normalize_non_negative_int("dropna thresh", thresh)
-            if threshold == 0:
-                return ""
-            return _dropna_threshold_predicate(target_columns, threshold)
-        joiner = " AND " if normalized_how == "any" else " OR "
-        return joiner.join(f"{column} IS NOT NULL" for column in target_columns)
-
-    def _schema_declared_astype_projection(
-        self,
-        dtype: object,
-        *,
-        errors: str,
-        kwargs: Mapping[str, object],
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._schema_declared_projection_columns()
-        if projection_columns is None or kwargs:
-            return None
-        normalized_errors = _normalize_astype_errors(errors)
-        if normalized_errors != "raise":
-            return None
-        dtype_map = _normalize_astype_dtype_map(dtype, projection_columns)
-        if dtype_map is None:
-            return None
-        missing = tuple(column for column in dtype_map if column not in projection_columns)
-        if missing:
-            raise ValueError(
-                "astype referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        return tuple(
-            f"CAST({column} AS {dtype_map[column]}) AS {column}"
-            if column in dtype_map
-            else column
-            for column in projection_columns
-        )
+        ids = set(id_columns)
+        return tuple(name for name in projection_columns if name not in ids)
 
     def _bounded_schema_report(
         self, *, check: bool,
@@ -6610,7 +5890,7 @@ class LazyFrame:
         report = self._bounded_materialization_report(limit=100, check=check, resources=allocation)
         if isinstance(report, UnsupportedWorkflowOperationReport):
             return report
-        return _workflow_schema_report(self, report)
+        return _inspect_sample(self, report).schema
 
     def _bounded_materialization_report(
         self,
@@ -6636,55 +5916,6 @@ class LazyFrame:
             return UnsupportedWorkflowOperationReport(report.workflow, "collect", report.envelope)
         return report
 
-    def _quarantine_pushdown_statement(
-        self,
-        checks: tuple[_WorkflowDataQualityCheckSpec, ...],
-        *,
-        limit: int,
-    ) -> str | None:
-        predicate = _quarantine_pushdown_predicate(checks)
-        if predicate is None:
-            return None
-        if _workflow_has_offset(self):
-            # The legacy quarantine helper rebuilt source/filter stages and
-            # could not preserve an offset. Keep the complete relation as the
-            # input to the quarantine filter instead of dropping that stage.
-            relation = self._relation_statement()
-            if relation is None:
-                return None
-            return (
-                f"SELECT * FROM ({relation}) AS _sl_quarantine "
-                f"WHERE {predicate} LIMIT {limit}"
-            )
-        operations: list[WorkflowOperation] = []
-        filters: list[str] = []
-        saw_select = False
-        for operation in self.operations:
-            if operation.kind == "select" and not saw_select:
-                operations.append(operation)
-                saw_select = True
-            elif operation.kind == "filter":
-                filters.append(operation.values[0])
-            elif operation.kind == "limit":
-                continue
-            else:
-                return None
-        filters.append(predicate)
-        operations.append(
-            WorkflowOperation(
-                "filter",
-                (" AND ".join(f"({value})" for value in filters),),
-            )
-        )
-        operations.append(WorkflowOperation("limit", (str(limit),)))
-        return LazyFrame(
-            source=self.source,
-            client=self.client,
-            operations=tuple(operations),
-            engine_mode=self.engine_mode,
-            resources=self.resources, resource_limits=self.resource_limits,
-        )._relation_statement()
-
     def _append_group_by_aggregate(
         self,
         columns: tuple[str, ...],
@@ -6708,314 +5939,25 @@ class LazyFrame:
 
     def _declared_sources(self) -> tuple[WorkflowSource, ...]:
         root = self.source.relation.source_bindings if self.source.relation is not None else (self.source,)
-        return (*root, *(source for operation in self.operations for source in operation.source_bindings))
+        sources = list(root)
+        for operation in self.operations:
+            # The rendered join and the retained stage must declare the same
+            # input. The staged binder names it locally, while standalone SQL
+            # refers to the retained frame by its own identifier.
+            if operation.right_frame is not None and getattr(self.client, "transport", None) == "native":
+                sources.append(operation.right_frame._bound_relation_source())
+            sources.extend(operation.source_bindings)
+        return tuple(sources)
 
     def _bound_relation_source(self) -> WorkflowSource:
         # The retained frame keeps this opaque, process-local identifier unique.
         # It is resolved as a relation by Rust and is never a filesystem path.
         return WorkflowSource("relation", f"__sl_expression_{id(self):x}", _bound_frame=self)
 
-    def _native_relational_statement(self) -> str | None:
-        """Submit every complete declaration to shared native admission."""
-        return self._relation_statement()
-
     def _relation_statement(self) -> str | None:
         """Render this complete input, including its order and limits, without I/O."""
-        from ._relational_sql import flat_order_is_safe, render_frame
-
-        if self.source.relation is not None:
-            from ._relational_sql import render_stages
-            return render_stages(self.source.relation.statement, self.operations)
-
-        if flat_order_is_safe(self.operations):
-            statement = self._sql_local_source_statement(allow_native_source=True, require_limit=False)
-            if statement is not None:
-                return statement
+        from ._relational_sql import render_frame
         return render_frame(self)
-
-
-    def _sql_local_source_statement(
-        self, *, default_limit: int | None = None, allow_native_source: bool = False,
-        require_limit: bool = True,
-    ) -> str | None:
-        if not _is_declared_local_source(self.source) and not (
-            allow_native_source and (
-                self.source.source_format == "vortex" or _is_declared_local_source(self.source)
-            )
-        ):
-            return None
-        projection_list: tuple[str, ...] | None = None
-        aggregate_list: tuple[str, ...] | None = None
-        group_by_list: tuple[str, ...] | None = None
-        literal_columns: list[tuple[str, str]] = []
-        window_expressions: list[str] = []
-        join_info: tuple[str, ...] | None = None
-        sort_key: tuple[str, tuple[str, ...], str | None] | None = None
-        distinct_requested = False
-        predicate: str | None = None
-        having: str | None = None
-        limit: str | None = None
-        limit_offset = "0"
-        for operation in self.operations:
-            if operation.kind == "select" and projection_list is None:
-                if window_expressions or distinct_requested:
-                    return None
-                if any(
-                    not _sql_fragment_admitted_for_local_source_statement(
-                        "select projection", value
-                    )
-                    for value in operation.values
-                ):
-                    return None
-                projection_list = operation.values
-            elif operation.kind == "aggregate" and aggregate_list is None:
-                if distinct_requested:
-                    return None
-                if any(
-                    not _sql_fragment_admitted_for_local_source_statement(
-                        "aggregate expression", value
-                    )
-                    for value in operation.values
-                ):
-                    return None
-                aggregate_list = operation.values
-            elif operation.kind == "group_by" and group_by_list is None:
-                if operation.grouping_clause is not None:
-                    return None  # The stage renderer owns grouping-set grammar.
-                if distinct_requested:
-                    return None
-                if any(
-                    not _sql_fragment_admitted_for_local_source_statement(
-                        "GROUP BY column", value
-                    )
-                    for value in operation.values
-                ):
-                    return None
-                group_by_list = operation.values
-            elif operation.kind == "with_column":
-                if window_expressions or distinct_requested:
-                    return None
-                if not _sql_fragment_admitted_for_local_source_statement(
-                    "computed-column expression", operation.values[1]
-                ):
-                    return None
-                literal_columns.append((operation.values[0], operation.values[1]))
-            elif operation.kind == "window":
-                if (
-                    aggregate_list is not None
-                    or group_by_list is not None
-                    or literal_columns
-                    or join_info is not None
-                    or sort_key is not None
-                    or distinct_requested
-                    or having is not None
-                    or limit is not None
-                ):
-                    return None
-                if any(
-                    not _sql_fragment_admitted_for_local_source_statement(
-                        "window expression",
-                        value,
-                        allowed_keywords=("order by",),
-                    )
-                    for value in operation.values
-                ):
-                    return None
-                window_expressions.extend(operation.values)
-            elif operation.kind == "sort" and sort_key is None:
-                sort_key = _parse_sort_operation_values(operation.values)
-                if any(
-                    not _sql_fragment_admitted_for_local_source_statement(
-                        "ORDER BY column", value
-                    )
-                    for value in sort_key[1]
-                ):
-                    return None
-            elif operation.kind == "join" and join_info is None:
-                if operation.right_statement is not None:
-                    return None
-                if (aggregate_list is not None or group_by_list is not None or distinct_requested
-                        or predicate is not None or sort_key is not None or limit is not None
-                        or projection_list is not None or literal_columns or window_expressions):
-                    # This flat SQL renderer cannot move a preceding input stage
-                    # across a join; doing so can change rows and null extension.
-                    return None
-                join_info = operation.values  # type: ignore[assignment]
-            elif operation.kind == "distinct" and not distinct_requested:
-                if limit is not None:
-                    return None
-                distinct_requested = True
-            elif operation.kind == "filter" and predicate is None:
-                if (
-                    aggregate_list is not None
-                    or group_by_list is not None
-                    or distinct_requested
-                    or having is not None
-                    or sort_key is not None
-                    or window_expressions
-                    or limit is not None
-                ):
-                    return None
-                predicate = _rewrite_predicate_with_computed_columns(
-                    operation.values[0],
-                    tuple(literal_columns),
-                )
-            elif operation.kind == "having" and having is None:
-                if aggregate_list is None or sort_key is not None or limit is not None:
-                    return None
-                having = operation.values[0]
-            elif operation.kind == "limit" and limit is None:
-                limit_parts = _limit_operation_parts(operation.values)
-                if limit_parts is None:
-                    return None
-                limit, limit_offset = limit_parts
-            else:
-                return None
-        if limit is None:
-            if default_limit is None and require_limit:
-                return None
-            if default_limit is not None:
-                limit = str(default_limit)
-                limit_offset = "0"
-        limit_clause = (
-            f" LIMIT {limit}"
-            + (f" OFFSET {limit_offset}" if limit is not None and limit_offset != "0" else "")
-            if limit is not None
-            else ""
-        )
-        if group_by_list is not None and aggregate_list is None:
-            return None
-        if join_info is not None:
-            if len(join_info) == 6:
-                right_uri, left_key, right_key, how, left_alias, right_alias = join_info
-                join_condition = ""
-            elif len(join_info) == 7:
-                (
-                    right_uri,
-                    left_key,
-                    right_key,
-                    how,
-                    left_alias,
-                    right_alias,
-                    join_condition,
-                ) = join_info
-            else:
-                return None
-            left_keys = tuple(column for column in left_key.split(",") if column)
-            right_keys = tuple(column for column in right_key.split(",") if column)
-            if how == "cross":
-                if left_keys or right_keys or join_condition:
-                    return None
-                on_clause = ""
-            elif join_condition:
-                if left_keys or right_keys:
-                    return None
-                on_clause = f" ON {join_condition}"
-            elif len(left_keys) != len(right_keys) or not left_keys:
-                return None
-            else:
-                on_clause = " ON " + " AND ".join(
-                    f"{left_alias}.{left_column} = {right_alias}.{right_column}"
-                    for left_column, right_column in zip(left_keys, right_keys)
-                )
-            if aggregate_list is not None:
-                if projection_list is not None or literal_columns or window_expressions:
-                    return None
-                if group_by_list is not None:
-                    select_clause = ",".join((*group_by_list, *aggregate_list))
-                    group_by_clause = f" GROUP BY {','.join(group_by_list)}"
-                else:
-                    select_clause = ",".join(aggregate_list)
-                    group_by_clause = ""
-            else:
-                if (
-                    projection_list is None
-                    or group_by_list is not None
-                    or having is not None
-                    or window_expressions
-                ):
-                    return None
-                select_values = list(projection_list)
-                select_values.extend(
-                    f"{literal} AS {column}" for column, literal in literal_columns
-                )
-                select_clause = ",".join(select_values)
-                group_by_clause = ""
-            order_by_clause = ""
-            if sort_key is not None:
-                direction, columns, null_ordering = sort_key
-                order_by_clause = _format_order_by_clause(
-                    columns,
-                    direction,
-                    null_ordering,
-                )
-            source_uri = _quote_sql_local_source_path(self.source.uri)
-            right_source_uri = _quote_sql_local_source_path(right_uri)
-            join_keyword = _sql_join_keyword(how)
-            select_keyword = "SELECT DISTINCT" if distinct_requested else "SELECT"
-            return (
-                f"{select_keyword} {select_clause} FROM {source_uri} AS {left_alias} "
-                f"{join_keyword} {right_source_uri} AS {right_alias}"
-                f"{on_clause}"
-                f"{_optional_sql_where_clause(predicate)}{group_by_clause}"
-                f"{_optional_sql_having_clause(having)}{order_by_clause}{limit_clause}"
-            )
-        if projection_list is not None:
-            if aggregate_list is not None or group_by_list is not None:
-                return None
-            select_values = list(projection_list)
-            select_values.extend(
-                f"{literal} AS {column}" for column, literal in literal_columns
-            )
-            select_values.extend(window_expressions)
-            select_clause = ",".join(select_values)
-            group_by_clause = ""
-        elif aggregate_list is not None:
-            if literal_columns or window_expressions:
-                return None
-            if group_by_list is not None:
-                select_clause = ",".join((*group_by_list, *aggregate_list))
-                group_by_clause = f" GROUP BY {','.join(group_by_list)}"
-            else:
-                select_clause = ",".join(aggregate_list)
-                group_by_clause = ""
-        else:
-            if having is not None:
-                return None
-            if literal_columns or window_expressions:
-                select_values = ["*"]
-                select_values.extend(
-                    f"{literal} AS {column}" for column, literal in literal_columns
-                )
-                select_values.extend(window_expressions)
-                select_clause = ",".join(select_values)
-            else:
-                select_clause = "*"
-            group_by_clause = ""
-        order_by_clause = ""
-        if sort_key is not None:
-            direction, columns, null_ordering = sort_key
-            order_by_clause = _format_order_by_clause(columns, direction, null_ordering)
-        source_uri = _quote_sql_local_source_path(self.source.uri)
-        select_keyword = "SELECT DISTINCT" if distinct_requested else "SELECT"
-        return (
-            f"{select_keyword} {select_clause} FROM {source_uri}"
-            f"{_optional_sql_where_clause(predicate)}{group_by_clause}"
-            f"{_optional_sql_having_clause(having)}{order_by_clause}{limit_clause}"
-        )
-
-    def _sql_local_source_union_branch_statement(self) -> str | None:
-        from ._relational_sql import flat_order_is_safe
-
-        if not flat_order_is_safe(self.operations):
-            return None
-        if any(operation.kind in {"limit", "sort"} for operation in self.operations):
-            return None
-        statement = self._sql_local_source_statement(default_limit=1, allow_native_source=True)
-        suffix = " LIMIT 1"
-        if statement is None or not statement.endswith(suffix):
-            return None
-        return statement[: -len(suffix)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -7059,13 +6001,7 @@ class GroupedLazyFrame:
         resource_limits = merge_resource_limits(
             self.resource_limits, _predicate_limits(expressions, named_expressions),
         )
-        if self.workflow._can_append_group_by_aggregate(self.columns):
-            return self.workflow._append_group_by_aggregate(
-                self.columns, tuple(values), source_bindings=source_bindings,
-                resource_limits=resource_limits,
-                grouping_clause=self.grouping_clause,
-            )
-        if self.workflow.source.source_format == "vortex":
+        if self.workflow._can_pass_relation():
             return self.workflow._append_group_by_aggregate(
                 self.columns, tuple(values), source_bindings=source_bindings,
                 resource_limits=resource_limits,
@@ -7753,48 +6689,6 @@ def column(name: object) -> ColumnExpression:
     return col(name)
 
 
-def _source_kind_from_path(uri: str | os.PathLike[str]) -> str:
-    suffix = _source_suffix_for_local_ref(uri)
-    if suffix == ".csv":
-        return "csv"
-    if suffix == ".tsv":
-        return "tsv"
-    if suffix in {".json", ".jsonl", ".ndjson"}:
-        return "json"
-    if suffix == ".parquet":
-        return "parquet"
-    if suffix in {".arrow", ".ipc", ".feather"}:
-        return "arrow-ipc"
-    if suffix == ".avro":
-        return "avro"
-    if suffix == ".orc":
-        return "orc"
-    if suffix in {".vortex", ".vtx", ".vortex-manifest"}:
-        return "vortex"
-    admitted = ".csv, .tsv, .json, .jsonl, .ndjson, .parquet, .arrow, .ipc, .feather, .avro, .orc, .vortex, .vtx, .vortex-manifest"
-    raise ValueError(
-        f"ShardLoom cannot infer a local source adapter for {uri!s}; "
-        f"admitted local source extensions are {admitted}"
-    )
-
-
-def _source_suffix_for_local_ref(uri: str | os.PathLike[str]) -> str:
-    """Return the local source suffix, stripping only admitted text compression."""
-
-    value = os.fspath(uri).lower()
-    if "://" in value or value.startswith(("s3:", "gs:", "abfs:", "abfss:")):
-        return Path(value).suffix.lower()
-    compression_suffixes = (".gz", ".zst", ".zstd")
-    text_suffixes = {".csv", ".tsv", ".json", ".jsonl", ".ndjson"}
-    for compression in compression_suffixes:
-        if value.endswith(compression):
-            base_suffix = Path(value[: -len(compression)]).suffix.lower()
-            if base_suffix in text_suffixes:
-                return base_suffix
-            break
-    return Path(value).suffix.lower()
-
-
 def read(
     uri: str | os.PathLike[str],
     *,
@@ -7821,9 +6715,9 @@ def read(
 
     source_kind = _source_kind_from_path(uri) if input_format is None else input_format
     source_kind = source_kind.strip().lower().replace("_", "-")
-    if source_kind in {"iceberg", "delta", "hudi"}:
+    if source_kind in _TABLE_SELECTORS:
         selectors = {"snapshot_id": snapshot_id, "version": version, "instant": instant}
-        expected = {"iceberg": "snapshot_id", "delta": "version", "hudi": "instant"}[source_kind]
+        expected = _TABLE_SELECTORS[source_kind]
         if schema is not None:
             raise ValueError("table sources use their authoritative schema; schema= is unsupported")
         if any(value is not None and name != expected for name, value in selectors.items()):
@@ -8311,28 +7205,6 @@ def _normalize_sql_workflow_input(
     return input_uri, normalized
 
 
-def _source_format_for_sql_input_ref(value: str) -> str | None:
-    """Infer source format from a normal Python path or SQL source literal."""
-
-    if _is_local_vortex_source_ref(value):
-        return "vortex"
-    # Keep path punctuation intact for local inputs: in particular, ``?`` can
-    # be a glob wildcard and is not a URL query delimiter here. The local
-    # suffix helper recognizes compressed text suffixes while refusing to
-    # strip compression wrappers from columnar formats. Remote URI handling
-    # remains outside local SQL input inference.
-    local_format = _source_format_for_local_source_ref(value)
-    if local_format is not None:
-        if local_format == "json":
-            suffix = _source_suffix_for_local_ref(value)
-            if suffix in {".jsonl", ".ndjson"}:
-                return suffix[1:]
-        return local_format
-    if "://" in value or value.lower().startswith(("s3:", "gs:", "abfs:", "abfss:")):
-        return None
-    return _source_format_for_local_source_ref(repr(value))
-
-
 def calendar(
     start: str | date,
     end: str | date,
@@ -8457,6 +7329,30 @@ def from_vortex_ipc(
     return _native_input_frame(
         owner, client=resolved_client, engine_mode=mode,
         resources=resources, resource_limits=resource_limits,
+    )
+
+
+def _selected_sample_frame(
+    frame: LazyFrame,
+    result: Result,
+    flags: bytes,
+    rows: tuple[Mapping[str, Any], ...],
+    allocation: ExecutionResources,
+) -> LazyFrame:
+    """Admit one completed selection through the result's existing input boundary."""
+    if result.native_result is not None:
+        backend = frame.client._native_backend_for(allocation)
+        owner = backend.selected_result(result.native_result, flags, allocation)
+        return _native_input_frame(
+            owner, client=frame.client, engine_mode=frame.engine_mode,
+            resources=allocation, resource_limits=frame.resource_limits,
+        )
+    # The process transport has already delivered typed rows. Only the
+    # selected rows cross that boundary again. Never reopen the input.
+    fields = result.result_schema
+    return _memory_rows_source(
+        tuple(python_rows(rows, fields)), schema=dict(fields), client=frame.client,
+        engine_mode=frame.engine_mode, resources=allocation, resource_limits=frame.resource_limits,
     )
 
 
@@ -8911,15 +7807,6 @@ def _limit_operation_parts(values: Sequence[str]) -> tuple[str, str] | None:
     return str(count), str(offset)
 
 
-def _workflow_has_offset(frame: LazyFrame) -> bool:
-    return any(
-        operation.kind == "limit"
-        and (parts := _limit_operation_parts(operation.values)) is not None
-        and parts[1] != "0"
-        for operation in frame.operations
-    )
-
-
 def _normalize_positive_int(name: str, value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an integer")
@@ -8961,24 +7848,6 @@ def _any_true_field(envelope: OutputEnvelope, keys: Sequence[str]) -> bool:
         if value is not None and value.strip().lower() == "true":
             return True
     return False
-
-
-def _range_row_count(start: int, end: int, step: int) -> int:
-    if step == 0:
-        raise ValueError("range step must not be zero")
-    if (step > 0 and start >= end) or (step < 0 and start <= end):
-        return 0
-    distance = end - start if step > 0 else start - end
-    stride = step if step > 0 else -step
-    return (distance + stride - 1) // stride
-
-
-def _limited_range_end(start: int, end: int, step: int, count: int) -> int:
-    if count == 0:
-        return start
-    if _range_row_count(start, end, step) <= count:
-        return end
-    return start + (step * count)
 
 
 def _validate_positive_row_count(name: str, value: object) -> None:
@@ -9136,10 +8005,6 @@ def _prepared_vortex_target_path(
     source_name = Path(source_uri).name or "source"
     stem = Path(source_name).stem or "source"
     return Path(workspace).expanduser() / f"{stem}.vortex"
-
-
-
-
 
 
 def _generated_prepared_vortex_target_path(
@@ -9717,26 +8582,6 @@ def _normalize_dropna_axis(value: object | None) -> str:
     raise ValueError("dropna axis must be 0/'index' or 1/'columns'")
 
 
-def _dropna_threshold_predicate(columns: tuple[str, ...], threshold: int) -> str | None:
-    if not columns:
-        return None
-    if threshold > len(columns):
-        column = columns[0]
-        return f"{column} IS NOT NULL AND {column} IS NULL"
-    if threshold == 1:
-        return " OR ".join(f"{column} IS NOT NULL" for column in columns)
-    if threshold == len(columns):
-        return " AND ".join(f"{column} IS NOT NULL" for column in columns)
-    if math.comb(len(columns), threshold) > 128:
-        return None
-    clauses = []
-    for group in combinations(columns, threshold):
-        clauses.append(
-            "(" + " AND ".join(f"{column} IS NOT NULL" for column in group) + ")"
-        )
-    return " OR ".join(clauses)
-
-
 def _normalize_dropna_target(
     *,
     subset: object | None,
@@ -9761,24 +8606,6 @@ def _normalize_astype_errors(value: str) -> str:
     if normalized not in {"raise", "ignore"}:
         raise ValueError("astype errors must be 'raise' or 'ignore'")
     return normalized
-
-
-def _normalize_astype_dtype_map(
-    dtype: object,
-    projection_columns: tuple[str, ...],
-) -> dict[str, str] | None:
-    if isinstance(dtype, Mapping):
-        if not dtype:
-            return None
-        dtype_map: dict[str, str] = {}
-        for raw_column, raw_dtype in dtype.items():
-            column = _require_non_empty("astype column", raw_column)
-            if not _is_sql_identifier(column):
-                raise ValueError("astype column names admit only bare SQL identifiers")
-            dtype_map[column] = _normalize_cast_dtype(raw_dtype)
-        return dtype_map
-    normalized_dtype = _normalize_cast_dtype(dtype)
-    return {column: normalized_dtype for column in projection_columns}
 
 
 def _normalize_astype_target(
@@ -9919,15 +8746,6 @@ def _normalize_sort_index_target(
     return ";".join(parts)
 
 
-def _sql_fillna_literal(value: object) -> str | None:
-    if value is None:
-        return None
-    try:
-        return _sql_literal(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _normalize_callable_transform_target(
     context: str,
     function: object,
@@ -9955,11 +8773,6 @@ def _normalize_eval_target(
     parts = [f"expr={_require_non_empty('eval expression', expr)}"]
     parts.extend(_normalize_extra_kwargs("eval", kwargs))
     return ";".join(parts)
-
-
-def _eval_numeric_scalar_assignment_rewrite(expr: object) -> dict[str, object] | None:
-    rewrites = _eval_numeric_scalar_assignment_rewrites(expr)
-    return rewrites[0] if rewrites and len(rewrites) == 1 else None
 
 
 def _eval_numeric_scalar_assignment_rewrites(
@@ -9998,26 +8811,6 @@ def _eval_numeric_scalar_assignment_rewrites(
             return None
         rewrites.append(rewrite)
     return tuple(rewrites) if rewrites else None
-
-
-def _numeric_scalar_assignment_rewrite_from_expression(
-    target_column: str,
-    expression_sql: str,
-) -> dict[str, object] | None:
-    target_column = _normalize_output_column_name(target_column)
-    try:
-        parsed = ast.parse(
-            _require_non_empty("numeric assignment expression", expression_sql),
-            mode="eval",
-        )
-    except SyntaxError:
-        return None
-    value = parsed.body
-    if not isinstance(value, ast.BinOp) or not isinstance(value.left, ast.Name):
-        return None
-    if _normalize_output_column_name(value.left.id) != target_column:
-        return None
-    return _numeric_scalar_assignment_rewrite_from_binop(target_column, value)
 
 
 def _numeric_scalar_assignment_rewrite_from_binop(
@@ -10163,6 +8956,10 @@ def _normalize_window_expressions(expressions: Sequence[object]) -> tuple[str, .
     if not values:
         raise ValueError("window expressions must not be empty")
     return tuple(values)
+
+
+def _join_key_names(value: object) -> str:
+    return ",".join(_normalize_output_column_name(name) for name in _normalize_columns((value,)))
 
 
 def _normalize_join_how(value: object) -> str:
@@ -10677,8 +9474,6 @@ def _vortex_expression_scalar_payload(
     return None
 
 
-
-
 def _sql_complex_projection_literal(value: object) -> str:
     if value is None:
         return "NULL"
@@ -10784,19 +9579,6 @@ def _expression_has_numeric_operator(value: str) -> bool:
         if char in {"+", "-"} and not _is_unary_numeric_sign(value, index, char):
             return True
     return False
-
-
-def _expression_has_temporal_difference_call(value: str) -> bool:
-    text = value.strip()
-    while text.startswith("(") and text.endswith(")"):
-        inner = text[1:-1].strip()
-        if not inner:
-            return False
-        text = inner
-    upper = text.upper()
-    return upper.startswith("DATE_DIFF_DAYS(") or upper.startswith(
-        "TIMESTAMP_DIFF_SECONDS("
-    )
 
 
 def _is_unary_numeric_sign(value: str, index: int, char: str) -> bool:
@@ -11193,29 +9975,6 @@ def _sql_string_function_projection_expression(expression: object) -> str:
     )
 
 
-def _vortex_string_replace_expression_parts(
-    expression_sql: str,
-) -> tuple[str, str, str] | None:
-    text = expression_sql.strip()
-    upper = text.upper()
-    if not upper.startswith("REPLACE(") or not text.endswith(")"):
-        return None
-    args = _split_projection_function_args(text[len("REPLACE(") : -1].strip())
-    if len(args) != 3:
-        return None
-    try:
-        column, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-        if not has_source_column or not _is_sql_identifier(column):
-            return None
-        needle = _parse_sql_string_literal_token(args[1])
-        replacement = _parse_sql_string_literal_token(args[2])
-    except (TypeError, ValueError):
-        return None
-    if needle == "":
-        return None
-    return column, needle, replacement
-
-
 def _sql_binary_helper_projection_expression(expression: object) -> str:
     if not isinstance(expression, ColumnExpression):
         raise TypeError("computed with_column requires a shardloom ColumnExpression")
@@ -11304,19 +10063,6 @@ def _sql_string_function_text_arg(value: object, name: str) -> tuple[str, bool]:
     if isinstance(value, ColumnExpression):
         return _require_non_empty(name, value.sql), True
     return _sql_string_function_literal(name, value, allow_empty=True), False
-
-
-def _normalize_string_function_text_arg_sql(raw: str) -> tuple[str, bool]:
-    text = _require_non_empty("string function argument", raw)
-    if text.startswith("'"):
-        value = _parse_sql_string_literal_token(text)
-        return (
-            _sql_string_function_literal(
-                "string function literal", value, allow_empty=True
-            ),
-            False,
-        )
-    return _normalize_string_scalar_expression_sql(text)
 
 
 def _normalize_string_scalar_expression_sql(raw: str) -> tuple[str, bool]:
@@ -12010,91 +10756,10 @@ def _normalize_in_subquery_order_by(value: object | None) -> tuple[str, ...]:
     return (_normalize_expression_column(value),)
 
 
-def _is_source_free_sql_statement(statement: str) -> bool:
-    normalized = statement.strip().rstrip(";").strip()
-    if _starts_with_sql_keyword(normalized, "values"):
-        return True
-    if _is_source_free_sql_generator_statement(normalized):
-        return True
-    return _starts_with_sql_keyword(normalized, "select") and not _contains_sql_keyword_outside_quotes(
-        normalized,
-        "from",
-    )
-
-
-def _is_source_free_sql_generator_statement(statement: str) -> bool:
-    if not _starts_with_sql_keyword(statement, "select"):
-        return False
-    select_body = statement[len("select") :].strip()
-    from_position = _find_sql_keyword_outside_quotes(select_body, "from")
-    if from_position is None:
-        return False
-    source_ref = select_body[from_position + len("from") :].strip().lower()
-    clause_positions = tuple(
-        position
-        for position in (
-            _find_sql_keyword_outside_quotes(source_ref, "where"),
-            _find_sql_keyword_outside_quotes(source_ref, "limit"),
-        )
-        if position is not None
-    )
-    if clause_positions:
-        source_ref = source_ref[: min(clause_positions)].strip()
-    return (
-        source_ref.startswith("generate_series(")
-        or source_ref.startswith("generate_series (")
-        or source_ref.startswith("range(")
-        or source_ref.startswith("range (")
-    ) and source_ref.endswith(")")
-
-
-def _is_local_source_sql_statement(statement: str) -> bool:
-    normalized = statement.strip()
-    return (
-        _starts_with_sql_keyword(normalized, "select")
-        and _contains_sql_keyword_outside_quotes(normalized, "from")
-        and any(_is_local_source_sql_ref(value) for value in _sql_source_refs(normalized))
-    )
-
-
-def _sql_statement_with_limit(statement: str, count: int) -> str:
-    """Return a normalized SQL statement with an explicit LIMIT clause."""
-
-    _validate_positive_row_count("SQL LIMIT", count)
-    normalized = statement.strip().rstrip(";").strip()
-    if not normalized:
-        raise ValueError("SQL statement must not be empty")
-    limit_index = _find_top_level_sql_keyword_outside_quotes(normalized, "limit")
-    if limit_index is not None:
-        return _cap_top_level_sql_limit(normalized, limit_index, count)
-    return f"{normalized} LIMIT {count}"
-
-
-def _cap_top_level_sql_limit(statement: str, limit_index: int, count: int) -> str:
-    limit_end = limit_index + len("limit")
-    tail = statement[limit_end:].lstrip()
-    if not tail:
-        return statement
-    digit_count = 0
-    while digit_count < len(tail) and tail[digit_count].isdigit():
-        digit_count += 1
-    if digit_count == 0:
-        return statement
-    existing_limit = int(tail[:digit_count])
-    capped_limit = min(existing_limit, count)
-    return f"{statement[:limit_index].rstrip()} LIMIT {capped_limit}{tail[digit_count:]}"
-
-
 def _workflow_has_limit(operations: Sequence[WorkflowOperation]) -> bool:
     """Whether a lazy workflow already carries a finite collect bound."""
 
     return any(operation.kind in {"limit", "tail", "sample"} for operation in operations)
-
-
-def _workflow_has_index_metadata(operations: Sequence[WorkflowOperation]) -> bool:
-    """Whether a lazy workflow carries explicit index-state metadata."""
-
-    return any(operation.kind == "set_index" for operation in operations)
 
 
 def _workflow_index_columns(operations: Sequence[WorkflowOperation]) -> tuple[str, ...]:
@@ -12137,10 +10802,6 @@ def _workflow_has_top_n_shape(operations: Sequence[WorkflowOperation]) -> bool:
     return False
 
 
-def _sql_normalized(value: str) -> str:
-    return "".join(value.strip().lower().split())
-
-
 def _sql_text_looks_like_cast(value: str) -> bool:
     normalized = value.upper()
     return "CAST(" in normalized or "TRY_CAST(" in normalized
@@ -12152,12 +10813,6 @@ def _sql_filter_looks_like_substring_contains(predicate: str) -> bool:
         (" LIKE " in normalized or " NOT LIKE " in normalized)
         and "'%" in predicate
         and "%'" in predicate
-    )
-
-
-def _sql_filter_requires_native_vortex_expression_route(predicate: str) -> bool:
-    return _sql_text_looks_like_cast(predicate) or _sql_filter_looks_like_substring_contains(
-        predicate
     )
 
 
@@ -12216,216 +10871,6 @@ def _vortex_tiny_predicate_column(predicate: str | None) -> str | None:
     return None
 
 
-def _is_local_source_sql_ref(value: str) -> bool:
-    lower = value.strip().lower()
-    if "://" in lower or lower.startswith(("s3:", "gs:", "abfs:", "abfss:")):
-        return False
-    suffix = _source_suffix_for_local_ref(lower)
-    return suffix in {
-            ".csv",
-            ".tsv",
-            ".json",
-            ".jsonl",
-            ".ndjson",
-            ".parquet",
-            ".arrow",
-            ".ipc",
-            ".feather",
-            ".avro",
-            ".orc",
-        }
-
-
-def _is_local_vortex_source_ref(value: str) -> bool:
-    lower = value.strip().lower()
-    if "://" in lower or lower.startswith(("s3:", "gs:", "abfs:", "abfss:")):
-        return False
-    return lower.endswith((".vortex", ".vtx", ".vortex-manifest"))
-
-
-def _embedded_vortex_input_uri(statement: str) -> str | None:
-    """Return the single embedded local Vortex SQL source ref, when unambiguous."""
-
-    refs = tuple(_sql_source_refs(statement))
-    if not refs or any(not _is_local_vortex_source_ref(ref) for ref in refs):
-        return None
-    unique_refs = tuple(dict.fromkeys(refs))
-    if len(unique_refs) != 1:
-        return None
-    return unique_refs[0]
-
-
-
-
-def _find_top_level_sql_phrase_span_outside_quotes(
-    statement: str,
-    phrase: str,
-) -> tuple[int, int] | None:
-    return _sql_ast.find_top_level_phrase_span(statement, phrase)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def _is_local_csv_source_ref(value: str) -> bool:
-    return _is_local_source_sql_ref(value) and _source_suffix_for_local_ref(value) == ".csv"
-
-
-def _source_format_for_local_source_ref(value: str) -> str | None:
-    if not _is_local_source_sql_ref(value):
-        return None
-    suffix = _source_suffix_for_local_ref(value)
-    if suffix == ".csv":
-        return "csv"
-    if suffix == ".tsv":
-        return "tsv"
-    if suffix in {".json", ".jsonl", ".ndjson"}:
-        return "json"
-    if suffix == ".parquet":
-        return "parquet"
-    if suffix in {".arrow", ".ipc", ".feather"}:
-        return "arrow-ipc"
-    if suffix == ".avro":
-        return "avro"
-    if suffix == ".orc":
-        return "orc"
-    return None
-
-
-def _public_workflow_input_format(source: WorkflowSource) -> str | None:
-    """Return the input format to pass to the public workflow CLI facade."""
-
-    if source.relation is not None:
-        return None
-    if source.source_format == "json":
-        suffix = _source_suffix_for_local_ref(source.uri)
-        if suffix == ".jsonl":
-            return "jsonl"
-        if suffix == ".ndjson":
-            return "ndjson"
-    return source.source_format
-
-
-def _workflow_source_bindings(sources: Sequence[WorkflowSource]) -> dict[str, dict[str, object]]:
-    """Retain each source's adapter contract across relational SQL lowering."""
-    bindings: dict[str, dict[str, object]] = {}
-    for source in sources:
-        if source._bound_frame is not None:
-            continue
-        binding: dict[str, object] = {"input_format": _public_workflow_input_format(source)}
-        if source.source_format in {"iceberg", "delta", "hudi"}:
-            binding["table_snapshot"] = dict(source.table_snapshot)
-        if source.native_input is not None:
-            binding["native_input"] = source.native_input
-        elif source.memory_input:
-            binding["memory_input"] = dict(source.memory_input)
-        elif schema := _prepare_vortex_schema_hints(source):
-            binding["source_schema"] = schema
-        previous = bindings.setdefault(source.uri, binding)
-        if previous != binding:
-            raise ValueError(f"conflicting format or schema declarations for source {source.uri!r}")
-    return bindings
-
-
-def _workflow_batch_inputs(sources: Sequence[WorkflowSource]) -> dict[str, object]:
-    inputs = {}
-    for source in sources:
-        if source.batch_input is not None:
-            prior = inputs.setdefault(source.uri, source.batch_input)
-            if prior is not source.batch_input:
-                raise ValueError("conflicting batch providers for the same source")
-    return inputs
-
-
-def _prepare_vortex_schema_hints(source: WorkflowSource) -> Mapping[str, object] | None:
-    """Return CLI schema hints only for text adapters that accept them."""
-
-    if source.source_format in {"csv", "tsv", "json", "jsonl"}:
-        return source.schema or None
-    return None
-
-
-def _public_workflow_default_execution_policy(source: WorkflowSource) -> str:
-    """Return the public workflow policy implied by the source boundary."""
-
-    return "native_vortex" if source.source_format == "vortex" else "vortex_middle"
-
-
-def _is_local_json_source_ref(value: str) -> bool:
-    return _source_format_for_local_source_ref(value) == "json"
-
-
-def _is_local_parquet_source_ref(value: str) -> bool:
-    return _source_format_for_local_source_ref(value) == "parquet"
-
-
-def _is_local_arrow_ipc_source_ref(value: str) -> bool:
-    return _source_format_for_local_source_ref(value) == "arrow-ipc"
-
-
-def _is_local_avro_source_ref(value: str) -> bool:
-    return _source_format_for_local_source_ref(value) == "avro"
-
-
-def _is_local_orc_source_ref(value: str) -> bool:
-    return _source_format_for_local_source_ref(value) == "orc"
-
-
-def _is_declared_local_source(source: WorkflowSource) -> bool:
-    uri = source.uri.strip().lower()
-    return (
-        source.source_format in {"csv", "tsv", "json", "jsonl", "parquet", "arrow-ipc", "avro", "orc", "iceberg", "delta", "hudi"}
-        and "://" not in uri
-        and not uri.startswith(("s3:", "gs:", "abfs:", "abfss:"))
-    )
-
-
-
-
-def _single_quoted_sql_strings(statement: str) -> tuple[str, ...]:
-    values: list[str] = []
-    in_quote = False
-    current: list[str] = []
-    index = 0
-    while index < len(statement):
-        char = statement[index]
-        if char != "'":
-            if in_quote:
-                current.append(char)
-            index += 1
-            continue
-        if in_quote and index + 1 < len(statement) and statement[index + 1] == "'":
-            current.append("'")
-            index += 2
-            continue
-        if in_quote:
-            values.append("".join(current))
-            current = []
-            in_quote = False
-        else:
-            current = []
-            in_quote = True
-        index += 1
-    return tuple(values)
-
-
-
-
-
-
-
-
 def _terminal_resource_kwargs(
     memory_gb: int | None,
     max_parallelism: int | None,
@@ -12460,28 +10905,12 @@ def _frame_action(frame, operation, execute, *, reuse=True):
     return execute()
 
 
-def _sql_source_refs(statement: str) -> tuple[str, ...]:
-    return _sql_ast.extract_source_refs(statement)
-
-
-def _starts_with_sql_keyword(statement: str, keyword: str) -> bool:
-    return _sql_ast.starts_with_keyword(statement, keyword)
-
-
 def _contains_sql_keyword_outside_quotes(statement: str, keyword: str) -> bool:
     return _sql_ast.contains_keyword_outside_quotes(statement, keyword)
 
 
-def _find_sql_keyword_outside_quotes(statement: str, keyword: str) -> int | None:
-    return _sql_ast.find_keyword_outside_quotes(statement, keyword)
-
-
 def _find_top_level_sql_keyword_outside_quotes(statement: str, keyword: str) -> int | None:
     return _sql_ast.find_top_level_keyword(statement, keyword)
-
-
-def _is_identifier_char(char: str) -> bool:
-    return char.isalnum() or char == "_"
 
 
 def _is_sql_identifier(value: str) -> bool:
@@ -12541,18 +10970,6 @@ def _parse_sort_operation_values(
     return direction, columns, null_ordering
 
 
-def _parse_sort_keep_policy(values: tuple[str, ...]) -> str:
-    keep_values = tuple(value.split("=", 1)[1] for value in values if value.startswith("keep="))
-    if not keep_values:
-        return "first"
-    if len(keep_values) != 1:
-        return "first"
-    keep = keep_values[0].strip().lower().replace("_", "-")
-    return keep if keep in {"first", "last", "all"} else "first"
-
-
-
-
 def _format_order_by_clause(
     columns: tuple[str, ...],
     direction: str,
@@ -12578,440 +10995,11 @@ def _sql_join_keyword(how: str) -> str:
     }[how]
 
 
-def _optional_sql_where_clause(predicate: str | None) -> str:
-    if predicate is None:
-        return ""
-    return f" WHERE {predicate}"
-
-
-def _rewrite_predicate_with_computed_columns(
-    predicate: str,
-    computed_columns: tuple[tuple[str, str], ...],
-) -> str:
-    expanded_columns: dict[str, str] = {}
-    for alias, expression in computed_columns:
-        expanded = expression
-        for prior_alias, prior_expression in expanded_columns.items():
-            expanded = _replace_sql_identifier_outside_quotes(
-                expanded,
-                prior_alias,
-                f"({prior_expression})",
-            )
-        expanded_columns[alias] = expanded
-
-    rewritten = predicate
-    for alias, expression in expanded_columns.items():
-        rewritten = _replace_sql_identifier_outside_quotes(
-            rewritten,
-            alias,
-            f"({expression})",
-        )
-    return rewritten
-
-
-def _replace_sql_identifier_outside_quotes(
-    statement: str,
-    identifier: str,
-    replacement: str,
-) -> str:
-    if not identifier or identifier not in statement:
-        return statement
-    rewritten: list[str] = []
-    in_quote = False
-    index = 0
-    while index < len(statement):
-        char = statement[index]
-        if char == "'":
-            rewritten.append(char)
-            if in_quote and index + 1 < len(statement) and statement[index + 1] == "'":
-                rewritten.append(statement[index + 1])
-                index += 2
-                continue
-            in_quote = not in_quote
-            index += 1
-            continue
-        if (
-            not in_quote
-            and statement.startswith(identifier, index)
-            and _sql_identifier_rewrite_boundary(statement, index, len(identifier))
-        ):
-            rewritten.append(replacement)
-            index += len(identifier)
-            continue
-        rewritten.append(char)
-        index += 1
-    return "".join(rewritten)
-
-
-def _sql_identifier_rewrite_boundary(
-    statement: str,
-    start: int,
-    length: int,
-) -> bool:
-    before = statement[start - 1] if start > 0 else ""
-    after_index = start + length
-    after = statement[after_index] if after_index < len(statement) else ""
-    return (
-        not _is_identifier_char(before)
-        and not _is_identifier_char(after)
-        and before != "."
-        and after != "."
-    )
-
-
-def _optional_sql_having_clause(predicate: str | None) -> str:
-    if predicate is None:
-        return ""
-    return f" HAVING {predicate}"
-
-
-def _workflow_schema_report(
-    workflow: LazyFrame,
-    smoke_report: Result,
-) -> WorkflowSchemaReport:
-    rows = smoke_report.result_rows
-    declared = dict(workflow.source.schema)
-    fields = tuple(
-        WorkflowSchemaField(
-            name=name, dtype=dtype.label, nullable=dtype.nullable,
-            declared_dtype=declared.get(name),
-            observed_non_null_count=builtins.sum(row[name] is not None for row in rows),
-            null_count=builtins.sum(row[name] is None for row in rows),
-        ) for name, dtype in smoke_report.result_schema
-    )
-    return WorkflowSchemaReport(workflow=workflow, smoke_report=smoke_report, fields=fields)
-
-
-
-
-def _infer_python_scalar_dtype(value: object) -> str:
-    if isinstance(value, bool):
-        return "bool"
-    if isinstance(value, int):
-        return "int64"
-    if isinstance(value, float):
-        return "float64"
-    if isinstance(value, str):
-        return "utf8"
-    if value is None:
-        return "null"
-    return "json"
-
-
-
-
-def _normalize_schema_dtype_token(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if temporal := parse_temporal_declaration(value):
-        return temporal
-    normalized = value.strip().lower().replace("-", "_")
-    aliases = {
-        "boolean": "bool",
-        "bool": "bool",
-        "int": "int64",
-        "integer": "int64",
-        "i64": "int64",
-        "int64": "int64",
-        "long": "int64",
-        "float": "float64",
-        "double": "float64",
-        "f64": "float64",
-        "float64": "float64",
-        "str": "utf8",
-        "string": "utf8",
-        "utf8": "utf8",
-        "date": "date32",
-        "date32": "date32",
-        "timestamp": "timestamp_micros",
-        "timestamp_micros": "timestamp_micros",
-    }
-    return aliases.get(normalized, normalized)
-
-
-def _validate_workflow_schema(
-    report: WorkflowSchemaReport,
-    expected_schema: tuple[tuple[str, str], ...],
-) -> WorkflowSchemaValidationReport:
-    observed = report.schema_map
-    expected = {
-        name: _normalize_schema_dtype_token(dtype) or dtype
-        for name, dtype in expected_schema
-    }
-    missing_fields = tuple(name for name in expected if name not in observed)
-    unexpected_fields = tuple(name for name in observed if name not in expected)
-    mismatches: list[WorkflowSchemaMismatch] = []
-    for name, expected_dtype in expected.items():
-        observed_dtype = observed.get(name)
-        if observed_dtype is not None and observed_dtype != expected_dtype:
-            mismatches.append(
-                WorkflowSchemaMismatch(
-                    field=name,
-                    expected_dtype=expected_dtype,
-                    observed_dtype=observed_dtype,
-                )
-            )
-    return WorkflowSchemaValidationReport(
-        schema_report=report,
-        expected_schema=expected_schema,
-        missing_fields=missing_fields,
-        unexpected_fields=unexpected_fields,
-        dtype_mismatches=tuple(mismatches),
-    )
-
-
-def _parse_data_quality_checks(
-    checks: tuple[str, ...],
-) -> tuple[_WorkflowDataQualityCheckSpec, ...] | None:
-    if not checks:
-        raise ValueError("data-quality checks must not be empty")
-    parsed: list[_WorkflowDataQualityCheckSpec] = []
-    for check in checks:
-        parts = check.split(":", 2)
-        if len(parts) < 2:
-            return None
-        kind = parts[0].strip().lower().replace("-", "_").replace(" ", "_")
-        column = parts[1].strip()
-        if not column:
-            return None
-        if kind in {"not_null", "non_null", "required"}:
-            if len(parts) != 2:
-                return None
-            parsed.append(_WorkflowDataQualityCheckSpec("not_null", column, check))
-        elif kind == "unique":
-            if len(parts) != 2:
-                return None
-            parsed.append(_WorkflowDataQualityCheckSpec("unique", column, check))
-        elif kind in {"regex", "matches"}:
-            if len(parts) != 3:
-                return None
-            pattern = parts[2].strip()
-            if not pattern:
-                return None
-            try:
-                re.compile(pattern)
-            except re.error:
-                return None
-            parsed.append(_WorkflowDataQualityCheckSpec("regex", column, check, pattern))
-        else:
-            return None
-    return tuple(parsed)
-
-
-def _workflow_data_quality_report(
-    schema_report: WorkflowSchemaReport,
-    checks: tuple[_WorkflowDataQualityCheckSpec, ...],
-) -> WorkflowDataQualityReport:
-    rows = schema_report.smoke_report.result_rows
-    field_names = set(schema_report.field_names)
-    schema_map = schema_report.schema_map
-    results: list[WorkflowDataQualityCheckResult] = []
-    for spec in checks:
-        kind = spec.kind
-        column = spec.column
-        raw_check = spec.raw
-        if column not in field_names:
-            results.append(
-                WorkflowDataQualityCheckResult(
-                    check=raw_check,
-                    column=column,
-                    passed=False,
-                    failing_row_count=len(rows),
-                    message=f"column {column!r} was not observed",
-                )
-            )
-            continue
-        if kind == "not_null":
-            failing = sum(1 for row in rows if row.get(column) is None)
-            results.append(
-                WorkflowDataQualityCheckResult(
-                    check=raw_check,
-                    column=column,
-                    passed=failing == 0,
-                    failing_row_count=failing,
-                    message="all rows are non-null" if failing == 0 else "null values observed",
-                )
-            )
-            continue
-        if kind == "unique":
-            seen: set[str] = set()
-            duplicate_count = 0
-            for row in rows:
-                key = _stable_quality_value_key(row.get(column))
-                if key in seen:
-                    duplicate_count += 1
-                else:
-                    seen.add(key)
-            results.append(
-                WorkflowDataQualityCheckResult(
-                    check=raw_check,
-                    column=column,
-                    passed=duplicate_count == 0,
-                    failing_row_count=duplicate_count,
-                    message="all values are unique"
-                    if duplicate_count == 0
-                    else "duplicate values observed",
-                )
-            )
-            continue
-        if kind == "regex":
-            if schema_map.get(column) != "utf8":
-                results.append(
-                    WorkflowDataQualityCheckResult(
-                        check=raw_check,
-                        column=column,
-                        passed=False,
-                        failing_row_count=len(rows),
-                        message="regex data-quality checks require utf8 values",
-                    )
-                )
-                continue
-            pattern = re.compile(spec.pattern or "")
-            failing = sum(
-                1
-                for row in rows
-                if not isinstance(row.get(column), str) or pattern.search(row[column]) is None
-            )
-            results.append(
-                WorkflowDataQualityCheckResult(
-                    check=raw_check,
-                    column=column,
-                    passed=failing == 0,
-                    failing_row_count=failing,
-                    message="all values match regex"
-                    if failing == 0
-                    else "regex mismatches or null values observed",
-                )
-            )
-    return WorkflowDataQualityReport(
-        schema_report=schema_report,
-        checks=tuple(results),
-    )
-
-
-def _workflow_quarantine_checks(
-    schema_report: WorkflowSchemaReport,
-    checks: tuple[object, ...],
-) -> tuple[_WorkflowDataQualityCheckSpec, ...]:
-    if checks:
-        normalized_checks = _normalize_columns(checks)
-        parsed = _parse_data_quality_checks(normalized_checks)
-        if parsed is None:
-            raise ValueError(
-                "quarantine checks must use supported data-quality forms such as "
-                "'not_null:column', 'unique:column', or 'regex:column:pattern'"
-            )
-        return parsed
-    return tuple(
-        _WorkflowDataQualityCheckSpec("not_null", field.name, f"not_null:{field.name}")
-        for field in schema_report.fields
-    )
-
-
-def _workflow_quarantine_rows(
-    schema_report: WorkflowSchemaReport,
-    checks: tuple[_WorkflowDataQualityCheckSpec, ...],
-) -> tuple[Mapping[str, Any], ...]:
-    rows = schema_report.smoke_report.result_rows
-    if not rows or not checks:
-        return ()
-    field_names = set(schema_report.field_names)
-    unique_value_counts: dict[str, dict[str, int]] = {}
-    regex_patterns = {
-        spec.raw: re.compile(spec.pattern or "")
-        for spec in checks
-        if spec.kind == "regex" and spec.pattern is not None
-    }
-    for spec in checks:
-        if spec.kind != "unique" or spec.column not in field_names:
-            continue
-        counts: dict[str, int] = {}
-        for row in rows:
-            key = _stable_quality_value_key(row.get(spec.column))
-            counts[key] = counts.get(key, 0) + 1
-        unique_value_counts[spec.column] = counts
-
-    quarantined: list[Mapping[str, Any]] = []
-    for row in rows:
-        failed = False
-        for spec in checks:
-            kind = spec.kind
-            column = spec.column
-            if column not in field_names:
-                failed = True
-            elif kind == "not_null":
-                failed = row.get(column) is None
-            elif kind == "unique":
-                key = _stable_quality_value_key(row.get(column))
-                failed = unique_value_counts.get(column, {}).get(key, 0) > 1
-            elif kind == "regex":
-                pattern = regex_patterns.get(spec.raw)
-                value = row.get(column)
-                failed = (
-                    not isinstance(value, str)
-                    or pattern is None
-                    or pattern.search(value) is None
-                )
-            if failed:
-                quarantined.append(row)
-                break
-    return tuple(quarantined)
-
-
-def _quarantine_pushdown_predicate(
-    checks: tuple[_WorkflowDataQualityCheckSpec, ...],
-) -> str | None:
-    if not checks or any(spec.kind not in {"not_null", "regex"} for spec in checks):
-        return None
-    predicates = []
-    for spec in checks:
-        column = spec.column
-        if not _is_sql_identifier(column):
-            return None
-        if spec.kind == "not_null":
-            predicates.append(f"{column} IS NULL")
-        elif spec.kind == "regex" and spec.pattern is not None:
-            predicates.append(
-                f"({column} IS NULL OR {column} NOT RLIKE {_sql_string_literal(spec.pattern)})"
-            )
-        else:
-            return None
-    return " OR ".join(predicates) if predicates else None
-
-
-def _normalize_optional_quarantine_output_format(
-    target_uri: str | os.PathLike[str] | None,
-    output_format: str | None,
-) -> str | None:
-    if output_format is not None:
-        return _normalize_local_output_format(output_format)
-    if target_uri is None:
-        return None
-    suffix = Path(str(target_uri)).suffix.lower()
-    if suffix in {".vortex", ".vtx"}:
-        return "vortex"
-    if suffix == ".csv":
-        return "csv"
-    if suffix == ".parquet":
-        return "parquet"
-    if suffix in {".arrow", ".ipc", ".feather"}:
-        return "arrow-ipc"
-    if suffix == ".avro":
-        return "avro"
-    if suffix == ".orc":
-        return "orc"
-    return "jsonl"
-
-
 def _optional_module(module_name: str) -> object | None:
     try:
         return importlib.import_module(module_name)
     except ModuleNotFoundError:
         return None
-
-
-def _rows_as_dicts(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return [dict(row) for row in rows]
 
 
 def _row_field_order(rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
@@ -13114,48 +11102,6 @@ def _display_cell(value: object) -> str:
     return str(value)
 
 
-def _stable_quality_value_key(value: object) -> str:
-    return repr(value)
-
-
-def _normalize_local_output_format(value: str) -> str:
-    normalized = value.strip().lower()
-    if normalized in {"json", "json-array"}:
-        return "json"
-    if normalized in {"jsonl", "json-lines", "ndjson", "inline-jsonl"}:
-        return "jsonl"
-    if normalized == "csv":
-        return "csv"
-    if normalized == "parquet":
-        return "parquet"
-    if normalized in {"arrow", "arrow-ipc", "arrow_ipc", "ipc", "feather"}:
-        return "arrow-ipc"
-    if normalized == "avro":
-        return "avro"
-    if normalized == "orc":
-        return "orc"
-    if normalized in {"vortex", "vtx"}:
-        return "vortex"
-    raise ValueError(
-        "scoped local writes currently support local JSON arrays, JSONL, CSV, and feature-gated "
-        "Parquet/Arrow IPC/Avro/ORC/Vortex only"
-    )
-
-
-def _public_write_request_for_format(output_format: str) -> str:
-    normalized = _normalize_local_output_format(output_format)
-    return {
-        "json": "write_json",
-        "jsonl": "write_jsonl",
-        "csv": "write_csv",
-        "parquet": "write_parquet",
-        "arrow-ipc": "write_arrow_ipc",
-        "avro": "write_avro",
-        "orc": "write_orc",
-        "vortex": "write_vortex",
-    }[normalized]
-
-
 def _normalize_fanout_outputs(
     outputs: Mapping[str, CommandPart] | Sequence[tuple[str, CommandPart]],
 ) -> tuple[tuple[str, CommandPart], ...]:
@@ -13218,3 +11164,19 @@ def _optional_timeout(value: object) -> float | None:
     if value is None:
         return None
     return cast(float, value)
+
+
+# Keep existing module imports available without loading reports on every request.
+if _TYPE_CHECKING:
+    from .client import (
+        EngineSelectionPlan as EngineSelectionPlan,
+        VortexIngestSmokeReport as VortexIngestSmokeReport,
+    )
+
+__getattr__, __dir__, __all__ = _deferred_exports(
+    globals(),
+    {
+        "EngineSelectionPlan": "client",
+        "VortexIngestSmokeReport": "client",
+    },
+)

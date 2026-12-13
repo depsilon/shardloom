@@ -79,8 +79,8 @@ pub(crate) fn data_type_admitted<'a>(
     Ok(convert_root(dtype, None, Some(scope))?.map(Converted::into_data_type))
 }
 
-#[allow(dead_code)]
-pub(crate) fn field_count(dtype: &DType) -> usize {
+#[cfg(test)]
+fn field_count(dtype: &DType) -> usize {
     field_count_inner(dtype, None).expect("unadmitted field_count checks no memory budget")
 }
 

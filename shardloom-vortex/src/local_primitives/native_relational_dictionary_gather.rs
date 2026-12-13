@@ -2,8 +2,11 @@
 
 use crate::{
     local_primitives::{
-        AggregateDistinctValue, NativeNumericOwner, native_capacity::ReservedVec,
-        native_relational_batch::failed, result_batch, vortex_error,
+        AggregateDistinctValue, NativeNumericOwner,
+        native_capacity::ReservedVec,
+        native_payload::{Positions, primitive_leaf},
+        native_relational_batch::failed,
+        result_batch, vortex_error,
     },
     resident_session::NativeExecutionContext,
 };
@@ -81,9 +84,7 @@ pub(super) fn try_copy<'a>(
     // Never execute a deferred code array merely to decide whether the new
     // sparse representation is worthwhile.
     if domain.len() >= count
-        && (!sparse
-            || count < 2
-            || super::numeric_gather::primitive_leaf(dictionary.codes()).is_none())
+        && (!sparse || count < 2 || primitive_leaf(dictionary.codes()).is_none())
     {
         return decline(NativeIoDecisionReason::RequiredRepresentationCopy);
     }
@@ -136,11 +137,7 @@ pub(super) fn try_copy<'a>(
     // without re-expanding a row-sized text domain. No unused source value is
     // canonicalized here; the original source domain was selected above.
     let output_values = output_values
-        .execute::<VarBinViewArray>(
-            &mut vortex::session::VortexSession::empty()
-                .with_host_allocator(allocator.clone())
-                .create_execution_ctx(),
-        )
+        .execute::<VarBinViewArray>(&mut crate::owned_buffers::construction_context(&allocator))
         .map_err(vortex_error)?
         .into_array();
     let output_codes = selected.copy_codes(dtype, &mapping, &allocator, context)?;
@@ -242,7 +239,7 @@ impl Mapping {
 }
 
 struct Selection {
-    indices: super::numeric_gather::Positions,
+    indices: Positions,
     codes: NativeNumericOwner,
     domain: usize,
 }
@@ -255,7 +252,7 @@ impl Selection {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         let mut execution = context.native_session().create_execution_ctx();
-        let indices = super::numeric_gather::Positions::new(indices, source_codes.len(), context)?;
+        let indices = Positions::gather(indices, source_codes.len(), context)?;
         let codes = source_codes
             .clone()
             .execute::<PrimitiveArray>(&mut execution)
@@ -273,7 +270,7 @@ impl Selection {
     }
 
     fn code(&self, row: usize) -> Result<Option<usize>> {
-        let Some(source) = self.indices.position(row)? else {
+        let Some(source) = self.indices.rows().at(row) else {
             return Ok(None);
         };
         let code = match self.codes.distinct_value(source)? {
@@ -293,7 +290,7 @@ impl Selection {
         context: &NativeExecutionContext<'_>,
         mut visit: impl FnMut(usize) -> Result<()>,
     ) -> Result<()> {
-        for row in 0..self.indices.len {
+        for row in 0..self.indices.rows().len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
@@ -317,7 +314,7 @@ impl Selection {
             ($type:ty) => {
                 result_batch::build_numeric_column::<$type>(
                     &code_dtype,
-                    self.indices.len,
+                    self.indices.rows().len(),
                     allocator,
                     |row| {
                         if row.is_multiple_of(1024) {

@@ -213,13 +213,13 @@ pub(super) fn prepare(
     }
     metadata.resize(bytes)?;
     let request = lowered.request;
-    native::prepared_dispatch::source_session_with_context(
-        source,
+    let (_, source) = native::prepared_dispatch::bind_source_with_context(
+        source.clone(),
         &request,
         Some(policy),
         context,
     )?;
-    if let Some(reason) = source_requirement(source, &request, &lowered.output, &root.fields)? {
+    if let Some(reason) = source_requirement(&source, &request, &lowered.output, &root.fields)? {
         return Ok(Selection::declined(reason));
     }
     let strategy = if let Some(parts) = target.partitions {
@@ -240,7 +240,7 @@ pub(super) fn prepare(
                 "aggregate_requires_typed_float_validation",
             ));
         }
-        prepare_strategy(request, source, policy, context)?
+        prepare_strategy(request, &source, policy, context)?
     };
     Ok(Selection {
         provider: Some(Prepared {

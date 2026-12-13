@@ -23,6 +23,7 @@ pub(crate) struct DatasetFile {
 
 enum Membership {
     Single,
+    #[cfg(feature = "vortex-local-primitives")]
     Selected(PathBuf),
     Directory(PathBuf),
     Glob {
@@ -45,6 +46,7 @@ pub(crate) struct LocalDataset {
 impl LocalDataset {
     /// A table protocol, rather than directory enumeration, selected these
     /// files. The table source retains and validates its metadata dependencies.
+    #[cfg(feature = "vortex-local-primitives")]
     pub(crate) fn selected<'a>(
         root: &Path,
         paths: impl Iterator<Item = &'a Path>,
@@ -72,6 +74,7 @@ impl LocalDataset {
         })
     }
 
+    #[cfg(feature = "vortex-local-primitives")]
     pub(crate) fn is_single_file(&self) -> bool {
         matches!(self.membership, Membership::Single)
     }
@@ -160,7 +163,9 @@ impl LocalDataset {
                     cancellation,
                     &mut push,
                 )?,
-                Membership::Manifest(_) | Membership::Selected(_) => unreachable!(),
+                Membership::Manifest(_) => unreachable!(),
+                #[cfg(feature = "vortex-local-primitives")]
+                Membership::Selected(_) => unreachable!(),
             }
             dataset.credit.absorb(&mut path_credit)?;
             dataset.files = paths
@@ -321,7 +326,9 @@ impl LocalDataset {
             Ok(())
         };
         match &self.membership {
-            Membership::Single | Membership::Selected(_) => return Ok(()),
+            Membership::Single => return Ok(()),
+            #[cfg(feature = "vortex-local-primitives")]
+            Membership::Selected(_) => return Ok(()),
             Membership::Manifest(identity) => {
                 identity.validate()?;
                 let base = identity
@@ -378,6 +385,7 @@ impl LocalDataset {
         let path = std::path::absolute(path).map_err(failed)?;
         let conflict = match &self.membership {
             Membership::Single => false,
+            #[cfg(feature = "vortex-local-primitives")]
             Membership::Selected(root) => {
                 let mut ancestor = path.as_path();
                 while !ancestor.try_exists().map_err(failed)? {

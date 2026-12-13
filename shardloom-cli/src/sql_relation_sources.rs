@@ -7,6 +7,8 @@ use std::sync::Arc;
 mod asof;
 #[path = "sql_relation_gap_fill.rs"]
 mod gap_fill;
+#[path = "sql_join_syntax.rs"]
+mod join;
 #[path = "sql_relation_scopes.rs"]
 pub(super) mod scopes;
 #[path = "sql_relation_unary.rs"]
@@ -274,13 +276,13 @@ pub(super) fn parse_source_clause(raw: &str) -> Result<ParsedSourceClause, Shard
     let left_raw = raw[..join_index].trim();
     let join_tail = raw[join_index + join_keyword_len..].trim();
     let on_index = find_keyword_outside_quotes_and_parentheses(join_tail, "on")?;
-    let (right_raw, join_on) = if join_type.requires_equi_on() {
+    let (right_raw, mut join_on) = if join_type.requires_equi_on() {
         let on_index = on_index.ok_or_else(|| {
             unsupported_sql_error("JOIN requires an ON predicate after its right source")
         })?;
         (
             join_tail[..on_index].trim(),
-            parse_join_on(join_tail[on_index + "on".len()..].trim())?,
+            join::parse(join_tail[on_index + "on".len()..].trim())?,
         )
     } else {
         if on_index.is_some() {
@@ -293,7 +295,6 @@ pub(super) fn parse_source_clause(raw: &str) -> Result<ParsedSourceClause, Shard
             ParsedJoinOn {
                 key_pairs: Vec::new(),
                 predicate: None,
-                predicate_family: ParsedJoinOnPredicateFamily::NotApplicable,
             },
         )
     };
@@ -316,14 +317,15 @@ pub(super) fn parse_source_clause(raw: &str) -> Result<ParsedSourceClause, Shard
             "JOIN requires distinct left and right aliases",
         ));
     }
-    if join_on
-        .key_pairs
-        .iter()
-        .any(|pair| pair.left.alias != left_alias || pair.right.alias != right_alias)
-    {
-        return Err(unsupported_sql_error(
-            "JOIN ON predicates must be ordered as <left_alias>.<column> = <right_alias>.<column>",
-        ));
+    for pair in &mut join_on.key_pairs {
+        if pair.left.alias == right_alias && pair.right.alias == left_alias {
+            std::mem::swap(&mut pair.left, &mut pair.right);
+        }
+        if pair.left.alias != left_alias || pair.right.alias != right_alias {
+            return Err(unsupported_sql_error(
+                "JOIN ON uses an unknown source alias",
+            ));
+        }
     }
     Ok(ParsedSourceClause {
         source,
@@ -334,7 +336,6 @@ pub(super) fn parse_source_clause(raw: &str) -> Result<ParsedSourceClause, Shard
             right_alias,
             key_pairs: join_on.key_pairs,
             on_predicate: join_on.predicate,
-            on_predicate_family: join_on.predicate_family,
             asof: None,
         }),
     })

@@ -29,6 +29,7 @@ pub(crate) fn payload_storage(
 }
 
 /// Logical structured payloads share intake without becoming scalar keys.
+#[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn structured_payload_storage(
     dtype: &vortex::array::dtype::DType,
 ) -> Option<&vortex::array::dtype::DType> {

@@ -3,9 +3,9 @@
 use super::{
     Aggregate, AggregateFunction, ColumnRef, ExprId, Expression, ExpressionKind, Lowered, Lowerer,
     NativeResult, NativeWindowFunction, ParsedAggregate, ParsedAggregateArgument,
-    ParsedProjectionOutput, ParsedSqlLocalSource, ParsedWindowProjection, Plan, Project, Window,
-    WindowExpression, WindowFunction, append_ordered_projection_expression, column,
-    find_projection_by_alias, map_columns, order_key, unsupported_sql_error,
+    ParsedProjectionOutput, ParsedSqlLocalSource, ParsedWindowProjection, Plan, Project,
+    WildcardEdit, Window, WindowExpression, WindowFunction, append_ordered_projection_expression,
+    column, find_projection_by_alias, map_columns, order_key, unsupported_sql_error,
 };
 use shardloom_vortex::{
     query_primitive::VortexSimpleAggregateMeasure,
@@ -27,6 +27,37 @@ pub(crate) fn validate_aliases<'a>(names: impl Iterator<Item = &'a str>) -> Nati
     Ok(())
 }
 
+/// Resolve every expression against the preceding stage before editing its
+/// slots. Neither a rename nor an assignment can see a sibling's output.
+fn edit_wildcard(
+    edit: &WildcardEdit,
+    visible: &[String],
+    expressions: &mut Vec<(String, Expression)>,
+) -> NativeResult<()> {
+    match edit {
+        WildcardEdit::Columns(changes) => {
+            *expressions = changes.apply(std::mem::take(expressions))?;
+        }
+        WildcardEdit::ReplaceOrAdd => {
+            if expressions.len() < visible.len() {
+                return Err(unsupported_sql_error(
+                    "wildcard projection lost input columns",
+                ));
+            }
+            for (name, expression) in expressions.split_off(visible.len()) {
+                if let Some((_, existing)) =
+                    expressions.iter_mut().find(|(field, _)| field == &name)
+                {
+                    *existing = expression;
+                } else {
+                    expressions.push((name, expression));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Lowerer<'_, '_> {
     fn projected_expressions(
         &mut self,
@@ -34,7 +65,7 @@ impl Lowerer<'_, '_> {
         parsed: &ParsedSqlLocalSource,
         visible: &[String],
     ) -> NativeResult<(Lowered, Vec<(String, Expression)>)> {
-        if !parsed.replace_or_add_projection {
+        if parsed.wildcard_edit.is_none() {
             validate_aliases(
                 parsed
                     .projection_order
@@ -116,19 +147,8 @@ impl Lowerer<'_, '_> {
         for (_, expression) in &mut expressions {
             map_columns(expression, &mut |name| input.resolve(name))?;
         }
-        if parsed.replace_or_add_projection {
-            // Resolve every expression against the preceding stage before replacing
-            // slots. Multiple expressions in one SELECT never see one another's values.
-            let added = expressions.split_off(visible.len());
-            for (name, expression) in added {
-                if let Some((_, existing)) =
-                    expressions.iter_mut().find(|(column, _)| column == &name)
-                {
-                    *existing = expression;
-                } else {
-                    expressions.push((name, expression));
-                }
-            }
+        if let Some(edit) = &parsed.wildcard_edit {
+            edit_wildcard(edit, visible, &mut expressions)?;
         }
         Ok((input, expressions))
     }

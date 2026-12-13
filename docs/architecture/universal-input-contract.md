@@ -117,8 +117,12 @@ and active phase plan.
     CSV/JSON/JSONL use the text SourceState adapter boundary and may carry public schema hints into
     Vortex preparation. JSONL/NDJSON remain distinct public input formats rather than being collapsed
     to generic JSON. All-null local text columns without explicit dtype default to nullable UTF-8,
-    mixed integer/float text-source numeric families promote to float64, and selected nested JSON
-    object/array values normalize as UTF-8 JSON payload strings for field-scan workflows. This is
+    and mixed integer/float text-source numeric families promote to float64. A CSV or TSV
+    field resolved as UTF-8 retains its decoded spelling, including leading zeros and
+    fractional digits. Empty and null markers keep their existing null semantics. Declare
+    UTF-8 before a decimal cast when a numeric-looking field requires exact digits.
+    Selected nested JSON object/array values normalize as UTF-8 JSON payload strings
+    for field-scan workflows. This is
     source normalization only: it does not claim recursive nested JSON query semantics or create a
     hidden Arrow-default execution model.
   - Traditional benchmark compatibility-import rows now use the same SourceState vocabulary for

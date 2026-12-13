@@ -146,31 +146,45 @@ fn parquet_join_demand_keeps_computed_projection_first_error_order() {
             .map(|name| (name.into(), column(name)))
             .to_vec();
         expressions.extend(failures);
-        join.right = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
-            input: right.scan(&[], None),
-            expressions,
-        }));
-        let prepared = prepare(
-            &[&left, &right],
-            &aggregate(VortexRelationalPlan::Join(join), false),
-        );
-        let initial = prepared.snapshot().reserved_without_source_segment_cache();
-        let error = prepared
-            .collect_jsonl(&CancellationToken::default())
-            .err()
-            .unwrap()
-            .to_string();
+        let projected = |input| {
+            VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+                input,
+                expressions: expressions.clone(),
+            }))
+        };
         let expected = if overflow_first {
             "overflow"
         } else {
             "division by zero"
         };
-        assert!(error.contains(expected), "{error}");
-        assert_eq!(prepared.snapshot().completed_executions, 0);
-        assert_eq!(
-            prepared.snapshot().reserved_without_source_segment_cache(),
-            initial
-        );
+        let check = |prepared: PreparedVortexRelational| {
+            let initial = prepared.snapshot().reserved_without_source_segment_cache();
+            let error = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .err()
+                .expect("unselected computations must still execute")
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        };
+        join.right = projected(right.scan(&[], None));
+        check(prepare(
+            &[&left, &right],
+            &aggregate(VortexRelationalPlan::Join(join.clone()), false),
+        ));
+
+        // Even a probe with no matches must run its expressions in order.
+        let fact = prepared_join_payload_fixture(&[99], &[1.]);
+        join.left = projected(fact.scan());
+        join.right = right.scan(&[], None);
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        for declaration in [plan.clone(), plan.compact_streaming()] {
+            check(prepare(&[&right], &declaration));
+        }
     }
 }
 
@@ -386,6 +400,125 @@ fn prepared_join_payload_fixture(keys: &[i64], values: &[f64]) -> Fixture {
 }
 
 #[test]
+fn prepared_join_reads_only_keys_outputs_and_unproved_validation_fields() {
+    use vortex::array::expr::stats::Stat;
+    let schema = ParquetFixture::new();
+    let file = |statistics: bool, values: [f64; 3]| {
+        let array = StructArray::new(
+            FieldNames::from(["n", "other", "text"]),
+            vec![
+                PrimitiveArray::from_iter([7_i64, 1, 8]).into_array(),
+                PrimitiveArray::from_iter([70_i64, 10, 80]).into_array(),
+                PrimitiveArray::from_iter(values).into_array(),
+            ],
+            3,
+            Validity::NonNullable,
+        )
+        .into_array();
+        Fixture::with_strategy_statistics(
+            array,
+            3,
+            vec![],
+            crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+            if statistics {
+                vec![Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
+            } else {
+                vec![]
+            },
+        )
+    };
+    for statistics in [false, true] {
+        let fact = file(statistics, [1., 2., 3.]);
+        let build = file(statistics, [-2., -5., -6.]);
+        let VortexRelationalPlan::Join(mut join) = joined(&schema, &schema, JoinKind::Inner) else {
+            unreachable!()
+        };
+        join.left = fact.scan();
+        join.right = build.scan();
+        let plan = aggregate(VortexRelationalPlan::Join(join), true);
+        let operation = prepare(&[], &plan);
+        let baseline = operation.snapshot().reserved_without_source_segment_cache();
+        for _ in 0..2 {
+            let result = operation
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                [json!({"rows":3, "sum":160.0, "min":10, "max":80})]
+            );
+            let certificate = &result.execution.native_io_certificate;
+            assert!(certificate.is_certified());
+            let mut selections = certificate
+                .file_scans
+                .contracts
+                .iter()
+                .map(|scan| {
+                    let mut columns = scan.projected_columns.clone().unwrap();
+                    columns.sort();
+                    columns
+                })
+                .collect::<Vec<_>>();
+            selections.sort_by_key(Vec::len);
+            let expected = if statistics {
+                vec![vec!["n"], vec!["n", "other"]]
+            } else {
+                vec![vec!["n", "text"], vec!["n", "other", "text"]]
+            };
+            assert_eq!(selections, expected);
+            let work = &certificate.join_work.direct_aggregate;
+            assert_eq!(work.aggregate_rows, 3);
+            assert_eq!(work.validated_cells, if statistics { 3 } else { 9 });
+            drop(result);
+            assert_eq!(
+                operation.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
+}
+
+#[test]
+fn prepared_join_column_swaps_follow_the_physical_field_and_keep_float_checks() {
+    let schema = ParquetFixture::new();
+    let fact = prepared_join_payload_fixture(&[1, 2], &[1.0, 2.0]);
+    for hidden in [f64::NAN, 3.0] {
+        let build = prepared_join_payload_fixture(&[1, 2], &[hidden, 4.0]);
+        let VortexRelationalPlan::Join(mut join) = joined(&schema, &schema, JoinKind::Inner) else {
+            unreachable!()
+        };
+        let swap = |source| project(source, &[("n", "n"), ("text", "other"), ("other", "text")]);
+        join.left = swap(fact.scan());
+        join.right = swap(build.scan());
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        let operation = prepare(&[], &plan);
+        let baseline = operation.snapshot().reserved_without_source_segment_cache();
+        let result = operation.collect_jsonl(&CancellationToken::default());
+        if hidden.is_nan() {
+            let error = result
+                .err()
+                .expect("a renamed hidden non-finite value still fails");
+            assert!(
+                error.to_string().contains("finite declared dtype"),
+                "{error}"
+            );
+            assert_eq!(operation.snapshot().completed_executions, 0);
+        } else {
+            let result = result.unwrap();
+            assert_eq!(json_rows(&result), [json!({"rows":2})]);
+            let scans = &result.execution.native_io_certificate.file_scans.contracts;
+            assert_eq!(scans.len(), 2);
+            for scan in scans {
+                assert_eq!(scan.projected_columns.as_deref().unwrap(), ["n", "text"]);
+            }
+        }
+        assert_eq!(
+            operation.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+}
+
+#[test]
 fn prepared_join_payload_mask_cannot_capture_a_later_probe_alias() {
     let fact = prepared_join_payload_fixture(&[1, 2, 3], &[1.0; 3]);
     let dimension = prepared_join_payload_fixture(&[1, 2, 3], &[2.0; 3]);
@@ -409,14 +542,19 @@ fn prepared_join_payload_mask_cannot_capture_a_later_probe_alias() {
             columns,
         }))
     };
-    for alias in ["visible", "hidden"] {
-        // The original n remains validated, but only other (n + 100) feeds
-        // the second join. Its new name can legally reuse the hidden label.
+    for (hidden, alias) in [
+        ("n", "visible"),
+        ("n", "hidden"),
+        ("text", "visible"),
+        ("text", "hidden"),
+    ] {
+        // The integer needs no value check. The float without statistics
+        // must still be checked. Neither can capture the renamed probe key.
         let first = join(
             fact.scan(),
             dimension.scan(),
             "n",
-            vec![left("n", "hidden"), left("other", "payload")],
+            vec![left(hidden, "hidden"), left("other", "payload")],
         );
         let projected = project(first, &[("payload", alias)]);
         let plan = join(
@@ -435,7 +573,7 @@ fn prepared_join_payload_mask_cannot_capture_a_later_probe_alias() {
         let NodeKind::Join { spec, .. } = &left.kind else {
             panic!("alias must be absorbed")
         };
-        assert!(spec.retained.is_some());
+        assert_eq!(spec.retained.is_some(), hidden == "text");
         assert_eq!(
             spec.visible_columns().collect::<Vec<_>>(),
             [(alias, Side::Left, "other")]
@@ -444,6 +582,134 @@ fn prepared_join_payload_mask_cannot_capture_a_later_probe_alias() {
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
         assert_eq!(json_rows(&result), [json!({"matched": 102})], "{alias}");
+    }
+}
+
+#[test]
+fn mixed_vortex_probe_narrows_only_proved_fields_and_keeps_validation() {
+    let build = ParquetFixture::new();
+    build.corrupt_chunk(0, 2);
+    for (kind, rows) in [
+        (JoinKind::Inner, 2),
+        (JoinKind::Left, 3),
+        (JoinKind::Right, 17),
+        (JoinKind::Full, 18),
+        (JoinKind::LeftSemi, 2),
+        (JoinKind::LeftAnti, 1),
+    ] {
+        let fact = prepared_join_payload_fixture(&[1, 1, 99], &[1., 2., 3.]);
+        let VortexRelationalPlan::Join(mut join) = joined(&build, &build, kind) else {
+            unreachable!()
+        };
+        join.left = fact.scan();
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        let operation = prepare(&[&build], &plan);
+        for _ in 0..2 {
+            let result = operation
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), [json!({"rows": rows})], "{kind:?}");
+            let scans = &result.execution.native_io_certificate.file_scans.contracts;
+            assert_eq!(scans.len(), 1);
+            assert_eq!(
+                scans[0].projected_columns.as_deref().unwrap(),
+                ["n", "text"],
+                "{kind:?}"
+            );
+            assert_eq!(
+                result
+                    .execution
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .columnar_projected_columns,
+                1
+            );
+        }
+    }
+
+    for (bad_key, selected) in [(1, true), (99, false)] {
+        let fact = prepared_join_payload_fixture(&[1, bad_key], &[1., f64::NAN]);
+        let VortexRelationalPlan::Join(mut join) = joined(&build, &build, JoinKind::Inner) else {
+            unreachable!()
+        };
+        join.left = fact.scan();
+        let operation = prepare(
+            &[&build],
+            &aggregate(VortexRelationalPlan::Join(join), false),
+        );
+        let result = operation.collect_jsonl(&CancellationToken::default());
+        if selected {
+            let error = result
+                .err()
+                .expect("hidden matched payload must still fail");
+            assert!(
+                error.to_string().contains("finite declared dtype"),
+                "{error}"
+            );
+            assert_eq!(operation.snapshot().completed_executions, 0);
+        } else {
+            assert_eq!(json_rows(&result.unwrap()), [json!({"rows": 1})]);
+        }
+    }
+}
+
+#[test]
+fn mixed_vortex_probe_preserves_demand_and_validation_through_unary_stages() {
+    use crate::relational_query::VortexRelationalLimit;
+
+    let build = ParquetFixture::new();
+    // No consumer needs the private build's text page.
+    build.corrupt_chunk(0, 2);
+    for hidden in [1.5, f64::NAN] {
+        let fact = prepared_join_payload_fixture(&[1, 2, 99, 3], &[0., hidden, 2., 3.]);
+        let VortexRelationalPlan::Join(mut join) = joined(&build, &build, JoinKind::Inner) else {
+            unreachable!()
+        };
+        // Swapping the two payload names must not transfer the integer proof
+        // to the float. Keep the limit on the input side of the join.
+        let renamed = project(
+            fact.scan(),
+            &[("n", "n"), ("text", "other"), ("other", "text")],
+        );
+        join.left = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+            input: renamed,
+            offset: 0,
+            count: 3,
+        }));
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        for declaration in [plan.clone(), plan.compact_streaming()] {
+            let operation = prepare(&[&build], &declaration);
+            let initial = operation.snapshot().reserved_without_source_segment_cache();
+            let result = operation.collect_jsonl(&CancellationToken::default());
+            if hidden.is_nan() {
+                let error = result.err().expect("the selected hidden float must fail");
+                assert!(error.to_string().contains("finite"), "{error}");
+                assert_eq!(operation.snapshot().completed_executions, 0);
+            } else {
+                let result = result.unwrap();
+                assert_eq!(json_rows(&result), [json!({"rows":2})]);
+                let scans = &result.execution.native_io_certificate.file_scans.contracts;
+                assert_eq!(scans.len(), 1);
+                assert_eq!(
+                    scans[0].projected_columns.as_deref().unwrap(),
+                    ["n", "text"]
+                );
+                assert_eq!(
+                    result
+                        .execution
+                        .input
+                        .as_ref()
+                        .unwrap()
+                        .columnar_projected_columns,
+                    1
+                );
+            }
+            assert_eq!(
+                operation.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        }
     }
 }
 
@@ -557,8 +823,13 @@ fn prepared_join_payload_mask_preserves_selected_and_build_validation_scopes() {
                         .join_work
                         .direct_aggregate;
                     assert_eq!(work.aggregate_rows, if direct { rows } else { 0 });
+                    // Keep the carrier and two unproved floats. The other
+                    // non-nullable integers have no selected-value errors.
+                    for scan in &result.execution.native_io_certificate.file_scans.contracts {
+                        assert_eq!(scan.projected_columns.as_deref().unwrap(), ["n", "text"]);
+                    }
                     if direct {
-                        assert_eq!((work.match_rows, work.validated_cells), (rows, rows * 6));
+                        assert_eq!((work.match_rows, work.validated_cells), (rows, rows * 3));
                     }
                     #[cfg(debug_assertions)]
                     {
@@ -566,7 +837,7 @@ fn prepared_join_payload_mask_preserves_selected_and_build_validation_scopes() {
                         assert_eq!(counts.join_output_cells, if direct { 0 } else { rows });
                         assert_eq!(
                             counts.join_payload_validation_only_cells,
-                            if direct { 0 } else { rows * 5 }
+                            if direct { 0 } else { rows * 2 }
                         );
                     }
                     drop(result);

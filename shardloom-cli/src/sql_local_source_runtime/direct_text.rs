@@ -1,9 +1,11 @@
 //! Existing scalar syntax/coercion bound to incremental native source ownership.
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+use super::parse_vortex_ingest_schema_hints;
 use super::{
     BoundTextTemporalColumn, LocalSourceReadPlan, coerce_schema_declared_json_scalar,
     parse_csv_scalar, parse_flat_json_object_with_plan, parse_schema_declared_text_scalar,
-    parse_vortex_ingest_schema_hints, schema_declared_text_arrow_dtype, split_delimited_record,
+    schema_declared_text_arrow_dtype, split_delimited_record,
     strip_utf8_bom_from_first_header_cell, unsupported_sql_error, validate_sql_identifier,
 };
 use arrow_schema::{DataType, Field, Schema};
@@ -15,8 +17,7 @@ use shardloom_exec::{
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use shardloom_vortex::universal_format_io::demanded::LocalColumnarSource;
 use shardloom_vortex::universal_format_io::text_stream::{
-    TextFraming, TextProjectedDecoder, TextRecordDecoder, TextSource, TextTypePolicy, read_header,
-    resolve_record_fields,
+    TextFraming, TextSource, TextTypePolicy, read_header, resolve_record_fields,
 };
 use std::{path::Path, sync::Arc};
 
@@ -181,161 +182,137 @@ fn prepare(
         merge: merge_types,
         coerce: coerce_inferred,
     });
+    let decoder = Arc::new(RecordDecoder {
+        delimiter,
+        header,
+        hints: Arc::clone(hints),
+    });
+    let discovery = Arc::clone(&decoder);
     let mut source = TextSource::admit_adapted(
         path,
         framing,
         delimiter.is_some(),
-        decoder(delimiter, header.clone(), Arc::clone(hints)),
+        Arc::new(move |record| discovery.decode(record, None)),
         declared,
         max_rows,
-        &header,
+        &decoder.header,
         policy,
         memory,
         cancellation,
     )?;
-    let schema_fields: Vec<String> = source
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect();
+    let schema = source.schema();
     TextSource::set_projected_decoder(
         &mut source,
-        projected_decoder(delimiter, header, schema_fields, Arc::clone(hints)),
+        Arc::new(move |record, selected| decoder.decode(record, Some((&schema, selected)))),
     )?;
     TextSource::add_header_read_bytes(&mut source, header_bytes)?;
     Ok(source)
 }
 
-fn projected_decoder(
+// Schema discovery and projected replay share the same framing, hints and
+// codecs. Only replay knows the final column type and which fields are needed.
+struct RecordDecoder {
     delimiter: Option<char>,
     header: Vec<String>,
-    schema_fields: Vec<String>,
     hints: Arc<Hints>,
-) -> TextProjectedDecoder {
-    Arc::new(move |record, projection| {
-        if let Some(delimiter) = delimiter {
+}
+
+impl RecordDecoder {
+    fn decode(
+        &self,
+        record: &str,
+        projection: Option<(&Schema, &[usize])>,
+    ) -> Result<Vec<(String, ScalarValue)>> {
+        if let Some(delimiter) = self.delimiter {
             let fields = split_delimited_record(record.trim_end_matches(['\r', '\n']), delimiter)?;
-            if fields.len() != header.len() {
+            if fields.len() != self.header.len() {
                 return Err(unsupported_sql_error("CSV row width must match its header"));
             }
-            let mut decoded = Vec::with_capacity(projection.len());
-            for &col_index in projection {
-                let (Some(name), Some(raw)) = (header.get(col_index), fields.get(col_index)) else {
-                    continue;
+            let field = |index: usize, dtype: Option<&DataType>| {
+                let name = self.header.get(index).ok_or_else(|| {
+                    unsupported_sql_error("CSV projection exceeds its header width")
+                })?;
+                let value = self.delimited_value(name, &fields[index], dtype)?;
+                Ok((name.clone(), value))
+            };
+            return match projection {
+                Some((schema, selected)) => selected
+                    .iter()
+                    .map(|&i| field(i, schema.fields().get(i).map(|f| f.data_type())))
+                    .collect(),
+                None => (0..fields.len()).map(|i| field(i, None)).collect(),
+            };
+        }
+        if !self.hints.values.is_empty() && record.trim() == "{}" {
+            return Ok(Vec::new());
+        }
+        let fields = resolve_record_fields(parse_flat_json_object_with_plan(
+            record.trim_start_matches('\u{feff}'),
+            &LocalSourceReadPlan::full("native_demanded_text_record"),
+        )?);
+        fields
+            .into_iter()
+            .map(|(name, value)| {
+                if let Some((schema, selected)) = projection
+                    && !schema
+                        .column_with_name(&name)
+                        .is_some_and(|(i, _)| selected.contains(&i))
+                {
+                    // Retain the name for source-generation checks on replay.
+                    return Ok((name, ScalarValue::Null));
+                }
+                let value = if let Some(index) = self
+                    .hints
+                    .values
+                    .iter()
+                    .position(|(column, _)| column == &name)
+                {
+                    coerce_schema_declared_json_scalar(
+                        value,
+                        &self.hints.values[index].1,
+                        &name,
+                        CONTEXT,
+                        self.hints.temporal[index]
+                            .as_ref()
+                            .map(|bound| &bound.codec),
+                    )?
+                } else {
+                    value
                 };
-                let value = parse_csv_hinted_field(name, raw, &hints)?;
-                decoded.push((name.clone(), value));
-            }
-            Ok(decoded)
-        } else {
-            if !hints.values.is_empty() && record.trim() == "{}" {
-                return Ok(Vec::new());
-            }
-            let fields = resolve_record_fields(parse_flat_json_object_with_plan(
-                record.trim_start_matches('\u{feff}'),
-                &LocalSourceReadPlan::full("native_demanded_text_record"),
-            )?);
-            fields
-                .into_iter()
-                .map(|(name, value)| {
-                    let is_projected = schema_fields
-                        .iter()
-                        .position(|field| field == &name)
-                        .is_some_and(|index| projection.contains(&index));
-                    if !is_projected {
-                        return Ok((name, ScalarValue::Null));
-                    }
-                    let value = if let Some(index) =
-                        hints.values.iter().position(|(column, _)| column == &name)
-                    {
-                        coerce_schema_declared_json_scalar(
-                            value,
-                            &hints.values[index].1,
-                            &name,
-                            CONTEXT,
-                            hints.temporal[index].as_ref().map(|bound| &bound.codec),
-                        )?
-                    } else {
-                        value
-                    };
-                    Ok((name, value))
-                })
-                .collect()
-        }
-    })
-}
-
-fn parse_csv_hinted_field(name: &str, raw: &str, hints: &Hints) -> Result<ScalarValue> {
-    if let Some(index) = hints.values.iter().position(|(column, _)| column == name) {
-        parse_schema_declared_text_scalar(
-            raw,
-            &hints.values[index].1,
-            name,
-            CONTEXT,
-            hints.temporal[index].as_ref().map(|bound| &bound.codec),
-        )
-    } else {
-        Ok(parse_csv_scalar(raw))
+                Ok((name, value))
+            })
+            .collect()
     }
-}
 
-fn decoder(delimiter: Option<char>, header: Vec<String>, hints: Arc<Hints>) -> TextRecordDecoder {
-    Arc::new(move |record| {
-        if let Some(delimiter) = delimiter {
-            let fields = split_delimited_record(record.trim_end_matches(['\r', '\n']), delimiter)?;
-            if fields.len() != header.len() {
-                return Err(unsupported_sql_error("CSV row width must match its header"));
-            }
-            header
-                .iter()
-                .zip(fields)
-                .map(|(name, raw)| {
-                    let value = if let Some(index) =
-                        hints.values.iter().position(|(column, _)| column == name)
-                    {
-                        parse_schema_declared_text_scalar(
-                            &raw,
-                            &hints.values[index].1,
-                            name,
-                            CONTEXT,
-                            hints.temporal[index].as_ref().map(|bound| &bound.codec),
-                        )?
-                    } else {
-                        parse_csv_scalar(&raw)
-                    };
-                    Ok((name.clone(), value))
-                })
-                .collect()
+    fn delimited_value(
+        &self,
+        name: &str,
+        raw: &str,
+        dtype: Option<&DataType>,
+    ) -> Result<ScalarValue> {
+        if let Some(index) = self
+            .hints
+            .values
+            .iter()
+            .position(|(column, _)| column == name)
+        {
+            parse_schema_declared_text_scalar(
+                raw,
+                &self.hints.values[index].1,
+                name,
+                CONTEXT,
+                self.hints.temporal[index]
+                    .as_ref()
+                    .map(|bound| &bound.codec),
+            )
+        } else if matches!(dtype, Some(DataType::Utf8)) {
+            // A mixed column resolved to text. Re-parsing individual tokens as
+            // numbers would round decimals and erase leading zeros in keys.
+            parse_schema_declared_text_scalar(raw, &LogicalDType::Utf8, name, CONTEXT, None)
         } else {
-            if !hints.values.is_empty() && record.trim() == "{}" {
-                return Ok(Vec::new());
-            }
-            let fields = resolve_record_fields(parse_flat_json_object_with_plan(
-                record.trim_start_matches('\u{feff}'),
-                &LocalSourceReadPlan::full("native_demanded_text_record"),
-            )?);
-            fields
-                .into_iter()
-                .map(|(name, value)| {
-                    let value = if let Some(index) =
-                        hints.values.iter().position(|(column, _)| column == &name)
-                    {
-                        coerce_schema_declared_json_scalar(
-                            value,
-                            &hints.values[index].1,
-                            &name,
-                            CONTEXT,
-                            hints.temporal[index].as_ref().map(|bound| &bound.codec),
-                        )?
-                    } else {
-                        value
-                    };
-                    Ok((name, value))
-                })
-                .collect()
+            Ok(parse_csv_scalar(raw))
         }
-    })
+    }
 }
 
 // Keep the established CSV/JSONL promotion policy. Whole JSON retains strict

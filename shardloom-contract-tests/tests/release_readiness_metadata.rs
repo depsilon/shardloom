@@ -4846,7 +4846,7 @@ fn gar_0034_a_live_hybrid_fabric_gate_remains_claim_safe() {
     let cli_caps = read_repo_file("shardloom-cli/src/status_capabilities.rs");
     assert!(cli_caps.contains("append_live_hybrid_fabric_gate_fields"));
 
-    let python_client = read_repo_file("python/src/shardloom/client.py");
+    let report = read_repo_file("python/src/shardloom/_client_planning.py");
     for required in [
         "live_hybrid_fabric_gate_schema_version",
         "live_hybrid_fabric_gate_rows",
@@ -4860,7 +4860,7 @@ fn gar_0034_a_live_hybrid_fabric_gate_remains_claim_safe() {
         "live_hybrid_fabric_gate_no_fallback_no_external_engine",
     ] {
         assert!(
-            python_client.contains(required),
+            report.contains(&format!("def {required}(")),
             "missing Python live/hybrid gate accessor {required}"
         );
     }
@@ -4974,7 +4974,7 @@ fn gar_0035_a_rest_runtime_unsupported_contract_remains_claim_safe() {
         );
     }
 
-    let python_client = read_repo_file("python/src/shardloom/client.py");
+    let report = read_repo_file("python/src/shardloom/_client_remote.py");
     for required in [
         "rest_runtime_unsupported_schema_version",
         "rest_runtime_unsupported_rows",
@@ -4990,7 +4990,7 @@ fn gar_0035_a_rest_runtime_unsupported_contract_remains_claim_safe() {
         "rest_runtime_no_server_no_fallback_no_external_engine",
     ] {
         assert!(
-            python_client.contains(required),
+            report.contains(&format!("def {required}(")),
             "missing Python REST runtime accessor {required}"
         );
     }
@@ -6218,16 +6218,16 @@ fn gar_runtime_impl_4i_scan_pushdown_completion_remains_projected() {
         );
     }
 
-    let python_client = read_repo_file("python/src/shardloom/client.py");
+    let report = read_repo_file("python/src/shardloom/_client_capability.py");
+    assert!(report.contains("class PreparedVortexScanPushdownRow:"));
     for required in [
-        "PreparedVortexScanPushdownRow",
         "prepared_vortex_scan_pushdown_status",
         "prepared_vortex_scan_pushdown_rows",
         "prepared_vortex_scan_pushdown_all_rows_no_fallback",
         "prepared_vortex_scan_pushdown_all_rows_external_engine_free",
     ] {
         assert!(
-            python_client.contains(required),
+            report.contains(&format!("def {required}(")),
             "missing Python scan-pushdown marker {required}"
         );
     }

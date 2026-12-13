@@ -133,10 +133,7 @@ impl Parser {
         // A complete registered function is a scalar node even when its return
         // type is Boolean. Sending it through predicate parsing would route a
         // composed Boolean function back here with the same unconsumed input.
-        if let Some(open) = raw.find('(')
-            && scalar_function(raw[..open].trim())
-            && matching_closing_parenthesis(raw, open)? == Some(raw.len() - 1)
-        {
+        if let Some(open) = registered_call(raw)? {
             return self.function(raw, open, id, depth);
         }
         if is_explicit_predicate_projection_shape(raw)? {
@@ -410,6 +407,16 @@ fn condition_expression(predicate: &ParsedPredicate) -> Result<Expression, Shard
         _ => return predicate.to_expression(),
     };
     Ok(Expression::new(ExprId::new("scalar.condition")?, kind))
+}
+
+pub(super) fn registered_call(raw: &str) -> Result<Option<usize>, ShardLoomError> {
+    if let Some(open) = raw.find('(')
+        && scalar_function(raw[..open].trim())
+        && matching_closing_parenthesis(raw, open)? == Some(raw.len() - 1)
+    {
+        return Ok(Some(open));
+    }
+    Ok(None)
 }
 
 fn scalar_function(name: &str) -> bool {

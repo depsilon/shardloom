@@ -21665,6 +21665,7 @@ fn sort_rows_wide_and_predicate_uses_row_idx_pushdown() {
 
 #[test]
 fn encoded_chunk_descriptor_inspects_encoded_struct_and_primitive_chunks_without_decoding() {
+    use crate::native_array_storage::VortexEncodedChunkDescriptor as Descriptor;
     use vortex::array::{
         IntoArray as _, VortexSessionExecute as _,
         arrays::{ConstantArray, DictArray, PrimitiveArray, StructArray, VarBinViewArray},
@@ -21725,10 +21726,8 @@ fn encoded_chunk_descriptor_inspects_encoded_struct_and_primitive_chunks_without
     .into_array();
     let constant = ConstantArray::new(Scalar::from(99_i64), 5).into_array();
 
-    let single = VortexEncodedChunkDescriptor::inspect(&constant);
-    assert_eq!(single.row_count, 5);
-    assert_eq!(single.fields.len(), 1);
-    assert!(single.fields[0].is_constant);
+    assert_eq!(constant.len(), 5);
+    assert_eq!(Descriptor::inspect(&constant), Some(Descriptor::Constant));
 
     let chunk = StructArray::try_new(
         FieldNames::from(["bp", "dict", "sparse", "runend", "constant"]),
@@ -21738,20 +21737,22 @@ fn encoded_chunk_descriptor_inspects_encoded_struct_and_primitive_chunks_without
     )
     .expect("struct")
     .into_array();
-    let descriptor = VortexEncodedChunkDescriptor::inspect(&chunk);
-    assert_eq!(descriptor.row_count, 5);
-    assert_eq!(descriptor.fields.len(), 5);
-    assert_eq!(descriptor.fields[0].column_name, "bp");
-    assert!(!descriptor.fields[0].is_constant);
-    assert!(descriptor.fields[0].encoding_id.contains("bitpacked"));
-    assert_eq!(descriptor.fields[1].column_name, "dict");
-    assert!(descriptor.fields[1].encoding_id.contains("dict"));
-    assert_eq!(descriptor.fields[2].column_name, "sparse");
-    assert!(descriptor.fields[2].encoding_id.contains("sparse"));
-    assert_eq!(descriptor.fields[3].column_name, "runend");
-    assert!(descriptor.fields[3].encoding_id.contains("runend"));
-    assert_eq!(descriptor.fields[4].column_name, "constant");
-    assert!(descriptor.fields[4].is_constant);
+    assert_eq!(chunk.len(), 5);
+    let expected = [
+        ("bp", "bitpacked", Descriptor::Parts),
+        ("dict", "dict", Descriptor::Serialized),
+        ("sparse", "sparse", Descriptor::Sparse),
+        ("runend", "runend", Descriptor::Serialized),
+        ("constant", "constant", Descriptor::Constant),
+    ];
+    let children = chunk.named_children();
+    assert_eq!(children.len(), expected.len());
+    for ((name, field), (column, encoding, kind)) in children.into_iter().zip(expected) {
+        assert_eq!(name.as_str(), column);
+        assert_eq!(field.len(), chunk.len());
+        assert!(field.encoding_id().as_str().contains(encoding));
+        assert_eq!(Descriptor::inspect(&field), Some(kind));
+    }
 }
 
 #[test]

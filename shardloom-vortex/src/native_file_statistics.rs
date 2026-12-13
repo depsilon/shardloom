@@ -17,7 +17,10 @@ pub(crate) struct FileStatisticsReservation {
     // Write-only builds retain this owner without reporting its size.
     #[cfg_attr(
         not(all(feature = "vortex-write", feature = "vortex-local-primitives", unix)),
-        allow(dead_code)
+        expect(
+            dead_code,
+            reason = "the writer holds the live reservation through publication"
+        )
     )]
     lease: MemoryLease,
 }

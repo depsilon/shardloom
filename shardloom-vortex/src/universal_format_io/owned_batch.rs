@@ -4,8 +4,12 @@
 //! adopt caller buffers. Producers must admit their allocations before building
 //! a batch. The ordinary public Arrow reader remains a compatibility boundary.
 
-use arrow_array::{RecordBatch, RecordBatchReader};
-use arrow_schema::{ArrowError, SchemaRef};
+use arrow_array::RecordBatch;
+#[cfg(feature = "vortex-write")]
+use arrow_array::RecordBatchReader;
+use arrow_schema::ArrowError;
+#[cfg(feature = "vortex-write")]
+use arrow_schema::SchemaRef;
 use std::{ops::Deref, sync::Arc};
 
 pub(crate) type Owner = Option<Arc<dyn Send + Sync>>;
@@ -34,6 +38,7 @@ impl OwnedBatch {
         }
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(crate) fn retain(mut self, owner: Arc<dyn Send + Sync>) -> Self {
         self.owner = Some(match self.owner.take() {
             Some(previous) => Arc::new((previous, owner)),
@@ -48,6 +53,7 @@ impl OwnedBatch {
 
     /// The caller admits any new structures/payload before this transformation.
     /// Retain the input owner on success; errors drop payload before its owner.
+    #[cfg(feature = "vortex-write")]
     pub(crate) fn map<E>(
         mut self,
         transform: impl FnOnce(&RecordBatch) -> std::result::Result<RecordBatch, E>,
@@ -71,6 +77,7 @@ impl Deref for OwnedBatch {
     }
 }
 
+#[cfg(feature = "vortex-write")]
 pub(crate) trait OwnedBatchReader: Iterator<Item = BatchResult> + Send {
     fn schema(&self) -> SchemaRef;
 }
@@ -96,8 +103,10 @@ impl OwnedBatchReader for LegacyReader {
 
 /// Explicit ordinary Arrow export. Buffer owners survive as usual; callers
 /// retaining detached metadata do not receive an internal structural guarantee.
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 pub(crate) struct ArrowReader(pub(crate) Box<dyn OwnedBatchReader>);
 
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 impl Iterator for ArrowReader {
     type Item = std::result::Result<RecordBatch, ArrowError>;
 
@@ -108,6 +117,7 @@ impl Iterator for ArrowReader {
     }
 }
 
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 impl RecordBatchReader for ArrowReader {
     fn schema(&self) -> SchemaRef {
         self.0.schema()
@@ -116,8 +126,10 @@ impl RecordBatchReader for ArrowReader {
 
 /// Metadata-only facade inside the private ingest wrapper. It is never used to
 /// execute the owned source and cannot silently masquerade as an empty source.
+#[cfg(feature = "vortex-write")]
 pub(crate) struct SchemaReader(pub(crate) SchemaRef);
 
+#[cfg(feature = "vortex-write")]
 impl Iterator for SchemaReader {
     type Item = std::result::Result<RecordBatch, ArrowError>;
 
@@ -128,6 +140,7 @@ impl Iterator for SchemaReader {
     }
 }
 
+#[cfg(feature = "vortex-write")]
 impl RecordBatchReader for SchemaReader {
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.0)

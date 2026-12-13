@@ -312,18 +312,28 @@ class ClickBenchUatTests(unittest.TestCase):
                         })
 
     def test_query_history_larger_than_active_run_budget_is_admitted(self):
+        # The receipt fingerprints every Python module. Leave room for it and
+        # filesystem block rounding while keeping history alone over the limit.
+        active_limit = 256 * 1024
+        history_bytes = 2 * active_limit
         with tempfile.TemporaryDirectory() as directory:
             result, summary = self._run_mocked_single(
-                Path(directory), historical_bytes=65536, check_storage=True,
-                log_options=("--max-log-mib", "1", "--max-run-log-mib", "0.05"),
+                Path(directory), historical_bytes=history_bytes, check_storage=True,
+                log_options=("--max-log-mib", "1", "--max-run-log-mib", "0.25"),
             )
-            retained = Path(directory) / "uat/logs/completed/retained.json"
-            self.assertEqual(retained.read_bytes(), b"h" * 65536)
+            logs = Path(directory) / "uat/logs"
+            retained = logs / "completed/retained.json"
+            self.assertEqual(retained.read_bytes(), b"h" * history_bytes)
+            active, = logs.glob("full43_*")
+            used = accounted_bytes(active)
+            self.assertGreater(used, 0)
+            self.assertLessEqual(used, active_limit)
+            self.assertGreater(accounted_bytes(logs), active_limit)
         self.assertEqual(result, 0)
         self.assertTrue(summary["complete"])
-        self.assertEqual(summary["log_budget_bytes"], {"retained": 1048576, "active_run": 52428})
+        self.assertEqual(summary["log_budget_bytes"], {"retained": 1048576, "active_run": active_limit})
         self.assertEqual(summary["storage_preflight"]["run_log_bytes"], 0)
-        self.assertGreater(summary["storage_preflight"]["log_bytes"], 52428)
+        self.assertGreater(summary["storage_preflight"]["log_bytes"], active_limit)
 
     def test_retained_log_denial_happens_before_queries_or_new_log_directory(self):
         with tempfile.TemporaryDirectory() as directory:

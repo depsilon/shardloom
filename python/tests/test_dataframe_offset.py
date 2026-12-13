@@ -54,7 +54,7 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
         explicit_zero = self.source.limit(5, offset=0)
         self.assertEqual(explicit_zero.operations[-1], WorkflowOperation("limit", ("5",)))
         self.assertEqual(explicit_zero.operations[-1].to_summary(), "limit(5)")
-        statement = explicit_zero._native_relational_statement()
+        statement = explicit_zero._relation_statement()
         self.assertEqual(statement, "SELECT * FROM 'events.vortex' LIMIT 5")
         self.assertNotIn("OFFSET", statement or "")
 
@@ -65,7 +65,7 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
             "limit(3, offset=4)",
         )
         self.assertEqual(
-            frame._native_relational_statement(),
+            frame._relation_statement(),
             "SELECT * FROM 'events.vortex' ORDER BY id ASC LIMIT 3 OFFSET 4",
         )
 
@@ -77,7 +77,7 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
             .limit(4, offset=7)
         )
         self.assertEqual(
-            frame._native_relational_statement(),
+            frame._relation_statement(),
             "SELECT category,sum(sample) AS total FROM 'events.vortex' "
             "GROUP BY category ORDER BY total DESC LIMIT 4 OFFSET 7",
         )
@@ -110,7 +110,7 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
     def test_repeated_limits_keep_each_range_as_a_nested_stage(self) -> None:
         frame = self.source.limit(10, offset=3).limit(4, offset=2)
         self.assertEqual(
-            frame._native_relational_statement(),
+            frame._relation_statement(),
             "SELECT * FROM (SELECT * FROM (SELECT * FROM 'events.vortex') "
             "AS _sl_stage_0 LIMIT 10 OFFSET 3) AS _sl_stage_1 LIMIT 4 OFFSET 2",
         )
@@ -122,7 +122,7 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
             .sort("id", descending=True)
         )
         self.assertEqual(
-            frame._native_relational_statement(),
+            frame._relation_statement(),
             "SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM "
             "'events.vortex') AS _sl_stage_0 LIMIT 4 OFFSET 2) AS _sl_stage_1 "
             "WHERE id > 3) AS _sl_stage_2 ORDER BY id DESC",
@@ -131,21 +131,26 @@ class DataFrameLimitOffsetTests(unittest.TestCase):
     def test_zero_count_with_nonzero_offset_is_not_elided(self) -> None:
         frame = self.source.limit(0, offset=5)
         self.assertEqual(
-            frame._native_relational_statement(),
+            frame._relation_statement(),
             "SELECT * FROM 'events.vortex' LIMIT 0 OFFSET 5",
         )
 
     def test_aggregate_after_offset_keeps_input_range_and_declines_unrenderable_legacy_route(self) -> None:
         frame = self.source.limit(4, offset=2)
         grouped = frame.group_by("category").agg(rows="count(*)")
-        statement = grouped._native_relational_statement()
+        statement = grouped._relation_statement()
         self.assertIn("LIMIT 4 OFFSET 2)", statement or "")
         self.assertIn("GROUP BY category", statement or "")
         # An older command payload cannot represent this input range. If the
         # complete relation cannot be rendered, neither aggregate may drop it.
-        with patch.object(type(frame), "_relation_statement", return_value=None):
-            self.assertFalse(frame._can_append_group_by_aggregate(("category",)))
-            self.assertFalse(frame._can_append_scalar_aggregate())
+        with (
+            patch.object(type(frame), "_relation_statement", return_value=None),
+            patch.object(frame.client, "workflow_unsupported_plan", create=True) as declined,
+        ):
+            self.assertIsInstance(frame.group_by("category").agg(rows="count(*)"),
+                                  sl.UnsupportedWorkflowOperationReport)
+            self.assertIsInstance(frame.agg(rows="count(*)"), sl.UnsupportedWorkflowOperationReport)
+            self.assertEqual(declined.call_count, 2)
 
 
 if __name__ == "__main__":

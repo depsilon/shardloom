@@ -33,7 +33,7 @@ pub struct ExecutedOwnedVortexPartitioned {
 /// This handle owns only temporary control metadata, never query state or rows.
 pub struct PartitionedNativeOperation<'a> {
     request: &'a VortexQueryPrimitiveRequest,
-    sources: &'a [PreparedVortexSource],
+    sources: Vec<PreparedVortexSource>,
     paths: Vec<LocalVortexPartitionSource>,
     session: ResidentVortexSession,
     policy: VortexLocalPrimitiveExecutionPolicy,
@@ -49,7 +49,7 @@ impl<'a> PartitionedNativeOperation<'a> {
         request: &'a VortexQueryPrimitiveRequest,
         policy: VortexLocalPrimitiveExecutionPolicy,
         uris: &[DatasetUri],
-        sources: &'a [PreparedVortexSource],
+        sources: &[PreparedVortexSource],
         cancellation: &CancellationToken,
     ) -> Result<Self> {
         cancellation.check()?;
@@ -59,7 +59,8 @@ impl<'a> PartitionedNativeOperation<'a> {
         if sources.len() != uris.len() {
             return Err(failed("source declarations and retained owners differ"));
         }
-        let session = super::prepared_dispatch::source_session(first, request, Some(policy))?;
+        let (session, first) =
+            super::prepared_dispatch::bind_source(first.clone(), request, Some(policy))?;
         let metadata = session.reserve_input_scratch(metadata_bytes(
             request,
             uris,
@@ -88,12 +89,14 @@ impl<'a> PartitionedNativeOperation<'a> {
             _ => return Err(failed("requires an aggregate or sort declaration")),
         }
         let paths = super::partitioned_local_vortex_source_paths(uris, request.kind)?;
+        let mut bound = Vec::with_capacity(paths.len());
         for (path, source) in paths.iter().zip(sources) {
             cancellation.check()?;
-            source.validate_generation()?;
-            source.validate_file_metadata(
-                &std::fs::metadata(&path.path).map_err(super::vortex_error)?,
-            )?;
+            if !source.same_session_owner(&session) {
+                return Err(failed("partition belongs to a different session"));
+            }
+            let absolute = std::path::absolute(&path.path).map_err(super::vortex_error)?;
+            bound.push(source.clone().bind_file_path(&absolute, None)?);
             if source.dtype() != first.dtype() {
                 return Err(failed(
                     "native result partitions require matching source schemas",
@@ -102,7 +105,7 @@ impl<'a> PartitionedNativeOperation<'a> {
         }
         Ok(Self {
             request,
-            sources,
+            sources: bound,
             paths,
             session,
             policy,
@@ -121,7 +124,7 @@ impl<'a> PartitionedNativeOperation<'a> {
     ) -> Result<ExecutedVortexPartitioned> {
         let mut execution =
             self.session
-                .with_sources_execution(self.sources, cancellation, |context| {
+                .with_sources_execution(&self.sources, cancellation, |context| {
                     self.consume(context, super::result_batch::VISITOR_ROWS, &mut |array| {
                         consume(array, context)
                     })
@@ -267,7 +270,7 @@ impl<'a> PartitionedNativeOperation<'a> {
             ),
             upper_rows,
             None,
-            self.sources.to_vec(),
+            self.sources.clone(),
         )?;
         let mut executed = None;
         let mut producer =
@@ -275,7 +278,7 @@ impl<'a> PartitionedNativeOperation<'a> {
              batch_rows,
              consume: &mut dyn FnMut(ArrayRef) -> Result<bool>| {
                 executed = Some(self.session.with_admitted_sources_execution(
-                    self.sources,
+                    &self.sources,
                     context,
                     |context| {
                         self.consume(context, batch_rows, &mut |array| {

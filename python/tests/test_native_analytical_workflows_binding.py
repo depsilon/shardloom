@@ -115,6 +115,105 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
         with self.pa.ipc.open_file(compat) as independent:
             self.assertEqual(independent.read_all().to_pylist(), list(expected))
 
+    def test_derived_limits_and_computed_aliases_preserve_input_order(self):
+        ctx = self.context
+        rows = [{"id": i, "amount": i * 10, "tax": 1} for i in range(6)]
+        source = ctx.from_rows(rows)
+        for statement in (
+            "SELECT id FROM items ORDER BY id LIMIT 3 OFFSET 1",
+            "SELECT id FROM (SELECT id FROM items ORDER BY id LIMIT 3 OFFSET 1) AS bounded",
+        ):
+            bounded = ctx.sql(statement, relations={"items": source})
+            self.assertEqual(bounded.limit(2).collect(check=True).to_rows(), ({"id": 1}, {"id": 2}))
+            self.assertEqual(bounded.limit(8, offset=2).collect(check=True).to_rows(), ({"id": 3},))
+        net = self.sl.col("amount") + self.sl.col("tax")
+        chained = source.with_column("net", net).with_column("gross", self.sl.col("net") * 2)
+        combined = source.with_column("gross", net * 2)
+        for frame in (chained, combined):
+            result = frame.filter("gross >= 40").select("id", "gross").sort("id")
+            self.assertEqual(result.collect(check=True).to_rows(),
+                             tuple({"id": i, "gross": (i * 10 + 1) * 2} for i in range(2, 6)))
+
+    def test_native_composition_defers_sql_descriptions_until_explicitly_requested(self):
+        from shardloom import _relational_sql
+        from shardloom import functions as f
+
+        ctx = self.context
+        left = ctx.from_rows([{"id": 2, "amount": 23}, {"id": 1, "amount": 11}])
+        right = ctx.from_rows([{"id": 1, "weight": 2}, {"id": 2, "weight": 4}])
+        with (
+            patch.object(type(left), "_relation_statement", side_effect=AssertionError("extra SQL")),
+            patch.object(_relational_sql, "frame_stages", side_effect=AssertionError("extra stages")),
+        ):
+            changed = left.with_column("amount", self.sl.col("amount") + 1)
+            labels = ctx.from_rows([{"value": "aλ"}]).with_column(
+                "value", self.sl.col("value").replace("a", "b"))
+            self.assertEqual(labels.collect(check=True).to_rows(), ({"value": "bλ"},))
+            with patch.object(_relational_sql, "_render_group", side_effect=AssertionError("typed SQL")):
+                chained = changed.with_column("total", self.sl.col("amount") * 2).sort("id")
+                self.assertEqual(chained.collect(check=True).to_rows(), (
+                    {"id": 1, "amount": 12, "total": 24}, {"id": 2, "amount": 24, "total": 48},
+                ))
+            active = right.filter("weight > 0")
+            joined = left.join(active, on="id").select(
+                "f.id AS id", "f.amount AS amount", "d.weight AS weight")
+            result = joined.with_column("double_weight", self.sl.col("weight") * 2)
+            grouped = result.group_by("double_weight").agg(total=f.sum("amount")).sort("double_weight")
+            self.assertEqual(grouped.collect(check=True).to_rows(), (
+                {"double_weight": 4, "total": 11.0}, {"double_weight": 8, "total": 23.0},
+            ))
+            self.assertEqual(left.agg(total=f.sum("amount")).collect(check=True).to_rows(),
+                             ({"total": 34.0},))
+            for relation in (left.merge(active, on="id"), left.join_asof(active, on="id")):
+                ordered = relation.select("f.id AS id", "d.weight AS weight").window(
+                    "ROW_NUMBER() OVER (ORDER BY id) AS seq").sort("id")
+                self.assertEqual(ordered.collect(check=True).to_rows(), (
+                    {"id": 1, "weight": 2, "seq": 1}, {"id": 2, "weight": 4, "seq": 2},
+                ))
+        self.assertIn("JOIN", joined.statement)
+
+    def test_native_dag_binds_each_shared_source_once_and_retains_the_root(self):
+        from shardloom import _connected
+
+        ctx = self.context
+        left = ctx.from_rows([{"id": 1}, {"id": 2}])
+        right = ctx.from_rows([{"id": 2}, {"id": 3}])
+        child = right.filter("id > 1")
+        first = left.join(child, on="id").select("f.id AS id")
+        second = first.join(child, on="id").select("f.id AS id")
+        visits = []
+        relation_counts = []
+        inputs = _connected._input_arguments
+        declared = type(left)._declared_sources
+
+        def arguments(*args, **kwargs):
+            bound = inputs(*args, **kwargs)
+            if bound["relations"]:
+                relation_counts.append(len(bound["relations"]))
+            return bound
+
+        def visit(frame):
+            visits.append(id(frame))
+            return declared(frame)
+
+        with (
+            patch.object(_connected, "_source_plan", wraps=_connected._source_plan) as bind,
+            patch.object(type(left), "_declared_sources", visit),
+            patch.object(_connected, "_input_arguments", arguments),
+        ):
+            expected = ({"id": 2},)
+            self.assertEqual(second.collect(check=True).to_rows(), expected)
+            self.assertCountEqual(visits, [id(second), id(child)])
+            # Two join stages bind exactly one left and one right relation.
+            self.assertEqual(relation_counts.count(2), 2)
+            self.assertLessEqual(max(relation_counts), 2)
+            visits.clear()
+            self.assertEqual(second.collect(check=True).to_rows(), expected)
+            self.assertEqual(visits, [])
+            self.assertEqual(left.collect(check=True).to_rows(), ({"id": 1}, {"id": 2}))
+            self.assertEqual(first.collect(check=True).to_rows(), expected)
+            self.assertEqual(bind.call_count, 2)
+
     def test_named_windows_sets_and_ctes_preserve_scope_across_catalog_changes(self):
         ctx = self.context
         _, path = self.source(self.pa.table({"id": [2, 1, 3]}), "orders")

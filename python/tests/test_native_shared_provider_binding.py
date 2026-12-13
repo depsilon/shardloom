@@ -92,6 +92,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_source_fact_cases import check_owned_and_changed_source
         check_owned_and_changed_source(self)
 
+    def test_cast_comparison_literals_match_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_cast_comparisons
+        else:
+            from native_optimization_breadth_cases import check_cast_comparisons
+        check_cast_comparisons(self)
+
     def test_multi_window_compositions_match_all_surfaces_and_formats(self):
         if __package__:
             from .native_optimization_breadth_cases import check_multi_window_compositions
@@ -2559,8 +2566,14 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         parent = ("limit0+3/sorta_Some(3)/row_number0.d_d_d_/"
                                   "framed.Sum1.a_/group2.Sum/Inner1.3")
                         self.assert_execution_shape(
-                            get, 7, parent + "(filter/file3,batch3)", parent + "(file_projection,batch3)",
+                            get, 7, parent + "(filter/file2,batch3)", parent + "(file_projection,batch3)",
                         )
+                        # The source still filters on active. Only the key and
+                        # region cross the scan boundary into the join.
+                        scan, = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                        self.assertEqual(scan["output_columns"], ["k", "region"])
+                        self.assertIn("active", scan["pushed_predicate_columns"])
+                        self.assertEqual(scan["residual_predicate_columns"], [])
                         # SQL and workflow reuse the typed caller's session.
                         # The frame, typed caller and CLI each open a fresh generation.
                         reused = len(reads) in (2, 3)
@@ -2696,6 +2709,27 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "exceeds 24 levels") as caught:
                         self.session.plan(join(plan, output, asof)).collect()
                     self.assertFalse(caught.exception.diagnostic["fallback"]["attempted"])
+
+    def test_star_selection_keeps_demand_and_probe_guards_in_both_orders(self):
+        if __package__:
+            from .native_join_selection_cases import check_star
+        else:
+            from native_join_selection_cases import check_star
+        check_star(self)
+
+    def test_selected_join_work_and_hidden_demand_on_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_surfaces
+        else:
+            from native_join_selection_cases import check_surfaces
+        check_surfaces(self)
+
+    def test_wrapped_mixed_join_preserves_source_demand_and_validation(self):
+        if __package__:
+            from .native_join_selection_cases import check_wrapped_probe
+        else:
+            from native_join_selection_cases import check_wrapped_probe
+        check_wrapped_probe(self)
 
     def test_hidden_join_columns_preserve_selected_and_complete_build_validation(self):
         import pyarrow.parquet as parquet

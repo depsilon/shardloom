@@ -7,7 +7,7 @@ use super::{
     Result, failed,
     sample::{Candidate, exact_search},
 };
-use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
+use shardloom_exec::live_memory::{Budgeted, LiveMemoryPool, MemoryLease};
 use std::cell::{Cell, RefCell};
 
 const HEADROOM: u64 = 1 << 20;
@@ -30,11 +30,7 @@ pub(in crate::local_primitives) struct Preparation {
     _metadata: MemoryLease,
 }
 
-struct Stored {
-    model: Model,
-    #[cfg_attr(not(test), allow(dead_code))] // Drop retains and releases the model's credit.
-    metadata: MemoryLease,
-}
+type Stored = Budgeted<Model>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Model {
@@ -69,12 +65,12 @@ impl Preparation {
         self.retained.borrow_mut().take();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(in crate::local_primitives) fn retained_bytes(&self) -> u64 {
         self.retained
             .borrow()
             .as_ref()
-            .map_or(0, |entry| entry.metadata.bytes())
+            .map_or(0, |entry| entry.reserved_bytes())
     }
 
     fn pressure(&self, memory: &LiveMemoryPool, additional: u64) -> bool {
@@ -116,7 +112,7 @@ impl Preparation {
         if self.pressure(memory, 0) {
             return Ok(None);
         }
-        let cached = self.retained.borrow().as_ref().map(|entry| entry.model);
+        let cached = self.retained.borrow().as_ref().map(|entry| *entry.value());
         if let Some(model) = cached {
             if model.population != population.len() || model.total.to_bits() != total.to_bits() {
                 self.clear();
@@ -174,7 +170,7 @@ impl Preparation {
         let _ = visits;
         // Publication remains provisional until the outer call guard completes.
         // Recursive entry clears this record before any session-lock attempt.
-        *self.retained.borrow_mut() = Some(Box::new(Stored { model, metadata }));
+        *self.retained.borrow_mut() = Some(Box::new(Stored::new(model, metadata)));
         Ok((model.radius != 0).then_some(model))
     }
 }

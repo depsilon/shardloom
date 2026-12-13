@@ -1,57 +1,27 @@
-//! SQL syntax and compatibility names. Native plans own provider admission.
+//! File-specific output names are bound from the original projection.
 
 use super::{
-    PublicVortexPrimitive, PublicWorkflowRoutePlan, PublicWorkflowRouteRequest, ShardLoomError,
-    effective_public_workflow_request, normalized_vortex_primitive, resident_relational,
-    sql_local_source_runtime,
+    ShardLoomError,
+    operation::projection::{AggregateProjection, file_projection},
+    vortex_primitive_execution,
 };
 use shardloom_vortex::local_primitives::prepared_relational;
 
-/// Compatibility names travel with the output declaration. An unaliased
-/// measure used to expose its projection position on primitive file types.
-/// Determine that once from the original projection, then use the actual
-/// admitted fields to decide which names apply. Never construct a second SQL
-/// statement or prepare a second file provider for naming.
+/// Preserve historical unaliased measure names only on single native files
+/// with the relevant physical types. The actual query stays bound to SQL.
 pub(super) struct FileAggregateNames {
-    aliases: Vec<(usize, String)>,
-    aggregate: String,
-    predicate: Option<String>,
-    signed_offset: bool,
+    pub(super) projection: AggregateProjection,
+    pub(super) predicate: Option<String>,
 }
 
 impl FileAggregateNames {
-    pub(super) fn from_sql(statement: &str) -> Option<Self> {
-        if !statement.contains('(') {
-            return None;
-        }
-        let shape = super::parse_native_vortex_sql_single_source_shape(statement)?;
-        let mut aliases = Vec::new();
-        let mut signed_offset = false;
-        for (index, item) in super::split_sql_projection_list(&shape.projection)
-            .into_iter()
-            .enumerate()
-        {
-            if let Some(measure) = super::scalar_aggregate_measure_from_sql(index, item) {
-                signed_offset |= measure.payload.get("argument_offset").is_some();
-                if super::sql_explicit_alias(item).is_none() {
-                    aliases.push((index, measure.alias));
-                }
-            } else if let Some(expression) = super::parse_sql_group_expression(item) {
-                signed_offset |= expression.payload["function"] == "add_offset";
-            }
-        }
-        if aliases.is_empty() {
-            return None;
-        }
-        let mut request = PublicWorkflowRouteRequest::new(String::new());
-        request.input_uri = Some(shape.source_ref.clone());
-        request.input_format = Some("vortex".into());
-        let payload = super::infer_native_vortex_sql_primitive_payload(shape, &request)?;
+    pub(super) fn from_shape(
+        shape: &shardloom_plan::sql_binder::SqlSingleSourceShape,
+    ) -> Option<Self> {
+        let (projection, predicate) = file_projection(shape)?;
         Some(Self {
-            aliases,
-            signed_offset,
-            aggregate: payload.aggregate?,
-            predicate: payload.predicate,
+            projection,
+            predicate,
         })
     }
 
@@ -60,60 +30,20 @@ impl FileAggregateNames {
         uri: &shardloom_core::DatasetUri,
         schemas: &mut prepared_relational::VortexRelationalPreparation<'_>,
     ) -> Result<Vec<(usize, String)>, ShardLoomError> {
-        let mut request = PublicWorkflowRouteRequest::new(String::new());
-        request.vortex_aggregate = Some(self.aggregate.clone());
-        request.vortex_predicate.clone_from(&self.predicate);
-        let (primitive, _) = super::native_vortex_request_and_arg(
-            &request,
-            PublicVortexPrimitive::Aggregate,
-            uri.clone(),
-        )?;
-        if schemas.file_requires_relational(&primitive)? && !self.signed_offset {
+        let aggregate =
+            vortex_primitive_execution::parse_simple_aggregate_value(&self.projection.payload)?;
+        let mut request =
+            shardloom_vortex::VortexQueryPrimitiveRequest::simple_aggregate(uri.clone(), aggregate);
+        request.predicate = self
+            .predicate
+            .as_deref()
+            .map(vortex_primitive_execution::parse_tiny_predicate)
+            .transpose()?;
+        if schemas.file_requires_relational(&request)? && !self.projection.signed_offset {
             return Ok(Vec::new());
         }
-        Ok(self.aliases.clone())
+        Ok(self.projection.aliases.clone())
     }
-}
-
-pub(super) fn route(request: &PublicWorkflowRouteRequest) -> Option<PublicWorkflowRoutePlan> {
-    let statement = request.sql_statement.as_deref()?;
-    if request.requested_output == "prepare" {
-        return None;
-    }
-    if request.input_format.as_deref() != Some("vortex")
-        && request.execution_policy == "native_vortex"
-    {
-        return None;
-    }
-    if matches!(
-        sql_local_source_runtime::native_relational::is_plain_select(statement),
-        Ok(false)
-    ) {
-        return None;
-    }
-    // Specialized native primitives admit additional SELECT forms. Check them
-    // before letting relational admission preserve a shared-parser diagnostic.
-    let effective = effective_public_workflow_request(request);
-    let request = &effective;
-    if !request.fanout_outputs.is_empty() {
-        return resident_relational::route_admitted_statement(request);
-    }
-    let optimized = matches!(
-        normalized_vortex_primitive(request),
-        Some(
-            PublicVortexPrimitive::Count
-                | PublicVortexPrimitive::CountWhere
-                | PublicVortexPrimitive::Project
-                | PublicVortexPrimitive::Filter
-                | PublicVortexPrimitive::FilterProject
-                | PublicVortexPrimitive::Aggregate
-                | PublicVortexPrimitive::SortRows
-        )
-    );
-    if !optimized {
-        return resident_relational::route_admitted_statement(request);
-    }
-    None
 }
 
 #[cfg(test)]

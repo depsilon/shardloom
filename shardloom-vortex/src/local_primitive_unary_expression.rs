@@ -106,6 +106,13 @@ impl Plan {
         let mut steps = Vec::with_capacity(projection.rewrites.len());
         for rewrite in &projection.rewrites {
             let target = position(rewrite.target_column().as_str())?;
+            // Row numbers declare a new field. An open-ended relation may
+            // contain a field that the caller's schema hints did not name.
+            if matches!(rewrite, Rewrite::RowNumber { .. }) && target < columns.len() {
+                return Err(failed(
+                    "row number would replace an input field. Select or rename the conflicting field first",
+                ));
+            }
             let input_dtype = fields[target].1.clone();
             fields[target].1 = rewritten_dtype(&input_dtype, rewrite, scope)?;
             let dtype = fields[target].1.clone();

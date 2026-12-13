@@ -185,6 +185,63 @@ fn read(
 }
 
 #[test]
+fn wide_coverage_charges_each_fragment_schema_once_across_misses_and_hits() {
+    let fixture = Fixture::new(3, 3);
+    let names = (0..128).map(|i| format!("x{i}")).collect::<Vec<_>>();
+    let batch = RecordBatch::try_from_iter(names.iter().enumerate().map(|(index, name)| {
+        let n = i64::try_from(index).unwrap();
+        (
+            name,
+            Arc::new(Int64Array::from(vec![Some(n), None, Some(-n)])) as arrow_array::ArrayRef,
+        )
+    }))
+    .unwrap();
+    fixture.write_batch(&batch, 3);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let fields = names.iter().map(String::as_str).collect::<Vec<_>>();
+    // Two separate retained entries own the mixed read. A subsequent hit
+    // must still reserve independent delivery wrappers for all 128 fields.
+    for (width, hits) in [(64, 0), (128, 64), (128, 128)] {
+        let names = &fields[..width];
+        let report = session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    ctx.memory(),
+                    ctx.cancellation(),
+                )?;
+                let prepared =
+                    source.prepare(&demand(names, None), &session, ctx.cancellation())?;
+                let mut reader = prepared.open(ctx)?;
+                let (native, first) = reader.next_native_located(&session, ctx)?.unwrap();
+                assert_eq!((first, native.row_count()), (0, 3));
+                let witness = native.batch_release_witness()?;
+                let mut execution = ctx.native_session().create_execution_ctx();
+                for (index, name) in names.iter().enumerate() {
+                    let field = crate::local_primitives::logical_field_from_native_array(
+                        native.batch_array(ctx)?,
+                        name,
+                    )?;
+                    let n = i64::try_from(index).unwrap();
+                    for (row, expected) in [Some(n), None, Some(-n)].into_iter().enumerate() {
+                        let value = field.execute_scalar(row, &mut execution).map_err(failed)?;
+                        assert_eq!(value.as_primitive().as_::<i64>(), expected);
+                    }
+                }
+                drop(native);
+                assert_eq!(witness.strong_count(), 0);
+                assert!(reader.next_native_located(&session, ctx)?.is_none());
+                source.validate_generation_controlled(ctx.cancellation())?;
+                reader.report()
+            })
+            .unwrap();
+        assert_eq!(report.native_coverage_field_rows, hits * 3);
+        assert_eq!(report.rows_decoded, if hits == 128 { 0 } else { 3 });
+    }
+}
+
+#[test]
 fn columnar_coverage_fresh_bindings_align_nullable_native_fragments() {
     let fixture = Fixture::new(17_003, 9_001);
     let session = ResidentVortexSession::new(512 << 20, 1).unwrap();

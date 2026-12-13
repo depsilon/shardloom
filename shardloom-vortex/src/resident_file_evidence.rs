@@ -9,7 +9,6 @@ use shardloom_core::{
     },
 };
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
-use std::fmt::Write as _;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -141,17 +140,11 @@ impl Evidence {
             .map_err(|error| resident_error(&error.to_string()))?;
         let index = self.sources.len();
         let work = Arc::new(ReadWork::default());
-        let digest = identity.generation_fingerprint();
-        let mut fingerprint = String::with_capacity(64);
-        for byte in digest {
-            write!(fingerprint, "{byte:02x}")
-                .map_err(|error| resident_error(&error.to_string()))?;
-        }
         self.sources.push(Source {
             identity: Arc::clone(identity),
             report: NativeFileSourceObservation {
                 source_uri: identity.path().to_string_lossy().into_owned(),
-                generation_fingerprint: fingerprint,
+                generation_fingerprint: identity.generation_fingerprint_hex(),
                 segment_requests: 0,
                 completed_read_requests: 0,
                 completed_read_bytes: 0,

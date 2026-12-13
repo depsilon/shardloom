@@ -17,6 +17,60 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Public request optimization and cleanup, December 13**
+  — The [item 20 review](native-request-optimization-coverage-2026-12-12.md)
+  covers the [#1737 changes](https://github.com/depsilon/shardloom/pull/1737)
+  on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
+  It traces a request from binding to the scan, matched rows and result.
+  For 8,197 fact rows, SQL changed from zero to 622 direct aggregate
+  updates. A DataFrame projecting after the same join requested four
+  fact fields instead of 13, retaining hidden validation. The 30 same-format
+  and 20 mixed-format unique-key cases used direct aggregation. All 25
+  duplicate-key controls kept their multiplicity. The tests check values
+  and actual consumption.
+  No work count is a speed measurement.
+  - The shared binder resolves whole-row operations on the actual fields.
+    A 256-column filter now binds without overflowing the stack. Parquet
+    coverage charges a shared schema once per intersecting batch. Cold,
+    partial and complete reads of the [wide fixture](../../shardloom-vortex/src/universal_format_io/demanded/coverage_tests.rs)
+    pass under 64 MiB. The [file tests](../../python/tests/test_native_source_schema_binding.py)
+    cover both transports, native Vortex input and real output readback.
+    Placeholder paths provide no payload evidence.
+  - The route, grouped reducer and Python declarations now separate binding,
+    execution, reports and result delivery. The [compatibility notes](native-request-optimization-coverage-2026-12-12.md#cleanup-and-compatibility)
+    cover the Rust wildcard variant, Python imports and remaining conditional
+    lint attributes. The public route fields matched the previous build in
+    164 scenarios including 52 unsupported outcomes.
+  - The [exact literal and input checks](native-request-optimization-coverage-2026-12-12.md#exact-sql-literals-and-delimited-input)
+    preserve decimal precision, binary bytes and distinct text keys.
+    Typed requests and SQL share cast comparison rules. Decimal parsing
+    has a bounded reservation and binary literals retain payload credit.
+    The projected CSV and TSV reader shares discovery's decoder. The
+    original 153 semantics cases pass. The Unix spill accumulator follows
+    its query owner. Recovery retains its separate platform contract.
+    The mock log guard checks active and retained bytes independently.
+    The simulated resident client imports a real temporary package and
+    independently checks the recorded module path and digest. The 23
+    Python harness groups completed with six opt-in DuckDB fixture skips.
+    Production limits are unchanged.
+  - At `abb9fb0f1`, local verification passed 3,414 workspace tests, 4,679 native Vortex
+    tests with the same 42 manual exclusions and 1,670 CLI tests with
+    three Windows-only exclusions. All seven CLI feature combinations,
+    299 Python checks with plan observation, 13 output-window tests and
+    11 public contract checks passed. The installed Python 3.13 wheel on
+    macOS passed 553 tests without skips, including the new activation,
+    schema and delivery cases. Binary and wheel identities, all eight
+    step logs and uninstall were verified. The local package dry run passed
+    without the optional Conda or benchmark steps.
+  - The follow-up [mixed probe checks](../../python/tests/native_join_selection_cases.py)
+    reproduce ten cases where a rename, filter, projection or limit widened
+    the Vortex read. All ten now retain the required fields and return the
+    expected results with Parquet and Arrow IPC. All 16 Rust join lifecycle
+    tests pass, including hidden validation and error order.
+  - The [next comparison](native-request-optimization-coverage-2026-12-12.md#when-to-compare-again)
+    remains paused. Both original failed cases are preserved. No package
+    was published. The broader item 20 and CG-1 through CG-23 remain open.
+
 - [x] **Seven shared operator changes, December 12**
   — The [operator checklist](phased-execution-plan.md#current-execution)
   covers `523d35ec3` through `87f578925` in [PR #1734](https://github.com/depsilon/shardloom/pull/1734)

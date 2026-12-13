@@ -4,14 +4,12 @@
 use super::{Metrics, Node, NodeKind, PipelineKind, PreparedVortexRelational, transform};
 use crate::{
     local_primitives::{
-        logical_field_from_native_array,
         native_capacity::ReservedVec,
         native_relational_aggregate::{Aggregate, Spec as AggregateSpec},
         native_relational_batch::{Batch, failed},
         native_relational_expression::Kind as ExpressionKind,
         native_relational_join::{Join, Spec},
-        native_relational_keys::KeyColumn,
-        native_relational_matches::{Frame, Input, Origin, Source},
+        native_relational_matches::{Frame, Input, Origin, ProbeRows, Source},
     },
     relational_query::{VortexRelationalJoinKind as Kind, VortexRelationalSide as Side},
     resident_session::NativeExecutionContext,
@@ -20,10 +18,8 @@ use shardloom_core::{
     Result,
     native_join_work::{NativeJoinAggregateWork, NativeJoinWork},
 };
-use std::ops::Range;
 use vortex::array::{
     ArrayRef,
-    arrays::{Chunked, Slice, chunked::ChunkedArrayExt as _, slice::SliceArraySlotsExt as _},
     dtype::{DType, Nullability, PType},
 };
 
@@ -45,72 +41,6 @@ pub(super) struct Plan<'a> {
 
 fn position(node: &Node, name: &str) -> Option<usize> {
     node.fields.iter().position(|(field, _)| field == name)
-}
-
-fn fact_chunk_subranges(
-    array: &ArrayRef,
-    fields: &[(String, DType)],
-) -> Result<Option<Vec<Range<usize>>>> {
-    if array.len() <= 1 || fields.is_empty() {
-        return Ok(None);
-    }
-    let mut cuts = Vec::new();
-    for (name, _) in fields {
-        let mut leaf = logical_field_from_native_array(array, name)?;
-        let mut range = 0..array.len();
-        for _ in 0..16 {
-            if range.end > leaf.len() {
-                return Ok(None);
-            }
-            if let Some(slice) = leaf.as_opt::<Slice>() {
-                let Some(start) = range.start.checked_add(slice.slice_range().start) else {
-                    return Ok(None);
-                };
-                let Some(end) = range.end.checked_add(slice.slice_range().start) else {
-                    return Ok(None);
-                };
-                range = start..end;
-                leaf = slice.child().clone();
-            } else if let Some(chunks) = leaf.as_opt::<Chunked>() {
-                if chunks.nchunks() > 4096 {
-                    return Ok(None);
-                }
-                let mut offset = 0usize;
-                for idx in 0..chunks.nchunks() {
-                    let Some(next) = offset.checked_add(chunks.chunk(idx).len()) else {
-                        return Ok(None);
-                    };
-                    if next > range.start && next < range.end {
-                        cuts.push(next - range.start);
-                    }
-                    offset = next;
-                }
-                break;
-            } else {
-                break;
-            }
-        }
-    }
-    if cuts.is_empty() {
-        return Ok(None);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    if cuts.len() > 4096 {
-        return Ok(None);
-    }
-    let mut ranges = Vec::with_capacity(cuts.len() + 1);
-    let mut prev = 0usize;
-    for cut in cuts {
-        if cut > prev {
-            ranges.push(prev..cut);
-            prev = cut;
-        }
-    }
-    if prev < array.len() {
-        ranges.push(prev..array.len());
-    }
-    Ok((ranges.len() > 1).then_some(ranges))
 }
 
 impl<'a> Plan<'a> {
@@ -135,6 +65,19 @@ impl<'a> Plan<'a> {
             let Some(index) = position(input, name) else {
                 return Ok(None);
             };
+            // Group publication borrows flat values. Rich fields may still
+            // cross their validation barrier without becoming group keys.
+            if !matches!(
+                input.fields[index].1,
+                DType::Null
+                    | DType::Bool(_)
+                    | DType::Utf8(_)
+                    | DType::Binary(_)
+                    | DType::Primitive(..)
+            ) || matches!(input.fields[index].1, DType::Primitive(PType::F16, _))
+            {
+                return Ok(None);
+            }
             groups.values.push(origins.values[index]);
         }
         let mut measures = ReservedVec::new(context.memory())?;
@@ -235,28 +178,20 @@ impl<'a> Plan<'a> {
         let mut direct = joins.values.iter().all(Join::unique_inner);
         work.chains_declined_duplicates = u64::from(!direct);
         if direct {
-            for (join, stage) in joins.values.iter().zip(&self.stages.values) {
+            for (index, (join, stage)) in joins.values.iter().zip(&self.stages.values).enumerate() {
                 if let Some(source) = Source::try_new(
                     &stage.right.fields,
                     &join.right_table().batches().map(|(_, batch)| &batch.array),
                     context,
+                    |column| {
+                        self.measures.values.contains(&Some(Origin {
+                            source: index + 1,
+                            column,
+                        }))
+                    },
                 )? {
                     dimensions.values.push(source);
                 } else {
-                    direct = false;
-                    work.chains_declined_representation = 1;
-                    break;
-                }
-            }
-        }
-        if direct {
-            for origin in self.measures.values.iter().flatten() {
-                if origin.source > 0
-                    && dimensions.values[origin.source - 1]
-                        .column(origin.column)?
-                        .single()
-                        .is_none()
-                {
                     direct = false;
                     work.chains_declined_representation = 1;
                     break;
@@ -325,82 +260,59 @@ impl<'a> Plan<'a> {
             None,
             &fact_probe_filters,
             &mut |array| {
-                let consume_with_fact = |batch: ArrayRef,
-                                         fact: Option<Source>,
-                                         work: &mut NativeJoinAggregateWork,
-                                         joins: &mut [Join<'_>],
-                                         aggregate: &mut Aggregate<'_>|
-                 -> Result<()> {
-                    if let Some(fact) = fact {
-                        work.merge(NativeJoinAggregateWork {
-                            source_batches_direct: 1,
-                            ..Default::default()
-                        })?;
-                        let keys = self.probe_keys(&batch, context)?;
-                        self.matches(
-                            0,
-                            joins,
-                            &keys.values,
-                            None,
-                            &fact,
-                            &dimensions.values,
-                            aggregate,
-                            &dtype,
-                            context,
-                            batch_rows,
-                            work,
-                        )
-                    } else {
-                        work.merge(NativeJoinAggregateWork {
-                            source_batches_declined: 1,
-                            ..Default::default()
-                        })?;
-                        self.ordinary(
-                            self.input,
-                            joins,
-                            batch,
-                            context,
-                            batch_rows,
-                            &mut |array| {
-                                if count_partial {
-                                    aggregate.consume_reordered_count(&array, context, batch_rows)
-                                } else {
-                                    aggregate.consume(&array, context, batch_rows)
-                                }
-                            },
-                        )
-                    }
-                };
-                let fact = if direct {
-                    Source::try_new(&self.fact.fields, &std::iter::once(&array), context)?
-                } else {
-                    None
-                };
                 if direct
-                    && fact.is_none()
-                    && let Some(ranges) = fact_chunk_subranges(&array, &self.fact.fields)?
+                    && let Some(fact) = Source::try_new(
+                        &self.fact.fields,
+                        &std::iter::once(&array),
+                        context,
+                        |_| false,
+                    )?
                 {
-                    for sub in ranges {
-                        context.check_cancelled()?;
-                        let sliced = array.slice(sub).map_err(super::vortex_error)?;
-                        let sub_batch =
-                            super::project_selected_batch(&sliced, &self.fact.fields, context)?;
-                        let sub_fact = Source::try_new(
-                            &self.fact.fields,
-                            &std::iter::once(&sub_batch),
-                            context,
-                        )?;
-                        consume_with_fact(
-                            sub_batch,
-                            sub_fact,
-                            &mut work,
-                            &mut joins.values,
-                            aggregate,
-                        )?;
-                    }
-                    return Ok(());
+                    work.merge(NativeJoinAggregateWork {
+                        source_batches_direct: 1,
+                        ..Default::default()
+                    })?;
+                    // Only the first probe owes complete key preparation.
+                    // Later keys are bound by the preceding match barrier.
+                    let names = self.stages.values[0]
+                        .probe
+                        .values
+                        .iter()
+                        .map(|origin| self.fact.fields[origin.column].0.as_str());
+                    let keys = Batch::from_key_names(array, names, context)?;
+                    self.matches(
+                        0,
+                        &mut joins.values,
+                        &keys,
+                        None,
+                        &fact,
+                        &dimensions.values,
+                        aggregate,
+                        &dtype,
+                        context,
+                        batch_rows,
+                        &mut work,
+                    )
+                } else {
+                    work.merge(NativeJoinAggregateWork {
+                        source_batches_declined: 1,
+                        ..Default::default()
+                    })?;
+                    self.ordinary(
+                        self.input,
+                        &mut joins.values,
+                        array,
+                        context,
+                        batch_rows,
+                        &mut |array| {
+                            if count_partial {
+                                aggregate.consume_reordered_count(&array, context, batch_rows)
+                            } else {
+                                aggregate.consume(&array, context, batch_rows)
+                            }
+                        },
+                    )
                 }
-                consume_with_fact(array, fact, &mut work, &mut joins.values, aggregate)
             },
         )?;
         for join in &joins.values {
@@ -445,48 +357,12 @@ impl<'a> Plan<'a> {
         Ok(joins)
     }
 
-    fn probe_keys(
-        &self,
-        array: &ArrayRef,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ReservedVec<Batch>> {
-        let mut keys = ReservedVec::new(context.memory())?;
-        keys.reserve(self.stages.values.len())?;
-        for (index, stage) in self.stages.values.iter().enumerate() {
-            if index == 0 {
-                // The first producer's complete key preparation is owed before
-                // its first match. Later keys crossed the preceding validation.
-                let names = stage
-                    .probe
-                    .values
-                    .iter()
-                    .map(|origin| self.fact.fields[origin.column].0.as_str());
-                keys.values
-                    .push(Batch::from_key_names(array.clone(), names, context)?);
-                continue;
-            }
-            let mut columns = ReservedVec::new(context.memory())?;
-            columns.reserve(stage.probe.values.len())?;
-            for origin in &stage.probe.values {
-                let column =
-                    logical_field_from_native_array(array, &self.fact.fields[origin.column].0)?;
-                columns.values.push(
-                    KeyColumn::try_borrow(&column, context)?
-                        .ok_or_else(|| failed("admitted probe representation changed"))?,
-                );
-            }
-            keys.values
-                .push(Batch::from_prepared_keys(array.clone(), columns));
-        }
-        Ok(keys)
-    }
-
     #[allow(clippy::too_many_arguments)] // Borrowed source owners and coordinates live only for this join flush.
     fn matches(
         &self,
         index: usize,
         joins: &mut [Join<'_>],
-        keys: &[Batch],
+        keys: &impl ProbeRows,
         parent: Option<&Frame>,
         fact: &Source,
         dimensions: &[Source],
@@ -499,59 +375,59 @@ impl<'a> Plan<'a> {
         let (join, tail) = joins
             .split_first_mut()
             .ok_or_else(|| failed("direct join stage is absent"))?;
-        let selected = parent.map(|frame| frame.source_rows(0)).transpose()?;
-        join.match_unique(
-            &keys[index],
-            selected,
-            context,
-            batch_rows,
-            &mut |parents, right| {
-                let frame = Frame::extend(parent, parents, right, context)?;
-                let input = Input {
+        join.match_unique(keys, context, batch_rows, &mut |parents, right| {
+            let frame = Frame::extend(parent, parents, right, context)?;
+            let mut input = Input::new(
+                fact,
+                dimensions,
+                &frame,
+                if tail.is_empty() {
+                    &self.groups.values
+                } else {
+                    &self.stages.values[index + 1].probe.values
+                },
+                context,
+            )?;
+            input.validate(
+                &self.stages.values[index].validation.values,
+                if tail.is_empty() {
+                    &self.measures.values
+                } else {
+                    &[]
+                },
+                context,
+            )?;
+            let rows =
+                u64::try_from(frame.len()).map_err(|_| failed("direct join row count overflow"))?;
+            let columns = u64::try_from(self.stages.values[index].validation.values.len())
+                .map_err(|_| failed("direct join column count overflow"))?;
+            work.merge(NativeJoinAggregateWork {
+                match_batches: 1,
+                match_rows: rows,
+                validated_cells: rows
+                    .checked_mul(columns)
+                    .ok_or_else(|| failed("direct join validation count overflow"))?,
+                aggregate_rows: if tail.is_empty() { rows } else { 0 },
+                ..Default::default()
+            })?;
+            if tail.is_empty() {
+                aggregate.consume_matches(&input, &self.measures.values, dtype, context, batch_rows)
+            } else {
+                self.matches(
+                    index + 1,
+                    tail,
+                    &input,
+                    Some(&frame),
                     fact,
                     dimensions,
-                    frame: &frame,
-                    groups: &self.groups.values,
-                };
-                input.validate(&self.stages.values[index].validation.values, context)?;
-                let rows = u64::try_from(frame.len())
-                    .map_err(|_| failed("direct join row count overflow"))?;
-                let columns = u64::try_from(self.stages.values[index].validation.values.len())
-                    .map_err(|_| failed("direct join column count overflow"))?;
-                work.merge(NativeJoinAggregateWork {
-                    match_batches: 1,
-                    match_rows: rows,
-                    validated_cells: rows
-                        .checked_mul(columns)
-                        .ok_or_else(|| failed("direct join validation count overflow"))?,
-                    aggregate_rows: if tail.is_empty() { rows } else { 0 },
-                    ..Default::default()
-                })?;
-                if tail.is_empty() {
-                    aggregate.consume_matches(
-                        &input,
-                        &self.measures.values,
-                        dtype,
-                        context,
-                        batch_rows,
-                    )
-                } else {
-                    self.matches(
-                        index + 1,
-                        tail,
-                        keys,
-                        Some(&frame),
-                        fact,
-                        dimensions,
-                        aggregate,
-                        dtype,
-                        context,
-                        batch_rows,
-                        work,
-                    )
-                }
-            },
-        )
+                    aggregate,
+                    dtype,
+                    context,
+                    batch_rows,
+                    work,
+                )
+            }
+        })
     }
 
     fn ordinary(

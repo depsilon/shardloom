@@ -1,20 +1,48 @@
 //! Observed ingest scopes. Work spans overlap; they are not CPU or exclusive wall time.
 
-const STAGE_NAMES: [&str; 13] = [
-    "stream_validation",
-    "stream_projection",
-    "stream_arrow_conversion",
-    "stream_reader_lock_wait",
-    "stream_ordered_handoff_wait",
-    "text_canonicalize",
-    "text_compact",
-    "text_zstd",
-    "numeric_probe",
-    "numeric_compress",
-    "numeric_preserve",
-    "text_dictionary_preserve",
-    "stream_arrow_ownership",
-];
+#[derive(Clone, Copy)]
+pub(crate) enum Stage {
+    Validation,
+    Projection,
+    ArrowConversion,
+    ReaderLockWait,
+    OrderedHandoffWait,
+    TextCanonicalize,
+    TextZstd,
+    NumericProbe,
+    NumericCompress,
+    NumericPreserve,
+    TextDictionaryPreserve,
+    ArrowOwnership,
+}
+
+impl Stage {
+    const COUNT: usize = Self::ArrowOwnership as usize + 1;
+
+    // Keep stable evidence order. The retired text compactor has no recorder
+    // or counter. Historical consumers still get its five zero-valued fields.
+    const EVIDENCE: [(&'static str, Option<Self>); Self::COUNT + 1] = [
+        ("stream_validation", Some(Self::Validation)),
+        ("stream_projection", Some(Self::Projection)),
+        ("stream_arrow_conversion", Some(Self::ArrowConversion)),
+        ("stream_reader_lock_wait", Some(Self::ReaderLockWait)),
+        (
+            "stream_ordered_handoff_wait",
+            Some(Self::OrderedHandoffWait),
+        ),
+        ("text_canonicalize", Some(Self::TextCanonicalize)),
+        ("text_compact", None),
+        ("text_zstd", Some(Self::TextZstd)),
+        ("numeric_probe", Some(Self::NumericProbe)),
+        ("numeric_compress", Some(Self::NumericCompress)),
+        ("numeric_preserve", Some(Self::NumericPreserve)),
+        (
+            "text_dictionary_preserve",
+            Some(Self::TextDictionaryPreserve),
+        ),
+        ("stream_arrow_ownership", Some(Self::ArrowOwnership)),
+    ];
+}
 
 /// First failed transfer condition at the existing Arrow ownership boundary.
 #[derive(Clone, Copy)]
@@ -162,7 +190,7 @@ impl TextPackingCounts {
 /// copied region bytes and full admitted allocation charges, not physical I/O traffic.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct VortexIngestStageReport {
-    spans: [WorkSpan; 13],
+    spans: [WorkSpan; Stage::COUNT],
     ownership_counts: ArrowOwnershipCounts,
     text_packing: TextPackingCounts,
     text_active_nanos: u64,
@@ -206,11 +234,14 @@ impl VortexIngestStageReport {
             ("vortex_ingest_legacy_encode_write_semantics".into(), "v2_inclusive_wall;historical_wall_minus_summed_compression_values_not_comparable".into()),
             ("vortex_ingest_legacy_stream_conversion_scope".into(), "validation_and_conversion_work_first_batch_also_includes_writer_admission_and_target_preparation".into()),
             ("vortex_ingest_legacy_stream_decode_scope".into(), "source_reader_pull_elapsed_minus_derived_build_includes_source_wait_not_decode_cpu".into()),
-            ("vortex_ingest_text_active_scope".into(), "union_of_selected_text_canonicalize_compact_zstd_scopes_not_cpu_time_not_all_writer_work".into()),
+            ("vortex_ingest_text_active_scope".into(), "union_of_selected_text_canonicalize_zstd_scopes_not_cpu_time_not_all_writer_work".into()),
             ("vortex_ingest_text_active_nanos".into(), self.text_active_nanos.to_string()),
             ("vortex_ingest_identity_projection_batches".into(), self.identity_projection_batches.to_string()),
         ];
-        for (name, span) in STAGE_NAMES.iter().zip(&self.spans) {
+        for (name, stage) in Stage::EVIDENCE {
+            let span = stage
+                .map(|stage| self.spans[stage as usize])
+                .unwrap_or_default();
             for (suffix, value) in [
                 ("work_nanos", span.nanos),
                 ("calls", span.calls),
@@ -265,8 +296,16 @@ impl VortexIngestStageReport {
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn with_stream(mut self, stream: &Self) -> Self {
-        self.spans[..5].copy_from_slice(&stream.spans[..5]);
-        self.spans[Stage::ArrowOwnership as usize] = stream.spans[Stage::ArrowOwnership as usize];
+        for stage in [
+            Stage::Validation,
+            Stage::Projection,
+            Stage::ArrowConversion,
+            Stage::ReaderLockWait,
+            Stage::OrderedHandoffWait,
+            Stage::ArrowOwnership,
+        ] {
+            self.spans[stage as usize] = stream.spans[stage as usize];
+        }
         self.ownership_counts = stream.ownership_counts;
         self.identity_projection_batches = stream.identity_projection_batches;
         self.conversion_prefetch = stream.conversion_prefetch;
@@ -292,7 +331,9 @@ fn legacy_writer_field_declares_corrected_inclusive_wall_semantics() {
 
 #[cfg(feature = "vortex-write")]
 mod measured {
-    use super::{ArrowOwnershipCounts, TextPackingCounts, VortexIngestStageReport, WorkSpan};
+    use super::{
+        ArrowOwnershipCounts, Stage, TextPackingCounts, VortexIngestStageReport, WorkSpan,
+    };
     use std::{
         sync::{
             Arc, Mutex,
@@ -300,25 +341,6 @@ mod measured {
         },
         time::{Duration, Instant},
     };
-
-    #[derive(Clone, Copy)]
-    #[cfg_attr(not(feature = "universal-format-io"), allow(dead_code))]
-    pub(crate) enum Stage {
-        Validation,
-        Projection,
-        ArrowConversion,
-        ReaderLockWait,
-        OrderedHandoffWait,
-        TextCanonicalize,
-        #[allow(dead_code)]
-        TextCompact,
-        TextZstd,
-        NumericProbe,
-        NumericCompress,
-        NumericPreserve,
-        TextDictionaryPreserve,
-        ArrowOwnership,
-    }
 
     #[derive(Debug, Default)]
     struct Counter {
@@ -365,7 +387,7 @@ mod measured {
 
     #[derive(Debug, Default, Clone)]
     pub(crate) struct IngestStageTimings {
-        counters: Arc<[Counter; 13]>,
+        counters: Arc<[Counter; Stage::COUNT]>,
         active: Arc<Mutex<ActiveState>>,
         identities: Arc<AtomicU64>,
         ownership_counts: Arc<Mutex<ArrowOwnershipCounts>>,
@@ -582,10 +604,13 @@ mod measured {
         assert_eq!(report.ownership_counts.transferred_buffer_regions, 1);
         assert_eq!(report.ownership_counts.transferred_buffer_bytes, 16);
         assert_eq!(report.ownership_counts.transferred_allocation_bytes, 24);
-        assert_eq!(report.spans[12].calls, 2);
-        assert_eq!(report.spans[12].rows, 6);
-        assert_eq!(report.spans[12].input_bytes, 52);
-        assert_eq!(report.spans[12].output_bytes, 64);
+        assert_eq!(report.spans[Stage::ArrowOwnership as usize].calls, 2);
+        assert_eq!(report.spans[Stage::ArrowOwnership as usize].rows, 6);
+        assert_eq!(report.spans[Stage::ArrowOwnership as usize].input_bytes, 52);
+        assert_eq!(
+            report.spans[Stage::ArrowOwnership as usize].output_bytes,
+            64
+        );
     }
 
     #[test]
@@ -653,12 +678,27 @@ mod measured {
         );
 
         let report = writer.snapshot().with_stream(&stream.snapshot());
-        assert_eq!(report.spans[0].calls, 1);
-        assert_eq!(report.spans[7].calls, 1);
-        assert_eq!(report.spans[7].output_bytes, 20);
-        assert_eq!(report.spans[12].calls, 1);
-        assert_eq!(report.spans[12].input_bytes, 100);
-        assert_eq!(report.spans[12].output_bytes, 128);
+        assert_eq!(report.spans[Stage::Validation as usize].calls, 1);
+        assert_eq!(report.spans[Stage::TextZstd as usize].calls, 1);
+        assert_eq!(report.spans[Stage::TextZstd as usize].output_bytes, 20);
+        let fields = report
+            .evidence_fields()
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(fields["vortex_ingest_text_zstd_work_nanos"], "11");
+        assert!(!fields["vortex_ingest_text_active_scope"].contains("compact"));
+        for suffix in ["calls", "work_nanos", "rows", "input_bytes", "output_bytes"] {
+            assert_eq!(fields[&format!("vortex_ingest_text_compact_{suffix}")], "0");
+        }
+        assert_eq!(report.spans[Stage::ArrowOwnership as usize].calls, 1);
+        assert_eq!(
+            report.spans[Stage::ArrowOwnership as usize].input_bytes,
+            100
+        );
+        assert_eq!(
+            report.spans[Stage::ArrowOwnership as usize].output_bytes,
+            128
+        );
         assert_eq!(report.ownership_counts.buffer_regions, 4);
         assert_eq!(report.ownership_counts.copied_buffer_bytes, 100);
         assert_eq!(report.ownership_counts.copied_allocation_bytes, 128);
@@ -715,4 +755,4 @@ mod measured {
 }
 
 #[cfg(feature = "vortex-write")]
-pub(super) use measured::{IngestStageTimings, Stage};
+pub(super) use measured::IngestStageTimings;

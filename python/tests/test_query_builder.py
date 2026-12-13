@@ -24,7 +24,6 @@ from shardloom.query import (
     _embedded_vortex_input_uri,
     _normalize_local_output_format,
     _public_write_request_for_format,
-    _rewrite_predicate_with_computed_columns,
     _vortex_expression_scalar_payload,
 )
 
@@ -253,7 +252,11 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         rendered = frame_stages(filled)
         self.assertIsNotNone(rendered)
         assert rendered is not None
-        self.assertEqual(rendered.columns, ("region", "event_time", "value"))
+        from shardloom._workflow_stages import visible_columns
+        self.assertEqual(filled.source.schema, source.schema)
+        self.assertIsNone(visible_columns(filled))
+        self.assertEqual(visible_columns(filled.select("region", "value")), ("region", "value"))
+        self.assertIsNone(rendered.columns)  # File hints do not enumerate all actual fields.
         self.assertEqual(rendered.statement,
                          "SELECT * FROM GAP_FILL((SELECT * FROM 'events.vortex'), 'event_time', 5, 'calendar_months', 'region', 0, 100, -10, 'clamp', 'earlier') AS _sl_stage_0")
         unbounded = frame.gap_fill("event_time", 5, "s")
@@ -520,15 +523,15 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             frame.filter("id > 0; SELECT secret FROM 'target/secret.csv'")
 
         self.assertIsNone(
-            frame.select("id FROM 'target/secret.csv'").limit(10)._sql_local_source_statement()
+            frame.select("id FROM 'target/secret.csv'").limit(10)._relation_statement()
         )
         self.assertIsNone(
             frame.aggregate("count(*) FROM 'target/secret.csv'")
             .limit(1)
-            ._sql_local_source_statement()
+            ._relation_statement()
         )
         self.assertIsNone(
-            frame.sort("id LIMIT 100").limit(10)._sql_local_source_statement()
+            frame.sort("id LIMIT 100").limit(10)._relation_statement()
         )
 
     def test_local_source_query_builder_keeps_typed_subquery_predicates_scoped(self) -> None:
@@ -537,7 +540,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             .filter(sl.col("id").isin_source("target/allowed.csv", "id", limit=5))
             .select("id")
             .limit(10)
-            ._sql_local_source_statement()
+            ._relation_statement()
         )
 
         self.assertEqual(
@@ -982,20 +985,18 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         self.assertFalse(quarantine_report.external_engine_invoked)
 
 
-    def test_sql_statement_with_limit_caps_existing_top_level_limit(self) -> None:
-        from shardloom.query import _sql_statement_with_limit
-
-        self.assertEqual(
-            _sql_statement_with_limit("SELECT * FROM 'events.csv' LIMIT 10", 2),
-            "SELECT * FROM 'events.csv' LIMIT 2",
-        )
-        self.assertEqual(
-            _sql_statement_with_limit(
-                "SELECT * FROM (SELECT * FROM 'events.csv' LIMIT 10) AS sub",
-                2,
-            ),
-            "SELECT * FROM (SELECT * FROM 'events.csv' LIMIT 10) AS sub LIMIT 2",
-        )
+    def test_sql_limit_composition_keeps_the_input_range_and_scope(self) -> None:
+        client = ShardLoomClient(binary=["definitely-missing-shardloom"])
+        for statement in (
+            "SELECT * FROM 'events.csv' LIMIT 10",
+            "SELECT * FROM (SELECT * FROM 'events.csv' LIMIT 10) AS sub",
+            "SELECT * FROM 'events.csv' LIMIT 10 OFFSET 4",
+        ):
+            frame = sl.LazyFrame.from_sql(statement, client)
+            self.assertEqual(frame.limit(2).statement,
+                             f"SELECT * FROM ({statement}) AS _sl_stage_0 LIMIT 2")
+            self.assertEqual(frame.limit(15, offset=1).statement,
+                             f"SELECT * FROM ({statement}) AS _sl_stage_0 LIMIT 15 OFFSET 1")
 
 
     def test_column_expression_builder_formats_admitted_predicate_families(self) -> None:
@@ -1015,6 +1016,15 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             str(sl.col("amount").try_cast("numeric(10, 2)")),
             "TRY_CAST(amount AS decimal128(10,2))",
         )
+        amount = sl.col("amount").try_cast("numeric(10, 2)")
+        for condition in (
+            amount >= 1.0, amount.between(1.0, 2), amount.is_distinct_from(1.0),
+            amount.isin(1.0, None), amount.not_in(1.0, None),
+        ):
+            self.assertIn("CAST(1.0 AS float64)", str(condition))
+        self.assertEqual(str(sl.col("amount") >= 1.0), "amount >= 1.0")
+        with self.assertRaises(TypeError):
+            amount.isin(sl.col("x"))
         self.assertEqual(
             str(sl.try_cast(sl.col("raw_amount"), "int64") == 42),
             "TRY_CAST(raw_amount AS int64) = 42",
@@ -1566,7 +1576,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         workflow = ctx.read_csv(
             "target/input.csv",
             schema={"id": "int64", "amount": "int64"},
-        )
+        ).select("id", "amount")
 
         with self.assertRaisesRegex(ValueError, "rename output column names must be unique"):
             workflow.rename({"amount": "id"})
@@ -1644,7 +1654,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             self.assertTrue(statement.endswith(f"LIMIT {count}"))
 
 
-    def test_local_csv_query_builder_rejects_aggregate_before_join_lowering(self) -> None:
+    def test_local_csv_query_builder_preserves_aggregate_before_join(self) -> None:
         ctx = ShardLoomContext(ShardLoomClient(binary=["definitely-missing-shardloom"]))
 
         aggregate_first = ctx.read_csv("target/fact.csv").agg(rows="count(*)")
@@ -1652,7 +1662,8 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         joined = aggregate_first.join(ctx.read_csv("target/dim.csv"), on="customer_id")
         self.assertIsInstance(joined, LazyFrame)
 
-        self.assertIsNone(joined._sql_local_source_statement())
+        self.assertIn("(SELECT count(*) AS rows FROM", joined.statement)
+        self.assertIn(") AS f INNER JOIN 'target/dim.csv'", joined.statement)
 
 
     def test_local_csv_query_builder_rejects_ambiguous_join_condition_api(self) -> None:
@@ -1716,7 +1727,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             )
 
 
-    def test_local_csv_query_builder_with_column_alias_filter_rewrites_to_expression(
+    def test_local_csv_query_builder_with_column_alias_is_bound_before_filter(
         self,
     ) -> None:
         workflow = (
@@ -1730,11 +1741,10 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             .limit(1000)
         )
 
-        self.assertEqual(
-            workflow._sql_local_source_statement(),
-            "SELECT *,CAST(dirty_numeric AS float64) AS amount_float FROM "
-            "'target/input.csv' WHERE (CAST(dirty_numeric AS float64)) >= 0 LIMIT 1000",
-        )
+        statement = workflow.statement
+        self.assertEqual(statement.count("CAST(dirty_numeric AS float64) AS amount_float"), 1)
+        self.assertIn("WHERE amount_float >= 0", statement)
+        self.assertTrue(statement.endswith("LIMIT 1000"))
 
 
     def test_local_csv_query_builder_window_admits_final_sort(self) -> None:
@@ -1744,44 +1754,32 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         ).window(sl.row_number(order_by="amount", alias="rn"))
 
         self.assertEqual(
-            workflow.limit(5)._sql_local_source_statement(),
+            workflow.limit(5)._relation_statement(),
             "SELECT *,ROW_NUMBER() OVER (ORDER BY amount ASC) AS rn FROM 'target/input.csv' LIMIT 5",
         )
         self.assertEqual(
-            workflow.distinct().limit(5)._sql_local_source_statement(),
+            workflow.distinct().limit(5)._relation_statement(),
             "SELECT DISTINCT *,ROW_NUMBER() OVER (ORDER BY amount ASC) AS rn FROM 'target/input.csv' LIMIT 5",
         )
-        self.assertIsNone(workflow.select("id").limit(5)._sql_local_source_statement())
-        self.assertIsNone(workflow.filter("amount > 1").limit(5)._sql_local_source_statement())
+        self.assertIn("SELECT id FROM (SELECT *,ROW_NUMBER()", workflow.select("id").limit(5).statement)
+        filtered = workflow.filter("amount > 1").limit(5).statement
+        self.assertIn("AS rn FROM", filtered)
+        self.assertIn(") AS _sl_stage_1 WHERE amount > 1", filtered)
         self.assertEqual(
-            workflow.sort("amount").limit(5)._sql_local_source_statement(),
+            workflow.sort("amount").limit(5)._relation_statement(),
             "SELECT *,ROW_NUMBER() OVER (ORDER BY amount ASC) AS rn FROM 'target/input.csv' ORDER BY amount ASC LIMIT 5",
         )
 
 
-    def test_computed_column_filter_rewrite_preserves_expression_precedence(self) -> None:
-        rewritten = _rewrite_predicate_with_computed_columns(
-            "gross >= 40",
-            (("gross", "(amount + tax) * 2"),),
-        )
-
-        self.assertEqual(rewritten, "((amount + tax) * 2) >= 40")
-
-    def test_computed_column_filter_rewrite_expands_chained_aliases(self) -> None:
-        rewritten = _rewrite_predicate_with_computed_columns(
-            "gross >= 40",
-            (
-                ("net", "amount + tax"),
-                ("gross", "net * 2"),
-            ),
-        )
-
-        self.assertEqual(rewritten, "((amount + tax) * 2) >= 40")
-
-
-        # Native preparation rejects Variant output for composed flat-scalar
-        # relations; declarations do not infer output types or read the source.
-
+    def test_computed_aliases_are_bound_once_before_the_filter(self) -> None:
+        source = sl.read_csv("input.csv", binary=["definitely-missing-shardloom"])
+        net = sl.col("amount") + sl.col("tax")
+        frame = source.with_column("net", net).with_column("gross", sl.col("net") * 2)
+        statement = frame.filter("gross >= 40").statement
+        self.assertEqual(statement.count(" AS net"), 1)
+        self.assertEqual(statement.count(" AS gross"), 1)
+        self.assertIn("WHERE gross >= 40", statement)
+        self.assertIn("net * 2", statement)
 
     def test_local_csv_query_builder_sample_rng_object_stays_deterministic_blocker(
         self,
@@ -3031,9 +3029,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         self.assertEqual(
             dropna_thresh.operation_summary,
             "read_csv(events.csv) -> select(id,label,amount) -> "
-            "filter((id IS NOT NULL AND label IS NOT NULL) OR "
-            "(id IS NOT NULL AND amount IS NOT NULL) OR "
-            "(label IS NOT NULL AND amount IS NOT NULL))",
+            "filter(NUM_NONNULLS(id,label,amount) >= 2)",
         )
         self.assertEqual(
             dropna_noop.operation_summary,
@@ -4384,7 +4380,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         client = ShardLoomClient(binary=self.fake_cli(""))
         source = sl.read_vortex("fact.vortex", client=client)
         input_limited = source.limit(2).group_by("category").agg(total="sum(sample)")
-        statement = input_limited._native_relational_statement()
+        statement = input_limited._relation_statement()
         self.assertIsNotNone(statement)
         assert statement is not None
         self.assertIn("FROM (SELECT", statement)
@@ -4397,7 +4393,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         duplicate_aggregate = source.group_by("category").agg(total="sum(sample)")._append(
             WorkflowOperation("aggregate", ("sum(total) AS grand_total",))
         )
-        duplicate_statement = duplicate_aggregate._native_relational_statement()
+        duplicate_statement = duplicate_aggregate._relation_statement()
         self.assertIsNotNone(duplicate_statement)
         assert duplicate_statement is not None
         self.assertIn("FROM (SELECT category,sum(sample) AS total", duplicate_statement)
@@ -4407,7 +4403,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         invalid_stage_order = source.group_by("category").agg(total="sum(sample)")._append(
             WorkflowOperation("group_by", ("category",))
         )
-        self.assertIsNone(invalid_stage_order._native_relational_statement())
+        self.assertIsNone(invalid_stage_order._relation_statement())
 
 
 if __name__ == "__main__":

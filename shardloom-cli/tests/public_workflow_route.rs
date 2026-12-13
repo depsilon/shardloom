@@ -1459,6 +1459,33 @@ fn run_route(args: &[&str]) -> String {
     String::from_utf8(output.stdout).expect("stdout is utf8")
 }
 
+#[cfg(all(unix, feature = "vortex-local-primitives"))]
+fn run_relational_write(args: &[&str], outputs: &[&std::path::Path]) -> Option<String> {
+    let (success, stdout) = run_facade(args);
+    if cfg!(feature = "vortex-write") {
+        assert!(success, "{stdout}");
+        return Some(stdout);
+    }
+    assert!(!success, "{stdout}");
+    assert!(
+        stdout.contains(&field(
+            "public_workflow_blocker_id",
+            "cg21.route.output_feature_gated"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&field(
+            "public_workflow_native_vortex_required_feature_gate",
+            "vortex-local-primitives,vortex-write"
+        )),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&field("fallback_attempted", "false")));
+    assert!(outputs.iter().all(|path| !path.exists()));
+    None
+}
+
 fn run_facade(args: &[&str]) -> (bool, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
         .args(args)
@@ -1504,10 +1531,19 @@ fn disabled_build_cannot_collect_or_export_through_another_owner() {
         if request != "collect" {
             args.extend(["--output", target.to_str().unwrap()]);
         }
+        args[0] = "route";
+        let inspection: serde_json::Value = serde_json::from_str(&run_route(&args)).unwrap();
+        assert_eq!(inspection["status"], "unsupported");
+        assert_eq!(
+            complete_result::field_value(&inspection, "native_vortex_capability_status"),
+            "feature_gated"
+        );
+        args[0] = "run";
         let (ok, stdout) = run_facade(&args);
         assert!(!ok);
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(report["status"], "unsupported");
+        assert_eq!(report["diagnostics"], inspection["diagnostics"]);
         assert_eq!(
             complete_result::field_value(&report, "runtime_execution"),
             "false"
@@ -1539,6 +1575,84 @@ fn disabled_build_cannot_collect_or_export_through_another_owner() {
         );
         assert!(!root.exists());
     }
+}
+
+#[cfg(all(
+    unix,
+    feature = "vortex-local-primitives",
+    feature = "vortex-write",
+    feature = "universal-format-io"
+))]
+#[test]
+fn declared_writers_are_inert_and_preflight_precedes_source_access() {
+    use std::os::unix::fs::symlink;
+    let root = unique_vortex_binding_dir("inert-writers");
+    std::fs::create_dir(&root).unwrap();
+    let cycle = root.join("cycle");
+    symlink(&cycle, &cycle).unwrap();
+    let target = cycle.join("out.jsonl");
+    let missing = root.join("missing.vortex");
+    let sql = format!("SELECT value FROM '{}' LIMIT 1", missing.display());
+    let binary = format!("parquet={}", root.join("copy.parquet").display());
+    let duplicate = format!("csv={}/./out.jsonl", cycle.display());
+    for (surface, args) in [
+        (
+            "cli",
+            &["--vortex-primitive", "project", "--vortex-columns", "value"][..],
+        ),
+        ("sql", &["--sql", &sql][..]),
+    ] {
+        let mut command = vec![
+            "route",
+            surface,
+            "--input",
+            missing.to_str().unwrap(),
+            "--input-format",
+            "vortex",
+            "--execution-policy",
+            "native_vortex",
+            "--request",
+            "write_jsonl",
+            "--bounded",
+            "true",
+            "--output",
+            target.to_str().unwrap(),
+            "--memory-gb",
+            "1",
+            "--max-parallelism",
+            "1",
+            "--format",
+            "json",
+        ];
+        command.extend_from_slice(args);
+        command.extend(["--fanout-output", &binary]);
+        let inspection = run_route(&command);
+        assert!(
+            inspection.contains("\"status\":\"success\""),
+            "{inspection}"
+        );
+        assert!(inspection.contains(&field(
+            "native_vortex_required_feature_gate",
+            "vortex-local-primitives,vortex-write,universal-format-io"
+        )));
+        assert!(inspection.contains(&field("output_io_performed", "false")));
+        command[0] = "run";
+        let (ok, report) = run_facade(&command);
+        assert!(!ok);
+        assert!(report.contains("output preflight failed"), "{report}");
+        assert!(!root.join("copy.parquet").exists());
+
+        command[0] = "route";
+        *command.last_mut().unwrap() = &duplicate;
+        let denied = run_route(&command);
+        assert!(denied.contains("\"status\":\"unsupported\""), "{denied}");
+        assert!(
+            denied.contains("native_vortex_fanout_duplicate_output"),
+            "{denied}"
+        );
+        assert!(denied.contains(&field("source_io_performed", "false")));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -2098,8 +2212,10 @@ fn public_route_binds_local_operation_summary_without_preparing_files() {
         "shardloom.public_workflow_route.v1"
     )));
     if cfg!(all(
+        feature = "vortex-local-primitives",
         feature = "vortex-write",
-        feature = "vortex-local-primitives"
+        feature = "universal-format-io",
+        unix
     )) {
         assert!(stdout.contains("\"status\":\"success\""));
         assert!(stdout.contains(&field("route_id", "native_vortex_relational_collect")));
@@ -2131,7 +2247,10 @@ fn public_route_binds_local_operation_summary_without_preparing_files() {
     } else {
         assert!(stdout.contains("\"status\":\"unsupported\""));
         assert!(stdout.contains(&field("route_id", "blocked")));
-        let expected_blocker = if cfg!(feature = "vortex-write") {
+        let expected_blocker = if cfg!(all(
+            feature = "vortex-write",
+            feature = "universal-format-io"
+        )) {
             "cg21.route.local_file_vortex_primitive_feature_gated"
         } else {
             "cg21.route.local_file_vortex_ingest_feature_gated"
@@ -2443,7 +2562,7 @@ fn public_route_admits_native_vortex_primitive_row_export_payloads() {
         )));
         assert!(stdout.contains(&field(
             "decode_materialization_boundary",
-            "native_vortex_scan_pushdown_then_selected_column_decode_at_compatibility_sink"
+            "explicit_compatibility_sink;provider_decode_bytes_unobserved"
         )));
     } else {
         assert!(stdout.contains("\"status\":\"unsupported\""));
@@ -2873,13 +2992,24 @@ fn public_route_ignores_scoped_set_index_metadata_for_native_vortex_shape() {
     ]);
 
     assert!(stdout.contains("\"command\":\"route\""));
-    assert!(stdout.contains("\"status\":\"success\""));
-    assert!(stdout.contains(&field("route_id", "native_vortex_project")));
     assert!(stdout.contains(&field(
-        "native_vortex_operation_family",
-        "filter_project_limit"
+        "native_vortex_required_feature_gate",
+        "vortex-local-primitives"
     )));
-    assert!(stdout.contains(&field("resolved_internal_command", "vortex-project")));
+    if cfg!(all(feature = "vortex-local-primitives", unix)) {
+        assert!(stdout.contains("\"status\":\"success\""));
+        assert!(stdout.contains(&field("route_id", "native_vortex_project")));
+        assert!(stdout.contains(&field(
+            "native_vortex_operation_family",
+            "filter_project_limit"
+        )));
+        assert!(stdout.contains(&field("resolved_internal_command", "vortex-project")));
+    } else {
+        assert!(stdout.contains("\"status\":\"unsupported\""), "{stdout}");
+        assert!(stdout.contains(&field("route_id", "blocked")));
+        assert!(stdout.contains(&field("native_vortex_capability_status", "feature_gated")));
+        assert!(stdout.contains(&field("runtime_execution", "false")));
+    }
     assert!(stdout.contains(&field("vortex_primitive", "project")));
     assert!(stdout.contains(&field("vortex_columns", "id,group_key")));
     assert!(stdout.contains(&field("vortex_source_order_limit", "10")));
@@ -3012,8 +3142,10 @@ fn public_run_routes_local_sql_vortex_middle_without_direct_runtime() {
     )));
     assert!(stdout.contains(&field("public_workflow_route_attached", "true")));
     if cfg!(all(
+        feature = "vortex-local-primitives",
         feature = "vortex-write",
-        feature = "vortex-local-primitives"
+        feature = "universal-format-io",
+        unix
     )) {
         assert!(success);
         assert!(stdout.contains("\"status\":\"success\""));
@@ -3042,7 +3174,10 @@ fn public_run_routes_local_sql_vortex_middle_without_direct_runtime() {
         assert!(stdout.contains(&field("public_workflow_route_id", "blocked")));
         assert!(stdout.contains(&field(
             "public_workflow_blocker_id",
-            if cfg!(feature = "vortex-write") {
+            if cfg!(all(
+                feature = "vortex-write",
+                feature = "universal-format-io"
+            )) {
                 "cg21.route.local_file_vortex_primitive_feature_gated"
             } else {
                 "cg21.route.local_file_vortex_ingest_feature_gated"
@@ -3093,8 +3228,10 @@ fn public_run_blocks_extensionless_local_sql_source_but_preserves_declared_forma
 
     assert!(stdout.contains("\"command\":\"run\""));
     if cfg!(all(
+        feature = "vortex-local-primitives",
         feature = "vortex-write",
-        feature = "vortex-local-primitives"
+        feature = "universal-format-io",
+        unix
     )) {
         assert!(success);
         assert!(stdout.contains("\"status\":\"success\""));
@@ -3116,7 +3253,10 @@ fn public_run_blocks_extensionless_local_sql_source_but_preserves_declared_forma
         assert!(stdout.contains(&field("public_workflow_route_id", "blocked")));
         assert!(stdout.contains(&field(
             "public_workflow_blocker_id",
-            if cfg!(feature = "vortex-write") {
+            if cfg!(all(
+                feature = "vortex-write",
+                feature = "universal-format-io"
+            )) {
                 "cg21.route.local_file_vortex_primitive_feature_gated"
             } else {
                 "cg21.route.local_file_vortex_ingest_feature_gated"
@@ -3165,8 +3305,10 @@ fn public_run_executes_local_write_through_prepared_vortex_row_export() {
 
     assert!(stdout.contains("\"command\":\"run\""));
     if cfg!(all(
+        feature = "vortex-local-primitives",
         feature = "vortex-write",
-        feature = "vortex-local-primitives"
+        feature = "universal-format-io",
+        unix
     )) {
         assert!(success, "{stdout}");
         assert!(stdout.contains("\"status\":\"success\""));
@@ -3178,6 +3320,11 @@ fn public_run_executes_local_write_through_prepared_vortex_row_export() {
         assert!(stdout.contains(&field("public_workflow_preparation_included", "true")));
         assert!(stdout.contains(&field("public_workflow_requested_output", "write_csv")));
         assert!(stdout.contains(&field("native_vortex_result_export_format", "csv")));
+        assert!(stdout.contains(&field(
+            "decode_materialization_boundary",
+            "native_arrays_to_terminal_text_writer;bounded_scalar_encoding;no_arrow_conversion;provider_decode_may_occur"
+        )));
+        assert!(!stdout.contains("native_scan_arrays_to_explicit_arrow_compatibility_writer"));
         assert!(stdout.contains(&field("native_vortex_result_export_rows_written", "2")));
         assert!(stdout.contains(&field("native_vortex_result_export_target_count", "1")));
         assert!(stdout.contains(&field(
@@ -3192,7 +3339,10 @@ fn public_run_executes_local_write_through_prepared_vortex_row_export() {
         assert!(!success);
         assert!(stdout.contains("\"status\":\"unsupported\""));
         assert!(stdout.contains(&field("public_workflow_route_id", "blocked")));
-        let expected_blocker = if cfg!(feature = "vortex-write") {
+        let expected_blocker = if cfg!(all(
+            feature = "vortex-write",
+            feature = "universal-format-io"
+        )) {
             "cg21.route.local_file_vortex_primitive_feature_gated"
         } else {
             "cg21.route.local_file_vortex_ingest_feature_gated"
@@ -3249,8 +3399,10 @@ fn public_run_executes_local_fanout_through_native_relational_writer() {
 
     assert!(stdout.contains("\"command\":\"run\""));
     if cfg!(all(
+        feature = "vortex-local-primitives",
         feature = "vortex-write",
-        feature = "vortex-local-primitives"
+        feature = "universal-format-io",
+        unix
     )) {
         assert!(success, "{stdout}");
         assert!(stdout.contains("\"status\":\"success\""));
@@ -3287,7 +3439,10 @@ fn public_run_executes_local_fanout_through_native_relational_writer() {
         assert!(!success);
         assert!(stdout.contains("\"status\":\"unsupported\""));
         assert!(stdout.contains(&field("public_workflow_route_id", "blocked")));
-        let expected_blocker = if cfg!(feature = "vortex-write") {
+        let expected_blocker = if cfg!(all(
+            feature = "vortex-write",
+            feature = "universal-format-io"
+        )) {
             "cg21.route.local_file_vortex_primitive_feature_gated"
         } else {
             "cg21.route.local_file_vortex_ingest_feature_gated"
@@ -3319,7 +3474,7 @@ fn public_run_executes_local_operation_summary_through_direct_source_demand() {
         "read_csv({}) -> filter(gte:value:3) -> select(metric,value) -> limit(2)",
         input.display()
     );
-    let stdout = run_route(&[
+    let (success, stdout) = run_facade(&[
         "run",
         "dataframe",
         "--input",
@@ -3339,6 +3494,16 @@ fn public_run_executes_local_operation_summary_through_direct_source_demand() {
     ]);
 
     assert!(stdout.contains("\"command\":\"run\""));
+    if !cfg!(feature = "universal-format-io") {
+        assert!(!success, "{stdout}");
+        assert!(stdout.contains(&field(
+            "public_workflow_blocker_id",
+            "cg21.route.local_file_vortex_ingest_feature_gated"
+        )));
+        assert!(stdout.contains(&field("fallback_attempted", "false")));
+        return;
+    }
+    assert!(success, "{stdout}");
     assert!(stdout.contains("\"status\":\"success\""));
     assert!(stdout.contains(&field(
         "public_workflow_route_id",
@@ -3382,25 +3547,30 @@ fn public_run_executes_declared_memory_rows_with_attached_route_envelope() {
     let output = workspace.join("user-rows.jsonl");
     let _ = std::fs::remove_file(&output);
     let binding = serde_json::json!({"memory://inline":{"input_format":"memory","memory_input":{"kind":"rows","schema":[["id","int64"],["label","utf8"]],"rows":[["1","alpha"]]}}}).to_string();
-    let stdout = run_route(&[
-        "run",
-        "python",
-        "--source-bindings",
-        &binding,
-        "--sql",
-        "SELECT id,label FROM 'memory://inline'",
-        "--request",
-        "write_jsonl",
-        "--output",
-        output.to_str().expect("utf8 output path"),
-        "--allow-overwrite",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let Some(stdout) = run_relational_write(
+        &[
+            "run",
+            "python",
+            "--source-bindings",
+            &binding,
+            "--sql",
+            "SELECT id,label FROM 'memory://inline'",
+            "--request",
+            "write_jsonl",
+            "--output",
+            output.to_str().expect("utf8 output path"),
+            "--allow-overwrite",
+            "--memory-gb",
+            "4",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ],
+        &[&output],
+    ) else {
+        return;
+    };
 
     assert!(stdout.contains("\"command\":\"run\""));
     assert!(stdout.contains("\"status\":\"success\""));
@@ -3439,27 +3609,32 @@ fn public_run_forwards_declared_memory_fanout_with_attached_route_envelope() {
     let _ = std::fs::remove_file(&fanout);
     let fanout_arg = format!("csv={}", fanout.to_str().expect("utf8 fanout path"));
     let binding = serde_json::json!({"memory://inline":{"input_format":"memory","memory_input":{"kind":"rows","schema":[["id","int64"],["label","utf8"]],"rows":[["1","alpha"]]}}}).to_string();
-    let stdout = run_route(&[
-        "run",
-        "python",
-        "--source-bindings",
-        &binding,
-        "--sql",
-        "SELECT id,label FROM 'memory://inline'",
-        "--request",
-        "write_jsonl",
-        "--output",
-        primary.to_str().expect("utf8 primary path"),
-        "--fanout-output",
-        &fanout_arg,
-        "--allow-overwrite",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let Some(stdout) = run_relational_write(
+        &[
+            "run",
+            "python",
+            "--source-bindings",
+            &binding,
+            "--sql",
+            "SELECT id,label FROM 'memory://inline'",
+            "--request",
+            "write_jsonl",
+            "--output",
+            primary.to_str().expect("utf8 primary path"),
+            "--fanout-output",
+            &fanout_arg,
+            "--allow-overwrite",
+            "--memory-gb",
+            "4",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ],
+        &[&primary, &fanout],
+    ) else {
+        return;
+    };
 
     assert!(stdout.contains("\"command\":\"run\""));
     assert!(stdout.contains("\"status\":\"success\""));
@@ -3501,23 +3676,28 @@ fn public_run_executes_source_free_range_with_attached_route_envelope() {
     std::fs::create_dir_all(workspace).expect("create test workspace");
     let output = workspace.join("range.csv");
     let _ = std::fs::remove_file(&output);
-    let stdout = run_route(&[
-        "run",
-        "sql",
-        "--sql",
-        "SELECT value AS id FROM range(1, 4)",
-        "--request",
-        "write_csv",
-        "--output",
-        output.to_str().expect("utf8 output path"),
-        "--allow-overwrite",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let Some(stdout) = run_relational_write(
+        &[
+            "run",
+            "sql",
+            "--sql",
+            "SELECT value AS id FROM range(1, 4)",
+            "--request",
+            "write_csv",
+            "--output",
+            output.to_str().expect("utf8 output path"),
+            "--allow-overwrite",
+            "--memory-gb",
+            "4",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ],
+        &[&output],
+    ) else {
+        return;
+    };
 
     assert!(stdout.contains("\"command\":\"run\""));
     assert!(stdout.contains("\"status\":\"success\""));
@@ -3543,23 +3723,28 @@ fn public_run_executes_source_free_sequence_with_attached_route_envelope() {
     std::fs::create_dir_all(workspace).expect("create test workspace");
     let output = workspace.join("sequence.jsonl");
     let _ = std::fs::remove_file(&output);
-    let stdout = run_route(&[
-        "run",
-        "sql",
-        "--sql",
-        "SELECT value AS seq FROM generate_series(1, 6, 2)",
-        "--request",
-        "write_jsonl",
-        "--output",
-        output.to_str().expect("utf8 output path"),
-        "--allow-overwrite",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let Some(stdout) = run_relational_write(
+        &[
+            "run",
+            "sql",
+            "--sql",
+            "SELECT value AS seq FROM generate_series(1, 6, 2)",
+            "--request",
+            "write_jsonl",
+            "--output",
+            output.to_str().expect("utf8 output path"),
+            "--allow-overwrite",
+            "--memory-gb",
+            "4",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ],
+        &[&output],
+    ) else {
+        return;
+    };
 
     assert!(stdout.contains("\"command\":\"run\""));
     assert!(stdout.contains("\"status\":\"success\""));
@@ -3582,51 +3767,76 @@ fn public_run_executes_source_free_sequence_with_attached_route_envelope() {
 
 #[test]
 fn public_route_admits_native_vortex_filter_project_payload() {
-    let stdout = run_route(&[
-        "route",
-        "cli",
-        "--input",
-        "shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex",
-        "--input-format",
-        "vortex",
-        "--request",
-        "collect",
-        "--execution-policy",
-        "native_vortex",
-        "--materialization-policy",
-        "zero_decode",
-        "--bounded",
-        "true",
-        "--vortex-primitive",
-        "filter_project",
-        "--vortex-predicate",
-        "gte:value:3",
-        "--vortex-columns",
-        "metric,value",
-        "--vortex-source-order-limit",
-        "2",
-        "--memory-gb",
-        "3",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let inspect = |policy| {
+        run_route(&[
+            "route",
+            "cli",
+            "--input",
+            "shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex",
+            "--input-format",
+            "vortex",
+            "--request",
+            "collect",
+            "--execution-policy",
+            "native_vortex",
+            "--materialization-policy",
+            policy,
+            "--bounded",
+            "true",
+            "--vortex-primitive",
+            "filter_project",
+            "--vortex-predicate",
+            "gte:value:3",
+            "--vortex-columns",
+            "metric,value",
+            "--vortex-source-order-limit",
+            "2",
+            "--memory-gb",
+            "3",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ])
+    };
 
+    let denied = inspect("zero_decode");
+    assert!(denied.contains("\"status\":\"unsupported\""), "{denied}");
+    assert!(denied.contains("JSON collect requires scalar decoding"));
+    for field_name in [
+        "runtime_execution",
+        "source_io_performed",
+        "fallback_attempted",
+        "external_engine_invoked",
+    ] {
+        assert!(denied.contains(&field(field_name, "false")));
+    }
+    let stdout = inspect("bounded");
     assert!(stdout.contains("\"command\":\"route\""));
-    assert!(stdout.contains("\"status\":\"success\""));
-    assert!(stdout.contains(&field("route_id", "native_vortex_filter_project")));
     assert!(stdout.contains(&field(
-        "native_vortex_plan_route_family",
-        "native_vortex_unified_plan"
+        "native_vortex_required_feature_gate",
+        "vortex-local-primitives"
     )));
-    assert!(stdout.contains(&field(
-        "native_vortex_plan_payload_kind",
-        "primitive_operator"
-    )));
-    assert!(stdout.contains(&field("resolved_internal_command", "vortex-filter-project")));
-    assert!(stdout.contains(&field("start_state", "native_vortex_file")));
-    assert!(stdout.contains(&field("execution_mode", "native_vortex")));
+    if cfg!(all(feature = "vortex-local-primitives", unix)) {
+        assert!(stdout.contains("\"status\":\"success\""));
+        assert!(stdout.contains(&field("route_id", "native_vortex_filter_project")));
+        assert!(stdout.contains(&field(
+            "native_vortex_plan_route_family",
+            "native_vortex_unified_plan"
+        )));
+        assert!(stdout.contains(&field(
+            "native_vortex_plan_payload_kind",
+            "primitive_operator"
+        )));
+        assert!(stdout.contains(&field("resolved_internal_command", "vortex-filter-project")));
+        assert!(stdout.contains(&field("start_state", "native_vortex_file")));
+        assert!(stdout.contains(&field("execution_mode", "native_vortex")));
+    } else {
+        assert!(stdout.contains("\"status\":\"unsupported\""), "{stdout}");
+        assert!(stdout.contains(&field("route_id", "blocked")));
+        assert!(stdout.contains(&field("native_vortex_capability_status", "feature_gated")));
+        assert!(stdout.contains(&field("runtime_execution", "false")));
+    }
     assert!(stdout.contains(&field("vortex_primitive", "filter_project")));
     assert!(stdout.contains(&field("vortex_predicate", "gte:value:3")));
     assert!(stdout.contains(&field("vortex_columns", "metric,value")));
@@ -4195,23 +4405,28 @@ fn public_run_executes_source_free_values_with_attached_route_envelope() {
     std::fs::create_dir_all(workspace).expect("create test workspace");
     let output = workspace.join("values.jsonl");
     let _ = std::fs::remove_file(&output);
-    let stdout = run_route(&[
-        "run",
-        "sql",
-        "--sql",
-        "VALUES (1, 'alpha')",
-        "--request",
-        "write_jsonl",
-        "--output",
-        output.to_str().expect("utf8 output path"),
-        "--allow-overwrite",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let Some(stdout) = run_relational_write(
+        &[
+            "run",
+            "sql",
+            "--sql",
+            "VALUES (1, 'alpha')",
+            "--request",
+            "write_jsonl",
+            "--output",
+            output.to_str().expect("utf8 output path"),
+            "--allow-overwrite",
+            "--memory-gb",
+            "4",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ],
+        &[&output],
+    ) else {
+        return;
+    };
 
     assert!(stdout.contains("\"command\":\"run\""));
     assert!(stdout.contains("\"status\":\"success\""));
@@ -4240,23 +4455,28 @@ fn public_run_executes_source_free_range_sql_with_attached_route_envelope() {
     std::fs::create_dir_all(workspace).expect("create test workspace");
     let output = workspace.join("range-sql.jsonl");
     let _ = std::fs::remove_file(&output);
-    let stdout = run_route(&[
-        "run",
-        "sql",
-        "--sql",
-        "SELECT value AS id FROM range(1, 5, 1) WHERE value >= 2 LIMIT 2",
-        "--request",
-        "write_jsonl",
-        "--output",
-        output.to_str().expect("utf8 output path"),
-        "--allow-overwrite",
-        "--memory-gb",
-        "4",
-        "--max-parallelism",
-        "2",
-        "--format",
-        "json",
-    ]);
+    let Some(stdout) = run_relational_write(
+        &[
+            "run",
+            "sql",
+            "--sql",
+            "SELECT value AS id FROM range(1, 5, 1) WHERE value >= 2 LIMIT 2",
+            "--request",
+            "write_jsonl",
+            "--output",
+            output.to_str().expect("utf8 output path"),
+            "--allow-overwrite",
+            "--memory-gb",
+            "4",
+            "--max-parallelism",
+            "2",
+            "--format",
+            "json",
+        ],
+        &[&output],
+    ) else {
+        return;
+    };
 
     assert!(stdout.contains("\"command\":\"run\""));
     assert!(stdout.contains("\"status\":\"success\""));

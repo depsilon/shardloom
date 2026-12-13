@@ -30,7 +30,7 @@ use vortex::{
         },
         buffer::BufferHandle,
         dtype::{DType, PType},
-        memory::{HostAllocatorRef, HostMemorySessionExt as _},
+        memory::HostAllocatorRef,
         stream::ArrayStreamAdapter,
         validity::Validity,
     },
@@ -1226,9 +1226,7 @@ fn compact_generation_varbin<O: Copy + Into<u64>>(
         payload,
         slice.dtype().clone(),
         slice.validity().map_err(generation_error)?,
-        &mut vortex::session::VortexSession::empty()
-            .with_host_allocator(allocator.clone())
-            .create_execution_ctx(),
+        &mut crate::owned_buffers::construction_context(allocator),
     )
     .map_err(generation_error)?
     .into_array();

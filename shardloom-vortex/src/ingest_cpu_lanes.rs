@@ -4,14 +4,14 @@
 //! construct their owned workers from the same policy. Blocking I/O and source
 //! library internal threads remain separately scoped.
 
-#[cfg(any(test, feature = "vortex-write"))]
+#[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
 use shardloom_core::{Result, ShardLoomError};
-#[cfg_attr(not(feature = "vortex-write"), allow(unused_imports))]
+#[cfg(any(test, feature = "vortex-write"))]
 use shardloom_exec::live_memory::LiveMemoryPool;
 
 /// Measured policy inputs, not independent grants. Unused lanes go to the native
 /// writer runtime, which also retains the caller as its mandatory progress lane.
-#[cfg_attr(not(feature = "universal-format-io"), allow(dead_code))]
+#[cfg(any(test, feature = "universal-format-io"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IngestCpuDemand {
     pub(crate) source_workers: usize,
@@ -19,7 +19,7 @@ pub(crate) struct IngestCpuDemand {
     pub(crate) prefetch_slots: usize,
 }
 
-#[cfg_attr(not(feature = "universal-format-io"), allow(dead_code))]
+#[cfg(any(test, feature = "universal-format-io"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IngestCpuLanes {
     requested: usize,
@@ -44,10 +44,7 @@ pub(crate) struct IngestCpuActivity {
 
 // A compatibility-reader-only build uses the source grant; remaining accessors
 // are consumed when the optional native writer is enabled.
-#[cfg_attr(
-    not(all(feature = "vortex-write", feature = "universal-format-io")),
-    allow(dead_code)
-)]
+#[cfg(any(test, feature = "universal-format-io"))]
 impl IngestCpuLanes {
     pub(crate) const CALLER_LANES: usize = 1;
 
@@ -95,7 +92,7 @@ impl IngestCpuLanes {
 
     /// Reconcile a source already admitted by `ShardLoom` before starting any
     /// conversion/provider owner. Unknown external reader threads are excluded.
-    #[cfg(any(test, feature = "vortex-write"))]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) fn with_admitted_source(requested: usize, source_workers: usize) -> Result<Self> {
         if requested == 0 {
             return Err(lane_error("requested CPU grant must be positive"));
@@ -117,7 +114,7 @@ impl IngestCpuLanes {
 
     /// Ready source/conversion/provider tasks share every native driver. Task
     /// window sizes are not additional thread grants.
-    #[cfg(feature = "vortex-write")]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) fn shared(requested: usize, applied: usize) -> Result<Self> {
         if applied == 0 || applied > requested {
             return Err(lane_error(
@@ -134,12 +131,12 @@ impl IngestCpuLanes {
         })
     }
 
-    #[cfg(feature = "vortex-write")]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) const fn shares_runtime(self) -> bool {
         self.shared_runtime
     }
 
-    #[cfg(feature = "vortex-write")]
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) const fn conversion_task_limit(self) -> usize {
         if self.shared_runtime {
             self.prefetch_slots
@@ -214,6 +211,7 @@ impl IngestCpuLanes {
         }
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(crate) const fn requested(self) -> usize {
         self.requested
     }
@@ -222,18 +220,22 @@ impl IngestCpuLanes {
         self.source_workers
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(crate) const fn conversion_workers(self) -> usize {
         self.conversion_workers
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(crate) const fn provider_drivers(self) -> usize {
         self.provider_drivers
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(crate) const fn prefetch_slots(self) -> usize {
         self.prefetch_slots
     }
 
+    #[cfg(any(test, feature = "vortex-write"))]
     pub(crate) const fn configured_cpu_lanes(self) -> usize {
         // Construction partitions requested by subtraction, so this cannot
         // overflow, including a usize::MAX grant. No allocations happen here.
@@ -266,8 +268,7 @@ impl IngestCpuLanes {
     }
 }
 
-#[cfg(any(test, feature = "vortex-write"))]
-#[cfg_attr(not(feature = "universal-format-io"), allow(dead_code))]
+#[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
 fn lane_error(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
         "ingest CPU lane admission: {reason}; no fallback execution was attempted"
@@ -276,7 +277,7 @@ fn lane_error(reason: &str) -> ShardLoomError {
 
 /// Govern per-column writer compression and stats concurrency against the shared
 /// `LiveMemoryPool` headroom so high memory pressure throttles down safely.
-#[cfg_attr(not(feature = "vortex-write"), allow(dead_code))]
+#[cfg(any(test, feature = "vortex-write"))]
 pub(crate) fn governed_writer_concurrency(
     requested: usize,
     memory: Option<&LiveMemoryPool>,
@@ -301,10 +302,7 @@ pub(crate) fn governed_writer_concurrency(
 
 /// Govern concurrent child `write_stream` chunks in [`BoundedIngestLayout`] under
 /// the same [`LiveMemoryPool`] headroom controller (capped at 4 in-flight chunks).
-#[cfg_attr(
-    not(all(feature = "vortex-write", feature = "universal-format-io")),
-    allow(dead_code)
-)]
+#[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
 pub(crate) fn governed_layout_in_flight(
     requested: usize,
     memory: Option<&LiveMemoryPool>,

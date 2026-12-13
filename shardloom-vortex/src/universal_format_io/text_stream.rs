@@ -99,7 +99,6 @@ pub struct TextSource {
     rows: usize,
     largest_record_bytes: usize,
     discovery_bytes: u64,
-    memory: LiveMemoryPool,
     type_policy: Option<TextTypePolicy>,
     metadata: MemoryLease,
     first_batch_profile: Option<super::first_batch_profile::FirstBatchProfile>,
@@ -299,7 +298,6 @@ impl TextSource {
             rows,
             largest_record_bytes,
             discovery_bytes: metrics.bytes.load(Ordering::Relaxed),
-            memory: memory.clone(),
             type_policy,
             metadata,
             first_batch_profile,
@@ -355,6 +353,7 @@ impl TextSource {
     }
 
     #[must_use]
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     pub(crate) fn is_owned_by(&self, memory: &LiveMemoryPool) -> bool {
         memory.owns(&self.metadata)
     }
@@ -375,7 +374,7 @@ impl TextSource {
             Arc::clone(&self.identity),
             self.framing,
             self.skip_first,
-            &self.memory,
+            self.metadata.pool(),
             cancellation,
             metrics,
         )?;
@@ -399,7 +398,7 @@ impl TextSource {
             reader,
             self.framing,
             self.skip_first,
-            &self.memory,
+            self.metadata.pool(),
             cancellation,
         )?;
         TextReader::new(Arc::clone(self), schema, projection, frames, batch_rows)
@@ -512,11 +511,13 @@ impl TextReader {
     /// The private shared-source adapter includes schema alignment and native
     /// intake overlap in the next row target, under the same pool. It does not
     /// acquire a second grant or change this reader's actual buffer ownership.
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     pub(crate) fn with_downstream_cost(mut self, cost: WorkCost) -> Self {
         self.downstream_cost = cost;
         self
     }
 
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     pub(crate) fn limit_next_batch(&mut self, rows: usize) -> Result<()> {
         if rows == 0 {
             return Err(failed("text next-batch limit must be positive"));
@@ -526,7 +527,7 @@ impl TextReader {
     }
 
     fn batch_geometry(&self) -> Result<(WorkShape, usize, u64)> {
-        let snapshot = self.source.memory.snapshot();
+        let snapshot = self.source.metadata.pool().snapshot();
         let cost = WorkCost {
             fixed_bytes: self
                 .cost
@@ -609,7 +610,7 @@ impl TextReader {
         }
         let (selected, capacity, initial) = self.batch_geometry()?;
         let target_rows = usize::try_from(selected.units()).map_err(failed)?;
-        let mut credit = self.source.memory.reserve(initial)?;
+        let mut credit = self.source.metadata.pool().reserve(initial)?;
         let mut builder = TextRecordBatchBuilder::new(
             Arc::clone(&self.schema),
             &self.names,
@@ -623,7 +624,7 @@ impl TextReader {
             // for a complete next record. No decoder, callback or input read is
             // replayed after pressure. An irreducible record still fails at its
             // ordinary authoritative reservation if it cannot fit on its own.
-            let current = self.source.memory.snapshot();
+            let current = self.source.metadata.pool().snapshot();
             if count > 0
                 && current.limit_bytes.saturating_sub(current.reserved_bytes)
                     < self.record_workspace

@@ -283,6 +283,7 @@ impl Completed {
         context.check_cancelled()
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn resident_arrays(&self) -> Option<&[ArrayRef]> {
         match self {
             Self::Resident(arrays) => Some(&arrays.values),

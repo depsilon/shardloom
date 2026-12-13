@@ -72,9 +72,12 @@ fn replay_capture_releases_every_fragment_and_preserves_raw_float_bits_and_alias
             #[cfg(debug_assertions)]
             assert_eq!(observed.finish().replay_captured_rows, 67);
             let completed = recorder.finish(context)?;
+            #[cfg(feature = "vortex-write")]
             let Completed::Resident(arrays) = &completed else {
                 panic!("resident capture spilled")
             };
+            #[cfg(not(feature = "vortex-write"))]
+            let Completed::Resident(arrays) = &completed;
             assert_eq!(
                 arrays.values.iter().map(ArrayRef::len).collect::<Vec<_>>(),
                 vec![32, 32, 3]
@@ -122,9 +125,12 @@ fn replay_capture_keeps_nullable_fragments_large_controls_and_pressure_declines(
                 recorder.build(&array, &mut report, context)?;
             }
             let completed = recorder.finish(context)?;
+            #[cfg(feature = "vortex-write")]
             let Completed::Resident(arrays) = completed else {
-                panic!("unexpected spill")
+                panic!("resident capture spilled")
             };
+            #[cfg(not(feature = "vortex-write"))]
+            let Completed::Resident(arrays) = completed;
             assert_eq!(
                 arrays.values.iter().map(ArrayRef::len).collect::<Vec<_>>(),
                 vec![18, 128, 17]

@@ -14639,7 +14639,6 @@ impl LocalVortexWriteContext {
         memory: &LiveMemoryPool,
         retain_committed_artifact: bool,
     ) -> Result<LocalVortexWriteResult> {
-        use vortex::array::memory::HostMemorySessionExt as _;
         #[cfg(feature = "native-binary-objects")]
         if crate::native_binary_type::contains(array.dtype(), memory.into(), vortex_error)? {
             return Err(vortex_error(
@@ -14652,9 +14651,8 @@ impl LocalVortexWriteContext {
             array.dtype(),
             memory,
         )?;
-        let writer_session = self.session.clone().with_host_allocator(Arc::new(
-            crate::owned_buffers::ReservedHostAllocator::new(memory.clone()),
-        ));
+        let writer_session =
+            crate::native_session_memory::with_memory(&self.session, memory.clone());
         let workspace_root = shardloom_core::infer_local_output_workspace_root(path)?;
         let write_start = Instant::now();
         let expected_rows = usize_to_u64(array.len())?;
@@ -15374,7 +15372,7 @@ fn large_source_fast_load_table_strategy_with_concurrency(
     TableStrategy::new(std::sync::Arc::new(validity_strategy), data)
 }
 
-#[cfg(all(test, feature = "vortex-write"))]
+#[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
 fn large_source_text_vortex_write_strategy(
     row_block_size: usize,
     block_target_bytes: u64,

@@ -60,6 +60,27 @@ class NativeObservationTests(unittest.TestCase):
         ctx.close()
         self.assertEqual(result.observations["source"]["rows"], 4101)
 
+    def test_filtered_observation_guards_cast_and_retains_one_parent(self):
+        ctx = self.context()
+        opened = []
+
+        def producer():
+            opened.append("input")
+            yield [{"keep": True, "n": "41"}, {"keep": False, "n": "bad"}]
+            yield [{"keep": None, "n": "bad"}, {"keep": True, "n": "1"}]
+
+        frame = ctx.from_batches(producer, schema={"keep": "bool", "n": "utf8"}, streaming=True)
+        seen = frame.observe("Quality", "COUNT(*) AS rows", "COUNT(n) FILTER (WHERE keep) AS valid",
+                             "SUM(CAST(n AS BIGINT)) FILTER (WHERE keep) AS total",
+                             "MIN(n) FILTER (WHERE keep) AS first")
+        self.assertEqual(opened, [])
+        result = seen.collect()
+        self.assertEqual(opened, ["input"])
+        self.assertEqual([row["n"] for row in result.to_rows()], ["41", "bad", "bad", "1"])
+        self.assertEqual(result.observations, {
+            "quality": {"rows": 4, "valid": 2, "total": 42.0, "first": "1"}
+        })
+
     def test_connected_files_catalog_parameters_window_observed_write_and_reopen(self):
         import pyarrow as pa
         import pyarrow.parquet as pq

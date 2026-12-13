@@ -308,7 +308,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
             for kind in ["inner", "left", "right", "full"]:
                 workflow = before.join(right, on="key", how=kind).select("f.key", "d.key")
                 with self.subTest(operations=before.operations, kind=kind):
-                    statement = workflow._native_relational_statement()
+                    statement = workflow._relation_statement()
                     self.assertIsNotNone(statement)
                     self.assertIn("FROM (SELECT", statement)
                     self.assertLess(statement.index("left.vortex"), statement.index("JOIN"))
@@ -317,7 +317,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
         left = self.context.read_vortex("left.vortex")
         right = self.context.read_csv("right.data", schema={"key": "utf8"}).sort("key").limit(2)
         workflow = left.limit(3).join(right, on="key", how="left").select("f.key AS key")
-        statement = workflow._native_relational_statement()
+        statement = workflow._relation_statement()
         self.assertIn(f"({right._relation_statement()}) AS d", statement)
         with mock.patch.object(self.client, "public_workflow_run", return_value=self.reply([])) as run:
             workflow.collect(check=True)
@@ -333,7 +333,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
             .window("ROW_NUMBER() OVER (ORDER BY key DESC) AS ranked")
             .filter(sl.col("ranked") <= 1).select("key")
         )
-        statement = stages._native_relational_statement()
+        statement = stages._relation_statement()
         self.assertGreater(statement.count("SELECT"), 5)
         self.assertIn("LIMIT 2) AS", statement)
         self.assertIn("WHERE ranked <= 1", statement)
@@ -395,7 +395,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
         ]
         for workflow, function in calls:
             with self.subTest(function=function, operations=workflow.operations):
-                statement = workflow._native_relational_statement()
+                statement = workflow._relation_statement()
                 self.assertIn(f"FROM {function}((", statement)
                 self.assertIn("LIMIT 4)", statement)
                 self.assertIn("key AS id,amount AS value", statement)
@@ -415,7 +415,8 @@ class NativeRelationalCollectionTests(unittest.TestCase):
         self.assertEqual(statement.count("FROM REWRITE(("), 2)
         self.assertIn("FROM DROP_DUPLICATES((SELECT * FROM TAIL((", statement)
         self.assertIn('"target_column":"index"', statement)
-        self.assertIn('"columns":["id","value","index"]', statement)
+        self.assertEqual(statement.count('"columns":"*"'), 2)
+        self.assertEqual(statement.count('"kind":"forward_fill_null","target_column":"*"'), 1)
         left = source.tail(2).limit(1)._relation_statement()
         right = source.limit(1).tail(2)._relation_statement()
         self.assertIn("TAIL((SELECT * FROM 'input.csv'), 2)", left)
@@ -432,7 +433,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
                  .select("key AS entity", "kind AS category", "value AS amount")
                  .pivot_table(index="entity", columns="category", values="amount", aggfunc="sum"))
         workflow = pivot.filter(sl.col("pivot_a") > 3.0).sort("entity").select("entity", "pivot_a")
-        statement = workflow._native_relational_statement()
+        statement = workflow._relation_statement()
         self.assertIn("FROM PIVOT((", statement)
         self.assertIn("key AS entity,kind AS category,value AS amount", statement)
         self.assertIn("LIMIT 4)", statement)
@@ -457,13 +458,13 @@ class NativeRelationalCollectionTests(unittest.TestCase):
         with mock.patch.object(self.client, "public_workflow_run") as run, mock.patch.object(self.client, "vortex_prepare") as prepare:
             pivot = source.limit(3).pivot_table(index="entity", columns="category", values="amount", aggfunc="sum")
             changed = pivot.with_column("total", sl.col("pivot_a") + 1.0)
-            self.assertIn("SELECT * REPLACE OR ADD", changed._native_relational_statement())
-            self.assertIn("FROM PIVOT((", changed._native_relational_statement())
+            self.assertIn("SELECT * REPLACE OR ADD", changed._relation_statement())
+            self.assertIn("FROM PIVOT((", changed._relation_statement())
             from shardloom._relational_sql import frame_stages
             self.assertIsNone(frame_stages(pivot).columns)
             melted = pivot.melt(id_vars="entity", value_vars="pivot_a", var_name="category", value_name="amount")
             repeated = melted.pivot_table(index="entity", columns="category", values="amount", aggfunc="sum").select("pivot_pivot_a")
-            statement = repeated._native_relational_statement()
+            statement = repeated._relation_statement()
             self.assertEqual(statement.count("FROM PIVOT(("), 2)
             self.assertIn("FROM MELT((", statement)
             run.assert_not_called()
@@ -558,7 +559,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
         source = self.context.read_vortex("missing.vortex").limit(3)
         with mock.patch.object(self.client, "public_workflow_run") as run, mock.patch.object(self.client, "vortex_prepare") as prepare:
             for result in [source.drop_duplicates(), source.duplicated(), source.mask(sl.col("x") > 0, 0), source.reset_index()]:
-                self.assertIsNotNone(result._native_relational_statement())
+                self.assertIsNotNone(result._relation_statement())
             run.assert_not_called()
             prepare.assert_not_called()
 
@@ -594,7 +595,7 @@ class NativeRelationalCollectionTests(unittest.TestCase):
         prefix = source.sort("id", descending=True).limit(3).select("id AS key", "items AS groups")
         once = prefix.explode("groups.code")
         twice = once.explode("code").tail(2).select("key", "code")
-        statement = twice._native_relational_statement()
+        statement = twice._relation_statement()
         self.assertEqual(statement.count("FROM EXPLODE(("), 2)
         self.assertIn("LIMIT 3)", statement)
         self.assertIn('"column":"groups","element_field":"code","output_column":"code"', statement)

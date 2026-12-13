@@ -383,6 +383,7 @@ fn try_submit_preserves_execution_errors_despite_coincident_capacity_denial() {
 fn completed_results_keep_window_and_memory_until_ordered_merge_finishes() {
     for parallelism in [1, 2, 4, 8, 12] {
         let memory = LiveMemoryPool::new(1024).unwrap();
+        let captured = observation::Session::start(true);
         let mut jobs = AggregateChunkJobs::new(parallelism, 2, 1024, memory.clone()).unwrap();
         jobs.submit(64, |context, lease| {
             context.check_cancelled()?;
@@ -411,6 +412,11 @@ fn completed_results_keep_window_and_memory_until_ordered_merge_finishes() {
         assert_eq!(jobs.submitted(), 3);
         assert_eq!(jobs.joined(), 3);
         drop(jobs);
+        let records = captured.finish();
+        assert_eq!(records.len(), 1);
+        let report = records[0].completed_json(parallelism, true);
+        assert_eq!(report["submitted"], 3);
+        assert_eq!(report["peak_outstanding"], 2);
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }

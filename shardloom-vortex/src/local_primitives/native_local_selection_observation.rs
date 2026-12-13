@@ -9,7 +9,6 @@ static MAX_ROWS: AtomicU64 = AtomicU64::new(0);
 static TAKE_ARRAYS: AtomicU64 = AtomicU64::new(0);
 static TAKE_ROWS: AtomicU64 = AtomicU64::new(0);
 
-#[allow(dead_code)] // The original binary has no compact-owner calls by design.
 pub(super) fn owner(rows: usize) {
     if ACTIVE.load(Ordering::Relaxed) {
         OWNERS.fetch_add(1, Ordering::Relaxed);
@@ -18,7 +17,6 @@ pub(super) fn owner(rows: usize) {
     }
 }
 
-#[allow(dead_code)] // The original binary has no U16 selection arrays by design.
 pub(super) fn take(rows: usize) {
     if ACTIVE.load(Ordering::Relaxed) {
         TAKE_ARRAYS.fetch_add(1, Ordering::Relaxed);

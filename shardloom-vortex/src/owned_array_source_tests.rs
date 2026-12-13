@@ -503,6 +503,7 @@ fn owned_scan_sub_zone_batches_and_concurrent_scans_isolate_pruning_certificates
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+#[cfg(feature = "universal-format-io")]
 #[test]
 fn owned_zone_index_respects_max_metadata_bytes_and_skips_non_prunable_only_schemas() {
     use arrow_array::types::Int64Type;

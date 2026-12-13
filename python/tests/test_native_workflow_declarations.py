@@ -101,7 +101,7 @@ class NativeWorkflowDeclarationTests(unittest.TestCase):
             ("bottom-k", lambda f: f.nsmallest(2, "amount"), ("ORDER BY amount ASC", "LIMIT 2")),
             ("rename", lambda f: f.rename(columns={"amount": "total"}).filter(sl.col("total") > 0),
              ("amount AS total", "WHERE")),
-            ("drop", lambda f: f.drop("weight"), ("SELECT id,amount,label",)),
+            ("drop", lambda f: f.drop("weight"), ("SELECT * EXCLUDE (weight)",)),
             ("dropna", lambda f: f.dropna(subset=["amount"]), ("amount IS NOT NULL",)),
             ("cast", lambda f: f.with_column("amount", sl.col("amount").cast("float64")), ("CAST(amount AS float64)",)),
             ("contains", lambda f: f.filter(sl.col("label").contains("needle")), ("LIKE '%needle%'",)),
@@ -215,7 +215,11 @@ class NativeWorkflowDeclarationTests(unittest.TestCase):
                 self.assertIn("id AS key", declaration)
                 self.assertIn("NULL AS absent", declaration)
                 self.assertIn("LIMIT 2)", declaration)
-                self.assertTrue(declaration.startswith("SELECT key,"))
+                if frame.source.source_format == "memory":
+                    self.assertTrue(declaration.startswith("SELECT key,"))
+                else:
+                    self.assertTrue(declaration.startswith("SELECT * EXCLUDE (label)"))
+                    self.assertIn("SELECT * RENAME (id AS key)", declaration)
 
     def test_sql_always_reaches_native_admission_without_python_shape_routing(self):
         statements = [

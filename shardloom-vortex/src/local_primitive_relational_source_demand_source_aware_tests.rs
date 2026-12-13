@@ -1150,17 +1150,8 @@ fn parallel_sealed_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
             .direct_aggregate;
         assert_eq!(ja_work.chains_considered, 1, "is_vortex={is_vortex}");
         assert!(ja_work.probe_filters_pushed >= 1, "is_vortex={is_vortex}");
-        if is_vortex {
-            assert!(
-                ja_work.source_batches_declined > 0,
-                "compressed .vortex join_aggregate declines direct key borrowing cleanly"
-            );
-        } else {
-            assert!(
-                ja_work.aggregate_rows > 0 && ja_work.source_batches_direct > 0,
-                "multi-measure Parquet join_aggregate must execute directly"
-            );
-        }
+        assert!(ja_work.source_batches_direct > 0, "is_vortex={is_vortex}");
+        assert_eq!(ja_work.source_batches_declined, 0, "is_vortex={is_vortex}");
         assert!(
             !res.execution
                 .native_io_certificate
@@ -1184,6 +1175,14 @@ fn parallel_sealed_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
                 entry.5 = entry.5.max(dval);
             }
         }
+        assert_eq!(
+            ja_work.aggregate_rows,
+            expected
+                .values()
+                .map(|value| u64::try_from(value.0).unwrap())
+                .sum::<u64>(),
+            "every matched row must reach the reducer directly, is_vortex={is_vortex}"
+        );
         let actual_rows = json_rows(&res);
         assert_eq!(actual_rows.len(), expected.len(), "is_vortex={is_vortex}");
         for row in actual_rows {

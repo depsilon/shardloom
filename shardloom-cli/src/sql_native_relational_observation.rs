@@ -1,114 +1,106 @@
-//! Position-preserving metrics reuse ordinary scalar and aggregate lowering.
+//! Position-preserving metrics are a typed stage over their existing parent.
+//! Only the measure expressions cross the SQL spelling boundary.
 
 use super::{
-    AggregateFunction, Lowered, Lowerer, NativeResult, ParsedAggregateArgument,
-    ParsedProjectionOutput, ParsedRelationQuery, ParsedRelationSource, Plan, unsupported_sql_error,
+    AggregateFunction, ColumnRef, Expression, NativeResult, ParsedAggregateArgument as Arg, Plan,
+    VortexSimpleAggregateMeasure, column, parameters, parse_aggregate_projection, scalar,
+    unsupported_sql_error, validate_aliases, validate_sql_identifier,
 };
 use shardloom_vortex::relational_query::{
     VortexRelationalObservation, VortexRelationalPipeline, VortexRelationalStage,
 };
 
-pub(super) fn validate(query: &ParsedRelationQuery) -> NativeResult<()> {
-    let ParsedRelationQuery::Select(parsed) = query else {
+pub(crate) fn observation_plan(name: &str, metrics: &[String]) -> NativeResult<Plan> {
+    validate_sql_identifier(name)?;
+    let raw = metrics.join(",");
+    if raw.contains([':', '?', '$']) && !parameters::names(&raw)?.is_empty() {
         return Err(unsupported_sql_error(
-            "observation requires scalar aggregates",
-        ));
-    };
-    let input = matches!(&parsed.source, ParsedRelationSource::Derived(input)
-        if matches!(input.as_ref(), ParsedRelationQuery::Input(0)));
-    if !input
-        || parsed.join.is_some()
-        || !parsed.group_by.is_empty()
-        || parsed.grouping_sets.is_some()
-        || !parsed.predicate.is_all()
-        || !parsed.having.is_all()
-        || parsed.order_by.is_some()
-        || !parsed.limit_is_synthetic
-        || parsed.offset != 0
-        || parsed.distinct_projection
-        || parsed.replace_or_add_projection
-        || parsed.aggregates.is_empty()
-        || parsed
-            .projection_order
-            .iter()
-            .any(|output| !matches!(output, ParsedProjectionOutput::Aggregate(_)))
-    {
-        return Err(unsupported_sql_error(
-            "observations require global aggregates over their declared input",
+            "observations do not admit scalar parameters",
         ));
     }
-    for aggregate in &parsed.aggregates {
-        if aggregate.distinct
-            || !matches!(
-                aggregate.function,
-                AggregateFunction::Count
-                    | AggregateFunction::Sum
-                    | AggregateFunction::Min
-                    | AggregateFunction::Max
-            )
-        {
-            return Err(unsupported_sql_error(
-                "observations support COUNT, SUM, MIN and MAX without DISTINCT",
-            ));
-        }
-        if let ParsedAggregateArgument::Computed { expression, .. } = &aggregate.argument {
-            // No second relation, correlated scope or effectful source may hide
-            // inside a metric. Ordinary typed expressions use the shared binder.
-            expression.plain()?;
-        }
-        if let Some(ParsedAggregateArgument::Computed { expression, .. }) = &aggregate.filter {
-            expression.plain()?;
-        }
-    }
-    Ok(())
-}
-
-impl Lowerer<'_, '_> {
-    pub(super) fn observation(
-        &mut self,
-        query: &ParsedRelationQuery,
-        name: &str,
-    ) -> NativeResult<Lowered> {
-        validate(query)?;
-        let ParsedRelationQuery::Select(parsed) = query else {
-            unreachable!("validated select")
-        };
-        let ParsedRelationSource::Derived(source) = &parsed.source else {
-            unreachable!("validated input")
-        };
-        let mut input = self.query(source)?;
-        let plan = std::mem::replace(&mut input.plan, Plan::Input(usize::MAX));
-        let columns = input.columns.clone();
-        let qualifiers = input.qualifiers.clone();
-        let (aggregate, _) = self.aggregate(input, parsed)?;
-        let Plan::Aggregate(aggregate) = aggregate.plan else {
-            unreachable!("aggregate lowering")
-        };
-        let projection = match aggregate.input {
-            Plan::Input(usize::MAX) => vec![],
-            Plan::Project(project) if matches!(project.input, Plan::Input(usize::MAX)) => {
-                project.expressions
-            }
-            _ => {
+    let metrics = shardloom_plan::sql_binder::split_top_level_csv_slices(&raw)?
+        .into_iter()
+        .map(|item| {
+            let metric = parse_aggregate_projection(item)?.ok_or_else(|| {
+                unsupported_sql_error(
+                    "observations require global aggregates over their declared input",
+                )
+            })?;
+            if metric.distinct
+                || !matches!(
+                    metric.function,
+                    AggregateFunction::Count
+                        | AggregateFunction::Sum
+                        | AggregateFunction::Min
+                        | AggregateFunction::Max
+                )
+            {
                 return Err(unsupported_sql_error(
-                    "observation expression introduced another relation",
+                    "observations support COUNT, SUM, MIN and MAX without DISTINCT",
+                ));
+            }
+            Ok(metric)
+        })
+        .collect::<NativeResult<Vec<_>>>()?;
+    if metrics.is_empty() {
+        return Err(unsupported_sql_error(
+            "observation requires at least one aggregate",
+        ));
+    }
+    // A private projection exists only when a metric needs an expression.
+    // Its slots cannot shadow input columns or change the rows being observed.
+    let computed = metrics.iter().any(|metric| {
+        matches!(metric.argument, Arg::Computed { .. })
+            || matches!(metric.filter, Some(Arg::Computed { .. }))
+    });
+    let mut projection = Vec::new();
+    let mut measures = Vec::with_capacity(metrics.len());
+    for metric in metrics {
+        let guard = match &metric.filter {
+            None => None,
+            Some(Arg::Column(name)) => Some(column(name)?),
+            Some(Arg::Computed { expression, .. }) => Some(expression.plain()?),
+            Some(Arg::All) => {
+                return Err(unsupported_sql_error(
+                    "aggregate FILTER requires a Boolean predicate",
                 ));
             }
         };
-        Ok(Lowered {
-            plan: Plan::Pipeline(Box::new(VortexRelationalPipeline {
-                input: plan,
-                stages: vec![VortexRelationalStage::Observe(
-                    VortexRelationalObservation {
-                        name: name.into(),
-                        projection,
-                        measures: aggregate.measures,
-                    },
-                )],
-            }))
-            .compact_streaming(),
-            columns,
-            qualifiers,
-        })
+        let mut slot = |expression: Expression| -> NativeResult<ColumnRef> {
+            let alias = format!("__sl_observation_{}", projection.len());
+            projection.push((alias.clone(), expression));
+            ColumnRef::new(alias)
+        };
+        let argument = match &metric.argument {
+            Arg::All => None,
+            Arg::Column(name) if !computed => Some(ColumnRef::new(name.clone())?),
+            Arg::Column(name) => Some(slot(column(name)?)?),
+            Arg::Computed { expression, .. } => Some(slot(scalar::guard_aggregate_argument(
+                expression.plain()?,
+                guard.as_ref(),
+            )?)?),
+        };
+        let mut measure = VortexSimpleAggregateMeasure::new(
+            metric.function.as_str(),
+            argument,
+            metric.output_name(),
+        );
+        measure.filter_column = match &metric.filter {
+            Some(Arg::Column(name)) if !computed => Some(ColumnRef::new(name.clone())?),
+            _ => guard.map(slot).transpose()?,
+        };
+        measure.decimal_output = metric.decimal_output;
+        measures.push(measure);
     }
+    validate_aliases(measures.iter().map(|measure| measure.alias.as_str()))?;
+    Ok(Plan::Pipeline(Box::new(VortexRelationalPipeline {
+        input: Plan::Input(0),
+        stages: vec![VortexRelationalStage::Observe(
+            VortexRelationalObservation {
+                name: name.to_ascii_lowercase(),
+                projection,
+                measures,
+            },
+        )],
+    })))
 }

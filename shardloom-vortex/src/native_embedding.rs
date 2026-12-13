@@ -208,6 +208,10 @@ impl ExtVTable for Embedding {
     }
 }
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 pub(crate) fn storage(dtype: &DType) -> Option<&DType> {
     let DType::Extension(extension) = dtype else {
         return None;

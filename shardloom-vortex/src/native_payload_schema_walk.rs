@@ -1,7 +1,7 @@
 //! Borrowed schema continuations. A wide struct contributes one cursor, and
 //! lazy child types are inspected only when their preceding sibling finishes.
 
-use super::{DType, MemoryLease, Result, failed, provider_error};
+use super::{DType, MemoryLease, Result, provider_error, reserve_frame};
 use shardloom_exec::live_memory::LiveMemoryPool;
 use vortex::array::dtype::DTypeChildren;
 use vortex::error::{VortexError, VortexResult};
@@ -81,39 +81,4 @@ impl<'a> Cursor<'a> {
         }
         Ok(Some((child, depth)))
     }
-}
-
-/// Admit replacement overlap before growing traversal storage. Native callers
-/// supply their live credit. Arrow also supports bounded inspection without a pool.
-pub(crate) fn reserve_frame<T>(
-    frames: &mut Vec<T>,
-    mut credit: Option<&mut MemoryLease>,
-) -> Result<()> {
-    if frames.len() < frames.capacity() {
-        return Ok(());
-    }
-    let capacity = frames
-        .capacity()
-        .max(4)
-        .checked_mul(2)
-        .ok_or_else(|| failed("schema traversal capacity overflow"))?;
-    let bytes = capacity
-        .checked_mul(std::mem::size_of::<T>())
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .ok_or_else(|| failed("schema traversal capacity overflow"))?;
-    if let Some(owner) = credit.as_deref_mut() {
-        owner.resize(
-            owner
-                .bytes()
-                .checked_add(bytes)
-                .ok_or_else(|| failed("schema traversal capacity overflow"))?,
-        )?;
-    }
-    frames
-        .try_reserve_exact(capacity - frames.len())
-        .map_err(|_| failed("schema traversal allocation failed"))?;
-    if frames.capacity() > capacity {
-        return Err(failed("schema traversal exceeded admitted capacity"));
-    }
-    credit.map_or(Ok(()), |owner| owner.resize(bytes))
 }

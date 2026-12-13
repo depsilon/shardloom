@@ -78,18 +78,10 @@ mod provider_batch_tests;
 pub(crate) mod local_dataset;
 
 mod orc_translation;
-#[cfg_attr(
-    not(all(
-        feature = "vortex-local-primitives",
-        feature = "vortex-write",
-        feature = "universal-format-io",
-        unix
-    )),
-    allow(unused_imports)
-)]
-pub(crate) use orc_translation::{
-    schema as translate_orc_schema, wire_schema_matches as orc_wire_schema_matches,
-};
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) use orc_translation::schema as translate_orc_schema;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) use orc_translation::wire_schema_matches as orc_wire_schema_matches;
 
 mod budgeted_projection;
 pub use budgeted_projection::{
@@ -1595,6 +1587,7 @@ fn parquet_dictionary_hint_utf8_value_type(source_data_type: &DataType) -> DataT
 /// Requests `Dictionary(Int32, Utf8 | LargeUtf8)` decoding for demanded Parquet
 /// scans when every non-empty row group of a root string column uses
 /// dictionary encoding, while leaving the logical source schema as `Utf8`.
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 pub(crate) fn demanded_parquet_dictionary_schema_hint(
     schema: &Schema,
     metadata: &parquet::file::metadata::ParquetMetaData,

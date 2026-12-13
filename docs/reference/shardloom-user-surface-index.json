@@ -1467,7 +1467,7 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "966f4ee8ce2aa3cabd76a2e34340a5f413475ded89e90146a5fb2858e94d5781",
+    "source_identity": "384edb8c2d680bd0b3898492a8bc3dffcdb7059787f78206724469703030d4aa",
     "source_inputs": {
       "Cargo.lock": "9dbded31fc197fc20cd51bf5ea2189b6b4d2501e68d54063bf19db28311fceca",
       "Cargo.toml": "f3f78b64da69f729223844a61880363cb35e4b01cee6eb0d6c2cbc650dd57bcb",
@@ -1475,23 +1475,34 @@
       "docs/release/package-channel-readiness-matrix.json": "c919d4d89c21d41d2754ff820bbfacee74dddf65341c2452048efad3fc98ea36",
       "python/src/shardloom/_batch_function.py": "7664382a8750f196c2ee30f414e92b0c66cd15733e1561d9d1d2c5e0c2ee5cd3",
       "python/src/shardloom/_batches.py": "8f9b94b3527e14ca42e0e819f6080881648efd7287a0ed04ca7baa74213bc716",
-      "python/src/shardloom/_exports.py": "c0998197db5310d3e629372b81a0f3976131d389d190616945857b83efc6d0bd",
+      "python/src/shardloom/_client_capability.py": "932497c520aeb83d0a9294ecb38d961b9dd4f2f6bdee46f50ec136483f3286e1",
+      "python/src/shardloom/_client_evidence.py": "07a6b9114049db2bd412b907d3b0b45789e85bd8f301c6157a2e73ca0ead0b8e",
+      "python/src/shardloom/_client_fields.py": "2036e03a06ed5b81ad70f6ccb508fb46538bfb4251e63e0793ca4bd33002adec",
+      "python/src/shardloom/_client_ingest.py": "4c09c8958b36e813fa4d4bc0892eba3331501fc51cebf39a931ddecd7976689b",
+      "python/src/shardloom/_client_live.py": "95189862c2714e8cbe019c9fba707b009d5d8f2a83f22f33f6c37f21000e23af",
+      "python/src/shardloom/_client_planning.py": "2f43dd6297447a62e1ff4a5eb8a50c2fda01a22c8f88a7d6ec90388d3fda0263",
+      "python/src/shardloom/_client_remote.py": "9aed16cdd8fcd1581f4ae2eb02bd1c5d118b3d9b39a956d72246fcf99fc6cb47",
+      "python/src/shardloom/_client_reports.py": "0da54a232434d822f5224ba274fccbafd12aad25a5c2e30172509747ca5a267d",
+      "python/src/shardloom/_dataframe_catalog.py": "e1c7ec56de32164e0ccae9740fb8524a9dfcf1a8cd918391bf3952b4c031d4d9",
+      "python/src/shardloom/_exports.py": "d64ff8a8d3b0e1e07e53049e6cda95166c44a8a9b5b0260c0f8a77e7c4ceb5b6",
+      "python/src/shardloom/_query_reports.py": "1f0d90b1a170b5a0248bad100672eab7d78f5cde057db03629d94f8cba1ecb79",
       "python/src/shardloom/_result_schema.py": "d09749e4cdd0b8cf1638a235749db3be534ba13b6bcf76f03823e49df32713a1",
       "python/src/shardloom/_version.py": "6a6c4829890fd02484c3b229d952ed2f79bc4f535c44946d57758a65f3ebfd9c",
       "python/src/shardloom/_window.py": "812f97e1daaba678a9bab26261eb43dd5db17771a3e83d6479aa174f1cd6b316",
+      "python/src/shardloom/_workflow_catalog.py": "966b49d8aecd8f0efb0d214750795b8ec073a2442394389433e93e87857d4687",
       "python/src/shardloom/adbc.py": "8ab2cc51e5f632561493e0b47bd693552dd45d19fa07ae5676571a23a95d0dba",
-      "python/src/shardloom/client.py": "d3811f4bc34617b160bd5ca6c14238525c724a1a268c23fd82dc9d557ae1a5b2",
-      "python/src/shardloom/context.py": "4aff88e4ec3f5e9db3297c521aede9fc63109d36436a4cf8f7380542c17413a1",
+      "python/src/shardloom/client.py": "8a4fa8c73bf0ab8a973edea30b2c645d718d1a0130bd93b85456f4bddc96787a",
+      "python/src/shardloom/context.py": "89c41d54a0a81e6f11409eb2f882ba80a68cfd3959d26bded476af7c0920648d",
       "python/src/shardloom/dbapi.py": "05aa93af721970a99faa5a5a8ddbde8c21ed0d1e03717156ab142dc0747f4d31",
       "python/src/shardloom/errors.py": "1fbf552d61d5a1ac7789fbb904029217cfe161927933f7aebd5aa72d15480955",
       "python/src/shardloom/execution_resources.py": "598166a29154711859fd6204789c0a805319150037c6d05766df590f52607549",
       "python/src/shardloom/functions.py": "8215cfd0c758b506e2de47b32d3c0bff38dad7185aa3d77662d1197f40e9e380",
       "python/src/shardloom/models.py": "1c6d78f296f9f44eb826bc281197a516985407070e4253254dec94d7931af4b4",
       "python/src/shardloom/notebook.py": "b6c29d9b6c49ae76333be3fffc214ed05721a158bd4356bafdc020fb951207ab",
-      "python/src/shardloom/query.py": "c0f94f2177132adcce98e3e323cc9a37444237cec4604917b1499960dd9c176e",
+      "python/src/shardloom/query.py": "cbeb99585e9d65deb4ba59006deb0817aebacdafdbe4f4867648c8692aa8dfc6",
       "python/src/shardloom/quickstart.py": "5fa6e3d5b5fc8b136407d12a3698365c5d08fccb56474e50891950b4e34cc2b7",
       "python/src/shardloom/runtime_defaults.py": "eed9c30cbd7e76493105bf4ed8274bffa36dff43e3b286cd9d1867992839f45a",
-      "python/src/shardloom/session.py": "599d83763d7e6c677e4372cb3c6e1432c518750f2b924549a145f994b400d454",
+      "python/src/shardloom/session.py": "f801bb1b0c590239ceeabd489a79ae369ce3275ffd886a613ad8df0194399512",
       "python/src/shardloom/types.py": "6535c0b526cfa85c40165afd5077381ccd8a7f911e8b5564c5b3bb279f22a9b0",
       "shardloom-cli/src/command_registry.rs": "a763d96ac5496c5f445977d4c330c113add3accc7a6df3f96ec6e857f3b78f7b",
       "shardloom-vortex/Cargo.toml": "c89ffc43c54f92f830ade90832c07fbd8ce580b1273ec48aeecf36e4bdf94296"
@@ -1538,7 +1549,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_planning.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the P7 claim-gate and release-readiness closeout report."
       },
@@ -1565,7 +1576,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_evidence.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the side-effect-free CLI command registry metadata."
       },
@@ -1574,7 +1585,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_ingest.py",
         "signature": "(source_name: 'str', dataset_uri: 'str', plan: 'OutputEnvelope') -> None",
         "summary": "One report-only compatibility-source input plan."
       },
@@ -1583,7 +1594,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_ingest.py",
         "signature": "(input_adapters: 'OutputEnvelope', native_io_envelope: 'OutputEnvelope', sources: 'tuple[CompatibilitySourcePlan, ...]') -> None",
         "summary": "Report-only compatibility-source planning smoke envelopes."
       },
@@ -1601,7 +1612,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the report-only compute capability coverage matrix."
       },
@@ -1610,7 +1621,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', surface: 'str', family: 'str', support_status: 'str', engine_mode: 'str', execution_mode: 'str', provider_kind: 'str', semantic_profile: 'str', materialization_decode_requirement: 'str', memory_spill_requirement: 'str', correctness_refs: 'tuple[str, ...]', benchmark_refs: 'tuple[str, ...]', execution_certificate_refs: 'tuple[str, ...]', native_io_refs: 'tuple[str, ...]', unsupported_diagnostic_code: 'str', blocker_id: 'str', required_future_evidence: 'tuple[str, ...]', claim_gate_status: 'str', vortex_native_claim_allowed: 'bool', fallback_attempted: 'bool', external_engine_invoked: 'bool') -> None",
         "summary": "One row in the report-only compute capability matrix."
       },
@@ -1745,7 +1756,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_planning.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed convenience view over the CG-22 engine capability matrix."
       },
@@ -1754,7 +1765,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_planning.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed convenience view over the CG-22 engine-selection report."
       },
@@ -1763,7 +1774,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_planning.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the report-only GAR-PERF-2B optimizer trace."
       },
@@ -1772,7 +1783,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_evidence.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the side-effect-free evidence field schema registry."
       },
@@ -1790,7 +1801,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_evidence.py",
         "signature": "(kind: 'str', status: 'str', refs: 'tuple[str, ...]', detail: 'str') -> None",
         "summary": "One evidence-slot status from a typed execution-result envelope."
       },
@@ -1817,7 +1828,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_evidence.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over an artifact-rich top-level execution result envelope."
       },
@@ -1970,7 +1981,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed convenience view over the CG-22 hybrid overlay fixture run."
       },
@@ -1997,7 +2008,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed convenience view over the CG-22 live change contract."
       },
@@ -2006,7 +2017,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed convenience view over the CG-22 in-memory live fixture run."
       },
@@ -2015,7 +2026,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the bounded live/hybrid local checkpoint fixture."
       },
@@ -2024,7 +2035,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the bounded live/hybrid state-transition fixture."
       },
@@ -2033,7 +2044,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the scoped local distributed fixture run."
       },
@@ -2078,7 +2089,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_ingest.py",
         "signature": "(count: 'OutputEnvelope', count_where: 'OutputEnvelope', filter: 'OutputEnvelope', project: 'OutputEnvelope', filter_project: 'OutputEnvelope') -> None",
         "summary": "Result of the explicit local Vortex primitive smoke workflow."
       },
@@ -2087,7 +2098,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', category: 'str', surface: 'str', support_status: 'str', unsupported_diagnostic_code: 'str', blocker_id: 'str', required_future_evidence: 'tuple[str, ...]', source_refs: 'tuple[str, ...]', claim_gate_status: 'str', execution_attempted: 'bool', fallback_attempted: 'bool', external_engine_invoked: 'bool') -> None",
         "summary": "One deterministic unsupported native coverage row in the compute matrix."
       },
@@ -2096,7 +2107,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(lane_id: 'str', source_surface: 'str', operator_surface: 'str', sink_surface: 'str', admission_status: 'str', support_status: 'str', execution_mode: 'str', provider_kind: 'str', provider_api_surface: 'tuple[str, ...]', provider_crate: 'str', provider_version: 'str', feature_gate: 'str', shardloom_admission_policy: 'str', compute_row_ref: 'str', benchmark_ref: 'str', correctness_refs: 'tuple[str, ...]', execution_certificate_refs: 'tuple[str, ...]', native_io_refs: 'tuple[str, ...]', materialization_decode_refs: 'tuple[str, ...]', policy_refs: 'tuple[str, ...]', required_future_evidence: 'tuple[str, ...]', claim_gate_status: 'str', claim_boundary: 'str', residual_executor: 'str', vortex_native_claim_allowed: 'bool', fallback_attempted: 'bool', external_engine_invoked: 'bool', object_store_io: 'bool', write_io: 'bool') -> None",
         "summary": "One scoped native Vortex provider-admission lane."
       },
@@ -2159,7 +2170,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(family_id: 'str', support_status: 'str', next_evidence: 'tuple[str, ...]') -> None",
         "summary": "One operator-family coverage row in the compute matrix."
       },
@@ -2177,7 +2188,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', category: 'str', family: 'str', surface: 'str', support_status: 'str', runtime_surface: 'tuple[str, ...]', statistics_required: 'tuple[str, ...]', fixture_status: 'str', correctness_refs: 'tuple[str, ...]', benchmark_refs: 'tuple[str, ...]', execution_certificate_refs: 'tuple[str, ...]', native_io_refs: 'tuple[str, ...]', materialization_decode_refs: 'tuple[str, ...]', unsupported_diagnostic_code: 'str', blocker_id: 'str', required_future_evidence: 'tuple[str, ...]', claim_gate_status: 'str', claim_boundary: 'str', execution_attempted: 'bool', fallback_attempted: 'bool', external_engine_invoked: 'bool') -> None",
         "summary": "One predicate/DType/null/nested coverage row in the compute matrix."
       },
@@ -2195,7 +2206,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', scenario: 'str', pushdown_status: 'str', filter_required: 'bool', projection_required: 'bool', limit_required: 'bool', filter_pushed_down: 'bool', projection_pushed_down: 'bool', limit_pushed_down: 'bool', filter_status: 'str', projection_status: 'str', limit_status: 'str', residual_limit_status: 'str', residual_limit_executor: 'str', filter_columns_read: 'tuple[str, ...]', output_columns_read: 'tuple[str, ...]', filter_only_columns_read: 'tuple[str, ...]', blocker_id: 'str', blocker_reason: 'str', benchmark_refs: 'tuple[str, ...]', claim_gate_status: 'str', claim_boundary: 'str', fallback_attempted: 'bool', external_engine_invoked: 'bool') -> None",
         "summary": "One prepared/native Vortex Scan pushdown capability row."
       },
@@ -2204,7 +2215,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', production_family: 'str', user_surface: 'tuple[str, ...]', entrypoint_kind: 'str', support_status: 'str', diagnostic_code: 'str', blocker_id: 'str', message: 'str', next_action: 'str', required_evidence: 'tuple[str, ...]', claim_gate_status: 'str', route_scope: 'str', fallback_attempted: 'bool', external_engine_invoked: 'bool', side_effects_performed: 'bool') -> None",
         "summary": "One production-family unsupported diagnostic row from `runs-today`."
       },
@@ -2231,7 +2242,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_live.py",
         "signature": "(binary_command: 'tuple[str, ...]', python_package_version: 'str', platform: 'str', status: 'OutputEnvelope', python_capabilities: 'OutputEnvelope', deployment_capabilities: 'OutputEnvelope', input_adapters: 'OutputEnvelope') -> None",
         "summary": "No-dataset Python client smoke-check envelopes."
       },
@@ -2249,7 +2260,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed convenience view over the CG-23 REST/OpenAPI contract report."
       },
@@ -2258,7 +2269,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the CG-23 data-plane and standards boundary contract."
       },
@@ -2267,7 +2278,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over `serve --mode discovery` contract-only output."
       },
@@ -2276,7 +2287,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the CG-23 live/hybrid event stream contract."
       },
@@ -2285,7 +2296,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the CG-23 certified local lifecycle and result delivery bundle."
       },
@@ -2294,7 +2305,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the CG-23 plan/explain/validate/certification preview."
       },
@@ -2303,7 +2314,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_remote.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the CG-23 security/governance/agent API contract."
       },
@@ -2348,7 +2359,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the generated current-support matrix."
       },
@@ -2357,7 +2368,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', family: 'str', surface: 'tuple[str, ...]', support_state: 'str', feature_gate: 'str', evidence_refs: 'tuple[str, ...]', blocker_id: 'str', claim_gate_status: 'str', claim_boundary: 'str', runtime_execution: 'bool', data_read: 'bool', write_io: 'bool', fallback_attempted: 'bool', external_engine_invoked: 'bool') -> None",
         "summary": "One current-support row from the `runs-today` matrix."
       },
@@ -2420,7 +2431,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(row_id: 'str', dimension: 'str', operator_family: 'str', fixture_status: 'str', current_support: 'str', assertion: 'str', blocker_id: 'str', required_future_evidence: 'tuple[str, ...]', fixture_executed: 'bool', passed: 'bool', fallback_attempted: 'bool', external_oracle_used: 'bool') -> None",
         "summary": "One semantic dimension row in the ShardLoomNative conformance suite."
       },
@@ -2429,7 +2440,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_capability.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the P7.4 semantic conformance suite report."
       },
@@ -2438,7 +2449,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_planning.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over the scoped GAR-4L/5I CLI session-cache smoke."
       },
@@ -2448,7 +2459,7 @@
         "audience": "diagnostics",
         "kind": "class",
         "source": "python/src/shardloom/session.py",
-        "signature": "(session_id: 'str', report: 'VortexIngestSmokeReport', reuse_hit: 'bool', reuse_reason: 'str', source_fingerprint: 'LocalFileFingerprint', target_fingerprint: 'LocalFileFingerprint') -> None",
+        "signature": "(session_id: 'str', report: '_client.VortexIngestSmokeReport', reuse_hit: 'bool', reuse_reason: 'str', source_fingerprint: 'LocalFileFingerprint', target_fingerprint: 'LocalFileFingerprint') -> None",
         "summary": "Prepared-state handle returned by a `ShardLoomSession` prepare call."
       },
       {
@@ -2897,7 +2908,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_ingest.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over a scoped local `vortex_ingest` prepare-once smoke."
       },
@@ -2960,7 +2971,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(check: 'str', column: 'str', passed: 'bool', failing_row_count: 'int', message: 'str') -> None",
         "summary": "Result for one bounded data-quality check."
       },
@@ -2969,7 +2980,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(schema_report: 'WorkflowSchemaReport', checks: 'tuple[WorkflowDataQualityCheckResult, ...]' = ()) -> None",
         "summary": "Bounded data-quality summary over an admitted local-source workflow."
       },
@@ -2978,7 +2989,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(workflow: \"'LazyFrame'\", smoke_report: 'Result', limit: 'int') -> None",
         "summary": "Bounded notebook/display preview with explicit materialization evidence."
       },
@@ -3005,7 +3016,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(workflow: \"'LazyFrame'\", smoke_report: 'Result', schema_report: 'WorkflowSchemaReport', limit: 'int') -> None",
         "summary": "Bounded runtime profile over an admitted local-source workflow."
       },
@@ -3014,7 +3025,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(workflow: \"'LazyFrame'\", quality_report: 'WorkflowDataQualityReport', checks: 'tuple[str, ...]', rows: 'tuple[Mapping[str, Any], ...]', limit: 'int', target_uri: 'str | None', output_format: 'str | None', sink_report: 'Result | None' = None) -> None",
         "summary": "Bounded quarantine report over an admitted local-source workflow."
       },
@@ -3023,7 +3034,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_ingest.py",
         "signature": "(name: 'str', envelope: 'OutputEnvelope') -> None",
         "summary": "One named envelope in the no-write workflow readiness smoke."
       },
@@ -3032,7 +3043,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_ingest.py",
         "signature": "(output_commit: 'tuple[WorkflowReadinessPlan, ...]', table_remote: 'tuple[WorkflowReadinessPlan, ...]', evidence: 'tuple[WorkflowReadinessPlan, ...]') -> None",
         "summary": "No-write planning smoke for output, remote, and evidence readiness."
       },
@@ -3050,7 +3061,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(name: 'str', dtype: 'str', nullable: 'bool', declared_dtype: 'str | None', observed_non_null_count: 'int', null_count: 'int') -> None",
         "summary": "Observed schema field for a bounded ShardLoom local-source workflow."
       },
@@ -3059,7 +3070,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(field: 'str', expected_dtype: 'str', observed_dtype: 'str | None') -> None",
         "summary": "One schema validation mismatch."
       },
@@ -3068,7 +3079,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(workflow: \"'LazyFrame'\", smoke_report: 'Result', fields: 'tuple[WorkflowSchemaField, ...]') -> None",
         "summary": "Schema report backed by an admitted local-source runtime smoke."
       },
@@ -3077,7 +3088,7 @@
         "namespace": "shardloom.diagnostics",
         "audience": "diagnostics",
         "kind": "class",
-        "source": "python/src/shardloom/query.py",
+        "source": "python/src/shardloom/_query_reports.py",
         "signature": "(schema_report: 'WorkflowSchemaReport', expected_schema: 'tuple[tuple[str, str], ...]', missing_fields: 'tuple[str, ...]', unexpected_fields: 'tuple[str, ...]', dtype_mismatches: 'tuple[WorkflowSchemaMismatch, ...]') -> None",
         "summary": "Validation report for an expected schema against observed ShardLoom rows."
       },
@@ -3095,7 +3106,7 @@
         "namespace": "shardloom.testing",
         "audience": "testing",
         "kind": "class",
-        "source": "python/src/shardloom/client.py",
+        "source": "python/src/shardloom/_client_planning.py",
         "signature": "(envelope: 'OutputEnvelope') -> None",
         "summary": "Typed view over a workload-scoped certification dossier."
       },

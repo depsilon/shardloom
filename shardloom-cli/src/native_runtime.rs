@@ -190,10 +190,8 @@ pub fn failure_resource_fields(
 /// Returns the same unsupported-format reason as the public workflow router.
 #[cfg(feature = "vortex-write")]
 pub fn output_format(name: &str) -> Result<shardloom_vortex::VortexLocalPrimitiveRowExportFormat> {
-    let mut request = PublicWorkflowRouteRequest::new("python".into());
-    request.requested_output = name.into();
-    super::native_vortex_row_export_format_for_output_request(&request)
-        .map_err(|blocked| failed(blocked.blocker_reason))
+    super::requested_writer(name)
+        .ok_or_else(|| failed(super::native_vortex_sink_format_blocked_route(name).blocker_reason))
 }
 
 /// Shared execution and output-adapter evidence for a completed native writer.
@@ -354,7 +352,6 @@ pub fn prepare_sql_with_spill(
     )?;
     let request = sql_request(statement, resources, bindings, spill)?;
     let operation = resident_relational::prepare_in_session(
-        statement,
         &request,
         session,
         |schemas| register_sources(schemas, bindings, cancellation),
@@ -385,7 +382,6 @@ pub fn prepare_sql_operation(
     )?;
     let request = sql_request(statement, resources, bindings, spill)?;
     let (operation, reusable) = resident_relational::prepare_in_session_with_reuse(
-        statement,
         &request,
         session,
         |schemas| register_sources(schemas, bindings, cancellation),
@@ -443,12 +439,7 @@ pub fn sql_has_file_collection(
 ) -> Result<bool> {
     cancellation.check()?;
     let request = sql_request(statement, resources, bindings, None)?;
-    resident_relational::has_file_collection(
-        statement,
-        &request,
-        &session.shared_memory_pool(),
-        cancellation,
-    )
+    resident_relational::has_file_collection(&request, &session.shared_memory_pool(), cancellation)
 }
 
 fn sql_request(
@@ -511,7 +502,7 @@ fn add_source_bindings<'a>(
             SqlSource::ColumnarStream(_) => ("memory".into(), None, None),
         };
         if request
-            .source_bindings
+            .source_bindings_mut()
             .insert(
                 binding.reference.clone(),
                 PublicSourceBinding {
@@ -531,7 +522,7 @@ fn add_source_bindings<'a>(
 
 /// Immutable source facts for static admission. Contains no handles, paths,
 /// source metadata or grants. A plan can retain this across actions.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct BoundSourceKinds {
     pub(super) vortex: bool,
     pub(super) memory: bool,
@@ -551,7 +542,7 @@ impl BoundSourceKinds {
         add_source_bindings(&mut request, bindings)?;
         for name in batches {
             if request
-                .source_bindings
+                .source_bindings_mut()
                 .insert(
                     name.into(),
                     PublicSourceBinding {
@@ -582,8 +573,8 @@ impl BoundActionPolicy {
     /// Rejects malformed policies before admission.
     pub fn parse(execution: &str, materialization: &str) -> Result<Self> {
         Ok(Self {
-            execution: super::normalize_execution_policy(execution)?,
-            materialization: super::normalize_materialization_policy(materialization)?,
+            execution: super::request::normalize_execution_policy(execution)?,
+            materialization: super::request::normalize_materialization_policy(materialization)?,
         })
     }
 }
@@ -615,11 +606,11 @@ impl BoundAction<'_> {
     ) -> Result<Option<Vec<(String, String)>>> {
         let mut request = PublicWorkflowRouteRequest::new(self.surface.to_owned());
         request.bounded = self.bounded;
-        request.requested_output = super::normalize_requested_output(self.output)?;
+        request.requested_output = super::request::normalize_requested_output(self.output)?;
         request.output_ref = self.target.map(str::to_owned);
         request.execution_policy = self.policy.execution;
         request.materialization_policy = self.policy.materialization;
-        request.evidence_level = super::normalize_evidence_level(self.evidence_level)?;
+        request.evidence_level = super::request::normalize_evidence_level(self.evidence_level)?;
         if let Some(resources) = self.resources {
             request.resources =
                 crate::execution_resources::ResourceArguments::from_resources(resources);

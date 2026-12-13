@@ -1,0 +1,247 @@
+"""Check executed join work independently of explain and optional instrumentation."""
+
+from collections import Counter
+import json
+from pathlib import Path
+import tempfile
+
+
+def _write(test, path, table):
+    if path.suffix == ".parquet":
+        import pyarrow.parquet as pq
+        pq.write_table(table, path, row_group_size=1024)
+    elif path.suffix == ".arrow":
+        pa = test.pa
+        with pa.OSFile(str(path), "wb") as output, pa.ipc.new_file(output, table.schema) as writer:
+            writer.write_table(table, max_chunksize=1024)
+    else:
+        source = "memory://data"
+        test.session.plan(
+            test.native.Relation.scan(source),
+            sources=[(source, test.session.from_arrow(table))],
+        ).write(path, "write_vortex")
+
+
+def _population(test, left, right, shape):
+    # Keep a short final batch, null keys, repeated probes, missed keys,
+    # nullable measures and unused columns of different validation classes.
+    size = 8197
+    keys = [None if i % 73 == 0 else i % 65 for i in range(size)]
+    amounts = [None if i % 9 == 0 else i % 131 - 63 for i in range(size)]
+    ids = [3, 7, 26, 61, 64] + ([7, 26] if shape == "duplicates" else [])
+    facts = {
+        "k": keys, "bucket": [i % 11 for i in range(size)], "amount": amounts,
+        "label": [f"c{i % 13}" for i in range(size)],
+        **{f"pad{j}": [i + j for i in range(size)] for j in range(9)},
+    }
+    dims = {"k": ids, "r_hidden": [7] * len(ids), "desc_": ["xxx"] * len(ids)}
+    if shape == "rich":
+        facts["some_list"] = [[i % 4, 2] for i in range(size)]
+        dims["extra_list"] = [["a"]] * len(ids)
+    _write(test, left, test.pa.table(facts))
+    _write(test, right, test.pa.table(dims))
+
+    frequency = Counter(ids)
+    groups = {}
+    for i, key in enumerate(keys):
+        if frequency[key]:
+            groups.setdefault(i % 11, []).extend([amounts[i]] * frequency[key])
+    return [
+        dict(bucket=bucket, hits=len(group), total=float(sum(x for x in group if x is not None)))
+        for bucket, group in sorted(groups.items())
+    ]
+
+
+def _check_work(test, get, probe, build, shape, frame, hits):
+    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+    duplicate = shape == "duplicates"
+    test.assertEqual(work["chains_considered"], 1)
+    test.assertEqual(work["chains_declined_duplicates"], int(duplicate))
+    test.assertEqual(work["chains_declined_representation"], 0)
+    test.assertEqual(work["aggregate_rows"], 0 if duplicate else hits)
+    if duplicate:
+        test.assertEqual(work["source_batches_direct"], 0)
+    else:
+        test.assertGreater(work["source_batches_direct"], 0)
+        test.assertEqual(work["source_batches_declined"], 0)
+        test.assertEqual(work["match_rows"], hits)
+    if probe != "vortex":
+        test.assertEqual(int(get("native_source_demand_projected_columns")), 4)
+        return
+
+    # A projection after the join retains validation of declared text and
+    # nested inputs. An explicit output list never declared those inputs.
+    fact = {"k", "bucket", "amount"}
+    if frame:
+        fact.add("label")
+        if shape == "rich":
+            fact.add("some_list")
+    dimension = {"k"}
+    requested = [fact]
+    if build == "vortex":
+        if frame:
+            dimension.add("desc_")
+            if shape == "rich":
+                dimension.add("extra_list")
+        requested.append(dimension)
+    else:
+        test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
+    scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+    test.assertCountEqual([set(scan["output_columns"]) for scan in scans], requested)
+    if not duplicate:
+        test.assertEqual(work["validated_cells"], hits * (len(fact) + len(dimension) - 2))
+
+
+def _star_result(test, ctx, path, order, mode, amounts, keys):
+    import shardloom as sl
+
+    frame = ctx.read(path("f"))
+    if mode == "simple":
+        frame = frame.filter(sl.col("gate") < 5)
+    if mode == "computed":
+        frame = frame.filter((sl.col("gate") % 3) == 1)
+    first, second = order
+    frame = (frame.join(ctx.read(path(first)), condition=f"f.{first}=d.id", how="inner")
+             .select(f"f.{second} AS next_id", "f.amount AS amount", f"d.prefix AS g{first}")
+             .join(ctx.read(path(second)), condition="f.next_id=d.id", how="inner")
+             .select("f.amount AS amount", f"f.g{first} AS g{first}", f"d.prefix AS g{second}")
+             .group_by("ga", "gb").agg("COUNT(*) AS hits", "SUM(amount) AS total")
+             .sort("ga", "gb", nulls="last"))
+    groups = {}
+    for i, amount in enumerate(amounts):
+        a, b = i % 61, i % 43
+        if a not in keys["a"] or b not in keys["b"]:
+            continue
+        if (mode == "simple" and i % 7 >= 5) or (mode == "computed" and i % 7 % 3 != 1):
+            continue
+        groups.setdefault((f"a{a % 2}", f"b{b % 2}"), []).append(amount)
+    expected = [dict(ga=a, gb=b, hits=len(group), total=float(sum(group)))
+                for (a, b), group in sorted(groups.items())]
+    result = frame.collect(check=True)
+    test.assertFalse(result.fallback_attempted)
+    test.assertEqual(result.to_arrow().to_pylist(), expected)
+    get = result.envelope.field
+    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+    test.assertEqual(work["chains_considered"], 1)
+    test.assertGreater(work["source_batches_direct"], 0)
+    test.assertEqual(work["source_batches_declined"], 0)
+    test.assertEqual(work["aggregate_rows"], sum(map(len, groups.values())))
+    # Do not pull probe filters through a computed predicate without proof
+    # that skipped rows cannot raise. The later aggregation remains eligible.
+    test.assertEqual(work["probe_filters_pushed"], 0 if mode == "computed" else 2)
+    if path("f").suffix == ".vortex":
+        contracts = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+        fact = {"a", "b", "amount", "hidden_text"}
+        if mode == "computed":
+            fact.add("gate")
+        test.assertCountEqual([set(c["output_columns"]) for c in contracts], [
+            fact, {"id", "prefix", "hiddena"}, {"id", "prefix", "hiddenb"},
+        ])
+    else:
+        test.assertEqual(int(get("native_source_demand_projected_columns")), 7 + (mode != "plain"))
+
+
+def check_star(test):
+    import shardloom as sl
+
+    rows = range(4351)
+    amounts = [i % 127 - 59 for i in rows]
+    keys = {"a": [2, 7, 31, 59], "b": [0, 3, 8, 28, 36]}
+    facts = test.pa.table({
+        "a": [i % 61 for i in rows], "b": [i % 43 for i in rows],
+        "amount": amounts, "gate": [i % 7 for i in rows],
+        "hidden_text": [f"word{i % 13}" for i in rows],
+        **{f"unused{j}": [i + 2 * j for i in rows] for j in range(12)},
+    })
+    for encoding in ("vortex", "parquet", "arrow"):
+        with tempfile.TemporaryDirectory() as root, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            def path(name):
+                return Path(root) / f"{name}.{encoding}"
+
+            _write(test, path("f"), facts)
+            for name, ids in keys.items():
+                _write(test, path(name), test.pa.table({
+                    "id": ids, "prefix": [f"{name}{i % 2}" for i in ids],
+                    "aux": [22] * len(ids), f"hidden{name}": ["ok"] * len(ids),
+                }))
+            for order in ("ab", "ba"):
+                for mode in ("plain", "simple", "computed"):
+                    with test.subTest(encoding=encoding, order=order, predicate=mode):
+                        _star_result(test, ctx, path, order, mode, amounts, keys)
+
+
+def _grouped_frame(probe, build):
+    return (probe.join(build, on="k", how="inner")
+            .select("bucket", "amount").group_by("bucket")
+            .agg("COUNT(*) AS hits", "SUM(amount) AS total").sort("bucket", nulls="last"))
+
+
+def check_wrapped_probe(test):
+    import shardloom as sl
+
+    for build in ("parquet", "arrow"):
+        with tempfile.TemporaryDirectory() as root, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            left, right = Path(root) / "f.vortex", Path(root) / f"d.{build}"
+            expected = _population(test, left, right, "rich")
+            fact, dimension = ctx.read(left), ctx.read(right)
+            renamed = fact.rename({"pad0": "renamed"})
+            # All stages preserve the fixture's rows. The scanner still needs
+            # the operands of expressions that can fail and unproved payloads.
+            for stage, probe, operands in (
+                ("rename", renamed, set()),
+                ("limit", fact.limit(8197), set()),
+                ("filter", fact.filter((sl.col("pad1") % 23) >= 0), {"pad1"}),
+                ("computed", fact.with_columns({"calculated": sl.col("pad1") + sl.col("pad2")}),
+                 {"pad1", "pad2"}),
+                ("pipeline", renamed.filter(sl.col("pad1") >= 0).limit(8197), set()),
+            ):
+                with test.subTest(build=build, stage=stage):
+                    result = _grouped_frame(probe, dimension).collect(check=True)
+                    test.assertFalse(result.fallback_attempted)
+                    test.assertEqual(result.to_arrow().to_pylist(), expected)
+                    get = result.envelope.field
+                    test.assertEqual(get("external_engine_invoked"), "false")
+                    scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                    test.assertEqual(len(scans), 1)
+                    test.assertCountEqual(scans[0]["projected_columns"],
+                                          {"k", "bucket", "amount", "label", "some_list"} | operands)
+                    test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
+                    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+                    test.assertEqual(work["chains_declined_representation"], 0)
+                    test.assertEqual(work["aggregate_rows"], sum(row["hits"] for row in expected))
+
+
+def check_surfaces(test):
+    import shardloom as sl
+    relation = test.native.Relation
+    for probe, build in (("vortex", "vortex"), ("parquet", "parquet"), ("arrow", "arrow"),
+                         ("vortex", "parquet"), ("vortex", "arrow")):
+        for shape in ("basic", "rich", "duplicates"):
+            with test.subTest(probe=probe, build=build, shape=shape), tempfile.TemporaryDirectory() as root, \
+                    sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+                left = Path(root) / f"f.{probe}"
+                right = Path(root) / f"d.{build}"
+                expected = _population(test, left, right, shape)
+                hits = sum(row["hits"] for row in expected)
+                frame = _grouped_frame(ctx.read(left), ctx.read(right))
+                typed = (relation.scan(str(left)).join(
+                    relation.scan(str(right)), [("k", "k")],
+                    [("left", "bucket", "bucket"), ("left", "amount", "amount")], kind="inner",
+                ).aggregate(["bucket"], [("count", None, "hits"), ("sum", "amount", "total")])
+                    .sort([("bucket", False, "last")]))
+                sql = (f"SELECT f.bucket AS bucket, COUNT(*) AS hits, SUM(f.amount) AS total "
+                       f"FROM '{left}' AS f JOIN '{right}' AS d ON f.k=d.k "
+                       "GROUP BY f.bucket ORDER BY bucket NULLS LAST")
+                reports = []
+
+                def check(get):
+                    _check_work(test, get, probe, build, shape, not reports, hits)
+                    reports.append(True)
+
+                tables = test.all_surfaces(frame, typed, sql, report_check=check)
+                test.assertEqual(len(reports), 5)
+                for table in tables:
+                    test.assertEqual(table.to_pylist(), expected)

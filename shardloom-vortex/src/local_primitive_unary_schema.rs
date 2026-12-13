@@ -106,8 +106,55 @@ pub(super) fn retained_source_admitted(
     Ok(true)
 }
 
+/// The input width and schema metadata are admitted before any selector
+/// expands. Do not sample a batch or treat parser hints as its field list.
+fn bind_field_selector(
+    request: &mut VortexQueryPrimitiveRequest,
+    selected: &[String],
+) -> Result<()> {
+    use crate::VortexExpressionRewrite::ForwardFillNull;
+    use shardloom_core::ColumnRef;
+
+    if !request.uses_unary_field_selector() {
+        return Ok(());
+    }
+    if let Some(melt) = &mut request.melt_projection {
+        let ids = melt
+            .id_columns
+            .iter()
+            .map(ColumnRef::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        melt.value_columns = selected
+            .iter()
+            .filter(|name| !ids.contains(name.as_str()))
+            .map(|name| ColumnRef::new(name.clone()))
+            .collect::<Result<_>>()?;
+        if melt.is_empty() {
+            return Err(failed("melt needs a value column outside its id columns"));
+        }
+    } else if let Some(projection) = &mut request.expression_projection
+        && let [ForwardFillNull { limit, .. }] = projection.rewrites.as_slice()
+    {
+        if selected.iter().any(|name| name == "*") {
+            return Err(failed(
+                "a literal * field conflicts with all-field forward fill",
+            ));
+        }
+        projection.rewrites = selected
+            .iter()
+            .map(|name| {
+                Ok(ForwardFillNull {
+                    target_column: ColumnRef::new(name.clone())?,
+                    limit: *limit,
+                })
+            })
+            .collect::<Result<_>>()?;
+    }
+    Ok(())
+}
+
 pub(super) fn bind(
-    request: &VortexQueryPrimitiveRequest,
+    request: &mut VortexQueryPrimitiveRequest,
     dtype: &DType,
     plan: &LocalVortexScanPlan,
     scope: crate::native_payload_schema::Scope<'_>,
@@ -136,6 +183,7 @@ pub(super) fn bind(
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| columns.clone()),
     };
+    bind_field_selector(request, &selected)?;
     let keys = if request.kind == Kind::DropDuplicateRows {
         super::super::drop_duplicate_key_columns(dtype, request)?
     } else {

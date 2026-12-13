@@ -457,7 +457,7 @@ fn payload_copy_continuations_match_original_variant_wrappers_and_shredding() {
                 let visit = super::Visit {
                     source: Some(raw.clone()),
                     dtype: raw.dtype().clone(),
-                    rows: None,
+                    rows: super::RowOwner::Root,
                     copy: CopyState::unmeasured(CopyPolicy::ValidateValues),
                     kind: super::Kind::Variant(depth),
                     allocator,
