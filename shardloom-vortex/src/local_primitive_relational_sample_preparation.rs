@@ -42,6 +42,7 @@ impl PreparedVortexRelational {
         operation.sampling_preparation()
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(super) fn disable_sampling_preparation(&mut self) {
         if let PreparedRoot::Bound(root) = &mut self.root
             && let NodeKind::Unary { operation, .. } = &mut root.kind

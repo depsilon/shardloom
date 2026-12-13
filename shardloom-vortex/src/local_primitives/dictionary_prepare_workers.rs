@@ -166,7 +166,7 @@ pub(super) fn request_may_be_admitted(request: &VortexQueryPrimitiveRequest) -> 
 }
 
 impl DictionaryPrepareWorkers {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(super) fn admit(
         states: &GroupedAggregateStates<'_>,
         dtype: &DType,

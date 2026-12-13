@@ -16,7 +16,8 @@ use shardloom_core::{Result, ShardLoomError};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 
-use super::owned_batch::{BatchResult, LegacyReader, OwnedBatch, OwnedBatchReader, SchemaReader};
+use super::owned_batch::SchemaReader;
+use super::owned_batch::{BatchResult, LegacyReader, OwnedBatch, OwnedBatchReader};
 use super::{EmbeddedDerivedColumnMode, FlatLocalColumnarStreamSource};
 use crate::ingest_source::{SourceFactory, SourceReader};
 use crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy;
@@ -63,6 +64,7 @@ impl IngestColumnarStreamSource {
         })
     }
 
+    #[cfg(any(all(feature = "vortex-local-primitives", unix), test))]
     pub(crate) fn from_owned(
         mut source: FlatLocalColumnarStreamSource,
         reader: Box<dyn OwnedBatchReader>,

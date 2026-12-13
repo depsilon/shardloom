@@ -2,8 +2,10 @@ use super::*;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
+    VortexSessionExecute as _,
     dtype::Nullability,
     extension::datetime::{Date, TimeUnit, Timestamp},
+    memory::HostMemorySessionExt as _,
 };
 
 #[test]

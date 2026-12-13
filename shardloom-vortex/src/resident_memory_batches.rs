@@ -63,6 +63,7 @@ impl MemoryBatchSourceBuilder {
         })
     }
 
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn set_is_batch(&mut self, is_batch: bool) {
         self.is_batch = is_batch;
     }
@@ -238,6 +239,15 @@ impl MemoryBatchSourceBuilder {
         &mut self,
         result: &crate::resident_session::OwnedVortexResultBatch,
     ) -> Result<()> {
+        self.push_result(result, None)
+    }
+
+    #[cfg(feature = "vortex-write")]
+    pub(super) fn push_result(
+        &mut self,
+        result: &crate::resident_session::OwnedVortexResultBatch,
+        flags: Option<&[u8]>,
+    ) -> Result<()> {
         use vortex::array::VortexSessionExecute as _;
         self.cancellation.check()?;
         let session = result.retained_session();
@@ -247,25 +257,66 @@ impl MemoryBatchSourceBuilder {
             ));
         }
         result.validate_schema_and_rows()?;
+        if let Some(flags) = flags
+            && u64::try_from(flags.len()).ok() != Some(result.row_count())
+        {
+            return Err(memory_error(
+                "a retained selection requires one flag per result row",
+            ));
+        }
         let cancellation = self.cancellation.clone();
         session.with_native_execution_context(&cancellation, |context| {
             let mut execution = context.native_session().create_execution_ctx();
-            if result.arrays().is_empty() {
-                let empty =
-                    crate::local_primitives::native_payload::empty_record(result.dtype(), context)?;
-                return self.push_array(empty, 0, 0, 0);
-            }
+            let mut offset = 0;
+            let mut emitted = false;
             for array in result.arrays() {
                 context.check_cancelled()?;
-                let structure = array
-                    .clone()
+                let selected = if let Some(flags) = flags {
+                    let end = offset + array.len(); // checked by validate_schema_and_rows
+                    let batch_flags = &flags[offset..end];
+                    offset = end;
+                    let mask = crate::native_mask::pack(
+                        array.len(),
+                        &session.native_allocator(),
+                        native_error,
+                        |lo, hi| {
+                            context.check_cancelled()?;
+                            let mut word = 0_u64;
+                            for (bit, flag) in batch_flags[lo..hi].iter().enumerate() {
+                                match flag {
+                                    0 => {}
+                                    1 => word |= 1 << bit,
+                                    _ => {
+                                        return Err(memory_error(
+                                            "retained row flags must be zero or one",
+                                        ));
+                                    }
+                                }
+                            }
+                            Ok(word)
+                        },
+                    )?;
+                    if mask.true_count() == 0 {
+                        continue;
+                    }
+                    array.filter(mask).map_err(native_error)?
+                } else {
+                    array.clone()
+                };
+                let structure = selected
                     .execute::<StructArray>(&mut execution)
                     .map_err(native_error)?
                     .into_array();
                 let bytes = usize::try_from(structure.nbytes()).map_err(native_error)?;
                 self.push_array(structure, bytes, 0, 0)?;
+                emitted = true;
             }
-            Ok(())
+            if !emitted {
+                let empty =
+                    crate::local_primitives::native_payload::empty_record(result.dtype(), context)?;
+                self.push_array(empty, 0, 0, 0)?;
+            }
+            context.check_cancelled()
         })
     }
 

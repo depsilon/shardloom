@@ -1,11 +1,15 @@
+#[cfg(all(feature = "vortex-write", unix))]
 use super::super::predicate_to_vortex_expr;
 use super::*;
+#[cfg(all(feature = "vortex-write", unix))]
 use crate::{
     VortexLocalPrimitiveExecutionPolicy, VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest,
     VortexSimpleAggregateMeasure, VortexSimpleAggregateRequest,
     execute_vortex_local_partitioned_primitive_with_policy,
 };
-use shardloom_core::{ColumnRef, DatasetUri};
+use shardloom_core::ColumnRef;
+#[cfg(all(feature = "vortex-write", unix))]
+use shardloom_core::DatasetUri;
 use std::sync::Arc;
 use vortex::array::{
     dtype::{FieldNames, Nullability, StructFields},

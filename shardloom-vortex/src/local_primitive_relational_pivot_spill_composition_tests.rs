@@ -4,6 +4,7 @@ use crate::relational_query::{
     VortexRelationalProject, VortexRelationalSort,
 };
 use shardloom_core::{ComparisonOp, ExprId, Expression, ExpressionKind, ScalarValue};
+#[cfg(feature = "universal-format-io")]
 use std::fmt::Write as _;
 
 fn column(name: &str) -> Expression {

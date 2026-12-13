@@ -9,13 +9,13 @@ use std::borrow::Cow;
 use shardloom_core::{Result, ShardLoomError, StatValue};
 use vortex::{
     array::{
-        ArrayRef, IntoArray as _, VortexSessionExecute as _,
+        ArrayRef, ExecutionCtx, IntoArray as _,
         arrays::{
             DecimalArray, ExtensionArray, FixedSizeListArray, PrimitiveArray, StructArray,
             VarBinArray,
         },
         dtype::{DType, DecimalDType, FieldNames, PType},
-        memory::{HostAllocatorRef, HostMemorySessionExt as _, WritableHostBuffer},
+        memory::{HostAllocatorRef, WritableHostBuffer},
         validity::Validity,
     },
     buffer::{Alignment, BitBuffer, Buffer, ByteBuffer},
@@ -944,20 +944,46 @@ fn finish_column(
         )
         .map(vortex::array::IntoArray::into_array)
         .map_err(vortex_error),
-        DType::Utf8(_) | DType::Binary(_) => VarBinArray::try_new(
-            PrimitiveArray::new(Buffer::<u64>::from_byte_buffer(data), Validity::NonNullable)
-                .into_array(),
-            variable.expect("variable buffer allocated"),
-            dtype.clone(),
-            validity,
-            &mut vortex::session::VortexSession::empty()
-                .with_host_allocator(allocator.clone())
-                .create_execution_ctx(),
-        )
-        .map(vortex::array::IntoArray::into_array)
-        .map_err(vortex_error),
+        DType::Utf8(_) | DType::Binary(_) => {
+            #[cfg(all(test, debug_assertions, unix))]
+            super::native_relational_observation::record(|counts| {
+                counts.variable_result_fresh_contexts += 1;
+            });
+            return finish_variable(
+                dtype,
+                data,
+                validity,
+                variable.ok_or_else(|| failed("variable output buffer is absent"))?,
+                allocator,
+                &mut crate::owned_buffers::construction_context(allocator),
+            );
+        }
         _ => Err(failed("output dtype changed during construction")),
     }?;
+    retain_empty_array_credit(array, allocator).map_err(vortex_error)
+}
+
+fn finish_variable(
+    dtype: &DType,
+    offsets: ByteBuffer,
+    validity: Validity,
+    bytes: ByteBuffer,
+    allocator: &HostAllocatorRef,
+    execution: &mut ExecutionCtx,
+) -> Result<ArrayRef> {
+    let array = VarBinArray::try_new(
+        PrimitiveArray::new(
+            Buffer::<u64>::from_byte_buffer(offsets),
+            Validity::NonNullable,
+        )
+        .into_array(),
+        bytes,
+        dtype.clone(),
+        validity,
+        execution,
+    )
+    .map_err(vortex_error)?
+    .into_array();
     retain_empty_array_credit(array, allocator).map_err(vortex_error)
 }
 

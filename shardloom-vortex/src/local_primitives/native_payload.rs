@@ -14,7 +14,7 @@ use shardloom_core::Result;
 use shardloom_exec::live_memory::MemoryLease;
 use std::cell::Cell;
 use vortex::array::{
-    ArrayRef, Columnar, IntoArray, VortexSessionExecute as _,
+    ArrayRef, Columnar, IntoArray,
     arrays::{ChunkedArray, PrimitiveArray},
     builtins::ArrayBuiltins as _,
     dtype::{DType, Nullability, PType},
@@ -24,6 +24,7 @@ use vortex::array::{
 
 #[cfg(all(test, feature = "vortex-write"))]
 use vortex::array::{
+    VortexSessionExecute as _,
     arrays::struct_::StructArrayExt as _,
     arrays::{ExtensionArray, FixedSizeListArray, ListArray, StructArray},
 };
@@ -34,7 +35,7 @@ use copying::copy_rows;
 
 #[path = "native_payload_rows.rs"]
 mod rows;
-pub(super) use rows::Rows;
+pub(super) use rows::{Positions, Rows, primitive_leaf};
 
 #[path = "native_payload_storage.rs"]
 mod storage;
@@ -320,45 +321,10 @@ fn take_admitted<const RETAIN: bool>(
     let allocator =
         crate::owned_buffers::with_credit(context.native_session().host_allocator(), metadata);
     context.check_cancelled()?;
-    let Some(indices) = indices else {
-        return copy_rows::<RETAIN>(
-            Some(source),
-            Rows::All(source.len()),
-            dtype,
-            copy,
-            context,
-            &allocator,
-        );
-    };
-    let mut execution = context.native_session().create_execution_ctx();
-    let mut rows = ReservedVec::new(context.memory())?;
-    rows.reserve(indices.len())?;
-    for row in 0..indices.len() {
-        check(row, context)?;
-        let scalar = indices
-            .execute_scalar(row, &mut execution)
-            .map_err(vortex_error)?;
-        let index = if scalar.is_null() {
-            if !dtype.is_nullable() {
-                return Err(failed(
-                    "null gather index requires a nullable output payload",
-                ));
-            }
-            None
-        } else {
-            Some(
-                scalar
-                    .as_primitive()
-                    .as_::<usize>()
-                    .filter(|index| *index < source.len())
-                    .ok_or_else(|| failed("payload index exceeds native input"))?,
-            )
-        };
-        rows.values.push(index);
-    }
+    let positions = Positions::payload(indices, source.len(), dtype.is_nullable(), context)?;
     copy_rows::<RETAIN>(
         Some(source),
-        Rows::Indexed(&rows.values),
+        positions.rows(),
         dtype,
         copy,
         context,

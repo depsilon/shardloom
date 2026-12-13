@@ -113,7 +113,7 @@ impl PreparedCompatibilityExport {
         let base = CompatibilityLimits::metadata_for_batches(self.schema_fields, units)?;
         // Names and nested paths are resource-admitted, not capped at 256 bytes.
         // Retained file-unit descriptors can repeat those paths.
-        let schema = self.schema_metadata.as_ref().map_or(0, MemoryLease::bytes);
+        let schema = self.schema_metadata.bytes();
         base.checked_add(
             schema
                 .checked_mul(usize_to_u64(units)?)

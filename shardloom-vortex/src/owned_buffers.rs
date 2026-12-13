@@ -17,6 +17,31 @@ use vortex::{
 #[path = "owned_buffers_credit.rs"]
 mod credit;
 
+/// Array builders that only hold owned buffers need the built-in Vortex
+/// validation kernels. Reuse their registry, never a session's mutable
+/// allocator or the state of a query. Builders with an execution context
+/// already in hand should pass it through directly.
+#[cfg(feature = "vortex-local-primitives")]
+pub(crate) fn construction_context(
+    allocator: &vortex::array::memory::HostAllocatorRef,
+) -> vortex::array::ExecutionCtx {
+    use std::sync::{Arc, LazyLock};
+    use vortex::{
+        array::{
+            VortexSessionExecute as _, memory::HostMemorySessionExt as _,
+            optimizer::kernels::KernelSession,
+        },
+        session::VortexSession,
+    };
+
+    static BUILTINS: LazyLock<KernelSession> = LazyLock::new(KernelSession::default);
+    let session = VortexSession::empty();
+    session.register(BUILTINS.clone());
+    session
+        .with_host_allocator(Arc::clone(allocator))
+        .create_execution_ctx()
+}
+
 #[derive(Debug, Clone)]
 pub struct ReservedHostAllocator {
     memory: LiveMemoryPool,
@@ -240,6 +265,56 @@ pub(crate) fn with_shared_credit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "vortex-local-primitives")]
+    #[test]
+    fn construction_reuses_builtin_kernels_with_independent_buffer_grants() {
+        use std::sync::Arc;
+        use vortex::array::{
+            ArrayVTable as _,
+            arrays::Struct,
+            memory::HostAllocatorRef,
+            optimizer::kernels::ArrayKernelsExt as _,
+            scalar_fn::{ScalarFnVTable as _, fns::cast::Cast},
+        };
+
+        let capacity = allocation_capacity(128, Alignment::none()).unwrap();
+        let first = LiveMemoryPool::new(capacity).unwrap();
+        let second = LiveMemoryPool::new(capacity - 1).unwrap();
+        let a: HostAllocatorRef = Arc::new(ReservedHostAllocator::new(first.clone()));
+        let b: HostAllocatorRef = Arc::new(ReservedHostAllocator::new(second.clone()));
+        let left = construction_context(&a);
+        let right = construction_context(&b);
+        assert!(Arc::ptr_eq(
+            &left
+                .session()
+                .kernels()
+                .find_reduce_parent(Cast.id(), Struct.id())
+                .unwrap(),
+            &right
+                .session()
+                .kernels()
+                .find_reduce_parent(Cast.id(), Struct.id())
+                .unwrap(),
+        ));
+        let retained = left
+            .host_allocator()
+            .allocate(128, Alignment::none())
+            .unwrap();
+        assert!(
+            right
+                .host_allocator()
+                .allocate(128, Alignment::none())
+                .is_err()
+        );
+        drop((left, right));
+        assert_eq!(first.snapshot().reserved_bytes, capacity);
+        assert_eq!(second.snapshot().reserved_bytes, 0);
+        assert_eq!(Arc::strong_count(&a), 1);
+        assert_eq!(Arc::strong_count(&b), 1);
+        drop(retained);
+        assert_eq!(first.snapshot().reserved_bytes, 0);
+    }
 
     #[test]
     #[cfg(feature = "vortex-local-primitives")]

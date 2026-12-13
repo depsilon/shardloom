@@ -19,6 +19,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 use vortex::array::scalar_fn::fns::binary::observation::{CompareWork, CompareWorkScope};
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use vortex::encodings::fsst::matcher_reuse::{
@@ -72,7 +73,7 @@ pub struct NativeExecutionContext<'a> {
     capability_decisions: Mutex<shardloom_core::native_io_decisions::NativeIoCapabilityDecisions>,
     variant_expression_work: Mutex<crate::native_variant::ExpressionWork>,
     dictionary_expression_work: Mutex<crate::native_dictionary_expression::Work>,
-    #[cfg_attr(not(all(feature = "vortex-local-primitives", unix)), allow(dead_code))]
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
     compare_work: Option<CompareWorkScope>,
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     matcher_reuse: OnceLock<Option<MatcherReuseScope>>,
@@ -125,6 +126,7 @@ impl RuntimeOwner {
         } else {
             None
         };
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
         let compare_work = if matches!(&gate, Gate::Exclusive(..)) {
             self.memory.reserve(256).ok().and_then(|credit| {
                 self.session
@@ -147,6 +149,7 @@ impl RuntimeOwner {
             capability_decisions: Mutex::default(),
             variant_expression_work: Mutex::default(),
             dictionary_expression_work: Mutex::default(),
+            #[cfg(all(feature = "vortex-local-primitives", unix))]
             compare_work,
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             matcher_reuse: OnceLock::new(),
@@ -1589,6 +1592,7 @@ impl Drop for NativeExecutionContext<'_> {
         }
         // Release the observer before field destruction unlocks admission.
         // Otherwise the next exclusive call can see the prior weak scope alive.
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
         self.compare_work.take();
         #[cfg(all(feature = "vortex-local-primitives", unix))]
         self.matcher_reuse.take();
@@ -1672,6 +1676,7 @@ impl WorkerContextScope {
             capability_decisions: Mutex::default(),
             variant_expression_work: Mutex::default(),
             dictionary_expression_work: Mutex::default(),
+            #[cfg(all(feature = "vortex-local-primitives", unix))]
             compare_work: None,
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             matcher_reuse: OnceLock::new(),

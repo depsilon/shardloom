@@ -39,6 +39,57 @@ impl FileGeneration {
     }
 }
 
+/// A pathname held to one generation. A second name for a cached file can
+/// change independently. Its invalidation must not poison the original name.
+#[derive(Debug)]
+pub(crate) struct GenerationPath {
+    pub(crate) path: PathBuf,
+    invalidated: AtomicBool,
+}
+
+impl GenerationPath {
+    #[cfg(any(
+        unix,
+        feature = "vortex-local-primitives",
+        feature = "universal-format-io"
+    ))]
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            invalidated: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn validate(&self, expected: &FileGeneration, held: Option<&File>) -> Result<()> {
+        if self.invalidated.load(Ordering::Acquire) {
+            return Err(identity_error(
+                "prepared source generation invalidated; prepare the source again",
+            ));
+        }
+        let result = (|| {
+            let path =
+                FileGeneration::read(&std::fs::metadata(&self.path).map_err(identity_error)?)?;
+            let handle = held
+                .map(|file| FileGeneration::read(&file.metadata().map_err(identity_error)?))
+                .transpose()?;
+            if path != *expected
+                || handle
+                    .as_ref()
+                    .is_some_and(|generation| generation != expected)
+            {
+                return Err(identity_error(
+                    "prepared source changed; prepare the source again",
+                ));
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.invalidated.store(true, Ordering::Release);
+        }
+        result
+    }
+}
+
 /// Opaque held generation of a local source file.
 ///
 /// Adapters retain this identity through EOF and output publication. Validation
@@ -47,10 +98,9 @@ impl FileGeneration {
 /// Strong local generation admission is currently available on Unix only.
 #[derive(Debug)]
 pub struct SourceIdentity {
-    path: PathBuf,
+    origin: GenerationPath,
     pub(crate) file: File,
     pub(crate) generation: FileGeneration,
-    invalidated: AtomicBool,
 }
 
 impl SourceIdentity {
@@ -83,20 +133,31 @@ impl SourceIdentity {
         hash.finalize().into()
     }
 
-    #[cfg(any(
-        feature = "universal-format-io",
-        all(feature = "vortex-local-primitives", unix)
-    ))]
-    pub(crate) fn path(&self) -> &std::path::Path {
-        &self.path
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn generation_fingerprint_hex(&self) -> String {
+        use std::fmt::Write as _;
+        let mut encoded = String::with_capacity(64);
+        for byte in self.generation_fingerprint() {
+            write!(encoded, "{byte:02x}").expect("writing to a String is infallible");
+        }
+        encoded
     }
 
     #[cfg(any(
         feature = "universal-format-io",
         all(feature = "vortex-local-primitives", unix)
     ))]
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.origin.path
+    }
+
+    #[cfg(any(
+        feature = "universal-format-io",
+        all(feature = "vortex-local-primitives", unix)
+    ))]
+    #[cfg(feature = "vortex-local-primitives")]
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
-        self.path == other.path && self.generation == other.generation
+        self.origin.path == other.origin.path && self.generation == other.generation
     }
 
     #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -120,7 +181,7 @@ impl SourceIdentity {
             ),
         };
         Ok(
-            serde_json::json!({"path":self.path,"size":self.generation.len,
+            serde_json::json!({"path":self.origin.path,"size":self.generation.len,
             "modified":modified,"device":self.generation.device,"inode":self.generation.inode,
             "changed":self.generation.changed}),
         )
@@ -139,10 +200,9 @@ impl SourceIdentity {
             return Err(identity_error("source must be a regular file"));
         }
         let identity = Self {
-            path,
+            origin: GenerationPath::new(path),
             file,
             generation: FileGeneration::read(&metadata)?,
-            invalidated: AtomicBool::new(false),
         };
         identity.validate()?;
         Ok(identity)
@@ -154,26 +214,7 @@ impl SourceIdentity {
     /// Returns an error if the held file or current path changed, disappeared,
     /// became unreadable, or was previously invalidated.
     pub fn validate(&self) -> Result<()> {
-        if self.invalidated.load(Ordering::Acquire) {
-            return Err(identity_error(
-                "prepared source generation invalidated; prepare the source again",
-            ));
-        }
-        let result = (|| {
-            let path =
-                FileGeneration::read(&std::fs::metadata(&self.path).map_err(identity_error)?)?;
-            let handle = FileGeneration::read(&self.file.metadata().map_err(identity_error)?)?;
-            if path != self.generation || handle != self.generation {
-                return Err(identity_error(
-                    "prepared source changed; prepare the source again",
-                ));
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            self.invalidated.store(true, Ordering::Release);
-        }
-        result
+        self.origin.validate(&self.generation, Some(&self.file))
     }
 
     /// Open an independent cursor only after matching it to the held generation.
@@ -181,7 +222,7 @@ impl SourceIdentity {
     pub(crate) fn open_checked(&self) -> Result<File> {
         self.validate()?;
         let result = (|| {
-            let file = File::open(&self.path).map_err(identity_error)?;
+            let file = File::open(&self.origin.path).map_err(identity_error)?;
             if FileGeneration::read(&file.metadata().map_err(identity_error)?)? != self.generation {
                 return Err(identity_error(
                     "prepared source changed while opening a reader; prepare the source again",
@@ -191,7 +232,7 @@ impl SourceIdentity {
             Ok(file)
         })();
         if result.is_err() {
-            self.invalidated.store(true, Ordering::Release);
+            self.origin.invalidated.store(true, Ordering::Release);
         }
         result
     }

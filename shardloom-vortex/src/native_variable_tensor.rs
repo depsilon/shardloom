@@ -31,6 +31,7 @@ const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) struct Metadata {
     json: Arc<str>,
     declared_rank: Option<usize>,
+    #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
     uniform_shape: Option<Arc<[Option<i32>]>>,
     credit: Option<Arc<HostMemoryReservation>>,
 }
@@ -89,35 +90,24 @@ impl Metadata {
                 seen[index] = true;
             }
         }
-        let uniform_shape = fields
-            .get("uniform_shape")
-            .map(|value| {
-                value
-                    .as_array()
-                    .expect("parsed uniform shape")
-                    .iter()
-                    .map(|dimension| {
-                        if dimension.is_null() {
-                            return Ok(None);
-                        }
-                        dimension
-                            .as_u64()
-                            .and_then(|n| i32::try_from(n).ok())
-                            .map(Some)
-                            .ok_or_else(|| {
-                                vortex_err!(
-                                    "uniform tensor dimensions require nonnegative int32 or null"
-                                )
-                            })
-                    })
-                    .collect::<VortexResult<Vec<_>>>()
-                    .map(Arc::from)
-            })
-            .transpose()?;
+        #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
+        let uniform_shape = fields.get("uniform_shape").map(|value| {
+            value
+                .as_array()
+                .expect("parsed uniform shape")
+                .iter()
+                .map(|dimension| {
+                    dimension
+                        .as_i64()
+                        .map(|n| i32::try_from(n).expect("validated dimension"))
+                })
+                .collect::<Arc<[_]>>()
+        });
         let json = serde_json::to_string(&fields).map_err(|error| vortex_err!("{error}"))?;
         Ok(Self {
             json: json.into(),
             declared_rank,
+            #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
             uniform_shape,
             credit: None,
         })
@@ -137,6 +127,7 @@ impl Metadata {
 
     /// The iterator reads shape coordinates only. Its caller owns visibility,
     /// resource admission and cancellation; component values are never visited.
+    #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
     pub(crate) fn validate_dimensions(
         &self,
         rank: usize,
@@ -197,7 +188,15 @@ impl<'de> Visitor<'de> for MetadataVisitor {
             let value = match key.as_str() {
                 "permutation" => serde_json::Value::from(map.next_value::<Vec<u64>>()?),
                 "dim_names" => serde_json::Value::from(map.next_value::<Vec<String>>()?),
-                "uniform_shape" => serde_json::Value::from(map.next_value::<Vec<Option<u64>>>()?),
+                "uniform_shape" => {
+                    let shape = map.next_value::<Vec<Option<u64>>>()?;
+                    if shape.iter().flatten().any(|n| i32::try_from(*n).is_err()) {
+                        return Err(A::Error::custom(
+                            "uniform tensor dimensions require nonnegative int32 or null",
+                        ));
+                    }
+                    serde_json::Value::from(shape)
+                }
                 _ => return Err(A::Error::custom("unknown variable tensor metadata field")),
             };
             fields.insert(key, value);
@@ -312,6 +311,10 @@ pub(crate) fn rank(storage: &DType) -> VortexResult<u32> {
     Ok(*rank)
 }
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 pub(crate) fn storage(dtype: &DType) -> Option<&DType> {
     let DType::Extension(extension) = dtype else {
         return None;

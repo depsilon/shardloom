@@ -311,13 +311,13 @@ impl PreparedVortexRelational {
                 if kernel.operation.is_metadata_count()))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(super) fn root_has_file_kernel(&self) -> bool {
         matches!(&self.root, PreparedRoot::Bound(root) if root.has_file_kernel())
     }
 
     /// Equivalence oracle only. Production has no alternate-executor switch.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(super) fn remove_file_kernels_for_reference(&mut self) -> Result<()> {
         if let PreparedRoot::Bound(root) = &mut self.root {
             compile(

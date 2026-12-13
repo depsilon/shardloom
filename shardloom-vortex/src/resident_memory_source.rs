@@ -16,12 +16,11 @@ use vortex::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{BoolArray, PrimitiveArray, StructArray, VarBinArray},
         dtype::{DType, FieldNames, Nullability},
-        memory::{HostAllocatorRef, HostMemorySessionExt as _},
+        memory::HostAllocatorRef,
         validity::Validity,
     },
     buffer::{Alignment, BitBuffer, Buffer, ByteBuffer},
     expr::{BoundExpression, Expression, root, select},
-    mask::Mask,
 };
 
 use crate::local_primitives::collect::{
@@ -152,6 +151,25 @@ impl ResidentMemorySource {
         let mut builder =
             MemoryBatchSourceBuilder::new(&result.retained_session(), cancellation.clone())?;
         builder.push_native_result(result)?;
+        builder.finish()
+    }
+
+    /// Retain a stable subset of a completed result in its own session.
+    /// Each flag is one byte, 0 or 1, in the completed result's row order.
+    /// The flags are consumed during this call and never retained.
+    ///
+    /// # Errors
+    /// Rejects another session's result, malformed flags, cancellation, and
+    /// any schema or allocation denial before publishing the new source.
+    #[cfg(feature = "vortex-write")]
+    pub fn from_selected_result(
+        session: &ResidentVortexSession,
+        result: &OwnedVortexResultBatch,
+        flags: &[u8],
+        cancellation: &shardloom_exec::compute_pool::CancellationToken,
+    ) -> Result<Self> {
+        let mut builder = MemoryBatchSourceBuilder::new(session, cancellation.clone())?;
+        builder.push_result(result, Some(flags))?;
         builder.finish()
     }
 
@@ -882,31 +900,29 @@ pub(crate) fn filter_bound_array(
     context: &mut vortex::array::ExecutionCtx,
     allocator: &vortex::array::memory::HostAllocatorRef,
 ) -> Result<ArrayRef> {
+    use vortex::array::arrays::bool::BoolArrayExt;
     let predicate = array
         .clone()
         .apply_bound(filter)
         .map_err(native_error)?
         .execute::<BoolArray>(context)
         .map_err(native_error)?;
-    let mut bits = allocator
-        .allocate(array.len().div_ceil(8), Alignment::none())
-        .map_err(native_error)?;
-    bits.as_mut_slice().fill(0);
-    for row in 0..array.len() {
-        if predicate
-            .execute_scalar(row, context)
-            .map_err(native_error)?
-            .as_bool()
-            .value()
-            .unwrap_or(false)
-        {
-            bits.as_mut_slice()[row / 8] |= 1 << (row % 8);
-        }
+    if predicate.len() != array.len() || !predicate.as_ref().is_host() {
+        return Err(memory_error(
+            "native predicate must return one host Boolean per row",
+        ));
     }
-    let rows = array.len();
-    array
-        .filter(Mask::from_buffer(BitBuffer::new(bits.freeze(), rows)))
-        .map_err(native_error)
+    let valid = BoolArrayExt::validity(&predicate)
+        .execute_mask(predicate.len(), context)
+        .map_err(native_error)?;
+    let values = predicate.bit_buffer_view();
+    let mask =
+        crate::native_mask::pack(array.len(), allocator, native_error, |start, end| {
+            let present = crate::native_mask::mask_bit_word(&valid, start, end);
+            Ok(present
+                & crate::native_mask::read_bit_word(values.inner(), values.offset(), start, end))
+        })?;
+    array.filter(mask).map_err(native_error)
 }
 
 impl MemoryColumnValues<'_> {
@@ -1156,9 +1172,7 @@ fn build_column(
                 bytes.freeze(),
                 DType::Utf8(Nullability::Nullable),
                 validity,
-                &mut vortex::session::VortexSession::empty()
-                    .with_host_allocator(allocator.clone())
-                    .create_execution_ctx(),
+                &mut crate::owned_buffers::construction_context(allocator),
             )
             .map(vortex::array::IntoArray::into_array)
             .map_err(native_error)

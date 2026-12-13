@@ -81,6 +81,87 @@ pub(super) fn check_copy_agreement(array: &ArrayRef, expected_error: Option<&str
 }
 
 #[test]
+fn selected_records_reuse_checked_coordinates_and_detach_the_selected_children() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let result = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let a = PrimitiveArray::from_iter([5_i64, 7, 11, 13]).into_array();
+            let b = PrimitiveArray::from_iter([2.0_f64, f64::NAN, 4.0, 5.0]).into_array();
+            let input = record(vec![("a", a), ("b", b)], Validity::NonNullable);
+            for indices in [
+                PrimitiveArray::from_iter([3_u64, 0, 3, 2]).into_array(),
+                PrimitiveArray::from_option_iter([Some(3_u64), Some(0), Some(3), Some(2)])
+                    .into_array(),
+            ] {
+                #[cfg(debug_assertions)]
+                let work = super::super::native_relational_observation::Session::start();
+                validate_selection(&input, &indices, input.dtype(), context)?;
+                let output = take_record(&input, &indices, input.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                assert_eq!(work.finish().take_index_bytes, 0);
+                let mut execution = context.native_session().create_execution_ctx();
+                let child = super::super::logical_field_from_native_array(&output, "a")?
+                    .execute::<PrimitiveArray>(&mut execution)
+                    .map_err(vortex_error)?;
+                assert_eq!(child.as_slice::<i64>(), &[13, 5, 13, 11]);
+            }
+            let slice = PrimitiveArray::from_iter([0_u64, 2, 3])
+                .into_array()
+                .slice(1..3)
+                .unwrap();
+            take_record(&input, &slice, input.dtype(), context)
+        })
+        .unwrap();
+    drop(session);
+    assert!(memory.snapshot().reserved_bytes > 0);
+    assert_eq!(result.len(), 2);
+    drop(result);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn payload_positions_check_first_bad_index_before_any_selected_value() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input = decimal(&[999, 12]);
+            for (indices, reason) in [
+                ([Some(0_u64), None, Some(2)], "null gather index"),
+                (
+                    [Some(0), Some(u64::MAX), None],
+                    "payload index exceeds native input",
+                ),
+                ([Some(1), Some(0), Some(1)], "precision"),
+            ] {
+                let indices = PrimitiveArray::from_option_iter(indices).into_array();
+                for err in [
+                    validate_selection(&input, &indices, input.dtype(), context).unwrap_err(),
+                    take(&input, &indices, input.dtype(), context).unwrap_err(),
+                ] {
+                    assert!(err.to_string().contains(reason), "{err}");
+                }
+            }
+            let indices = PrimitiveArray::from_option_iter([None, Some(1_u64), None]).into_array();
+            let dtype = input.dtype().as_nullable();
+            let output = take(&input, &indices, &dtype, context)?;
+            let mut execution = context.native_session().create_execution_ctx();
+            for (row, missing) in [true, false, true].into_iter().enumerate() {
+                assert_eq!(
+                    output
+                        .execute_scalar(row, &mut execution)
+                        .unwrap()
+                        .is_null(),
+                    missing
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn native_payload_validation_preserves_parent_masks_and_unreferenced_decimal_values() {
     let malformed = decimal(&[999, 7]);
     for codes in [vec![1_u8, 1], vec![1_u8, 0]] {

@@ -80,7 +80,6 @@ pub(crate) fn partition_point<T>(values: &[T], mut predicate: impl FnMut(&T) -> 
     index
 }
 
-#[allow(dead_code)] // The ordinary baseline deliberately has no model calls.
 pub(crate) fn calibrated(entries: usize, radius: Option<usize>, credited_bytes: u64) {
     ACTIVE.with_borrow_mut(|slot| {
         if let Some(counts) = slot {
@@ -97,7 +96,6 @@ pub(crate) fn calibrated(entries: usize, radius: Option<usize>, credited_bytes: 
     });
 }
 
-#[allow(dead_code)] // The ordinary baseline deliberately has no model calls.
 pub(crate) fn credit_bypass() {
     ACTIVE.with_borrow_mut(|slot| {
         if let Some(counts) = slot {
@@ -106,7 +104,6 @@ pub(crate) fn credit_bypass() {
     });
 }
 
-#[allow(dead_code)] // The ordinary baseline deliberately has no model calls.
 pub(crate) fn model_search() {
     ACTIVE.with_borrow_mut(|slot| {
         if let Some(counts) = slot {
@@ -183,7 +180,6 @@ fn sample_observation_is_thread_local_and_rejects_nested_sessions() {
     assert_eq!(counts.logical_draws, 7);
 }
 
-#[allow(dead_code)] // Baseline owns no preparation model.
 pub(crate) fn reused(radius: Option<usize>, owner_bytes: u64, model_bytes: u64) {
     ACTIVE.with_borrow_mut(|slot| {
         if let Some(counts) = slot {
@@ -199,7 +195,6 @@ pub(crate) fn reused(radius: Option<usize>, owner_bytes: u64, model_bytes: u64) 
     });
 }
 
-#[allow(dead_code)] // Baseline owns no preparation model.
 pub(crate) fn owner_credit(bytes: u64) {
     ACTIVE.with_borrow_mut(|slot| {
         if let Some(counts) = slot {

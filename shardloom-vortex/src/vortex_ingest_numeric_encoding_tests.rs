@@ -169,8 +169,9 @@ fn omitted_primitive_probe_keeps_persisted_bytes_statistics_and_complete_values(
     let strategy = |probe| {
         let flat: Arc<dyn LayoutStrategy> = Arc::new(FlatLayoutStrategy::default());
         let fallback = RepartitionStrategy::new(
-            NumericDataStrategy::new(
+            NumericDataStrategy::with_concurrency(
                 ChunkedLayoutStrategy::new(Arc::clone(&flat)),
+                1,
                 IngestStageTimings::default(),
                 &session,
             ),
@@ -285,8 +286,9 @@ fn pinned_dictionary_probe_discards_a_non_dict_result_but_storage_adapter_retain
     for candidate in [false, true] {
         let flat: Arc<dyn LayoutStrategy> = Arc::new(FlatLayoutStrategy::default());
         let fallback: Arc<dyn LayoutStrategy> = if candidate {
-            Arc::new(NumericDataStrategy::new(
+            Arc::new(NumericDataStrategy::with_concurrency(
                 Arc::clone(&flat),
+                1,
                 IngestStageTimings::default(),
                 &session,
             ))

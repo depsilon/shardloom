@@ -99,7 +99,6 @@ impl BoundedIngestLayout {
 
     /// Allow up to `max_in_flight` chunk write streams governed dynamically by
     /// the shared [`LiveMemoryPool`] headroom controller.
-    #[cfg_attr(not(feature = "vortex-write"), allow(dead_code))]
     pub(crate) fn with_max_in_flight(
         mut self,
         max_in_flight: usize,

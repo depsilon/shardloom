@@ -39,15 +39,6 @@ pub(super) struct NumericDataStrategy {
 }
 
 impl NumericDataStrategy {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn new(
-        child: impl LayoutStrategy,
-        timings: IngestStageTimings,
-        session: &VortexSession,
-    ) -> Self {
-        Self::with_concurrency(child, 1, timings, session)
-    }
-
     pub(super) fn with_concurrency(
         child: impl LayoutStrategy,
         concurrency: usize,

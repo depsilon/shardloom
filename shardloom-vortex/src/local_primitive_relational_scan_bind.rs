@@ -17,54 +17,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use vortex::array::dtype::Nullability;
 
 impl Binder<'_> {
-    pub(super) fn narrow_join_inputs(
-        &mut self,
-        left: &mut Node,
-        right: &mut Node,
-        spec: &native::native_relational_join::Spec,
-    ) -> Result<()> {
-        for (side, input, keys) in [
-            (Side::Left, left, &spec.left_keys),
-            (Side::Right, right, &spec.right_keys),
-        ] {
-            let mut needed = keys
-                .iter()
-                .map(String::as_str)
-                .chain(
-                    spec.columns
-                        .iter()
-                        .chain(
-                            spec.condition
-                                .iter()
-                                .flat_map(|condition| &condition.columns),
-                        )
-                        .filter_map(|(column_side, name)| {
-                            (*column_side == side).then_some(name.as_str())
-                        }),
-                )
-                .peekable();
-            // A join may consume only this side's row population. Keep one
-            // already-bound input field for native record ownership and spill.
-            // Bind it here so filters/windows keep its real dependencies, while
-            // computed projections still control their own input demand.
-            let row_field = if needed.peek().is_none() && self.scan_accepts_source_demand(input) {
-                self.charge_fields(1)?;
-                input.fields.first().map(|(name, _)| name.clone())
-            } else {
-                None
-            };
-            self.narrow_source_demand(input, needed.chain(row_field.as_deref()))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn narrow_source_demand<'name>(
         &mut self,
         input: &mut Node,
         needed: impl IntoIterator<Item = &'name str>,
     ) -> Result<()> {
-        if !self.scan_accepts_source_demand(input) {
-            return self.narrow_validated_join_payload(input, needed);
+        if matches!(input.kind, NodeKind::Join { .. }) {
+            return self.narrow_join_outputs(input, needed);
+        }
+        if !self.scan_accepts_source_demand(input) && !super::join_demand::prepared_path(input) {
+            return Ok(());
         }
         match &mut input.kind {
             NodeKind::Filter {
@@ -126,29 +88,6 @@ impl Binder<'_> {
                 spec.columns.retain(|name| needed.contains(name.as_str()));
                 input.fields.clone_from(&spec.fields);
                 self.narrow_source_demand(child, super::window::input_columns(spec))?;
-            }
-            NodeKind::Join { left, right, spec } => {
-                self.charge_named_fields(&spec.fields)?;
-                let needed: BTreeSet<_> = needed.into_iter().collect();
-                // COUNT(*) still consumes actual matches. Preserve one declared
-                // output instead of introducing an empty native row record.
-                let keep = |index: usize, name: &str| {
-                    needed.contains(name) || (needed.is_empty() && index == 0)
-                };
-                let mut index = 0;
-                spec.columns.retain(|_| {
-                    let retain = keep(index, &spec.fields[index].0);
-                    index += 1;
-                    retain
-                });
-                let mut index = 0;
-                spec.fields.retain(|(name, _)| {
-                    let retain = keep(index, name);
-                    index += 1;
-                    retain
-                });
-                input.fields.clone_from(&spec.fields);
-                self.narrow_join_inputs(left, right, spec)?;
             }
             NodeKind::Subquery {
                 input: outer,
@@ -291,58 +230,6 @@ impl Binder<'_> {
         Ok(())
     }
 
-    fn narrow_validated_join_payload<'name>(
-        &mut self,
-        input: &mut Node,
-        needed: impl IntoIterator<Item = &'name str>,
-    ) -> Result<()> {
-        let NodeKind::Join { left, right, spec } = &mut input.kind else {
-            return Ok(());
-        };
-        self.charge_named_fields(&spec.fields)?;
-        let needed: BTreeSet<_> = needed.into_iter().collect();
-        let first = (0..spec.fields.len()).find(|&index| spec.retains(index));
-        let mut retained = spec
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(index, (name, dtype))| {
-                Ok(spec.retains(index)
-                    && (needed.contains(name.as_str())
-                        || (needed.is_empty() && first == Some(index))
-                        || !crate::native_payload_schema::supported(dtype, self.schema_scope())?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if retained.iter().all(|retained| *retained) {
-            return Ok(());
-        }
-        input.fields = spec
-            .fields
-            .iter()
-            .zip(&retained)
-            .filter_map(|(field, &retained)| retained.then_some(field.clone()))
-            .collect();
-        // A prepared file still owes validation of its masked columns. Its
-        // private sibling can omit unused payload under ordinary source demand.
-        // Keep caller-owned and effectful inputs behind the existing barrier.
-        let private = if self.scan_accepts_source_demand(left)
-            && provider::single_file(right).is_some()
-        {
-            Some(Side::Left)
-        } else if self.scan_accepts_source_demand(right) && provider::single_file(left).is_some() {
-            Some(Side::Right)
-        } else {
-            None
-        };
-        if let Some(side) = private
-            && prune_private_join_payload(spec, &mut retained, side)
-        {
-            self.narrow_join_inputs(left, right, spec)?;
-        }
-        spec.retained = (!retained.iter().all(|&keep| keep)).then_some(retained);
-        Ok(())
-    }
-
     fn narrow_membership_inputs<'name>(
         &mut self,
         outer: &mut Node,
@@ -378,7 +265,7 @@ impl Binder<'_> {
         Ok(())
     }
 
-    fn scan_accepts_source_demand(&self, input: &Node) -> bool {
+    pub(super) fn scan_accepts_source_demand(&self, input: &Node) -> bool {
         match &input.kind {
             NodeKind::Scan {
                 source: ScanSource::Batch { index, .. },
@@ -426,7 +313,8 @@ impl Binder<'_> {
         // Binding has already checked every expression, including unused or
         // fallible computations. Only narrow its input; do not remove or move
         // the computation across a predicate or range.
-        let demanded = self.scan_accepts_source_demand(input);
+        let demanded =
+            self.scan_accepts_source_demand(input) || super::join_demand::prepared_path(input);
         let pushdown_capable = matches!(
             &input.kind,
             NodeKind::Scan { source, .. }
@@ -436,9 +324,8 @@ impl Binder<'_> {
         if !demanded && !pushdown_capable {
             return Ok(());
         }
-        // Prepared files and caller batches keep their existing validation
-        // scope. Only owned demanded sources may exclude fields behind a
-        // computation; ordinary encoded column views remain unchanged.
+        // A caller-owned batch still owes complete input validation. A
+        // closed file plan keeps every computed output and its dependencies.
         if !demanded
             && expressions
                 .iter()
@@ -484,10 +371,10 @@ impl Binder<'_> {
         else {
             return Ok(());
         };
-        if self.scan_dtype(source).is_none() {
-            return Ok(());
-        }
-        if residual.is_some() || plan.source_order_limit.is_some() {
+        if self.scan_dtype(source).is_none()
+            || residual.is_some()
+            || plan.source_order_limit.is_some()
+        {
             return Ok(());
         }
         let bytes = (input.fields.len() as u64)
@@ -497,37 +384,38 @@ impl Binder<'_> {
         if bytes > capacity.limit_bytes.saturating_sub(capacity.reserved_bytes) / 2 {
             return Ok(());
         }
-        self.charge(usize::try_from(bytes).map_err(native::vortex_error)?)?;
-        let mut projected = Vec::new();
+        let Some(_scratch) = self
+            .session
+            .shared_memory_pool()
+            .try_reserve((input.fields.len() as u64).saturating_mul(128))?
+        else {
+            return Ok(());
+        };
         let mut seen = BTreeSet::new();
-        for name in needed {
-            if seen.insert(name) {
-                projected.push(ColumnRef::new(name)?);
-            }
+        let names = needed
+            .into_iter()
+            .filter(|name| seen.insert(*name))
+            .collect::<Vec<_>>();
+        // A complete demand already has the original validated plan and
+        // consumer order. Avoid recharging it through each parent stage.
+        if names.len() == input.fields.len()
+            && input
+                .fields
+                .iter()
+                .all(|(name, _)| seen.contains(name.as_str()))
+        {
+            return Ok(());
         }
-        // COUNT(*) and constant projections still consume the real source row
-        // population. Prefer a field already read by the predicate, retaining
-        // its nullable values as a row carrier rather than counting them.
+        self.charge(usize::try_from(bytes).map_err(native::vortex_error)?)?;
+        let mut projected = names
+            .into_iter()
+            .map(ColumnRef::new)
+            .collect::<Result<Vec<_>>>()?;
         let mut hidden_carrier = false;
         if projected.is_empty() {
             let owned = matches!(source, ScanSource::Batch { index, .. }
                 if !self.batch_sources.values[*index].external());
-            let name = input
-                .fields
-                .iter()
-                .find(|(name, _)| {
-                    predicate
-                        .as_ref()
-                        .is_some_and(|predicate| predicate_uses_column(predicate, name))
-                })
-                .map(|(name, _)| name.as_str())
-                .or_else(|| {
-                    owned
-                        .then(|| predicate.as_ref().and_then(first_predicate_column))
-                        .flatten()
-                })
-                .or_else(|| input.fields.first().map(|(name, _)| name.as_str()))
-                .ok_or_else(|| failed("scan has no row-bearing field"))?;
+            let name = scan_row_carrier(&input.fields, predicate.as_ref(), owned)?;
             hidden_carrier = !input.fields.iter().any(|(field, _)| field == name);
             projected.push(ColumnRef::new(name)?);
         }
@@ -869,6 +757,31 @@ fn conjoin_bound_expressions(exprs: Vec<BoundExpression>) -> Option<BoundExpress
     }))
 }
 
+/// COUNT(*) and constant projections still consume the source row population.
+/// Prefer a predicate field, preserving nulls in the row carrier. Only owned
+/// readers can supply a hidden field absent from the declared projection.
+fn scan_row_carrier<'a>(
+    fields: &'a [(String, DType)],
+    predicate: Option<&'a PredicateExpr>,
+    owned: bool,
+) -> Result<&'a str> {
+    if let Some(predicate) = predicate {
+        if let Some((name, _)) = fields
+            .iter()
+            .find(|(name, _)| predicate_uses_column(predicate, name))
+        {
+            return Ok(name);
+        }
+        if owned && let Some(name) = first_predicate_column(predicate) {
+            return Ok(name);
+        }
+    }
+    fields
+        .first()
+        .map(|(name, _)| name.as_str())
+        .ok_or_else(|| failed("scan has no row-bearing field"))
+}
+
 fn predicate_uses_column(predicate: &PredicateExpr, name: &str) -> bool {
     predicate
         .column()
@@ -884,30 +797,6 @@ fn first_predicate_column(predicate: &PredicateExpr) -> Option<&str> {
             PredicateExpr::And(children) => children.iter().find_map(first_predicate_column),
             _ => None,
         })
-}
-
-/// Compact the three parallel join descriptors in place. Protected payloads
-/// stay in visitation order even when their output bit is false.
-fn prune_private_join_payload(
-    spec: &mut native::native_relational_join::Spec,
-    retained: &mut Vec<bool>,
-    private: Side,
-) -> bool {
-    let mut next = 0;
-    for index in 0..spec.columns.len() {
-        if spec.columns[index].0 == private && !retained[index] {
-            continue;
-        }
-        spec.columns.swap(next, index);
-        spec.fields.swap(next, index);
-        retained.swap(next, index);
-        next += 1;
-    }
-    let narrowed = next < spec.columns.len();
-    spec.columns.truncate(next);
-    spec.fields.truncate(next);
-    retained.truncate(next);
-    narrowed
 }
 
 fn retain_projection(

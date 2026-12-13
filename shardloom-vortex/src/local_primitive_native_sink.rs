@@ -145,6 +145,7 @@ pub(super) struct NativeSinkPlan {
     pub(super) row_count: u64,
     pub(super) limit: Option<u64>,
     pub(super) metadata_pruned: bool,
+    #[cfg(feature = "vortex-write")]
     pub(super) durable_sync: bool,
     schema_metadata: shardloom_exec::live_memory::MemoryLease,
 }
@@ -503,7 +504,7 @@ impl NativeSinkPlan {
     /// Control whether `sync_all()` is issued before reopening and atomically
     /// committing the output file (`true` by default for durable publications).
     #[must_use]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, feature = "vortex-write"))]
     pub(super) const fn with_durable_sync(mut self, durable_sync: bool) -> Self {
         self.durable_sync = durable_sync;
         self
@@ -598,6 +599,7 @@ impl NativeSinkPlan {
             row_count: upper_rows.max(1),
             limit: None,
             metadata_pruned: false,
+            #[cfg(feature = "vortex-write")]
             durable_sync: true,
             schema_metadata: metadata,
         })

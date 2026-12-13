@@ -397,6 +397,48 @@ fn prepared_file_metadata_admission_rejects_actual_provider_after_symlink_aba() 
     assert_eq!(session.snapshot().completed_executions, 0);
 }
 
+#[cfg(feature = "vortex-local-primitives")]
+#[test]
+fn an_alias_is_held_through_the_last_consumer_without_reopening_or_poisoning_the_reader() {
+    let fixture = Fixture::new();
+    let first = fixture.input();
+    let other = Fixture::with_first_value(123);
+    let link = fixture.0.join("alias.vortex");
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let source = session.prepare_file(&first).unwrap();
+    let baseline = session.memory().snapshot().reserved_bytes;
+    let bound = source.clone().bind_file_path(&link, None).unwrap();
+    assert!(session.memory().snapshot().reserved_bytes > baseline);
+    let count = bound.prepare_count();
+    assert_eq!(count.execute().unwrap(), 5);
+    let result = session.with_sources_execution(
+        std::slice::from_ref(&bound),
+        &CancellationToken::default(),
+        |_| {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(other.input(), &link).unwrap();
+            Ok(())
+        },
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("prepared source changed")
+    );
+    assert!(source.clone().bind_file_path(&link, None).is_err());
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    assert!(count.execute().is_err());
+    drop(count);
+    drop(bound);
+    assert_eq!(session.memory().snapshot().reserved_bytes, baseline);
+    assert_eq!(source.prepare_count().execute().unwrap(), 5);
+    assert_eq!(session.snapshot().completed_executions, 2);
+    assert_eq!(session.snapshot().prepared_source_opens, 1);
+}
+
 #[test]
 fn prepared_calls_reuse_reader_and_workers_without_caching_answers() {
     let fixture = Fixture::new();

@@ -9,6 +9,7 @@ use shardloom_exec::adaptive_work::WorkCost;
 /// retained backing allocations, fixed metadata and unsupported representations.
 /// It performs no value validation, so observations cannot replace or reorder
 /// the existing intake checks. A malformed/unknown span supplies no feedback.
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 pub(super) fn observed_row_bytes(batch: &arrow_array::RecordBatch) -> Option<u64> {
     use arrow_array::{Array, BinaryArray, LargeBinaryArray, LargeStringArray, StringArray};
     let rows = u64::try_from(batch.num_rows())

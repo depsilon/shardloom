@@ -1,17 +1,33 @@
 //! Canonical UUID admission around the existing Vortex UUID provider.
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 use vortex::{
     array::dtype::{DType, Nullability, PType},
     encodings::uuid::Uuid,
 };
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 pub(crate) const ID: &str = "vortex.uuid";
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 pub(crate) fn is_uuid(dtype: &DType) -> bool {
     matches!(dtype, DType::Extension(extension) if extension.id().as_ref() == ID)
 }
 
 /// Canonical Arrow UUID has no version restriction to carry provider metadata.
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    all(test, feature = "universal-format-io")
+))]
 pub(crate) fn storage(dtype: &DType) -> Option<&DType> {
     let DType::Extension(extension) = dtype else {
         return None;

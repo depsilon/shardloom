@@ -290,6 +290,15 @@ pub struct LocalPreparationIdentity {
 }
 
 impl LocalPreparationIdentity {
+    /// The generation recorded by native file scans of this prepared artifact.
+    /// Use it to attribute work to this source, including through aliases.
+    /// This identifies a local generation, not the content or its authenticity.
+    #[cfg(feature = "vortex-local-primitives")]
+    #[must_use]
+    pub fn artifact_generation_fingerprint(&self) -> String {
+        self.artifact.generation_fingerprint_hex()
+    }
+
     /// Check the held artifact and its source inventory before execution and
     /// before publishing execution evidence. Keep this identity alive between
     /// checks so replacement cannot silently rebind the preparation certificate.
@@ -477,6 +486,18 @@ fn preparation_identity_reuses_explicit_and_thread_local_runtime() {
         local_preparation_identity_with_runtime(&target, &binding, &memory, &token, &rt).unwrap();
     assert_eq!(a.row_count, 1);
     assert_eq!(a.prepared_digest, b.prepared_digest);
+    #[cfg(feature = "vortex-local-primitives")]
+    {
+        let fingerprint = a.artifact_generation_fingerprint();
+        assert_eq!(fingerprint, b.artifact_generation_fingerprint());
+        assert_eq!(fingerprint.len(), 64);
+        assert_ne!(
+            fingerprint,
+            SourceIdentity::capture(&source)
+                .unwrap()
+                .generation_fingerprint_hex()
+        );
+    }
     drop((a, b));
     assert_eq!(memory.snapshot().reserved_bytes, 0);
     let _ = std::fs::remove_dir_all(&dir);

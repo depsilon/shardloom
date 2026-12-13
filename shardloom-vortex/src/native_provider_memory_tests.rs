@@ -424,7 +424,7 @@ fn native_fsst_spill_sessions_charge_their_own_provider_pool() {
     let parent_memory = LiveMemoryPool::new(1 << 20).unwrap();
     let parent = session(&parent_memory);
     let child_memory = LiveMemoryPool::new(1 << 20).unwrap();
-    let child = crate::native_spill_session::with_memory(&parent, child_memory.clone());
+    let child = crate::native_session_memory::with_memory(&parent, child_memory.clone());
     let encoded = fixture(&[Some("a long value owned only by the spill decoder")]);
     let output = encoded
         .into_array()

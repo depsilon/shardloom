@@ -22,6 +22,7 @@ pub(crate) enum ArrowOwnershipPolicy {
     #[default]
     ValidatedCopy,
     ControlledParquet,
+    #[cfg(any(all(feature = "vortex-local-primitives", unix), test))]
     ControlledOwnedReader,
 }
 
@@ -552,7 +553,7 @@ fn ownership_error(message: &str) -> ShardLoomError {
 
 /// Copied bytes at this boundary, including validity, offsets and every referenced
 /// child region. Unlike the allocation charge, this excludes alignment headroom.
-#[cfg(all(test, feature = "vortex-local-primitives", unix))]
+#[cfg(test)]
 pub(crate) fn batch_copy_buffer_bytes(batch: &RecordBatch) -> Result<u64> {
     fn array_bytes(array: &ArrayRef) -> Result<u64> {
         let root = array.to_data();

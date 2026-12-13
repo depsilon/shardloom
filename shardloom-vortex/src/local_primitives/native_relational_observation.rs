@@ -41,6 +41,7 @@ pub(crate) struct Counts {
     pub(crate) variable_hash_on_demand_values: u64,
     pub(crate) variable_hash_bytes: u64,
     pub(crate) variable_result_preparations: u64,
+    pub(crate) variable_result_fresh_contexts: u64,
     pub(crate) variable_result_constant_rows: u64,
     pub(crate) variable_result_visits: u64,
     pub(crate) aggregate_value_preparations: u64,
@@ -184,6 +185,7 @@ impl Session {
         Self
     }
 
+    #[cfg(feature = "vortex-write")]
     pub(crate) fn cancel_after_window_writes(
         writes: u64,
         token: &shardloom_exec::compute_pool::CancellationToken,

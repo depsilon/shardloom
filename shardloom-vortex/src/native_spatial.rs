@@ -32,6 +32,7 @@ impl Kind {
             Self::Polygon => "geoarrow.polygon",
         }
     }
+    #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
@@ -42,6 +43,11 @@ mod metadata;
 pub(crate) use metadata::Metadata;
 pub(crate) const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 #[path = "native_spatial_values.rs"]
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io",
+    test
+))]
 pub(crate) mod values;
 
 macro_rules! spatial_type {
@@ -98,6 +104,11 @@ spatial_type!(Point, Kind::Point);
 spatial_type!(LineString, Kind::LineString);
 spatial_type!(Polygon, Kind::Polygon);
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io",
+    test
+))]
 pub(crate) fn dtype(metadata: Metadata, storage: DType) -> VortexResult<DType> {
     Ok(DType::Extension(match metadata.kind() {
         Kind::Point => ExtDType::<Point>::try_new(metadata, storage)?.erased(),
@@ -106,6 +117,11 @@ pub(crate) fn dtype(metadata: Metadata, storage: DType) -> VortexResult<DType> {
     }))
 }
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io",
+    test
+))]
 pub(crate) fn metadata(dtype: &DType) -> Option<&Metadata> {
     let DType::Extension(extension) = dtype else {
         return None;
@@ -116,6 +132,11 @@ pub(crate) fn metadata(dtype: &DType) -> Option<&Metadata> {
         .or_else(|| extension.metadata_opt::<Polygon>())
 }
 
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io",
+    test
+))]
 pub(crate) fn storage(dtype: &DType) -> Option<&DType> {
     let DType::Extension(extension) = dtype else {
         return None;

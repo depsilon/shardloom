@@ -160,7 +160,6 @@ mod text_scan_reuse;
 #[path = "local_primitives/native_input_schema.rs"]
 pub(crate) mod native_input_schema;
 #[cfg(all(test, feature = "vortex-local-primitives", unix))]
-#[allow(dead_code)]
 #[path = "local_primitives/native_input_schema_reference.rs"]
 mod native_input_schema_reference;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -2836,6 +2835,9 @@ fn local_vortex_scan_runtime_and_session(
     Ok((runtime, session, control, None))
 }
 
+/// Maximum targets in a single publication, including the primary output.
+pub const MAX_OUTPUT_TARGETS: usize = 32;
+
 /// Native or compatibility output format for a scoped local Vortex primitive export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VortexLocalPrimitiveRowExportFormat {
@@ -5195,6 +5197,7 @@ fn stat_value_to_scalar_value(value: &StatValue) -> ScalarValue {
     test,
     feature = "vortex-local-primitives",
     feature = "vortex-write",
+    feature = "universal-format-io",
     unix
 ))]
 fn scalar_value_to_json_value(value: &ScalarValue) -> Result<serde_json::Value> {
@@ -13384,73 +13387,6 @@ fn read_local_vortex_partitioned_scan(
         embedded_layout,
         embedded_derived_column_rewrites,
     })
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct VortexEncodedFieldDescriptor {
-    pub(crate) column_name: String,
-    pub(crate) encoding_id: String,
-    pub(crate) dtype: String,
-    pub(crate) row_count: usize,
-    pub(crate) nchildren: usize,
-    pub(crate) nbuffers: usize,
-    pub(crate) is_constant: bool,
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct VortexEncodedChunkDescriptor {
-    pub(crate) encoding_id: String,
-    pub(crate) dtype: String,
-    pub(crate) row_count: usize,
-    pub(crate) nchildren: usize,
-    pub(crate) nbuffers: usize,
-    pub(crate) fields: Vec<VortexEncodedFieldDescriptor>,
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[cfg_attr(not(test), allow(dead_code))]
-impl VortexEncodedChunkDescriptor {
-    /// Inspect an encoded Vortex chunk in O(1) structural metadata per field
-    /// without unpacking buffers or canonicalizing values.
-    pub(crate) fn inspect(chunk: &vortex::array::ArrayRef) -> Self {
-        let fields = if chunk.dtype().is_struct() {
-            chunk
-                .named_children()
-                .into_iter()
-                .map(|(column_name, field)| VortexEncodedFieldDescriptor {
-                    column_name: column_name.clone(),
-                    encoding_id: field.encoding_id().to_string(),
-                    dtype: field.dtype().to_string(),
-                    row_count: field.len(),
-                    nchildren: field.nchildren(),
-                    nbuffers: field.nbuffers(),
-                    is_constant: field.as_constant().is_some(),
-                })
-                .collect()
-        } else {
-            vec![VortexEncodedFieldDescriptor {
-                column_name: "value".to_owned(),
-                encoding_id: chunk.encoding_id().to_string(),
-                dtype: chunk.dtype().to_string(),
-                row_count: chunk.len(),
-                nchildren: chunk.nchildren(),
-                nbuffers: chunk.nbuffers(),
-                is_constant: chunk.as_constant().is_some(),
-            }]
-        };
-        Self {
-            encoding_id: chunk.encoding_id().to_string(),
-            dtype: chunk.dtype().to_string(),
-            row_count: chunk.len(),
-            nchildren: chunk.nchildren(),
-            nbuffers: chunk.nbuffers(),
-            fields,
-        }
-    }
 }
 
 #[cfg(feature = "vortex-local-primitives")]

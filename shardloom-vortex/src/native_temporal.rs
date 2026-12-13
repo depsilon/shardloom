@@ -113,6 +113,11 @@ pub(crate) fn temporal_storage(dtype: &DType) -> Option<PType> {
 }
 
 /// Construct owned logical metadata once at binding/schema boundaries.
+#[cfg(any(
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io",
+    test
+))]
 pub(crate) fn temporal_dtype(dtype: &DType) -> Option<TemporalDType> {
     temporal_storage(dtype)?;
     let DType::Extension(extension) = dtype else {
@@ -193,6 +198,7 @@ pub(crate) const fn provider_unit(unit: TemporalUnit) -> TimeUnit {
 
 /// Validate restricted raw domains without constructing calendar scalars or
 /// allocating metadata per row. Full timestamp/duration tick domains stay exact.
+#[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn validate_ticks(dtype: &DType, value: i64) -> Result<()> {
     let DType::Extension(extension) = dtype else {
         return Err(failed("temporal ticks require extension metadata"));
@@ -215,6 +221,7 @@ pub(crate) fn validate_ticks(dtype: &DType, value: i64) -> Result<()> {
 
 /// Exact retained-row key tags, with no metadata allocation on a row visit.
 /// Preserve the historical aliases; frame every new canonical type name.
+#[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn write_key(
     output: &mut impl std::fmt::Write,
     dtype: &DType,
@@ -263,16 +270,17 @@ pub(crate) fn write_key(
     Err(std::fmt::Error)
 }
 
+#[cfg(feature = "vortex-local-primitives")]
 fn failed(message: &str) -> shardloom_core::ShardLoomError {
     shardloom_core::ShardLoomError::InvalidOperation(message.to_owned())
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "universal-format-io", feature = "vortex-local-primitives"))]
 pub(crate) fn arrow_dtype(dtype: &TemporalDType) -> arrow_schema::DataType {
     crate::temporal_arrow::data_type(dtype)
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "universal-format-io", any(feature = "vortex-write", test)))]
 pub(crate) fn from_arrow_dtype(dtype: &arrow_schema::DataType) -> Option<TemporalDType> {
     crate::temporal_arrow::dtype(dtype)
 }

@@ -29,6 +29,7 @@ impl Kind {
             Self::Quantized => "shardloom.quantized_vector.v1",
         }
     }
+    #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
@@ -94,6 +95,7 @@ macro_rules! vector_type {
 vector_type!(SparseVector, Kind::Sparse);
 vector_type!(QuantizedVector, Kind::Quantized);
 
+#[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
 pub(crate) fn dtype(metadata: Metadata, storage: DType) -> VortexResult<DType> {
     Ok(DType::Extension(match metadata.kind() {
         Kind::Sparse => ExtDType::<SparseVector>::try_new(metadata, storage)?.erased(),
@@ -101,6 +103,7 @@ pub(crate) fn dtype(metadata: Metadata, storage: DType) -> VortexResult<DType> {
     }))
 }
 
+#[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
 pub(crate) fn metadata(dtype: &DType) -> Option<&Metadata> {
     let DType::Extension(extension) = dtype else {
         return None;
@@ -110,6 +113,7 @@ pub(crate) fn metadata(dtype: &DType) -> Option<&Metadata> {
         .or_else(|| extension.metadata_opt::<QuantizedVector>())
 }
 
+#[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
 pub(crate) fn storage(dtype: &DType) -> Option<&DType> {
     let DType::Extension(extension) = dtype else {
         return None;

@@ -181,7 +181,9 @@ impl<'a> Scan<'a> {
                     .map_err(|error| vortex_err!("{error}"))?;
                 Some((evidence.context, evidence.begin(observation)?))
             }
-            _ => None,
+            AggregateScanSource::File(_) => None,
+            #[cfg(feature = "vortex-write")]
+            AggregateScanSource::Owned(_) => None,
         };
         #[cfg(not(unix))]
         let _ = self.source;

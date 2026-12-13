@@ -94,7 +94,7 @@ impl SpillAccumulator {
         let metadata = operator_memory
             .reserve(u64::try_from(metadata_bytes).map_err(|_| failed("metadata exceeds u64"))?)?;
         let run_session =
-            crate::native_spill_session::with_memory(session, operator_memory.clone());
+            crate::native_session_memory::with_memory(session, operator_memory.clone());
         let signed =
             |dtype: &DType| matches!(dtype, DType::Primitive(ptype, _) if ptype.is_signed_int());
         let spill = ExactDistinctSpill::new(

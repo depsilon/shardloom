@@ -4,10 +4,10 @@ use serde_json::Value as Json;
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
 use vortex::array::{
-    ArrayRef, IntoArray, VortexSessionExecute as _,
+    ArrayRef, IntoArray,
     arrays::{ExtensionArray, FixedSizeListArray, ListArray, StructArray},
     dtype::{DType, Nullability, PType, StructFields, extension::ExtDTypeRef},
-    memory::{HostAllocatorRef, HostMemorySessionExt as _},
+    memory::HostAllocatorRef,
 };
 
 use super::super::{native_capacity::ReservedVec, result_batch::Value};
@@ -299,9 +299,7 @@ fn finish_list(
             child,
             offsets,
             validity,
-            &mut vortex::session::VortexSession::empty()
-                .with_host_allocator(allocator.clone())
-                .create_execution_ctx(),
+            &mut crate::owned_buffers::construction_context(allocator),
         )
         .map(IntoArray::into_array)
         .map_err(vortex_error)

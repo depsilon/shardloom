@@ -1,8 +1,9 @@
 //! Exact unique matches from the existing completed join index. The consumer
 //! owns validation barriers; no joined payload arrays are produced here.
 
+use super::super::native_relational_matches::ProbeRows;
 use super::{
-    Batch, Join, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed,
+    Join, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed,
 };
 
 type MatchConsumer<'a> = dyn FnMut(&[usize], &[usize]) -> Result<()> + 'a;
@@ -29,8 +30,7 @@ impl Join<'_> {
 
     pub(in crate::local_primitives) fn match_unique(
         &mut self,
-        left: &Batch,
-        selected: Option<&[usize]>,
+        left: &impl ProbeRows,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut MatchConsumer<'_>,
@@ -46,18 +46,18 @@ impl Join<'_> {
         self.integer
             .prepare_once(self.spec, &self.right, &self.index, left, context)?;
         let integer = self.integer.probe(left)?;
-        for position in 0..selected.map_or(left.array.len(), <[usize]>::len) {
+        for position in 0..left.len() {
             if position.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let row = selected.map_or(position, |selected| selected[position]);
             let entry = if let Some(integer) = &integer {
-                integer.entry(row)
+                integer.entry(position)
             } else {
-                left.hash(row, false)?
+                left.hash(position, false)?
                     .map(|hash| {
                         self.index.find(hash, context.cancellation(), |right| {
-                            self.right.equal_batch(right, left, row, false)
+                            let (batch, ordinal) = self.right.locate_batch(right)?;
+                            left.equal_batch(position, batch, ordinal, false)
                         })
                     })
                     .transpose()?

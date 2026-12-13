@@ -167,14 +167,15 @@ impl CompatibilityLimits {
 }
 
 pub(super) struct PreparedCompatibilityExport {
-    request: VortexQueryPrimitiveRequest,
+    kind: super::VortexQueryPrimitiveKind,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    plan: native_sink::NativeSinkPlan,
+    plan: Box<native_sink::NativeSinkPlan>,
+    _plan_metadata: shardloom_exec::live_memory::MemoryLease,
     schema: SchemaRef,
     format: VortexLocalPrimitiveRowExportFormat,
     limits: CompatibilityLimits,
     schema_fields: usize,
-    schema_metadata: Option<shardloom_exec::live_memory::MemoryLease>,
+    schema_metadata: shardloom_exec::live_memory::MemoryLease,
 }
 
 type CompatibilityWork = super::VortexColumnarCompatibilitySinkEvidence;
@@ -285,10 +286,8 @@ pub(super) fn prepare_plan(
             return Ok(None);
         }
     }
-    let schema_metadata = Some(crate::native_payload_schema::reserve_schema(
-        &plan.dtype,
-        plan.session.memory(),
-    )?);
+    let schema_metadata =
+        crate::native_payload_schema::reserve_schema(&plan.dtype, plan.session.memory())?;
     let Some(schema) = schema_for(&plan.dtype, limits.columns, plan.session.memory())? else {
         return Ok(None);
     };
@@ -296,10 +295,19 @@ pub(super) fn prepare_plan(
         crate::universal_format_io::translate_orc_schema(&schema)?;
     }
     let schema_fields = count_schema_fields(fields, plan.session.memory())?;
+    // Keep the sink plan under its own credit. Only the operation kind is
+    // reported later. No input expressions or spill permissions are retained.
+    let plan_metadata = plan
+        .session
+        .memory()
+        .reserve(usize_to_u64(std::mem::size_of::<
+            native_sink::NativeSinkPlan,
+        >())?)?;
     Ok(Some(PreparedCompatibilityExport {
-        request: request.clone(),
+        kind: request.kind,
         policy,
-        plan,
+        plan: Box::new(plan),
+        _plan_metadata: plan_metadata,
         schema,
         format,
         limits,
@@ -861,7 +869,7 @@ impl PreparedCompatibilityExport {
         Ok(CompletedCompatibilityExport {
             report: VortexLocalPrimitiveRowExportReport {
                 status: VortexLocalPrimitiveExecutionStatus::Executed,
-                primitive_kind: self.request.kind,
+                primitive_kind: self.kind,
                 output_path: output_path.display().to_string(),
                 output_format: self.format.as_str(),
                 rows_scanned: self.plan.row_count,

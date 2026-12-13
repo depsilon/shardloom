@@ -17,7 +17,23 @@ use vortex::array::{
     memory::HostAllocatorRef,
 };
 
-pub(super) type RowOwner = Option<usize>;
+#[derive(Clone, Copy)]
+pub(super) enum RowOwner {
+    Root,
+    // A struct take has already selected these children in output order.
+    Selected(usize),
+    Temporary(usize),
+}
+
+impl RowOwner {
+    fn rows<'a>(self, root: Rows<'a>, temporary: &'a [ReservedVec<Option<usize>>]) -> Rows<'a> {
+        match self {
+            Self::Root => root,
+            Self::Selected(n) => Rows::All(n),
+            Self::Temporary(index) => Rows::Indexed(&temporary[index].values),
+        }
+    }
+}
 
 pub(super) struct Inputs<'a> {
     root: Rows<'a>,
@@ -26,9 +42,7 @@ pub(super) struct Inputs<'a> {
 
 impl Inputs<'_> {
     pub(super) fn get(&self, owner: RowOwner) -> Rows<'_> {
-        owner.map_or(self.root, |index| {
-            Rows::Indexed(&self.temporary.values[index].values)
-        })
+        owner.rows(self.root, &self.temporary.values)
     }
 
     pub(super) fn parent_and_child(
@@ -37,7 +51,7 @@ impl Inputs<'_> {
         child: usize,
     ) -> (Rows<'_>, &mut ReservedVec<Option<usize>>) {
         let (parents, children) = self.temporary.values.split_at_mut(child);
-        let rows = parent.map_or(self.root, |index| Rows::Indexed(&parents[index].values));
+        let rows = parent.rows(self.root, parents);
         (rows, &mut children[0])
     }
 
@@ -146,7 +160,7 @@ pub(super) fn copy_rows<const RETAIN: bool>(
     let mut visit = Visit {
         source: source.cloned(),
         dtype: dtype.clone(),
-        rows: None,
+        rows: RowOwner::Root,
         copy,
         kind: Kind::Payload,
         allocator: allocator.clone(),
@@ -340,15 +354,9 @@ fn enter_struct<'a, const RETAIN: bool>(
                 .map_err(vortex_error)
         })
         .transpose()?;
-    // A completely valid record preserves the root coordinate domain for
-    // all its fields. Allocate child positions only at the first masked row.
-    let mut active = if matches!(rows, Rows::All(_)) {
-        None
-    } else {
-        let mut positions = ReservedVec::new(context.memory())?;
-        positions.reserve(rows.len())?;
-        Some(positions)
-    };
+    // Children of a selected struct are already in the selected domain.
+    // Only masked parents need explicit child coordinates.
+    let mut active = None;
     let mut valid = ReservedVec::new(context.memory())?;
     valid.reserve(rows.len())?;
     for (row, original) in rows.iter().enumerate() {
@@ -382,7 +390,10 @@ fn enter_struct<'a, const RETAIN: bool>(
         return finish_struct::<RETAIN>(&visit, children, &valid.values, rows.len())
             .map(Start::Complete);
     }
-    let active = active.map(|positions| inputs.push(positions)).transpose()?;
+    let active = match active {
+        Some(positions) => RowOwner::Temporary(inputs.push(positions)?),
+        None => RowOwner::Selected(rows.len()),
+    };
     let next = field(&visit, selected.as_ref(), 0, active);
     Ok(Start::Child(
         next,
@@ -503,7 +514,7 @@ fn enter_list<'a, const RETAIN: bool>(
     let next = visit.child(
         selected.as_ref().map(|column| column.elements.clone()),
         element,
-        Some(children),
+        RowOwner::Temporary(children),
         visit.copy,
         Kind::Payload,
     );
@@ -614,7 +625,7 @@ fn resume<'a, const RETAIN: bool>(
                 inputs.get(visit.rows).len(),
             );
             drop(valid);
-            if let Some(active) = active {
+            if let RowOwner::Temporary(active) = active {
                 inputs.release(active);
             }
             drop(selected);

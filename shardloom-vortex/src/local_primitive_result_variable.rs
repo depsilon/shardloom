@@ -3,7 +3,7 @@
 //! one native value; no dictionary domain or row-sized expansion is introduced.
 
 use super::{
-    Value, add, allocate, copy_bytes, failed, finish_column, finish_validity, multiply,
+    Value, add, allocate, copy_bytes, failed, finish_validity, finish_variable, multiply,
     scalar_value, set_bit, vortex_error,
 };
 use shardloom_core::Result;
@@ -13,7 +13,6 @@ use vortex::{
         ArrayRef, ExecutionCtx,
         arrays::{Constant, VarBinViewArray, varbinview::VarBinViewArrayExt as _},
         dtype::DType,
-        memory::HostAllocatorRef,
         validity::Validity,
     },
     mask::Mask,
@@ -138,9 +137,10 @@ impl VariableValues {
         &self,
         dtype: &DType,
         rows: usize,
-        allocator: &HostAllocatorRef,
+        execution: &mut ExecutionCtx,
         mut check_cancelled: impl FnMut() -> Result<()>,
     ) -> Result<ArrayRef> {
+        let allocator = &execution.host_allocator();
         if !matches!(dtype, DType::Utf8(_) | DType::Binary(_)) {
             return Err(failed("variable copy requires text or binary output"));
         }
@@ -186,13 +186,13 @@ impl VariableValues {
                 "completed variable payload changed during construction",
             ));
         }
-        finish_column(
+        finish_variable(
             dtype,
-            rows,
             offsets.freeze(),
             validity,
-            Some(payload.freeze()),
+            payload.freeze(),
             allocator,
+            execution,
         )
     }
 

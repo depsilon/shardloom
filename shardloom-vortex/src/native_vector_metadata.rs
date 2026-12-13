@@ -19,7 +19,9 @@ use vortex::{
 pub(crate) struct Metadata {
     json: Arc<str>,
     kind: Kind,
+    #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
     uniform_size: Option<u64>,
+    #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
     strictly_increasing: bool,
     block_size: Option<u64>,
     credit: Option<Arc<HostMemoryReservation>>,
@@ -53,21 +55,22 @@ impl Metadata {
             .deserialize_map(Fields(kind))
             .map_err(|e| vortex_err!("invalid vector metadata: {e}"))?;
         parser.end().map_err(|e| vortex_err!("{e}"))?;
-        let strictly_increasing = match kind {
-            Kind::Sparse => match fields
-                .get("index_policy")
-                .and_then(serde_json::Value::as_str)
-            {
-                Some("preserve") => false,
-                Some("strictly_increasing") => true,
-                _ => {
-                    return Err(vortex_err!(
-                        "sparse index_policy requires preserve or strictly_increasing"
-                    ));
-                }
-            },
-            Kind::Quantized => false,
-        };
+        if kind == Kind::Sparse {
+            vortex_ensure!(
+                matches!(
+                    fields
+                        .get("index_policy")
+                        .and_then(serde_json::Value::as_str),
+                    Some("preserve" | "strictly_increasing")
+                ),
+                "sparse index_policy requires preserve or strictly_increasing"
+            );
+        }
+        #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
+        let strictly_increasing = fields
+            .get("index_policy")
+            .and_then(serde_json::Value::as_str)
+            == Some("strictly_increasing");
         let block_size = fields.get("block_size").and_then(serde_json::Value::as_u64);
         if kind == Kind::Quantized {
             match fields
@@ -89,6 +92,7 @@ impl Metadata {
                 }
             }
         }
+        #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
         let uniform_size = fields
             .get("uniform_size")
             .and_then(serde_json::Value::as_u64);
@@ -96,7 +100,9 @@ impl Metadata {
         Ok(Self {
             json: json.into(),
             kind,
+            #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
             uniform_size,
+            #[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
             strictly_increasing,
             block_size,
             credit: None,
@@ -147,7 +153,10 @@ impl Metadata {
     pub(crate) fn block_size(&self) -> Option<u64> {
         self.block_size
     }
+}
 
+#[cfg(any(feature = "vortex-local-primitives", feature = "universal-format-io"))]
+impl Metadata {
     pub(crate) fn validate_size(&self, size: u64) -> VortexResult<()> {
         vortex_ensure!(
             self.uniform_size.is_none_or(|expected| expected == size),
@@ -208,6 +217,7 @@ impl Metadata {
         Ok(())
     }
 
+    #[cfg(feature = "vortex-local-primitives")]
     pub(crate) fn validate_json(&self, value: &serde_json::Value) -> VortexResult<()> {
         let list = |name: &str| {
             value

@@ -95,7 +95,7 @@ pub fn prepare_primitive_from_source(
 ) -> Result<super::prepared_relational::PreparedVortexRelational> {
     use super::VortexQueryPrimitiveKind as Kind;
     cancellation.check()?;
-    let session = source_session(&source, request, Some(policy))?;
+    let (session, source) = bind_source(source, request, Some(policy))?;
     let scan = primitive_scan(request)?;
     if super::prepared_unary::supports(request.kind) && request.structured_projection.is_none() {
         super::prepared_unary::canonical(request, true)?;
@@ -280,31 +280,28 @@ pub fn request_requires_relational(
     requires_relational(source, Some(&columns))
 }
 
-pub(super) fn source_session(
-    source: &PreparedVortexSource,
+pub(super) fn bind_source(
+    source: PreparedVortexSource,
     request: &VortexQueryPrimitiveRequest,
     policy: Option<VortexLocalPrimitiveExecutionPolicy>,
-) -> Result<ResidentVortexSession> {
-    source_session_with_context(source, request, policy, None)
+) -> Result<(ResidentVortexSession, PreparedVortexSource)> {
+    bind_source_with_context(source, request, policy, None)
 }
 
-pub(super) fn source_session_with_context(
-    source: &PreparedVortexSource,
+pub(super) fn bind_source_with_context(
+    source: PreparedVortexSource,
     request: &VortexQueryPrimitiveRequest,
     policy: Option<VortexLocalPrimitiveExecutionPolicy>,
     context: Option<&crate::resident_session::NativeExecutionContext<'_>>,
-) -> Result<ResidentVortexSession> {
+) -> Result<(ResidentVortexSession, PreparedVortexSource)> {
     let uri = request
         .source_uri
         .as_ref()
         .ok_or_else(|| failed("source URI is absent"))?;
     let path = super::local_vortex_path(uri, request.kind)?
         .ok_or_else(|| failed("requires one local native source"))?;
-    let metadata = std::fs::metadata(path).map_err(super::vortex_error)?;
-    match context {
-        Some(context) => source.validate_file_metadata_in_context(&metadata, context)?,
-        None => source.validate_file_metadata(&metadata)?,
-    }
+    let path = std::path::absolute(path).map_err(super::vortex_error)?;
+    let source = source.bind_file_path(&path, context)?;
     let session = source.retained_session();
     if let Some(policy) = policy {
         let snapshot = session.snapshot();
@@ -318,7 +315,7 @@ pub(super) fn source_session_with_context(
             ));
         }
     }
-    Ok(session)
+    Ok((session, source))
 }
 
 /// Run the existing optimized order strategy on an already admitted source.
@@ -405,14 +402,14 @@ pub fn for_each_sort_batch(
     ) -> Result<()>,
 ) -> Result<ExecutedVortexSort> {
     cancellation.check()?;
-    let session = source_session(source, request, Some(policy))?;
+    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
     let SortOperation {
         report,
         provider_background_workers,
         file_scans,
         file_scan_metadata,
         fsst_matcher_work,
-    } = execute_sort_with_consumer(request, policy, source, Some(&mut consume), cancellation)?;
+    } = execute_sort_with_consumer(request, policy, &source, Some(&mut consume), cancellation)?;
     cancellation.check()?;
     let mut native_io_certificate = super::local_primitive_native_io_certificate(request, &report)?;
     native_io_certificate.file_scans = file_scans;
@@ -453,10 +450,10 @@ pub fn execute_sort_native_result(
     cancellation: &CancellationToken,
 ) -> Result<ExecutedOwnedVortexSort> {
     cancellation.check()?;
-    let session = source_session(source, request, Some(policy))?;
+    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
     let mut arrays = super::native_capacity::ReservedVec::new(session.memory())?;
     let mut execution =
-        for_each_sort_batch(request, policy, source, cancellation, |array, context| {
+        for_each_sort_batch(request, policy, &source, cancellation, |array, context| {
             context.check_cancelled()?;
             arrays.push(array)
         })?;
@@ -497,7 +494,7 @@ pub fn collect_sort_controlled(
 ) -> Result<CollectedVortexSort> {
     let started = std::time::Instant::now();
     cancellation.check()?;
-    let session = source_session(source, request, Some(policy))?;
+    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
     cancellation.check()?;
     let mut sink = super::collect::JsonRows::new(session.memory(), 8 * 1024 * 1024, true)?;
     cancellation.check()?;
@@ -507,7 +504,7 @@ pub fn collect_sort_controlled(
         file_scan_metadata,
         fsst_matcher_work,
         ..
-    } = execute_sort_with_sink(request, policy, source, Some(&mut sink), cancellation)?;
+    } = execute_sort_with_sink(request, policy, &source, Some(&mut sink), cancellation)?;
     cancellation.check()?;
     let mut native_io_certificate = super::local_primitive_native_io_certificate(request, &report)?;
     native_io_certificate.file_scans = file_scans;
@@ -579,7 +576,7 @@ fn execute_sort_with_consumer(
     if request.kind != super::VortexQueryPrimitiveKind::SortRows {
         return Err(failed("requires a sort request"));
     }
-    let session = source_session(source, request, Some(policy))?;
+    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
     let sort = super::required_sort_rows(request)?;
     let cancellation = sort.spill.as_ref().map_or_else(
         || parent_cancellation.clone(),
@@ -598,7 +595,7 @@ fn execute_sort_with_consumer(
             context.enable_fsst_matcher_reuse();
         }
         let (report, provider_background_workers) =
-            execute_sort_in_context(request, policy, source, consumer, context)?;
+            execute_sort_in_context(request, policy, &source, consumer, context)?;
         let (file_scans, file_scan_metadata) = context.take_native_file_scan_evidence()?;
         Ok(SortOperation {
             report,

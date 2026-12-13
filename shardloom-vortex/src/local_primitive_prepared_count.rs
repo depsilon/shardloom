@@ -231,7 +231,7 @@ pub fn prepare_count_where_from_source_controlled(
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexCountWhere> {
     cancellation.check()?;
-    let session = super::prepared_dispatch::source_session(&source, request, Some(policy))?;
+    let (session, source) = super::prepared_dispatch::bind_source(source, request, Some(policy))?;
     prepare_count_where(request, policy, &session, Some(source), cancellation)
 }
 
@@ -242,8 +242,8 @@ pub(super) fn prepare_count_where_from_source_in_context(
     source: PreparedVortexSource,
     context: &NativeExecutionContext<'_>,
 ) -> Result<PreparedVortexCountWhere> {
-    let session = super::prepared_dispatch::source_session_with_context(
-        &source,
+    let (session, source) = super::prepared_dispatch::bind_source_with_context(
+        source,
         request,
         Some(policy),
         Some(context),

@@ -221,7 +221,7 @@ pub struct ResidentSessionSnapshot {
     pub(crate) columnar_coverage_bytes: u64,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "vortex-write"))]
 impl ResidentSessionSnapshot {
     /// Query-lifetime checks exclude only the separately credited optional
     /// session source caches. Total reservations, pressure tests and final
@@ -562,7 +562,7 @@ impl ResidentVortexSession {
         self.0
             .source_segments
             .register_layout_pool(Arc::downgrade(&layout_slots));
-        PreparedVortexSource(Arc::new(PreparedSourceOwner {
+        PreparedVortexSource::new(Arc::new(PreparedSourceOwner {
             file,
             identity: None,
             runtime: Arc::clone(&self.0),
@@ -767,6 +767,7 @@ impl ResidentVortexSession {
         crate::native_provider_memory::install(&session, memory.clone());
         // This fixed control marker holds only a weak operation pointer, like
         // other session registries. Counted state and its credit are call-owned.
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
         let _ = session
             .clone()
             .with_some(vortex::array::scalar_fn::fns::binary::observation::CompareWork::default());
@@ -913,7 +914,7 @@ impl ResidentVortexSession {
         self.0
             .source_segments
             .register_layout_pool(Arc::downgrade(&layout_slots));
-        Ok(PreparedVortexSource(Arc::new(PreparedSourceOwner {
+        Ok(PreparedVortexSource::new(Arc::new(PreparedSourceOwner {
             file,
             identity: Some(identity),
             runtime: Arc::clone(&self.0),
@@ -984,7 +985,19 @@ impl Drop for PreparedSourceOwner {
 }
 
 #[derive(Clone)]
-pub struct PreparedVortexSource(Arc<PreparedSourceOwner>);
+pub struct PreparedVortexSource(
+    Arc<PreparedSourceOwner>,
+    #[cfg(all(feature = "vortex-local-primitives", unix))] Option<Arc<SourceAlias>>,
+);
+
+// Keep alias validation local to the declaration. A changed alias invalidates
+// that binding and its clones, without invalidating a different name that
+// still refers to the original generation or opening a second reader.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+struct SourceAlias {
+    name: crate::source_identity::GenerationPath,
+    _metadata: MemoryLease,
+}
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "resident_file_evidence.rs"]
@@ -993,6 +1006,14 @@ mod file_evidence;
 pub(crate) use file_evidence::{ReadWork, contract_bytes as native_scan_contract_bytes};
 
 impl PreparedVortexSource {
+    fn new(owner: Arc<PreparedSourceOwner>) -> Self {
+        Self(
+            owner,
+            #[cfg(all(feature = "vortex-local-primitives", unix))]
+            None,
+        )
+    }
+
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn has_file_generation(&self) -> bool {
         self.0.identity.is_some()
@@ -1069,28 +1090,64 @@ impl PreparedVortexSource {
         self.validate_file_metadata_held(expected)
     }
 
-    /// Deferred native planning borrows the query's existing admission.
+    /// Retain the exact name used to bind an already-open file, including
+    /// symlinks. A metadata match at prepare time alone would let a retargeted
+    /// symlink continue to read the old file on subsequent calls.
     #[cfg(all(feature = "vortex-local-primitives", unix))]
-    pub(crate) fn validate_file_metadata_in_context(
-        &self,
-        expected: &Metadata,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        self.retained_session()
-            .validate_execution_context(context)?;
-        self.validate_file_metadata_held(expected)
+    pub(crate) fn bind_file_path(
+        mut self,
+        absolute: &Path,
+        context: Option<&NativeExecutionContext<'_>>,
+    ) -> Result<Self> {
+        let owner = self.retained_session();
+        let _admission = if let Some(context) = context {
+            owner.validate_execution_context(context)?;
+            None
+        } else {
+            Some(
+                owner
+                    .0
+                    .enter(CallClass::Metadata, CancellationToken::default())?,
+            )
+        };
+        let identity = self.file_identity()?;
+        self.validate_generation()?;
+        if absolute == identity.path()
+            || self
+                .1
+                .as_ref()
+                .is_some_and(|alias| alias.name.path == absolute)
+        {
+            return Ok(self);
+        }
+        let metadata = self.0.runtime.memory.reserve(
+            (std::mem::size_of::<SourceAlias>()
+                + std::mem::size_of::<usize>() * 2
+                + absolute.as_os_str().len()) as u64,
+        )?;
+        let name = crate::source_identity::GenerationPath::new(absolute.to_path_buf());
+        name.validate(&identity.generation, None)?;
+        self.1 = Some(Arc::new(SourceAlias {
+            name,
+            _metadata: metadata,
+        }));
+        Ok(self)
+    }
+
+    fn file_identity(&self) -> Result<&SourceIdentity> {
+        self.0.identity.as_deref().ok_or_else(|| {
+            resident_error("file metadata admission is not available for an in-memory source")
+        })
     }
 
     fn validate_file_metadata_held(&self, expected: &Metadata) -> Result<()> {
-        let identity = self.0.identity.as_ref().ok_or_else(|| {
-            resident_error("file metadata admission is not available for an in-memory source")
-        })?;
+        let identity = self.file_identity()?;
         if !expected.is_file() || FileGeneration::read(expected)? != identity.generation {
             return Err(resident_error(
                 "prepared source does not match the admitted file generation",
             ));
         }
-        self.0.validate()
+        self.validate_generation()
     }
 
     #[cfg(unix)]
@@ -1105,7 +1162,14 @@ impl PreparedVortexSource {
     /// # Errors
     /// Rejects a replaced, modified or inaccessible source/preparation input.
     pub fn validate_generation(&self) -> Result<()> {
-        self.0.validate()
+        self.0.validate()?;
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
+        if let Some(alias) = &self.1 {
+            alias
+                .name
+                .validate(&self.file_identity()?.generation, None)?;
+        }
+        Ok(())
     }
 
     /// Include hard links and symlinks when rejecting an input as a write target.
@@ -1168,14 +1232,14 @@ impl PreparedVortexSource {
         self.retained_session()
             .validate_execution_context(context)?;
         let source = &self.0;
-        source.validate()?;
+        self.validate_generation()?;
         let policy = segment_reuse::SegmentReusePolicy::for_scan(
             predicate,
             projected_columns,
             source.file.footer().layout().as_ref(),
             source.runtime.memory.snapshot().limit_bytes,
         );
-        source.validate()?;
+        self.validate_generation()?;
         Ok(policy)
     }
 
@@ -1215,7 +1279,7 @@ impl PreparedVortexSource {
         let result = self.with_admitted_native_execution(&context, execute)?;
         context.drain_io();
         context.check_cancelled()?;
-        source.validate()?;
+        self.validate_generation()?;
         context.complete_segment_reuse()?;
         source.runtime.executions.fetch_add(1, Ordering::Relaxed);
         Ok(result)
@@ -1239,7 +1303,7 @@ impl PreparedVortexSource {
             ));
         }
         context.check_cancelled()?;
-        self.0.validate()?;
+        self.validate_generation()?;
         let mut lease = context.checkout_file_view(
             &self.0.layout_slots,
             &self.0.file,
@@ -1248,7 +1312,7 @@ impl PreparedVortexSource {
         let result = execute(lease.file(), context);
         lease.detach_operation();
         let cancelled = context.check_cancelled();
-        let validated = self.0.validate();
+        let validated = self.validate_generation();
         if result.is_ok() && cancelled.is_ok() && validated.is_ok() {
             lease.mark_completed();
         } else if cancelled.is_ok() && validated.is_ok() {
@@ -1290,7 +1354,7 @@ impl PreparedVortexSource {
         let result = self.with_admitted_native_execution_temporary_drivers(&context, execute)?;
         context.drain_io();
         context.check_cancelled()?;
-        source.validate()?;
+        self.validate_generation()?;
         context.complete_segment_reuse()?;
         source.runtime.executions.fetch_add(1, Ordering::Relaxed);
         Ok(result)
@@ -1306,7 +1370,7 @@ impl PreparedVortexSource {
         self.retained_session()
             .validate_execution_context(context)?;
         let source = &self.0;
-        source.validate()?;
+        self.validate_generation()?;
         let additional = context
             .cpu_lanes()
             .saturating_sub(1 + source.runtime.provider_background_workers);
@@ -1325,7 +1389,7 @@ impl PreparedVortexSource {
         lease.detach_operation();
         drop(workers);
         let cancelled = context.check_cancelled();
-        let validated = source.validate();
+        let validated = self.validate_generation();
         if result.is_ok() && cancelled.is_ok() && validated.is_ok() {
             lease.mark_completed();
         } else if cancelled.is_ok() && validated.is_ok() {
@@ -1407,7 +1471,7 @@ impl PreparedVortexSource {
         )?;
         context.drain_io();
         context.check_cancelled()?;
-        source.validate()?;
+        self.validate_generation()?;
         context.complete_segment_reuse()?;
         source.runtime.executions.fetch_add(1, Ordering::Relaxed);
         Ok(result)
@@ -1433,7 +1497,7 @@ impl PreparedVortexSource {
         self.retained_session()
             .validate_execution_context(context)?;
         let source = &self.0;
-        source.validate()?;
+        self.validate_generation()?;
         let mut lease = context.checkout_file_view(
             &source.layout_slots,
             &source.file,
@@ -1481,7 +1545,7 @@ impl PreparedVortexSource {
             lease.detach_operation();
             drop(workers);
             let cancelled = context.check_cancelled();
-            let validated = source.validate();
+            let validated = self.validate_generation();
             if result.is_ok() && cancelled.is_ok() && validated.is_ok() {
                 lease.mark_completed();
             } else if cancelled.is_ok() && validated.is_ok() {
@@ -1531,7 +1595,7 @@ impl PreparedVortexSource {
         let mut snapshot = cache.snapshot().map_err(native_error)?;
         snapshot.provider_background_workers = provider_workers;
         drop(cache);
-        let first_validated = source.validate();
+        let first_validated = self.validate_generation();
         let (result, mut clean_lease, from_replay) =
             if first_validated.is_ok() && result.is_err() && attempt.retry_requested {
                 drop(result);
@@ -1569,7 +1633,7 @@ impl PreparedVortexSource {
         drop(workers);
         let cancelled = context.check_cancelled();
         let tail_validated = if from_replay || source.runtime.serving.is_some() {
-            source.validate()
+            self.validate_generation()
         } else {
             Ok(())
         };
@@ -1610,7 +1674,7 @@ impl PreparedVortexSource {
         max_rows: u64,
         max_output_bytes: u64,
     ) -> Result<PreparedVortexProjection> {
-        self.0.validate()?;
+        self.validate_generation()?;
         if columns.is_empty() || max_rows == 0 || max_output_bytes == 0 {
             return Err(resident_error(
                 "projection requires fields and positive row/byte bounds",
@@ -1679,13 +1743,13 @@ impl PreparedVortexCount {
             .runtime
             .enter(CallClass::Metadata, cancellation.clone())?;
         context.check_cancelled()?;
-        source.validate()?;
+        self.0.validate_generation()?;
         let count = source.file.row_count();
         let result = self
             .0
             .retained_session()
             .own_count_result(count, cancellation)?;
-        source.validate()?;
+        self.0.validate_generation()?;
         context.check_cancelled()?;
         source.runtime.executions.fetch_add(1, Ordering::Relaxed);
         Ok((count, result))
@@ -1702,10 +1766,10 @@ impl PreparedVortexCount {
         let context = source
             .runtime
             .enter(CallClass::Metadata, cancellation.clone())?;
-        source.validate()?;
+        self.0.validate_generation()?;
         context.check_cancelled()?;
         let rows = source.file.row_count();
-        source.validate()?;
+        self.0.validate_generation()?;
         context.check_cancelled()?;
         source.runtime.executions.fetch_add(1, Ordering::Relaxed);
         Ok((rows, context.timing()))
@@ -1961,7 +2025,7 @@ impl PreparedVortexProjection {
         };
         let workers =
             ResidentWorkerGroup::new(&runtime.runtime, additional).map_err(native_error)?;
-        source.validate()?;
+        self.source.validate_generation()?;
         let mut slot_lease = context.checkout_file_view(
             &source.layout_slots,
             &source.file,
@@ -1988,7 +2052,7 @@ impl PreparedVortexProjection {
         drop(workers);
         context.drain_io();
         let cancelled = context.check_cancelled();
-        let validated = source.validate();
+        let validated = self.source.validate_generation();
         if scan_result.is_ok() && cancelled.is_ok() && validated.is_ok() {
             slot_lease.mark_completed();
         } else if cancelled.is_ok() && validated.is_ok() {

@@ -1,6 +1,8 @@
 //! Canonical Arrow Variant identity and complete intake validation.
 
+#[cfg(any(feature = "vortex-write", test))]
 use super::{failed, workspace};
+#[cfg(any(feature = "vortex-write", test))]
 use arrow_array::{Array, cast::AsArray as _};
 #[cfg(all(
     test,
@@ -10,9 +12,13 @@ use arrow_array::{Array, cast::AsArray as _};
 ))]
 use arrow_array::{ArrayRef, StructArray};
 use arrow_schema::{DataType, Field};
+#[cfg(any(feature = "vortex-write", test))]
 use parquet_variant::VariantMetadata;
+#[cfg(any(feature = "vortex-write", test))]
 use shardloom_core::Result;
+#[cfg(any(feature = "vortex-write", test))]
 use shardloom_exec::live_memory::LiveMemoryPool;
+#[cfg(feature = "vortex-local-primitives")]
 use std::sync::Arc;
 
 pub(crate) const ID: &str = "arrow.parquet.variant";
@@ -57,6 +63,7 @@ pub(crate) fn admitted(field: &Field) -> bool {
                 && fields.iter().all(|field| matches!(field.name().as_str(), "metadata" | "value" | "typed_value")))
 }
 
+#[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn field(name: &str, nullable: bool) -> Field {
     Field::new(name, data_type(), nullable).with_metadata(
         [
@@ -67,6 +74,7 @@ pub(crate) fn field(name: &str, nullable: bool) -> Field {
     )
 }
 
+#[cfg(feature = "vortex-local-primitives")]
 pub(crate) fn data_type() -> DataType {
     DataType::Struct(
         vec![
@@ -84,6 +92,7 @@ fn binary_type(dtype: &DataType) -> bool {
     )
 }
 
+#[cfg(any(feature = "vortex-write", test))]
 fn binary(array: &dyn Array, row: usize) -> Result<Option<&[u8]>> {
     if !binary_type(array.data_type()) {
         return Err(failed("encoded child requires binary storage"));
@@ -99,6 +108,7 @@ fn binary(array: &dyn Array, row: usize) -> Result<Option<&[u8]>> {
     }))
 }
 
+#[cfg(any(feature = "vortex-write", test))]
 pub(crate) fn validate(
     array: &dyn Array,
     start: usize,
@@ -133,6 +143,7 @@ pub(crate) fn validate(
     Ok(())
 }
 
+#[cfg(any(feature = "vortex-write", test))]
 fn validate_rows(
     array: &dyn Array,
     start: usize,
@@ -170,6 +181,7 @@ fn validate_rows(
     Ok(())
 }
 
+#[cfg(any(feature = "vortex-write", test))]
 fn dictionary_key(array: &dyn Array, row: usize) -> Result<usize> {
     use arrow_array::types::{
         Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
@@ -193,6 +205,7 @@ fn dictionary_key(array: &dyn Array, row: usize) -> Result<usize> {
 }
 
 #[path = "native_variant_arrow_intake.rs"]
+#[cfg(any(feature = "vortex-write", test))]
 mod walk;
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use super::super::{VortexLocalPrimitiveExecutionPolicy, local_vortex_runtime};
 use super::*;
+use std::io::Write as _;
 use vortex::{
     VortexSessionDefault as _,
     array::{IntoArray as _, VortexSessionExecute as _, arrays::PrimitiveArray},
@@ -921,7 +922,7 @@ fn corrupt_byte_and_assert_open_rejected(
     session: &VortexSession,
     work: &Arc<MemoryLease>,
 ) -> String {
-    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+    use std::io::{Read as _, Seek as _, SeekFrom};
     let corrupted = store
         .write_arrays(spec, blocks, runtime, session, work)
         .unwrap();
@@ -946,6 +947,48 @@ fn corrupt_byte_and_assert_open_rejected(
         .to_string();
     store.remove(&corrupted).unwrap();
     error
+}
+
+#[test]
+fn query_run_writer_hashes_only_committed_ranges_across_chunk_and_quota_boundaries() {
+    use sha2::{Digest as _, Sha256};
+    for size in [
+        0,
+        1,
+        BOUNDED_HEAD_BYTES - 1,
+        BOUNDED_HEAD_BYTES,
+        CHECKSUM_SCRATCH_BYTES - 1,
+        CHECKSUM_SCRATCH_BYTES,
+        CHECKSUM_SCRATCH_BYTES + 1,
+        3 * CHECKSUM_SCRATCH_BYTES + 127,
+    ] {
+        let payload = (0..size)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect::<Vec<_>>();
+        let first: [u8; 32] = Sha256::digest(&payload[..size.min(BOUNDED_HEAD_BYTES)]).into();
+        let last: [u8; 32] =
+            Sha256::digest(&payload[size.saturating_sub(CHECKSUM_SCRATCH_BYTES)..]).into();
+        for fragment in [127, 4096, CHECKSUM_SCRATCH_BYTES + 1] {
+            let workspace = Workspace::new();
+            let file = File::create(workspace.0.join("writer.bin")).unwrap();
+            let limit = u64::try_from(size).unwrap();
+            let quota = crate::query_spill_quota::Owner::default()
+                .bind(limit.max(1))
+                .unwrap();
+            let mut writer = QuotaWriter::new(file, Arc::clone(&quota), limit);
+            for slice in payload.chunks(fragment) {
+                writer.write_all(slice).unwrap();
+            }
+            assert!(writer.write_all(&[1]).is_err());
+            let actual = writer.finish().unwrap();
+            assert_eq!(actual.bytes, limit);
+            assert_eq!(actual.head_digest, first);
+            assert_eq!(actual.tail_digest, last);
+            let snapshot = quota.snapshot().unwrap();
+            assert_eq!(snapshot.live_bytes, limit);
+            assert_eq!(snapshot.pending_bytes, 0);
+        }
+    }
 }
 
 #[test]
@@ -982,8 +1025,12 @@ fn large_multi_block_run_verifies_streaming_digest_and_bounded_head_tail_envelop
         .write_arrays(&large_spec, expected_blocks(), &runtime, &session, &work)
         .unwrap();
     assert!(run.bytes > 192 * 1024, "got {} bytes", run.bytes);
-    let actual_digest: [u8; 32] = Sha256::digest(fs::read(&run.path).unwrap()).into();
-    assert_eq!(run.digest, actual_digest);
+    let actual = fs::read(&run.path).unwrap();
+    let head: [u8; 32] = Sha256::digest(&actual[..BOUNDED_HEAD_BYTES]).into();
+    let tail: [u8; 32] = Sha256::digest(&actual[actual.len() - CHECKSUM_SCRATCH_BYTES..]).into();
+    assert_eq!(run.head_digest, head);
+    assert_eq!(run.tail_digest, tail);
+    drop(actual);
     let mut reader = store
         .open(
             &run,

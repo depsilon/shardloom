@@ -30,7 +30,7 @@ pub(crate) fn contains_mapped(
             budget.add(u64::from(NODE_BYTES))?;
             Ok(matches(dtype))
         },
-        |frames| walk::reserve_frame(frames, Some(&mut capacity)),
+        |frames| super::reserve_frame(frames, Some(&mut capacity)),
         map_provider,
     )
 }

@@ -941,7 +941,6 @@ pub(super) enum CountOutcome {
 }
 
 #[cfg(all(feature = "vortex-write", unix))]
-#[allow(dead_code)]
 pub(super) fn count_admitted(
     array: &ArrayRef,
     ctx: ExecutionCtx,
