@@ -131,7 +131,21 @@ fn parquet_join_parent_projection_retains_hidden_keys_and_omits_unused_payload()
         (3, 6)
     );
     assert!(input.end_of_input_observed && input.output_ownership_detached);
-    assert!(result.execution.native_io_certificate.is_certified());
+    let certificate = &result.execution.native_io_certificate;
+    assert!(certificate.is_certified());
+    assert_eq!(
+        certificate.adapter_fidelity_report.adapter_id,
+        "shardloom.resident_vortex.json_sink.v1"
+    );
+    assert_eq!(
+        certificate.source_capability_report.adapter_id,
+        concat!(
+            "shardloom.native_relational.parquet_",
+            env!("SHARDLOOM_PARQUET_ADAPTER_VERSION"),
+            "_to_vortex_",
+            env!("SHARDLOOM_VORTEX_ADAPTER_VERSION")
+        )
+    );
     assert!(
         !result
             .execution

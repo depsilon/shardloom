@@ -138,7 +138,21 @@ fn generated_predicate_interval_precedes_materialization_and_releases_credit() {
             let effects = &result.execution.native_io_certificate.side_effects;
             assert_eq!(effects.data_read, !expected.is_empty());
             assert_eq!(effects.data_decoded, !expected.is_empty());
-            assert!(result.execution.native_io_certificate.is_certified());
+            let certificate = &result.execution.native_io_certificate;
+            assert!(certificate.is_certified());
+            assert_eq!(
+                certificate.adapter_fidelity_report.adapter_id,
+                "shardloom.resident_vortex.json_sink.v1"
+            );
+            assert_eq!(
+                certificate.source_capability_report.adapter_id,
+                format!(
+                    "shardloom.native_relational.vortex_{}",
+                    crate::UPSTREAM_VORTEX_PROVIDER_VERSION
+                        .trim_start_matches('=')
+                        .replace('.', "_")
+                )
+            );
             drop(result);
             assert_eq!(
                 prepared.snapshot().reserved_without_source_segment_cache(),

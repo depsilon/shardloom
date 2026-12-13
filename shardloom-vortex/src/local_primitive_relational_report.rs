@@ -62,6 +62,40 @@ pub(super) fn append_composition(
     }
 }
 
+fn source_adapter(parquet_only: bool, columnar: u64) -> (&'static str, &'static str) {
+    if parquet_only {
+        (
+            "native_arrays_and_parquet",
+            concat!(
+                "shardloom.native_relational.parquet_",
+                env!("SHARDLOOM_PARQUET_ADAPTER_VERSION"),
+                "_to_vortex_",
+                env!("SHARDLOOM_VORTEX_ADAPTER_VERSION")
+            ),
+        )
+    } else if columnar > 0 {
+        (
+            "native_arrays_and_compatibility_sources",
+            concat!(
+                "shardloom.native_relational.arrow_",
+                env!("SHARDLOOM_ARROW_ADAPTER_VERSION"),
+                "_orc_",
+                env!("SHARDLOOM_ORC_ADAPTER_VERSION"),
+                "_to_vortex_",
+                env!("SHARDLOOM_VORTEX_ADAPTER_VERSION")
+            ),
+        )
+    } else {
+        (
+            "vortex",
+            concat!(
+                "shardloom.native_relational.vortex_",
+                env!("SHARDLOOM_VORTEX_ADAPTER_VERSION")
+            ),
+        )
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One declarative certificate covers the same execution.
 pub(super) fn certificate(
     metrics: &Metrics<'_>,
@@ -85,20 +119,7 @@ pub(super) fn certificate(
         });
     let data_work = metrics.data_scans.get() > 0 || columnar_data;
     let file_projection = metrics.pipeline.root_file_projection.get();
-    let source_kind = if parquet_only {
-        "native_arrays_and_parquet"
-    } else if columnar > 0 {
-        "native_arrays_and_compatibility_sources"
-    } else {
-        "vortex"
-    };
-    let adapter = if parquet_only {
-        "shardloom.native_relational.parquet_59_3_1_to_vortex_0_90"
-    } else if columnar > 0 {
-        "shardloom.native_relational.arrow_59_3_1_orc_0_9_to_vortex_0_90"
-    } else {
-        "shardloom.native_relational.vortex_0_90"
-    };
+    let (source_kind, adapter) = source_adapter(parquet_only, columnar);
     let reused_columns = input.is_some_and(|input| input.columnar_native_coverage_field_rows > 0);
     let source_state = if columnar > 0 && !columnar_data && reused_columns && file_sources == 0 {
         // The original source remains Parquet, but this operation receives
@@ -405,4 +426,33 @@ pub(super) fn certificate(
     proof.push_str(shardloom_core::temporal::timezone::database_version());
     proof.push_str(" temporal_timezone_policy=pinned_embedded");
     Ok(certificate)
+}
+
+#[cfg(test)]
+#[test]
+fn relational_adapter_identity_matches_the_locked_providers() {
+    fn locked(name: &str) -> String {
+        let key = format!("\nname = \"{name}\"\nversion = \"");
+        let lock = include_str!("../../Cargo.lock");
+        let (_, entry) = lock.split_once(&key).expect("locked provider");
+        let (version, _) = entry.split_once('"').expect("locked version");
+        version.replace('.', "_")
+    }
+
+    let vortex = locked("vortex");
+    let parquet = locked("parquet");
+    let arrow = locked("arrow-array");
+    let orc = locked("orc-rust");
+    assert_eq!(
+        source_adapter(false, 0).1,
+        format!("shardloom.native_relational.vortex_{vortex}")
+    );
+    assert_eq!(
+        source_adapter(true, 1).1,
+        format!("shardloom.native_relational.parquet_{parquet}_to_vortex_{vortex}")
+    );
+    assert_eq!(
+        source_adapter(false, 2).1,
+        format!("shardloom.native_relational.arrow_{arrow}_orc_{orc}_to_vortex_{vortex}")
+    );
 }
