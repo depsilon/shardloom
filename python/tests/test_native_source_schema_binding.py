@@ -58,6 +58,28 @@ class NativeSourceSchemaTests(unittest.TestCase):
         binary = os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY") if transport == "subprocess" else None
         return cls.sl.context(transport=transport, binary=binary, memory_bytes=128 << 20, max_parallelism=2)
 
+    def test_delimited_text_keys_and_decimal_tokens_keep_their_spelling(self):
+        for ext, sep in (("csv", ","), ("tsv", "\t")):
+            path = self.root / f"keys.{ext}"
+            path.write_text(
+                "id,code,amount\n1,0001,9007199254740993.01\n2,1,9007199254740993.02\n"
+                "3,other,pending\n4,0001,NULL\n".replace(",", sep), encoding="utf-8",
+            )
+            sql_path = str(path).replace("'", "''")
+            for transport in ("native", "subprocess"):
+                with self.subTest(transport=transport, ext=ext), self.context(transport) as ctx:
+                    frame = ctx.read(path, schema={"id": "int64"})
+                    counts = frame.group_by("code").agg("COUNT(*) AS hits").sort("code")
+                    self.assertEqual(counts.collect(check=True).to_rows(), (
+                        {"code": "0001", "hits": 2}, {"code": "1", "hits": 1}, {"code": "other", "hits": 1},
+                    ))
+                    matched = ctx.sql(
+                        f"SELECT id,code FROM '{sql_path}' WHERE "
+                        "TRY_CAST(amount AS decimal(24,2)) = -(-9007199254740993.01)"
+                    ).collect(check=True)
+                    self.assertFalse(matched.fallback_attempted)
+                    self.assertEqual(matched.to_rows(), ({"id": 1, "code": "0001"},))
+
     def test_replacement_preserves_unmentioned_columns_and_order(self):
         for transport in ("native", "subprocess"):
             with self.context(transport) as ctx:

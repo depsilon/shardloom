@@ -286,6 +286,74 @@ fn public_delimited_sources_preserve_all_null_rows_and_skip_empty_lines() {
 }
 
 #[test]
+fn inferred_delimited_text_preserves_numeric_tokens_across_projection_and_replay() {
+    let fixture = Fixture::new();
+    for (format, delimiter) in [("csv", ','), ("tsv", '\t')] {
+        let source = fixture.0.join(format!("amounts.{format}"));
+        fs::write(
+            &source,
+            concat!(
+                "id,amount,code,numeric\n",
+                "1,9007199254740993.01,0001,1\n",
+                "2,9007199254740993.02,TRUE,2.25\n",
+                "3,missing,abc,3\n",
+                "4,NULL,1e2,4\n",
+                "5,12.30,\" 42 \",5\n",
+            )
+            .replace(',', &delimiter.to_string()),
+        )
+        .unwrap();
+        let mut request = Fixture::request(
+            &source,
+            format,
+            format!(
+                "SELECT code,amount,numeric FROM '{}' ORDER BY id",
+                source.display()
+            ),
+        );
+        for hint in [None, Some("id:int64"), Some("amount:utf8,code:utf8")] {
+            request.source_schema = hint.map(str::to_owned);
+            let operation = Fixture::prepare(&request).unwrap();
+            for _ in 0..2 {
+                let result = operation
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let rows = result
+                    .result_jsonl
+                    .value()
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    rows,
+                    [
+                        serde_json::json!({"code":"0001","amount":"9007199254740993.01","numeric":1.0}),
+                        serde_json::json!({"code":"TRUE","amount":"9007199254740993.02","numeric":2.25}),
+                        serde_json::json!({"code":"abc","amount":"missing","numeric":3.0}),
+                        serde_json::json!({"code":"1e2","amount":null,"numeric":4.0}),
+                        serde_json::json!({"code":" 42 ","amount":"12.30","numeric":5.0}),
+                    ],
+                    "{format} {hint:?}"
+                );
+            }
+        }
+        let request = Fixture::request(
+            &source,
+            format,
+            format!(
+                "SELECT id FROM '{}' WHERE TRY_CAST(amount AS decimal(24,2)) = 9007199254740993.01",
+                source.display()
+            ),
+        );
+        let result = Fixture::prepare(&request)
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(result.result_jsonl.value().trim(), r#"{"id":1}"#);
+    }
+}
+
+#[test]
 fn inferred_text_numeric_promotion_never_rounds_large_integer_values() {
     let fixture = Fixture::new();
     for (format, contents) in [
