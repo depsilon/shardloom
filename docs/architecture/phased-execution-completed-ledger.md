@@ -20,7 +20,7 @@ phase plan first.
 - [x] **Public request optimization and cleanup, December 13**
   — The [item 20 review](native-request-optimization-coverage-2026-12-12.md)
   covers the [#1737 changes](https://github.com/depsilon/shardloom/pull/1737)
-  through `ec54ff888` on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
+  through `abb9fb0f1` on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
   It traces a request from binding to the scan, matched rows and result.
   For 8,197 fact rows, SQL changed from zero to 622 direct aggregate
   updates. A DataFrame projecting after the same join requested four
@@ -43,17 +43,22 @@ phase plan first.
     164 scenarios including 52 unsupported outcomes.
   - The [exact literal and input checks](native-request-optimization-coverage-2026-12-12.md#exact-sql-literals-and-delimited-input)
     preserve decimal precision, binary bytes and distinct text keys.
+    Typed requests and SQL share cast comparison rules. Decimal parsing
+    has a bounded reservation and binary literals retain payload credit.
     The projected CSV and TSV reader shares discovery's decoder. The
     original 153 semantics cases pass. The Unix spill accumulator follows
     its query owner. Recovery retains its separate platform contract.
     The mock log guard checks active and retained bytes independently.
+    The simulated resident client imports a real temporary package and
+    independently checks the recorded module path and digest. The 23
+    Python harness groups completed with six opt-in DuckDB fixture skips.
     Production limits are unchanged.
-  - Local verification passed 3,413 workspace tests, 4,678 native Vortex
+  - Local verification passed 3,414 workspace tests, 4,679 native Vortex
     tests with the same 42 manual exclusions and 1,670 CLI tests with
     three Windows-only exclusions. All seven CLI feature combinations,
-    298 Python checks with plan observation, 13 output-window tests and
+    299 Python checks with plan observation, 13 output-window tests and
     11 public contract checks passed. The installed Python 3.13 wheel on
-    macOS passed 552 tests without skips, including the new activation,
+    macOS passed 553 tests without skips, including the new activation,
     schema and delivery cases. Binary and wheel identities, all eight
     step logs and uninstall were verified. The local package dry run passed
     without the optional Conda or benchmark steps.

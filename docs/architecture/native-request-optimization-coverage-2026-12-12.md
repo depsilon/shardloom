@@ -95,6 +95,27 @@ Computed floats and columns still require a compatible type. The
 check `9007199254740993.01`, a parenthesized debit and an inexact
 `TRY_CAST`. All 153 matrix cases pass with the original references.
 
+Typed expressions skip SQL tokenization. Previously, the same filter
+could succeed in SQL and fail in a native DataFrame on every input format.
+The [comparison rule](../../shardloom-core/src/expression_comparison_literal.rs)
+now resolves a text or integer literal against an explicit decimal cast
+and a text literal against a binary cast. Only the parser can supply the
+original digits of an unquoted SQL number. A Python float stays typed
+when sent through the CLI. For an exact fractional amount, use
+`sl.col("amount").try_cast("decimal128(24,2)") == "9007199254740993.01"`
+or pass a Python `Decimal`. An inexact string on the right is an error
+even when bad values in the input column become null.
+
+The [native binder](../../shardloom-vortex/src/local_primitive_relational_expression_bind.rs)
+reserves parsing space once per literal and keeps binary storage charged to
+its [last owner](../../shardloom-vortex/src/local_primitive_relational_literal_ownership_tests.rs).
+The [five-interface check](../../python/tests/native_optimization_breadth_cases.py)
+combines adjacent amounts above the exact Float64 integer range with an
+escaped Unicode key. It reverses the typed operands and checks every field
+and value on Vortex, Parquet and Arrow IPC. The
+[transport checks](../../python/tests/test_native_source_schema_binding.py)
+cover integer limits, strings, exact decimals, binary keys and refusals.
+
 The [text adapter](../../shardloom-cli/src/sql_local_source_runtime/direct_text.rs)
 shares one decoder across discovery and projected replay. Once a CSV or TSV
 column resolves to text, replay keeps the field spelling. Previously a
