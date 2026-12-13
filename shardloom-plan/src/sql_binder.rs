@@ -409,6 +409,8 @@ pub struct BoundSqlPlan {
 impl BoundSqlPlan {
     /// Emits a `NativePlanDocument` (`PlanLayer::Logical`) summarizing the
     /// bound relational DAG with explicit no-fallback posture.
+    /// Native plan v1 has no set or window node kinds. Keep their labels and
+    /// report that representation limit independently of SQL execution.
     ///
     /// # Errors
     /// Returns [`ShardLoomError::InvalidOperation`] if any generated node id
@@ -481,7 +483,7 @@ fn emit_plan_nodes(
             push_node(
                 doc,
                 next_id,
-                NativePlanNodeKind::Projection,
+                NativePlanNodeKind::Unsupported,
                 format!("window:specs={}", windows.len()),
             )
         }
@@ -580,22 +582,11 @@ fn emit_binary_plan_node(
             push_node(
                 doc,
                 next_id,
-                NativePlanNodeKind::Union_label_compat(),
+                NativePlanNodeKind::Unsupported,
                 format!("set:{op:?}:distinct={distinct}"),
             )
         }
         _ => unreachable!("non-binary variant dispatched to emit_binary_plan_node"),
-    }
-}
-
-trait PlanNodeKindExt {
-    #[allow(non_snake_case)]
-    fn Union_label_compat() -> Self;
-}
-
-impl PlanNodeKindExt for NativePlanNodeKind {
-    fn Union_label_compat() -> Self {
-        Self::Scan
     }
 }
 

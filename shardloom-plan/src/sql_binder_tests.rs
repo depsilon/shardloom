@@ -313,6 +313,84 @@ fn binds_single_source_filter_aggregate_sort_limit_and_native_document() {
 }
 
 #[test]
+fn native_v1_records_unrepresentable_operators_without_inventing_scans() {
+    use crate::plan_ir::PlanPortabilityReport;
+
+    for (sql, label, scans) in [
+        (
+            "SELECT id FROM a UNION ALL SELECT id FROM b",
+            "set:Union:distinct=false",
+            2,
+        ),
+        (
+            "SELECT id FROM a INTERSECT SELECT id FROM b",
+            "set:Intersect:distinct=true",
+            2,
+        ),
+        (
+            "SELECT id FROM a EXCEPT SELECT id FROM b",
+            "set:Except:distinct=true",
+            2,
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY id) AS n FROM a",
+            "window:specs=1",
+            1,
+        ),
+    ] {
+        let bound = bind_sql(sql).unwrap();
+        let doc = bound
+            .to_native_plan_document(PlanId::new("sql.unsupported").unwrap())
+            .unwrap();
+        let restored =
+            NativePlanDocument::from_native_serialized(&doc.to_native_serialized()).unwrap();
+        for mut document in [doc, restored] {
+            assert_eq!(
+                document
+                    .nodes
+                    .iter()
+                    .filter(|node| node.kind == NativePlanNodeKind::Scan)
+                    .count(),
+                scans,
+                "{sql}"
+            );
+            let node = document
+                .nodes
+                .iter()
+                .find(|node| node.label == label)
+                .expect("operator label");
+            assert_eq!(node.kind, NativePlanNodeKind::Unsupported, "{sql}");
+            let proof = PlanPortabilityReport::native_skeleton(&document);
+            assert_eq!(
+                proof.unsupported_nodes,
+                [format!("{}:unsupported", node.id.as_str())]
+            );
+            assert!(
+                !proof.runtime_execution
+                    && !proof.fallback_attempted
+                    && !proof.fallback_execution_allowed
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    document.validation.status,
+                    PlanValidationStatus::Unsupported
+                );
+                assert_eq!(document.validation.diagnostics.len(), 1);
+                assert!(document.has_errors());
+                assert!(!document.validation.fallback_execution_allowed);
+                document.validate_skeleton();
+            }
+            document
+                .nodes
+                .retain(|node| node.kind != NativePlanNodeKind::Unsupported);
+            document.validate_skeleton();
+            assert_eq!(document.validation.status, PlanValidationStatus::Valid);
+            assert!(!document.has_errors());
+        }
+    }
+}
+
+#[test]
 fn binds_asof_left_join_tolerance_and_cte_materialization() {
     let sql = "WITH quotes AS MATERIALIZED (SELECT ts, sym, bid FROM 'quotes.vortex') \
                SELECT t.id, q.bid FROM 'trades.vortex' t \

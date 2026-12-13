@@ -1546,6 +1546,9 @@ impl NativePlanDocument {
         self.diagnostics.push(diagnostic);
     }
     pub fn validate_skeleton(&mut self) {
+        // Revalidate the current nodes. A prior rejection must not itself
+        // become a document error on a later pass.
+        self.validation.status = PlanValidationStatus::NotValidated;
         self.validation.fallback_execution_allowed = false;
         self.validation.diagnostics.clear();
         self.validation.status = if self.nodes.is_empty() {
@@ -1562,6 +1565,25 @@ impl NativePlanDocument {
             PlanValidationStatus::Warning
         } else if self.has_errors() {
             PlanValidationStatus::Invalid
+        } else if let Some(node) = self
+            .nodes
+            .iter()
+            .find(|node| node.kind == NativePlanNodeKind::Unsupported)
+        {
+            self.validation.add_diagnostic(Diagnostic::unsupported(
+                DiagnosticCode::NotImplemented,
+                "native_plan_node",
+                format!(
+                    "Native plan schema version {} cannot represent node {}.",
+                    self.schema_version.version,
+                    node.id.as_str()
+                ),
+                Some(
+                    "Inspect the original plan and the unsupported node label before lowering."
+                        .to_string(),
+                ),
+            ));
+            PlanValidationStatus::Unsupported
         } else {
             PlanValidationStatus::Valid
         };
