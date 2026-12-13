@@ -455,6 +455,40 @@ mod tests {
     }
 
     #[test]
+    fn decimal_parts_do_not_admit_an_unknown_child_into_the_match_source() {
+        use vortex::{
+            array::{
+                arrays::{InterleaveArray, PrimitiveArray},
+                dtype::DecimalDType,
+            },
+            encodings::decimal_byte_parts::DecimalByteParts,
+        };
+        let values = PrimitiveArray::from_iter([17_i32]).into_array();
+        let deferred = InterleaveArray::try_new(
+            vec![values.clone(), values],
+            PrimitiveArray::from_iter([0_u8, 1]).into_array(),
+            PrimitiveArray::from_iter([0_u8, 0]).into_array(),
+        )
+        .unwrap()
+        .into_array();
+        let prices = DecimalByteParts::try_new(deferred, DecimalDType::new(9, 2))
+            .unwrap()
+            .into_array();
+        let fields = [("price".to_owned(), prices.dtype().clone())];
+        let batch =
+            StructArray::new(["price"].into(), vec![prices], 2, Validity::NonNullable).into_array();
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let batches = std::iter::once(&batch);
+                assert!(Source::try_new(&fields, &batches, context, |_| false)?.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
     fn direct_join_aggregate_match_frame_refunds_on_denial_and_cancel() {
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         let memory = session.memory().clone();

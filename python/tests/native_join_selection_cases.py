@@ -1,6 +1,7 @@
 """Check executed join work independently of explain and optional instrumentation."""
 
 from collections import Counter
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -35,10 +36,20 @@ def _population(test, left, right, shape):
         **{f"pad{j}": [i + j for i in range(size)] for j in range(9)},
     }
     dims = {"k": ids, "r_hidden": [7] * len(ids), "desc_": ["xxx"] * len(ids)}
-    if shape == "rich":
+    if shape in ("rich", "prepared"):
         facts["some_list"] = [[i % 4, 2] for i in range(size)]
         dims["extra_list"] = [["a"]] * len(ids)
-    _write(test, left, test.pa.table(facts))
+    if shape == "prepared":
+        # A prepared file can contain compressed leaves that the ordinary
+        # write_vortex fixture never exercises. Keep both reader contracts.
+        facts["label"] = [f"district/sector/{i:08d}" for i in range(size)]
+        facts["fee"] = test.pa.array(amounts, type=test.pa.decimal128(18, 2))
+        source = left.with_suffix(".arrow")
+        _write(test, source, test.pa.table(facts))
+        with test.fresh_cli() as cli:
+            cli.vortex_prepare(source, left, input_format="arrow-ipc", check=True)
+    else:
+        _write(test, left, test.pa.table(facts))
     _write(test, right, test.pa.table(dims))
 
     frequency = Counter(ids)
@@ -74,14 +85,16 @@ def _check_work(test, get, probe, build, shape, frame, hits):
     fact = {"k", "bucket", "amount"}
     if frame:
         fact.add("label")
-        if shape == "rich":
+        if shape in ("rich", "prepared"):
             fact.add("some_list")
+        if shape == "prepared":
+            fact.add("fee")
     dimension = {"k"}
     requested = [fact]
     if build == "vortex":
         if frame:
             dimension.add("desc_")
-            if shape == "rich":
+            if shape in ("rich", "prepared"):
                 dimension.add("extra_list")
         requested.append(dimension)
     else:
@@ -181,11 +194,14 @@ def _grouped_frame(probe, build):
 def check_wrapped_probe(test):
     import shardloom as sl
 
-    for build in ("parquet", "arrow"):
+    for build, shape in product(("parquet", "arrow"), ("rich", "prepared")):
         with tempfile.TemporaryDirectory() as root, sl.context(
                 transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
             left, right = Path(root) / "f.vortex", Path(root) / f"d.{build}"
-            expected = _population(test, left, right, "rich")
+            expected = _population(test, left, right, shape)
+            required = {"k", "bucket", "amount", "label", "some_list"}
+            if shape == "prepared":
+                required.add("fee")
             fact, dimension = ctx.read(left), ctx.read(right)
             renamed = fact.rename({"pad0": "renamed"})
             # All stages preserve the fixture's rows. The scanner still needs
@@ -198,7 +214,7 @@ def check_wrapped_probe(test):
                  {"pad1", "pad2"}),
                 ("pipeline", renamed.filter(sl.col("pad1") >= 0).limit(8197), set()),
             ):
-                with test.subTest(build=build, stage=stage):
+                with test.subTest(build=build, shape=shape, stage=stage):
                     result = _grouped_frame(probe, dimension).collect(check=True)
                     test.assertFalse(result.fallback_attempted)
                     test.assertEqual(result.to_arrow().to_pylist(), expected)
@@ -206,8 +222,7 @@ def check_wrapped_probe(test):
                     test.assertEqual(get("external_engine_invoked"), "false")
                     scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
                     test.assertEqual(len(scans), 1)
-                    test.assertCountEqual(scans[0]["projected_columns"],
-                                          {"k", "bucket", "amount", "label", "some_list"} | operands)
+                    test.assertCountEqual(scans[0]["projected_columns"], required | operands)
                     test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
                     work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
                     test.assertEqual(work["chains_declined_representation"], 0)
@@ -219,7 +234,10 @@ def check_surfaces(test):
     relation = test.native.Relation
     for probe, build in (("vortex", "vortex"), ("parquet", "parquet"), ("arrow", "arrow"),
                          ("vortex", "parquet"), ("vortex", "arrow")):
-        for shape in ("basic", "rich", "duplicates"):
+        shapes = ("basic", "rich", "duplicates")
+        if probe == "vortex":
+            shapes += ("prepared",)
+        for shape in shapes:
             with test.subTest(probe=probe, build=build, shape=shape), tempfile.TemporaryDirectory() as root, \
                     sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
                 left = Path(root) / f"f.{probe}"

@@ -256,3 +256,135 @@ fn encoded_join_later_probe_sees_only_validated_coordinates() {
         assert_eq!(work.match_rows, 6);
     }
 }
+
+fn onpair_labels(rows: usize) -> ArrayRef {
+    use vortex::{
+        array::arrays::VarBinViewArray,
+        compressor::{BtrBlocksCompressorBuilder, CompressionSessionExt as _},
+    };
+
+    // Select the registered provider explicitly so a compressor cost-model
+    // change cannot silently turn this into a plain string test.
+    let session = VortexSession::default();
+    let scheme = session
+        .compression()
+        .schemes()
+        .iter()
+        .copied()
+        .find(|scheme| scheme.scheme_name() == "vortex.string.onpair")
+        .unwrap();
+    let input = VarBinViewArray::from_iter_str(
+        (0..rows).map(|row| format!("district/sector/{:06}", row / 2)),
+    )
+    .into_array();
+    let encoded = BtrBlocksCompressorBuilder::empty()
+        .with_new_scheme(scheme)
+        .build()
+        .compress(&input, &mut session.create_execution_ctx())
+        .unwrap();
+    assert_eq!(encoded.encoding_id().as_ref(), "vortex.onpair");
+    encoded
+}
+
+#[test]
+fn encoded_join_consumes_onpair_groups_and_hidden_decimal_parts() {
+    use vortex::{array::dtype::DecimalDType, encodings::decimal_byte_parts::DecimalByteParts};
+
+    const N: usize = 2048;
+    let fact = Fixture::new(
+        StructArray::new(
+            ["k", "income"].into(),
+            vec![
+                PrimitiveArray::from_iter([2049_i64, 6, 7, 1500, 6, -1]).into_array(),
+                PrimitiveArray::from_iter([99_i64, 3, -1, 8, 4, 99]).into_array(),
+            ],
+            6,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        6,
+    );
+    let labels = onpair_labels(N);
+    let prices = DecimalByteParts::try_new(
+        PrimitiveArray::from_option_iter(
+            (0..i32::try_from(N).unwrap()).map(|n| (n != 7).then_some(n - 50)),
+        )
+        .into_array(),
+        DecimalDType::new(9, 2),
+    )
+    .unwrap()
+    .into_array();
+    for field in [&labels, &prices] {
+        assert!(
+            crate::native_array_storage::VortexEncodedChunkDescriptor::inspect(field).is_none()
+        );
+    }
+    for chunk in [N, N / 2] {
+        let dim = Fixture::new(
+            StructArray::new(
+                ["id", "label", "price"].into(),
+                vec![
+                    PrimitiveArray::from_iter(0..i64::try_from(N).unwrap()).into_array(),
+                    labels.clone(),
+                    prices.clone(),
+                ],
+                N,
+                Validity::NonNullable,
+            )
+            .into_array(),
+            chunk,
+        );
+        let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: fact.scan(),
+            right: dim.scan(),
+            kind: JoinKind::Inner,
+            condition: None,
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("k").unwrap(),
+                right: ColumnRef::new("id").unwrap(),
+            }],
+            columns: vec![
+                column(Side::Right, "label", "label"),
+                column(Side::Left, "income", "income"),
+                column(Side::Right, "price", "hidden"),
+            ],
+        }));
+        let plan = aggregate(
+            joined,
+            &["label"],
+            vec![measure("sum", Some("income"), "total")],
+        );
+        let operation = prepare_relational(&plan, policy()).unwrap();
+        let before = operation.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let mut rows = vec![];
+        let result = operation
+            .for_each_json_batch(&CancellationToken::default(), 8, 1 << 20, |batch| {
+                rows.extend(
+                    serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value())
+                        .unwrap(),
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                json!({"label":"district/sector/000003", "total":6.0}),
+                json!({"label":"district/sector/000750", "total":8.0}),
+            ]
+        );
+        let work = &result.native_io_certificate.join_work.direct_aggregate;
+        assert_eq!(work.chains_declined_representation, 0, "{work:?}");
+        assert_eq!(work.aggregate_rows, 4);
+        assert_eq!(work.validated_cells, 12);
+        #[cfg(debug_assertions)]
+        assert_eq!(observation.finish().join_output_rows, 0);
+        drop(result);
+        assert_eq!(
+            operation.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}

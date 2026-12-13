@@ -24,7 +24,9 @@ validation obligations.
 This review starts at the [#1734 merge](https://github.com/depsilon/shardloom/commit/6e2a1eae760cd693fa99b2e7affe540851ddcb69).
 The fixtures below exercise public requests and read completed execution
 evidence. They use small generated inputs and record no performance result.
-The original 34 prepared queries above have not been rerun.
+The [separate comparison on the #1737 merge](../benchmarks/native-requests-2026-12-13/README.md)
+includes all 34 original prepared joins. It identified a difference between
+files created by the ordinary result writer and files created by preparation.
 
 ### A query that used to miss the optimization
 
@@ -91,6 +93,52 @@ The computed predicate blocks that pushdown while the later aggregate can
 still consume matches. Independent [encoded cases](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
 check matched and unmatched invalid values, including nested children and a
 second join key. An error after updating state must never cause replay.
+
+### Prepared files and direct matches
+
+The merge narrowed all 34 fact scans but still declined 13 chains on
+representation. The other three considered chains contained duplicate
+keys. A read-only [physical inspection](../../shardloom-vortex/examples/physical_encoding_inventory.rs)
+covered the fact, entity and product files at all four sizes. It checked
+the union of the 18 fact fields requested by those 13 chains, all dimension
+fields and dictionary values, excluding zone metadata. Of 17 distinct
+stored encoding IDs, two were missing from the match reader. OnPair
+appeared in `entity_label` and fact text. Decimal byte parts appeared in
+`price` and `amount`. The inventory shows where an encoding occurs.
+It cannot prove which optimization a request used.
+
+The [match reader](../../shardloom-vortex/src/local_primitives/native_relational_match_source.rs)
+now accepts these native leaves for selected access. It still checks
+every child and host buffer before the first update. The persistent
+transfer contract is unchanged. A deferred, unrecognized child still
+disqualifies its parent. Duplicate keys still require ordinary native join
+output to preserve multiplicity.
+
+The [payload reader](../../shardloom-vortex/src/local_primitives/native_payload_storage.rs)
+pushes checked, nonnullable positions into decimal byte parts before
+assembly. A hidden column used to reconstruct all 1,024 values four times
+for four positions. The [selection test](../../shardloom-vortex/src/local_primitives/native_payload_decimal_tests.rs)
+now observes one provider call for four values. Raw decimal owners and
+existing coordinate wrappers bypass provider setup. When a mask or chunk hides
+the owner, resolution follows the selected coordinate to its leaf.
+Wide assembly reserves the new value buffer before provider execution and
+keeps its credit on the buffer through the last clone. Public copies
+reject observed values outside precision. Private movement preserves raw
+values until observation.
+
+The new `prepared` case retains the original controls. It prepares the
+8,197-row Arrow IPC fact file with high-cardinality labels and a nullable
+fee. It pairs that Vortex probe with Vortex, Parquet and Arrow IPC builds.
+Physical inspection of the five generated probe files found OnPair in
+`label` and decimal byte parts in `fee` on every file. The Rust fixture
+also requests the OnPair compressor explicitly and checks the resulting ID.
+Before the fix the three DataFrame cases and ten wrapped probes each
+reported zero direct updates. Each now reports 622, and the 15 public
+calls across five interfaces return the expected groups. Together with the
+original controls, 90 public calls, 20 wrapped probes and 18 two-join
+checks passed. These are
+correctness fixtures, separate from the 13 declines in the frozen
+comparison. The later change has no timing result.
 
 ### Exact SQL literals and delimited input
 
@@ -265,17 +313,17 @@ SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python -B -m unittest \
 
 ### When to compare again
 
-The next useful question is whether the 34 original prepared join requests
-actually benefit from narrower demand and direct updates. A small fixture
-proves the mechanism can fire. It cannot predict its frequency, cost or
-effect on the other operators. Follow the [timing policy](../skills/benchmarking.md)
-and keep the existing pause until the maintainer requests a new pass.
+The [December 13 measurement](../benchmarks/native-requests-2026-12-13/README.md)
+sets the complete reference at `8f6d0625e`. A future authorized comparison
+should check direct updates on the original 34 prepared joins, including
+both star orders and the duplicate controls. Keep timing paused until a
+new pass is requested under the [timing policy](../skills/benchmarking.md).
 
 1. Pin the merged revision, ordinary build, resource grants, input generations,
    references, declarations and case order. Keep the original guard failure
    for high-cardinality grouping and the engine error for top-k visible.
-   Use the complete `b4f8332cc` run as the comparator for prepared Vortex.
-   The earlier incomplete run has no complete total.
+   Keep the complete `b4f8332cc` run as historical evidence. The earlier
+   incomplete run has no complete prepared total.
 2. Evaluate the frozen 159 prepared Vortex requests as one population. Keep
    the 34 joins visible within it. Evaluate all 318 matched Parquet and Arrow IPC
    requests as the separate cross-engine population. Retain all four sizes,
