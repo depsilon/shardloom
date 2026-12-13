@@ -2,7 +2,7 @@
 
 use super::super::super::{NativeNumericOwner, update_count};
 use super::{
-    DensePages, Extreme, FloatPolicy, Function, GroupOrdinals, KeyColumn, Kind, Mask, Measure,
+    Extreme, FloatPolicy, Function, GroupOrdinals, KeyColumn, Kind, Mask, Measure,
     NativeExecutionContext, Result, Table, failed,
 };
 use crate::local_primitives::CompactI128;
@@ -24,16 +24,15 @@ pub(super) fn consume(
     let slot = table.slots[index];
     let width = table.widths[slot.kind as usize];
     if slot.kind == Kind::Count {
-        return count(
-            &mut table.counts,
-            width,
-            slot.index,
-            measure.column.is_some(),
-            ordinals,
-            validity,
-            rows,
-            context,
-        );
+        return bind_states!(table.counts, states, {
+            ordinals.count_runs(
+                measure.column.is_some(),
+                validity,
+                rows,
+                context,
+                |group, run| run.apply(&mut states[group * width + slot.index]),
+            )
+        });
     }
     let Some(KeyColumn::Numeric(owner)) = values else {
         return Err(failed("bound compact aggregate input is not numeric"));
@@ -44,11 +43,9 @@ pub(super) fn consume(
     if Some(owner.ptype()) != measure.input_ptype || owner.float_policy() != table.policy {
         return Err(failed("bound compact aggregate input domain changed"));
     }
-    #[cfg(all(test, debug_assertions))]
-    record_bound(slot.kind, ordinals.len());
     match slot.kind {
         Kind::Integer => bind_states!(table.integers, states, {
-            integer(owner, rows, ordinals, context, |group, value| {
+            ordinals.visit_integer(owner, rows, context, |group, value| {
                 let state = &mut states[group * width + slot.index];
                 update_count(&mut state.count, 1)?;
                 let next = state
@@ -61,7 +58,7 @@ pub(super) fn consume(
             })
         })?,
         Kind::StrictFloat => bind_states!(table.strict, states, {
-            numeric(owner, rows, ordinals, context, |group, value| {
+            ordinals.visit_numeric(owner, rows, context, |group, value, _| {
                 validate_float_scalar(value, FloatPolicy::Strict)?;
                 let state = &mut states[group * width + slot.index];
                 update_count(&mut state.count, 1)?;
@@ -70,7 +67,7 @@ pub(super) fn consume(
             })
         })?,
         Kind::ExtendedFloat => bind_states!(table.extended, states, {
-            numeric(owner, rows, ordinals, context, |group, value| {
+            ordinals.visit_numeric(owner, rows, context, |group, value, _| {
                 let state = &mut states[group * width + slot.index];
                 update_count(&mut state.numeric.count, 1)?;
                 if !state.specials.add(value)? {
@@ -125,110 +122,11 @@ pub(super) fn consume(
     context.check_cancelled()
 }
 
-#[cfg(all(test, debug_assertions))]
-fn record_bound(kind: Kind, rows: usize) {
-    if rows != 0 {
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            if matches!(
-                kind,
-                Kind::Integer | Kind::StrictFloat | Kind::ExtendedFloat
-            ) {
-                counts.aggregate_numeric_bound_batches += 1;
-                counts.aggregate_numeric_bound_rows += rows as u64;
-            } else {
-                counts.aggregate_extrema_bound_batches += 1;
-                counts.aggregate_extrema_bound_rows += rows as u64;
-            }
-        });
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn count(
-    pages: &mut DensePages<u64>,
-    width: usize,
-    index: usize,
-    column: bool,
-    ordinals: &GroupOrdinals,
-    validity: Option<&Mask>,
-    rows: Option<&[usize]>,
-    context: &NativeExecutionContext<'_>,
-) -> Result<()> {
-    bind_states!(*pages, states, {
-        for (row, group) in ordinals.iter() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if column {
-                if !validity
-                    .ok_or_else(|| failed("COUNT validity absent"))?
-                    .value(rows.map_or(row, |rows| rows[row]))
-                {
-                    continue;
-                }
-            } else {
-                #[cfg(all(test, debug_assertions))]
-                crate::local_primitives::native_relational_observation::record(|counts| {
-                    counts.aggregate_row_updates += 1;
-                });
-            }
-            update_count(&mut states[group * width + index], 1)?;
-            #[cfg(all(test, debug_assertions))]
-            crate::local_primitives::native_relational_observation::record_count_update(1);
-        }
-    });
-    context.check_cancelled()
-}
-
 fn finite_sum(value: f64) -> Result<()> {
     if value.is_finite() {
         Ok(())
     } else {
         Err(failed("aggregate sum became nonfinite"))
-    }
-}
-
-fn integer(
-    owner: &NativeNumericOwner,
-    rows: Option<&[usize]>,
-    ordinals: &GroupOrdinals,
-    context: &NativeExecutionContext<'_>,
-    mut update: impl FnMut(usize, i128) -> Result<()>,
-) -> Result<()> {
-    let visit = |row: usize, value| {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if let Some(value) = value {
-            update(ordinals.at(row), value)?;
-        }
-        Ok(())
-    };
-    match rows {
-        Some(rows) => owner.visit_selected_integer(rows, visit),
-        None => owner.visit_integer(visit),
-    }
-}
-
-fn numeric(
-    owner: &NativeNumericOwner,
-    rows: Option<&[usize]>,
-    ordinals: &GroupOrdinals,
-    context: &NativeExecutionContext<'_>,
-    mut update: impl FnMut(usize, f64) -> Result<()>,
-) -> Result<()> {
-    let visit = |row: usize, value, _| {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if let Some(value) = value {
-            update(ordinals.at(row), value)?;
-        }
-        Ok(())
-    };
-    match rows {
-        Some(rows) => owner.visit_selected_numeric(rows, visit),
-        None => owner.visit_numeric(visit),
     }
 }
 
@@ -239,6 +137,13 @@ fn extremum(
     context: &NativeExecutionContext<'_>,
     mut update: impl FnMut(usize, StatValue) -> Result<()>,
 ) -> Result<()> {
+    #[cfg(all(test, debug_assertions))]
+    if ordinals.len() != 0 {
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.aggregate_extrema_bound_batches += 1;
+            counts.aggregate_extrema_bound_rows += ordinals.len() as u64;
+        });
+    }
     let visit = |row: usize, value| {
         if row.is_multiple_of(1024) {
             context.check_cancelled()?;

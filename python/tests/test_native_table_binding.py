@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 if __package__:
     from .test_native_binding import _load_native
+    from .native_metadata_count_cases import region_decisions
     from .native_table_type_fixtures import make_typed_table
     from .native_table_identity_fixtures import make_identity_partition_table
     from .native_table_fixtures import (
@@ -22,6 +23,7 @@ if __package__:
     )
 else:
     from test_native_binding import _load_native
+    from native_metadata_count_cases import region_decisions
     from native_table_type_fixtures import make_typed_table
     from native_table_identity_fixtures import make_identity_partition_table
     from native_table_fixtures import (
@@ -328,6 +330,25 @@ class NativeTableBindingTests(unittest.TestCase):
                     self.assertEqual(actual.schema.field("small").type, self.pa.int8())
                     self.assertEqual(actual.schema.field("amount").type, self.pa.decimal128(6, 3))
 
+                # Delta's declared partition is authoritative even when a file
+                # stores a conflicting value. The unused temporal and decimal
+                # fields cannot force a payload read for this primitive demand.
+                col = self.native.Expression.column
+                literal = self.native.Expression.literal
+                frame = sl.read(fixture.root, input_format="delta", client=client)
+                scan = self.native.Relation.scan(str(fixture.root))
+                for actual in self.all_surfaces(
+                    frame.filter("region <> 'right'").select("id"),
+                    scan.filter(col("region") != literal("right")).project([("id", col("id"))]),
+                    f"SELECT id FROM '{fixture.root}' WHERE region <> 'right'",
+                    fixture.root, "delta", {}, "0", session, 64 << 20,
+                    expected_fields={**region_decisions(1, 0),
+                                     "native_source_demand_row_groups_read": "0",
+                                     "native_source_demand_data_read_bytes": "0"},
+                ):
+                    self.assertEqual(actual.to_pylist(), [])
+                    self.assertEqual(actual.schema.field("id").type, self.pa.int64())
+
     def test_iceberg_identity_partition_columns_and_deletes_cross_all_surfaces(self):
         import shardloom as sl
 
@@ -435,6 +456,44 @@ class NativeTableBindingTests(unittest.TestCase):
                     frame = sl.read(path, input_format="iceberg", client=client)
                     with self.assertRaisesRegex(Exception, "Parquet"):
                         frame.select("label" if needs_id else "id").collect(check=True)
+
+    def test_iceberg_negative_partition_proof_is_shared_and_preserves_delete_reads(self):
+        import shardloom as sl
+
+        memory = 16 << 20
+        for deletes in (False, True):
+            with self.subTest(equality_delete=deletes), tempfile.TemporaryDirectory() as directory:
+                path, selection, snapshot = make_identity_partition_table(
+                    Path(directory), self.pa, equality_delete=deletes
+                )
+                # The first file contains only alpha. The second has a null
+                # partition. Both are provably excluded only without deletes.
+                fields = {
+                    "native_source_demand_row_groups_total": "3",
+                    "native_source_demand_row_groups_read": "3" if deletes else "1",
+                    "native_source_demand_rows_decoded": "4" if deletes else "1",
+                }
+                if deletes:
+                    fields["local_primitive_native_io_decision_region_exclusion_decline_reasons"] = (
+                        "source_capability_unavailable"
+                    )
+                else:
+                    fields.update(region_decisions(3, 1))
+                with self.owners(memory) as (client, session):
+                    frame = sl.read(path, input_format="iceberg", client=client)
+                    scan = self.native.Relation.scan(str(path))
+                    col = self.native.Expression.column
+                    literal = self.native.Expression.literal
+                    relation = scan.filter(col("label") != literal("alpha")).project(
+                        [("id", col("id")), ("label", col("label"))]
+                    )
+                    statement = f"SELECT id, label FROM '{path}' WHERE label <> 'alpha'"
+                    for table in self.all_surfaces(
+                        frame.filter("label <> 'alpha'").select("id", "label"),
+                        relation, statement, path, "iceberg", selection, snapshot,
+                        session, memory, expected_fields=fields,
+                    ):
+                        self.assertEqual(table.to_pylist(), [{"id": 4, "label": ""}])
 
     def test_empty_iceberg_snapshot_preserves_schema_without_arrow_intake(self):
         import shardloom as sl

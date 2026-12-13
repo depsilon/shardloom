@@ -1,19 +1,26 @@
 //! Exact unique matches from the existing completed join index. The consumer
 //! owns validation barriers; no joined payload arrays are produced here.
 
-use super::{Batch, Join, Kind, NativeExecutionContext, ReservedVec, Result, Table, failed};
+use super::{
+    Batch, Join, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed,
+};
 
 type MatchConsumer<'a> = dyn FnMut(&[usize], &[usize]) -> Result<()> + 'a;
 
+impl Spec {
+    /// Called only after sealing the ordinary build index.
+    pub(super) fn unique_inner(&self, index: &RowIndex) -> bool {
+        self.kind == Kind::Inner
+            && self.asof.is_none()
+            && self.condition.is_none()
+            && !self.left_keys.is_empty()
+            && !index.has_duplicates()
+    }
+}
+
 impl Join<'_> {
     pub(in crate::local_primitives) fn unique_inner(&self) -> bool {
-        self.build_finished
-            && self.spec.kind == Kind::Inner
-            && self.spec.asof.is_none()
-            && self.spec.condition.is_none()
-            && !self.spec.left_keys.is_empty()
-            && self.membership.is_none()
-            && !self.index.has_duplicates()
+        self.build_finished && self.membership.is_none() && self.spec.unique_inner(&self.index)
     }
 
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {

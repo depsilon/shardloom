@@ -3253,13 +3253,15 @@ fn cast_batch(
     fields: &[(String, DType)],
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let indices = index_array(array.len(), false, context, |row| Ok(Some(row)))?;
+    // The set binder aligns every field, including hidden validation-only
+    // columns. No row is removed or reordered at this boundary.
+    context.check_cancelled()?;
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(fields.len())?;
     for ((name, _), (_, dtype)) in source.iter().zip(fields) {
         columns.values.push(take_column(
             &super::logical_field_from_native_array(array, name)?,
-            &indices,
+            None,
             dtype,
             context,
         )?);

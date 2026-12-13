@@ -1,8 +1,8 @@
 //! Ordered payload copying with flat, admitted parent and coordinate owners.
 
 use super::{
-    CopyPolicy, CopyState, ReservedVec, Value, check, failed, native_list, result_batch, storage,
-    tensor, validity, variant, vector, vortex_error,
+    CopyPolicy, CopyState, ReservedVec, Rows, Value, check, failed, native_list, result_batch,
+    storage, tensor, validity, variant, vector, vortex_error,
 };
 use crate::local_primitives::native_capacity::ReservedStack;
 use crate::resident_session::NativeExecutionContext;
@@ -20,22 +20,24 @@ use vortex::array::{
 pub(super) type RowOwner = Option<usize>;
 
 pub(super) struct Inputs<'a> {
-    root: &'a [Option<usize>],
+    root: Rows<'a>,
     temporary: ReservedVec<ReservedVec<Option<usize>>>,
 }
 
 impl Inputs<'_> {
-    pub(super) fn get(&self, owner: RowOwner) -> &[Option<usize>] {
-        owner.map_or(self.root, |index| &self.temporary.values[index].values)
+    pub(super) fn get(&self, owner: RowOwner) -> Rows<'_> {
+        owner.map_or(self.root, |index| {
+            Rows::Indexed(&self.temporary.values[index].values)
+        })
     }
 
     pub(super) fn parent_and_child(
         &mut self,
         parent: RowOwner,
         child: usize,
-    ) -> (&[Option<usize>], &mut ReservedVec<Option<usize>>) {
+    ) -> (Rows<'_>, &mut ReservedVec<Option<usize>>) {
         let (parents, children) = self.temporary.values.split_at_mut(child);
-        let rows = parent.map_or(self.root, |index| &parents[index].values);
+        let rows = parent.map_or(self.root, |index| Rows::Indexed(&parents[index].values));
         (rows, &mut children[0])
     }
 
@@ -101,7 +103,7 @@ pub(super) enum State {
         valid: ReservedVec<bool>,
         selected: Option<StructArray>,
         inner_execution: ExecutionCtx,
-        active: usize,
+        active: RowOwner,
     },
     List {
         valid: ReservedVec<bool>,
@@ -130,7 +132,7 @@ type Pending<'a> = ReservedStack<Frame<'a>, 4>;
 
 pub(super) fn copy_rows<const RETAIN: bool>(
     source: Option<&ArrayRef>,
-    rows: &[Option<usize>],
+    rows: Rows<'_>,
     dtype: &DType,
     copy: CopyState<'_>,
     context: &NativeExecutionContext<'_>,
@@ -278,28 +280,22 @@ fn enter<'a, const RETAIN: bool>(
         None
     };
     let mut execution = context.native_session().create_execution_ctx();
-    let selected = if rows.iter().any(Option::is_some) {
+    let selected = if rows.any_present() {
         let source = visit
             .source
             .as_ref()
             .ok_or_else(|| failed("payload source is absent"))?;
         if !RETAIN
+            && matches!(rows, Rows::Indexed(_))
             && rows.len() == source.len()
             && rows
                 .iter()
                 .enumerate()
-                .all(|(row, index)| *index == Some(row))
+                .all(|(row, index)| index == Some(row))
         {
             Some(source.clone())
         } else {
-            let nullable = rows.iter().any(Option::is_none);
-            let indices = result_batch::build_column(
-                &DType::Primitive(PType::U64, Nullability::from(nullable)),
-                rows.len(),
-                &visit.allocator,
-                |row| Ok(rows[row].map_or(Value::Null, |index| Value::UInt(index as u64))),
-            )?;
-            Some(source.take(indices).map_err(vortex_error)?)
+            Some(rows.select(source, context, &visit.allocator)?)
         }
     } else {
         None
@@ -344,9 +340,16 @@ fn enter_struct<'a, const RETAIN: bool>(
                 .map_err(vortex_error)
         })
         .transpose()?;
-    let mut active = ReservedVec::new(context.memory())?;
+    // A completely valid record preserves the root coordinate domain for
+    // all its fields. Allocate child positions only at the first masked row.
+    let mut active = if matches!(rows, Rows::All(_)) {
+        None
+    } else {
+        let mut positions = ReservedVec::new(context.memory())?;
+        positions.reserve(rows.len())?;
+        Some(positions)
+    };
     let mut valid = ReservedVec::new(context.memory())?;
-    active.reserve(rows.len())?;
     valid.reserve(rows.len())?;
     for (row, original) in rows.iter().enumerate() {
         check(row, context)?;
@@ -360,7 +363,15 @@ fn enter_struct<'a, const RETAIN: bool>(
         } else {
             false
         };
-        active.values.push(present.then_some(row));
+        if active.is_none() && !present {
+            let mut positions = ReservedVec::new(context.memory())?;
+            positions.reserve(rows.len())?;
+            positions.values.extend((0..row).map(Some));
+            active = Some(positions);
+        }
+        if let Some(positions) = &mut active {
+            positions.values.push(present.then_some(row));
+        }
         valid
             .values
             .push(present || (original.is_none() && !visit.dtype.is_nullable()));
@@ -371,7 +382,7 @@ fn enter_struct<'a, const RETAIN: bool>(
         return finish_struct::<RETAIN>(&visit, children, &valid.values, rows.len())
             .map(Start::Complete);
     }
-    let active = inputs.push(active)?;
+    let active = active.map(|positions| inputs.push(positions)).transpose()?;
     let next = field(&visit, selected.as_ref(), 0, active);
     Ok(Start::Child(
         next,
@@ -394,7 +405,7 @@ fn field<'a>(
     visit: &Visit<'a>,
     selected: Option<&StructArray>,
     index: usize,
-    active: usize,
+    active: RowOwner,
 ) -> Visit<'a> {
     let DType::Struct(fields, _) = &visit.dtype else {
         unreachable!()
@@ -403,7 +414,7 @@ fn field<'a>(
     visit.child(
         selected.map(|array| array.unmasked_field(index).clone()),
         dtype,
-        Some(active),
+        active,
         visit.copy.field(index),
         Kind::Payload,
     )
@@ -603,7 +614,9 @@ fn resume<'a, const RETAIN: bool>(
                 inputs.get(visit.rows).len(),
             );
             drop(valid);
-            inputs.release(active);
+            if let Some(active) = active {
+                inputs.release(active);
+            }
             drop(selected);
             drop(inner_execution);
             output.map(Start::Complete)

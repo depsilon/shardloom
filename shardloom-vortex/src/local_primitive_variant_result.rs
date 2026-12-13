@@ -107,7 +107,7 @@ fn build_scalars(
 pub(in crate::local_primitives) fn copy_constant<const RETAIN: bool>(
     source: &Scalar,
     dtype: &DType,
-    rows: &[Option<usize>],
+    rows: crate::local_primitives::native_payload::Rows<'_>,
     allocator: &HostAllocatorRef,
     memory: &LiveMemoryPool,
 ) -> Result<ArrayRef> {
@@ -144,11 +144,11 @@ pub(in crate::local_primitives) fn copy_constant<const RETAIN: bool>(
     let copied = Scalar::variant(scalar(value, allocator)?)
         .cast(dtype)
         .map_err(vortex_error)?;
-    if rows.iter().all(Option::is_some) {
+    if rows.all_present() {
         return Ok(ConstantArray::new(copied, rows.len()).into_array());
     }
     build_scalars(dtype, rows.len(), allocator, memory, |row| {
-        Ok(if rows[row].is_some() {
+        Ok(if rows.at(row).is_some() {
             &copied
         } else {
             &absent

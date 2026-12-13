@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     local_primitives::{
+        native_capacity::ReservedVec,
         native_relational_batch::{index_array, take_column},
         native_relational_probe_filter::{
             ProbeRuntimeFilter, apply_bloom_mask_selected, is_infallible_key_dtype,
@@ -31,7 +32,6 @@ use shardloom_core::{FloatPolicy, PredicateExpr};
 use std::{
     collections::{BTreeSet, VecDeque},
     ops::{BitAnd as _, Range},
-    sync::Arc,
 };
 use vortex::{
     array::{
@@ -43,7 +43,7 @@ use vortex::{
         dtype::{DType, Nullability, PType},
         scalar::Scalar,
     },
-    mask::Mask,
+    mask::{AllOr, Mask},
 };
 
 #[derive(Clone)]
@@ -75,7 +75,7 @@ pub(super) struct StagedKeyStream {
 
 pub(super) struct Stage1Result {
     pub(super) survivors: u64,
-    pub(super) surviving_ranges: Arc<[Range<usize>]>,
+    pub(super) surviving_ranges: super::GroupRanges,
     pub(super) staged: Option<StagedKeyStream>,
 }
 
@@ -376,7 +376,7 @@ pub(super) fn run_stage1(
     let mut exec_ctx = context.native_session().create_execution_ctx();
     let mut survivors: u64 = 0;
     let mut batch_first: usize = 0;
-    let mut surviving_ranges: Vec<Range<usize>> = Vec::new();
+    let mut surviving_ranges = ReservedVec::<Range<usize>>::new(context.memory())?;
     let mut key_chunks_deque: VecDeque<(usize, Vec<ArrayRef>)> = VecDeque::new();
     let mut all_filters_satisfied = plan.all_probe_filters_evaluated;
 
@@ -479,72 +479,80 @@ pub(super) fn run_stage1(
             context,
         )?;
 
-        let mut local_rows = Vec::new();
-        if !pred_mask.as_ref().is_some_and(Mask::all_false)
-            && !bloom_mask.as_ref().is_some_and(Mask::all_false)
-        {
-            for row in 0..n {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                if pred_mask.as_ref().is_some_and(|mask| !mask.value(row))
-                    || bloom_mask.as_ref().is_some_and(|mask| !mask.value(row))
-                {
-                    continue;
-                }
-                local_rows.push(row);
-                let rg_row = batch_first
-                    .checked_add(row)
-                    .ok_or_else(|| failed("Stage 1 row offset overflow"))?;
-                if let Some(last) = surviving_ranges.last_mut()
-                    && last.end == rg_row
-                {
-                    last.end += 1;
-                } else {
-                    surviving_ranges.push(rg_row..rg_row + 1);
-                }
-            }
-        }
-
-        if !local_rows.is_empty() {
-            survivors = survivors
-                .checked_add(local_rows.len() as u64)
-                .ok_or_else(|| failed("Stage 1 survivor count overflow"))?;
-            let key_count = plan.key_indices.len();
-            let mut filtered_cols = Vec::with_capacity(key_count);
-            let is_contiguous = local_rows
-                .last()
-                .is_some_and(|&last| last - local_rows[0] + 1 == local_rows.len());
-            if local_rows.len() == n {
-                for k in 0..key_count {
-                    filtered_cols.push(key_struct.unmasked_field(k).clone());
-                }
-            } else if is_contiguous {
-                let start = local_rows[0];
-                let end = start + local_rows.len();
-                for k in 0..key_count {
-                    filtered_cols.push(
-                        key_struct
-                            .unmasked_field(k)
-                            .slice(start..end)
-                            .map_err(failed)?,
-                    );
-                }
-            } else {
-                let indices = index_array(local_rows.len(), false, context, |i| {
-                    Ok(Some(local_rows[i]))
-                })?;
-                for k in 0..key_count {
-                    let col = key_struct.unmasked_field(k);
-                    filtered_cols.push(take_column(col, &indices, col.dtype(), context)?);
-                }
-            }
-            key_chunks_deque.push_back((local_rows.len(), filtered_cols));
-        }
-
-        batch_first = batch_first
+        // A returned Bloom mask is already restricted to the predicate's
+        // live rows. Keep the earlier selection on a decline or no change.
+        let selected = bloom_mask
+            .or(pred_mask)
+            .unwrap_or_else(|| Mask::new_true(n));
+        let end = batch_first
             .checked_add(n)
             .ok_or_else(|| failed("Stage 1 batch row offset overflow"))?;
+        if selected.len() != n {
+            return Err(failed("Stage 1 selection changed the key batch extent"));
+        }
+        let count = selected.true_count();
+        if count != 0 {
+            survivors = survivors
+                .checked_add(count as u64)
+                .ok_or_else(|| failed("Stage 1 survivor count overflow"))?;
+            let mut filtered_cols = Vec::with_capacity(plan.key_count);
+            let mut append = |range: Range<usize>| -> Result<()> {
+                if let Some(last) = surviving_ranges.values.last_mut()
+                    && last.end == range.start
+                {
+                    last.end = range.end;
+                } else {
+                    surviving_ranges.push(range)?;
+                }
+                Ok(())
+            };
+            // Record original row-group offsets even across key batches.
+            // Only a disjoint mask needs a gather, built directly from bits.
+            if let AllOr::Some(bits) = selected.bit_buffer() {
+                let mut contiguous = None;
+                for (index, (start, stop)) in bits.set_slices().enumerate() {
+                    if index.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    append(batch_first + start..batch_first + stop)?;
+                    if stop - start == count {
+                        contiguous = Some(start..stop);
+                    }
+                }
+                if let Some(range) = contiguous {
+                    for k in 0..plan.key_count {
+                        filtered_cols.push(
+                            key_struct
+                                .unmasked_field(k)
+                                .slice(range.clone())
+                                .map_err(failed)?,
+                        );
+                    }
+                } else {
+                    let mut positions = bits.set_indices();
+                    let indices = index_array(count, false, context, |row| {
+                        if row.is_multiple_of(1024) {
+                            context.check_cancelled()?;
+                        }
+                        positions
+                            .next()
+                            .map(Some)
+                            .ok_or_else(|| failed("Stage 1 mask ended early"))
+                    })?;
+                    for k in 0..plan.key_count {
+                        let col = key_struct.unmasked_field(k);
+                        filtered_cols.push(take_column(col, &indices, col.dtype(), context)?);
+                    }
+                }
+            } else {
+                append(batch_first..end)?;
+                for k in 0..plan.key_count {
+                    filtered_cols.push(key_struct.unmasked_field(k).clone());
+                }
+            }
+            key_chunks_deque.push_back((count, filtered_cols));
+        }
+        batch_first = end;
         drop(key_source);
     }
 
@@ -566,9 +574,10 @@ pub(super) fn run_stage1(
         },
     });
 
+    let (ranges, lease) = surviving_ranges.into_parts();
     Ok(Stage1Result {
         survivors,
-        surviving_ranges: Arc::from(surviving_ranges),
+        surviving_ranges: super::GroupRanges::new(ranges, lease),
         staged,
     })
 }

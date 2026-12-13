@@ -161,67 +161,206 @@ fn dictionary_gather_detaches_source_and_keeps_receiver_credit_in_child_aliases(
 
 #[test]
 fn dictionary_gather_keeps_selected_utf8_errors_and_does_not_observe_unused_text() {
-    let binary = VarBinArray::from(vec![&b"valid"[..], &b"\xff"[..]]);
-    let slots = binary.slots().iter().cloned().collect();
-    let values = VarBinArray::try_from_parts(ArrayParts::new(
-        VarBin,
-        DType::Utf8(Nullability::NonNullable),
-        2,
-        binary.into_data(),
-        slots,
-    ))
-    .unwrap()
-    .into_array();
+    for domain_len in [2, 64] {
+        let mut text = vec![&b"valid"[..]; domain_len];
+        text[1] = &b"\xff"[..];
+        let binary = VarBinArray::from(text);
+        let slots = binary.slots().iter().cloned().collect();
+        let values = VarBinArray::try_from_parts(ArrayParts::new(
+            VarBin,
+            DType::Utf8(Nullability::NonNullable),
+            domain_len,
+            binary.into_data(),
+            slots,
+        ))
+        .unwrap()
+        .into_array();
+        let source = DictArray::try_new(
+            PrimitiveArray::from_iter([0_u8, 1, 0, 0]).into_array(),
+            values,
+        )
+        .unwrap()
+        .into_array();
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let valid = index_array(4, false, context, |_| Ok(Some(0)))?;
+                let actual = try_copy(&source, &valid, source.dtype(), context)?.unwrap();
+                assert_eq!(actual.as_::<Dict>().values().len(), 1);
+                let reference = native_payload::take_with_policy(
+                    &source,
+                    &valid,
+                    source.dtype(),
+                    native_payload::CopyPolicy::ValidateValues,
+                    context,
+                )?;
+                let mut execution = context.native_session().create_execution_ctx();
+                assert_eq!(
+                    result_batch::scalar(&actual, 0, &mut execution)?,
+                    result_batch::scalar(&reference, 0, &mut execution)?
+                );
+                let invalid = index_array(4, false, context, |row| Ok(Some(row)))?;
+                assert!(
+                    try_copy(&source, &invalid, source.dtype(), context)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("utf-8")
+                );
+                assert!(
+                    native_payload::take_with_policy(
+                        &source,
+                        &invalid,
+                        source.dtype(),
+                        native_payload::CopyPolicy::ValidateValues,
+                        context
+                    )
+                    .is_err()
+                );
+                let invalid_position =
+                    index_array(4, false, context, |row| Ok(Some([1, 0, 4, 0][row])))?;
+                assert!(
+                    try_copy(&source, &invalid_position, source.dtype(), context)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("gather index")
+                );
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn sparse_dictionary_gather_preserves_first_reference_order_and_changes_domains() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let mut retained = Vec::new();
+    for text in [
+        "a long value from the original dictionary",
+        "a different value in the replacement",
+    ] {
+        let source = DictArray::try_new(
+            PrimitiveArray::from_option_iter([
+                None,
+                Some(65_535u32),
+                Some(37),
+                Some(3),
+                Some(65_535),
+                Some(1024),
+            ])
+            .into_array(),
+            VarBinViewArray::from_iter_nullable_str((0..65_536).map(|i| match i {
+                65_535 => Some(text),
+                37 => Some("abc"),
+                3 => None,
+                _ => Some("unobserved"),
+            }))
+            .into_array(),
+        )
+        .unwrap()
+        .into_array();
+        session
+            .with_native_execution_context(&token, |context| {
+                let positions = [Some(4), None, Some(3), Some(1), Some(2), Some(0), Some(4)];
+                let indices =
+                    index_array(positions.len(), true, context, |row| Ok(positions[row]))?;
+                let before = memory.snapshot();
+                let held =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - (64 << 10))?;
+                #[cfg(debug_assertions)]
+                let observed =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let output = take_column(&source, &indices, source.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = observed.finish();
+                    assert_eq!(work.dictionary_selected_values, 3);
+                    assert_eq!(work.dictionary_value_bytes, (text.len() + 3) as u64);
+                    assert_eq!(
+                        work.dictionary_mapping_bytes,
+                        (3 * positions.len() * size_of::<usize>()) as u64
+                    );
+                }
+                assert!(
+                    output.is::<Dict>(),
+                    "a three-value result expanded to row values"
+                );
+                let dictionary = output.as_::<Dict>();
+                assert_eq!(dictionary.values().len(), 3);
+                assert_eq!(
+                    dictionary.codes().dtype(),
+                    source.as_::<Dict>().codes().dtype()
+                );
+                let mut execution = context.native_session().create_execution_ctx();
+                for (row, expected) in [
+                    Some(text),
+                    None,
+                    None,
+                    Some(text),
+                    Some("abc"),
+                    None,
+                    Some(text),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let actual = result_batch::scalar(&output, row, &mut execution)?;
+                    assert_eq!(actual, vortex::array::scalar::Scalar::from(expected));
+                }
+                for (row, expected) in [Some(text), None, Some("abc")].into_iter().enumerate() {
+                    assert_eq!(
+                        result_batch::scalar(dictionary.values(), row, &mut execution)?,
+                        vortex::array::scalar::Scalar::from(expected)
+                    );
+                }
+                drop(held);
+                retained.push(output);
+                Ok(())
+            })
+            .unwrap();
+    }
+    drop(session);
+    assert!(memory.snapshot().reserved_bytes < 64 << 10);
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(retained);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn sparse_dictionary_gather_requires_repetition_and_bounded_scratch() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
     let source = DictArray::try_new(
-        PrimitiveArray::from_iter([0_u8, 1, 0, 0]).into_array(),
-        values,
+        PrimitiveArray::from_iter([59u8, 27, 2, 27, 64]).into_array(),
+        VarBinViewArray::from_iter_str(["present"; 64]).into_array(),
     )
     .unwrap()
     .into_array();
-    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
-    let memory = session.memory().clone();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            let valid = index_array(4, false, context, |_| Ok(Some(0)))?;
-            let actual = try_copy(&source, &valid, source.dtype(), context)?.unwrap();
-            assert_eq!(actual.as_::<Dict>().values().len(), 1);
-            let reference = native_payload::take_with_policy(
-                &source,
-                &valid,
-                source.dtype(),
-                native_payload::CopyPolicy::ValidateValues,
-                context,
-            )?;
-            let mut execution = context.native_session().create_execution_ctx();
-            assert_eq!(
-                result_batch::scalar(&actual, 0, &mut execution)?,
-                result_batch::scalar(&reference, 0, &mut execution)?
-            );
-            let invalid = index_array(4, false, context, |row| Ok(Some(row)))?;
+            let unique = index_array(3, false, context, |row| Ok(Some(row)))?;
+            let repeated = index_array(4, false, context, |row| Ok(Some(row)))?;
+            let invalid = index_array(5, false, context, |row| Ok(Some(row)))?;
+            let before = memory.snapshot();
+            assert!(try_copy(&source, &unique, source.dtype(), context)?.is_none());
+            assert!(try_copy(&source, &repeated, source.dtype(), context)?.is_some());
             assert!(
                 try_copy(&source, &invalid, source.dtype(), context)
                     .unwrap_err()
                     .to_string()
-                    .contains("utf-8")
+                    .contains("exceeds")
             );
-            assert!(
-                native_payload::take_with_policy(
-                    &source,
-                    &invalid,
-                    source.dtype(),
-                    native_payload::CopyPolicy::ValidateValues,
-                    context
-                )
-                .is_err()
-            );
-            let invalid_position =
-                index_array(4, false, context, |row| Ok(Some([1, 0, 4, 0][row])))?;
-            assert!(
-                try_copy(&source, &invalid_position, source.dtype(), context)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("gather index")
-            );
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            let held =
+                memory.reserve(before.limit_bytes - before.reserved_bytes - METADATA_BYTES - 8)?;
+            let denied = memory.snapshot().reserved_bytes;
+            assert!(try_copy(&source, &repeated, source.dtype(), context)?.is_none());
+            assert_eq!(memory.snapshot().reserved_bytes, denied);
+            drop(held);
             Ok(())
         })
         .unwrap();

@@ -174,6 +174,68 @@ fn source_segment_cache_unpolled_cancelled_and_failed_calls_do_not_publish() {
 }
 
 #[test]
+fn two_resident_results_keep_their_snapshot_across_replacement_and_fresh_binding() {
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let (source, observer) = session
+        .prepare_observed_file(
+            &fixture.input(),
+            super::read_observer::ReadObservationLimits::default(),
+        )
+        .unwrap();
+    let projection = source.prepare_projection(&["value"], 5, 65536).unwrap();
+    let first = projection.execute().unwrap();
+    let before = observer.snapshot().unwrap();
+    let second = projection.execute().unwrap();
+    let original = serde_json::json!([
+        {"value":393_081}, {"value":912_778}, {"value":5719}, {"value":194_797}, {"value":616_489}
+    ]);
+    assert!(first.file_scan_evidence().sources[0].completed_read_requests > 0);
+    assert_eq!(
+        second.file_scan_evidence().sources[0].completed_read_requests,
+        0
+    );
+    let replacement = Fixture::with_first_value(77);
+    std::fs::rename(replacement.input(), fixture.input()).unwrap();
+    assert!(
+        projection
+            .execute()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("changed")
+    );
+    assert_eq!(values(&first, &["value"]), original);
+    assert_eq!(values(&second, &["value"]), original);
+    let after = observer.snapshot().unwrap();
+    assert_eq!(before.completed_read_calls, after.completed_read_calls);
+    assert_eq!(before.completed_read_bytes, after.completed_read_bytes);
+    let fresh = session
+        .prepare_file(fixture.input())
+        .unwrap()
+        .prepare_projection(&["value"], 5, 65536)
+        .unwrap()
+        .execute()
+        .unwrap();
+    assert!(fresh.file_scan_evidence().sources[0].completed_read_requests > 0);
+    assert_eq!(
+        fresh.file_scan_evidence().sources[0]
+            .segment_reuse
+            .cross_call_hits,
+        0
+    );
+    let mut expected = original.clone();
+    expected[0]["value"] = serde_json::json!(77);
+    assert_eq!(values(&fresh, &["value"]), expected);
+    drop((fresh, projection, source, observer, session, first, fixture));
+    assert_eq!(values(&second, &["value"]), original);
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(second);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn source_segment_cache_changed_generation_invalidates_before_a_warm_result() {
     let fixture = Fixture::new();
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();

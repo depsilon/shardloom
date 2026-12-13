@@ -95,6 +95,54 @@ fn retained_typed_declaration_reuses_same_child_and_scopes_equal_templates_to_th
 }
 
 #[test]
+fn typed_join_output_scope_is_resolved_before_retention_and_sql_composition() {
+    use shardloom_core::ColumnRef;
+    use shardloom_vortex::relational_query::{
+        VortexRelationalJoin as Join, VortexRelationalJoinColumn as Column,
+        VortexRelationalJoinKind as Kind, VortexRelationalSide as Side,
+    };
+    let source = Arc::new(NativeRelationDeclaration::sql("SELECT 3 AS n", vec![]).unwrap());
+    let join = Plan::Join(Box::new(Join {
+        left: Plan::Input(0),
+        right: Plan::Input(1),
+        kind: Kind::Cross,
+        keys: vec![],
+        condition: None,
+        columns: [Side::Left, Side::Right]
+            .into_iter()
+            .zip(["value", "hidden"])
+            .map(|(side, alias)| Column {
+                side,
+                column: ColumnRef::new("n").unwrap(),
+                output_column: alias.into(),
+            })
+            .collect(),
+    }));
+    for retain in [false, true] {
+        let template = if retain {
+            Plan::Materialized(Arc::new(join.clone()))
+        } else {
+            join.clone()
+        };
+        let named =
+            NativeRelationDeclaration::compose(template, vec![source.clone(), source.clone()])
+                .unwrap();
+        let declaration = NativeRelationDeclaration::sql(
+            "SELECT value FROM named UNION ALL SELECT hidden AS value FROM named",
+            vec![("named".into(), Arc::new(named))],
+        )
+        .unwrap();
+        let count = u64::from(retain);
+        verify(
+            &declaration,
+            &json!([{"value":3},{"value":3}]),
+            count,
+            count,
+        );
+    }
+}
+
+#[test]
 fn retained_parameters_named_snapshot_grouping_filter_and_window_share_one_native_action() {
     let mut seed = Arc::new(NativeRelationDeclaration::sql("SELECT 0 AS seed", vec![]).unwrap());
     let query = "WITH RECURSIVE start(n) AS MATERIALIZED (SELECT seed FROM named), seq(n) AS (SELECT n FROM start UNION ALL SELECT n+1 FROM seq WHERE n<:stop), grouped AS (SELECT n,GROUPING(n) AS mask,COUNT(*) AS cnt,SUM(n) FILTER (WHERE n%2=0) AS even_total FROM seq GROUP BY GROUPING SETS ((n),())) SELECT n,mask,cnt,even_total,SUM(cnt) OVER () AS total FROM grouped ORDER BY mask,n NULLS LAST";

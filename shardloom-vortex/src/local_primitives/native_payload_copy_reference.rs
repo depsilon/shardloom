@@ -46,7 +46,7 @@ pub(super) fn copy_rows<const RETAIN: bool>(
         {
             tensor::validate_selection(
                 storage.as_ref().map(ExtensionArrayExt::storage_array),
-                rows,
+                crate::local_primitives::native_payload::Rows::Indexed(rows),
                 metadata,
                 context,
                 allocator,
@@ -57,7 +57,7 @@ pub(super) fn copy_rows<const RETAIN: bool>(
         {
             vector::validate_selection(
                 storage.as_ref().map(ExtensionArrayExt::storage_array),
-                rows,
+                crate::local_primitives::native_payload::Rows::Indexed(rows),
                 metadata,
                 context,
                 allocator,
@@ -71,7 +71,7 @@ pub(super) fn copy_rows<const RETAIN: bool>(
                 if copy.policy == CopyPolicy::ValidateValues {
                     super::native_spatial_input::validate_selection(
                         storage.as_ref().map(ExtensionArrayExt::storage_array),
-                        rows,
+                        crate::local_primitives::native_payload::Rows::Indexed(rows),
                         metadata.kind(),
                         context,
                         allocator,
@@ -94,8 +94,14 @@ pub(super) fn copy_rows<const RETAIN: bool>(
             .map_err(vortex_error);
     }
     if matches!(dtype, DType::Decimal(..)) {
-        let array =
-            storage::decimal::<RETAIN>(source, rows, dtype, copy.policy, context, allocator)?;
+        let array = storage::decimal::<RETAIN>(
+            source,
+            crate::local_primitives::native_payload::Rows::Indexed(rows),
+            dtype,
+            copy.policy,
+            context,
+            allocator,
+        )?;
         copy.record_scalars(rows.len())?;
         return Ok(array);
     }
@@ -167,7 +173,13 @@ pub(super) fn copy_rows<const RETAIN: bool>(
                 )
                 && let Some(selected) = &selected
             {
-                return storage::copy(selected, rows, dtype, context, allocator);
+                return storage::copy(
+                    selected,
+                    crate::local_primitives::native_payload::Rows::Indexed(rows),
+                    dtype,
+                    context,
+                    allocator,
+                );
             }
             // This boundary already copies every selected value into credited
             // output buffers. Resolve native numeric storage and validity once

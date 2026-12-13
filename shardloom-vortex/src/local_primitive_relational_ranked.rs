@@ -380,10 +380,12 @@ impl RankedConsumer for Consumer<'_, '_> {
         if start_index != self.delivered {
             return Err(failed("ranked payload skipped or repeated a selected row"));
         }
-        let mut selection = super::LocalSelection::new(array.len(), context)?;
-        for &row in &self.positions.values[start_index..end_index] {
-            selection.push(usize::try_from(row - first_row).map_err(vortex_error)?)?;
-        }
+        let selection = super::LocalSelection::from_source_positions(
+            array.len(),
+            first_row,
+            &self.positions.values[start_index..end_index],
+            context,
+        )?;
         let columns = self
             .mapping
             .iter()

@@ -246,7 +246,16 @@ pub(super) fn iceberg_list_specs(
     name: &str,
     manifests: &[(&Path, u8, u64, i64)],
 ) -> PathBuf {
-    let schema = json!({"type":"record","name":"manifest_file","fields":[
+    iceberg_list_with(fixture, name, manifests, |_, _| {})
+}
+
+pub(super) fn iceberg_list_with(
+    fixture: &Fixture,
+    name: &str,
+    manifests: &[(&Path, u8, u64, i64)],
+    edit: impl FnOnce(&mut Value, &mut [Value]),
+) -> PathBuf {
+    let mut schema = json!({"type":"record","name":"manifest_file","fields":[
         {"name":"manifest_path","type":"string","field-id":500},
         {"name":"manifest_length","type":"long","field-id":501},
         {"name":"partition_spec_id","type":"int","field-id":502},
@@ -261,11 +270,12 @@ pub(super) fn iceberg_list_specs(
         {"name":"existing_rows_count","type":"long","field-id":513},
         {"name":"deleted_rows_count","type":"long","field-id":514}
     ]});
-    let rows = manifests.iter().map(|&(path, content, sequence, spec_id)| json!({"manifest_path":uri(path),
+    let mut rows = manifests.iter().map(|&(path, content, sequence, spec_id)| json!({"manifest_path":uri(path),
         "manifest_length":fs::metadata(path).unwrap().len(), "partition_spec_id":spec_id, "content":content,
         "sequence_number":sequence, "min_sequence_number":sequence, "added_snapshot_id":sequence,
         "added_files_count":1, "existing_files_count":0, "deleted_files_count":0,
         "added_rows_count":0, "existing_rows_count":0, "deleted_rows_count":0})).collect::<Vec<_>>();
+    edit(&mut schema, &mut rows);
     fixture.avro(name, &schema, &rows, &[])
 }
 

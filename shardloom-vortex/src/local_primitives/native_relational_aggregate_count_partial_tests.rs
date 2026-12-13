@@ -136,6 +136,133 @@ fn count_partial_preserves_every_integer_group_across_physical_inputs() {
 }
 
 #[test]
+fn count_runs_do_not_hide_a_late_bad_dictionary_code() {
+    use vortex::array::arrays::VarBinViewArray;
+
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let source = DictArray::try_new(
+        PrimitiveArray::from_iter((0..4097).map(|i| if i == 4096 { 2u8 } else { 0 })).into_array(),
+        VarBinViewArray::from_iter_str(["ok", "unused"]).into_array(),
+    )
+    .unwrap()
+    .into_array();
+    let spec = binding(source.dtype(), false);
+    let array = input(source);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for specialize in [false, true] {
+                let mut aggregate = Aggregate::new(&spec, context.memory())?;
+                aggregate.specialize = specialize;
+                #[cfg(debug_assertions)]
+                let observation =
+                    super::super::super::native_relational_observation::Session::start();
+                let error = aggregate.consume(&array, context, 8).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("dictionary code exceeds its value domain"),
+                    "{error}"
+                );
+                #[cfg(debug_assertions)]
+                assert_eq!(observation.finish().aggregate_count_updates, 0);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn count_runs_select_source_validity_without_scratch_and_preserve_multiplicity() {
+    use super::super::{GroupOrdinals, ReservedVec};
+    use vortex::mask::Mask;
+
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut groups = ReservedVec::new(context.memory())?;
+            for group in [1, 1, 1, 0, 1, 0, 1] {
+                groups.push(group)?;
+            }
+            let groups = GroupOrdinals::Grouped(groups);
+            let validity = Mask::from_iter([false, true, false, true, true, false, false, true]);
+            let rows = [7, 0, 7, 4, 3, 2, 1];
+            let before = memory.snapshot();
+            let mut writes = Vec::new();
+            groups.count_runs(true, Some(&validity), Some(&rows), context, |group, run| {
+                let mut count = 0;
+                run.apply(&mut count)?;
+                writes.push((group, count));
+                Ok(())
+            })?;
+            assert_eq!(writes, [(1, 2), (0, 1), (1, 1), (1, 1)]);
+            let mut scalar = 0;
+            GroupOrdinals::Scalar(rows.len()).count_runs(
+                true,
+                Some(&validity),
+                Some(&rows),
+                context,
+                |_, run| run.apply(&mut scalar),
+            )?;
+            assert_eq!(scalar, 5);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert_eq!(
+                memory.snapshot().peak_reserved_bytes,
+                before.peak_reserved_bytes
+            );
+
+            let mut prior = u64::MAX - 1;
+            let error = groups
+                .count_runs(true, Some(&validity), Some(&rows), context, |_, count| {
+                    count.apply(&mut prior)
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("aggregate count overflow"));
+            assert_eq!(prior, u64::MAX);
+            for (mask, selection) in [
+                (None, Some(rows.as_slice())),
+                (Some(&validity), None),
+                (Some(&validity), Some(&rows[1..])),
+                (Some(&validity), Some([8, 2, 1, 4, 3, 2, 1].as_slice())),
+            ] {
+                assert!(
+                    groups
+                        .count_runs(true, mask, selection, context, |_, _| {
+                            panic!("invalid domain cannot update the first run")
+                        })
+                        .is_err()
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn count_runs_cancel_before_flush_even_on_an_all_null_or_empty_input() {
+    use super::super::GroupOrdinals;
+    use vortex::mask::Mask;
+
+    for len in [0, 4097] {
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        let token = CancellationToken::default();
+        let result = session.with_native_execution_context(&token, |context| {
+            let mask = Mask::new_false(len);
+            token.cancel();
+            GroupOrdinals::Scalar(len).count_runs(true, Some(&mask), None, context, |_, _| {
+                panic!("cancelled count cannot update")
+            })
+        });
+        assert!(result.unwrap_err().to_string().contains("cancel"));
+    }
+}
+
+#[test]
 fn count_partial_checked_weights_reach_all_state_representations() {
     for mode in ["ordinary", "typed", "generic"] {
         let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
@@ -362,4 +489,84 @@ fn count_partial_cancellation_does_not_consume_input_or_hide_refunds() {
     assert!(error.contains("execution cancelled"), "{error}");
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+fn dictionary_batch(keys: [i64; 2], codes: &[u8], data: &[Option<i64>]) -> ArrayRef {
+    let groups = DictArray::try_new(
+        PrimitiveArray::from_iter(codes.iter().copied()).into_array(),
+        PrimitiveArray::from_iter(keys).into_array(),
+    )
+    .unwrap()
+    .into_array();
+    StructArray::try_new(
+        FieldNames::from(["g", "v"]),
+        vec![
+            groups,
+            PrimitiveArray::from_option_iter(data.iter().copied()).into_array(),
+        ],
+        codes.len(),
+        Validity::NonNullable,
+    )
+    .unwrap()
+    .into_array()
+}
+
+#[test]
+fn count_runs_only_combine_adjacent_bound_groups_and_keep_reappearing_keys_live() {
+    let inputs = [
+        dictionary_batch(
+            [8, 12],
+            &[0, 0, 0, 1, 1],
+            &[Some(5), None, Some(5), None, None],
+        ),
+        dictionary_batch(
+            [12, 8],
+            &[1, 1, 0, 1],
+            &[Some(5), Some(5), Some(5), Some(5)],
+        ),
+    ];
+    for specialize in [false, true] {
+        for argument in [false, true] {
+            let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+            let memory = session.memory().clone();
+            let spec = binding(
+                &DType::Primitive(PType::I64, Nullability::NonNullable),
+                argument,
+            );
+            session
+                .with_native_execution_context(&CancellationToken::default(), |context| {
+                    let mut aggregate = Aggregate::new(&spec, context.memory())?;
+                    aggregate.specialize = specialize;
+                    #[cfg(debug_assertions)]
+                    let observation =
+                        super::super::super::native_relational_observation::Session::start();
+                    for array in &inputs {
+                        aggregate.consume(array, context, 3)?;
+                    }
+                    assert_eq!(aggregate.compact.is_some(), specialize);
+                    assert_eq!(
+                        values(&aggregate, context)?,
+                        if argument {
+                            vec![(8, 5), (12, 1)]
+                        } else {
+                            vec![(8, 6), (12, 3)]
+                        }
+                    );
+                    #[cfg(debug_assertions)]
+                    {
+                        let counts = observation.finish();
+                        assert_eq!(
+                            counts.aggregate_count_contributions,
+                            if argument { 6 } else { 9 }
+                        );
+                        assert_eq!(counts.aggregate_count_updates, if argument { 4 } else { 5 });
+                        assert_eq!(counts.aggregate_value_preparations, 0);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            drop(session);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
 }

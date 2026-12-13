@@ -84,6 +84,50 @@ pub(super) enum Kind {
 }
 
 impl Expression {
+    /// A strict integer widening preserves order, equality and NULLs for
+    /// every input. Check the literal against the original physical domain
+    /// before erasing the cast. Never move an expression that can fail.
+    fn invertible_widening(&self, literal: &Self) -> bool {
+        let Kind::Cast {
+            input,
+            tolerant: false,
+            temporal: None,
+        } = &self.kind
+        else {
+            return false;
+        };
+        let (DType::Primitive(from, before), DType::Primitive(to, after), Kind::Literal(value)) =
+            (&input.dtype, &self.dtype, &literal.kind)
+        else {
+            return false;
+        };
+        matches!(input.kind, Kind::Column(_))
+            && before == after
+            && from.is_int()
+            && to.is_int()
+            && from.byte_width() < to.byte_width()
+            && (!from.is_signed_int() || to.is_signed_int())
+            && value.is_valid()
+            && value.dtype().is_int()
+            && value.cast(&input.dtype).is_ok()
+    }
+
+    /// Bind one expression for the scan provider, the block evaluator and
+    /// ordinary typed execution. Both operands have passed compatibility checks.
+    pub(super) fn comparison(left: Box<Self>, op: ComparisonOp, right: Box<Self>) -> Kind {
+        let (cast, op, literal) = if left.invertible_widening(&right) {
+            (left, op, right)
+        } else if right.invertible_widening(&left) {
+            (right, predicate_block::reverse(op), left)
+        } else {
+            return Kind::Compare(left, op, right);
+        };
+        let Kind::Cast { input, .. } = cast.kind else {
+            unreachable!("checked widening cast")
+        };
+        Kind::Compare(input, op, literal)
+    }
+
     pub(super) fn new(dtype: DType, kind: Kind) -> Self {
         let mut expression = Self {
             dtype,

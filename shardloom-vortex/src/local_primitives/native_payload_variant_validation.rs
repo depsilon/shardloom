@@ -15,7 +15,7 @@ use vortex::{
 
 pub(in crate::local_primitives::native_payload) fn validate(
     source: &impl ParquetVariantArrayExt,
-    rows: &[Option<usize>],
+    rows: super::super::Rows<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     let mut execution = context.native_session().create_execution_ctx();
@@ -26,12 +26,12 @@ pub(in crate::local_primitives::native_payload) fn validate(
         };
         if !source
             .parquet_variant_validity()
-            .execute_is_valid(*row, &mut execution)
+            .execute_is_valid(row, &mut execution)
             .map_err(vortex_error)?
         {
             continue;
         }
-        let metadata = binary(source.metadata(), *row, &mut execution)?
+        let metadata = binary(source.metadata(), row, &mut execution)?
             .ok_or_else(|| failed("present Variant requires nonnull metadata"))?;
         let _credit = context.memory().reserve(workspace(metadata.len())?)?;
         VariantMetadata::try_new(metadata.as_slice()).map_err(vortex_error)?;
@@ -39,7 +39,7 @@ pub(in crate::local_primitives::native_payload) fn validate(
             metadata.as_slice(),
             source.value(),
             source.typed_value(),
-            *row,
+            row,
             &mut execution,
             context,
             0,

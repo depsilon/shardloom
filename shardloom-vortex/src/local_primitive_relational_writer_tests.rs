@@ -726,3 +726,83 @@ fn native_relational_every_writer_checks_original_preparation_source_through_com
         }
     }
 }
+
+#[test]
+fn fanout_cancellation_between_commits_leaves_a_reopenable_vortex_result() {
+    use crate::local_primitives::output_fanout;
+
+    let fixture = Fixture::new(keyed(&[Some(2), None, Some(1)], &[10, 11, 12]), 1);
+    let prepared = prepare_relational(&fixture.scan(), policy()).unwrap();
+    let dtype = prepared.output_dtype().unwrap();
+    let memory = prepared.session.memory().clone();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let formats = [Format::Vortex, Format::Jsonl];
+    let files = |prefix: &str| {
+        formats.map(|format| {
+            (
+                fixture.0.join(format!("{prefix}.{}", format.as_str())),
+                format,
+            )
+        })
+    };
+    let payloads = files("completed");
+    let targets = files("published");
+    let token = CancellationToken::default();
+    // Produce both payloads once. Re-stage the complete files to exercise
+    // cancellation at the publication boundary without a scheduling race.
+    let written = prepared
+        .write_many_shared_controlled(&payloads, false, &token)
+        .unwrap();
+    assert_eq!(written.execution.output_rows, 3);
+    assert_eq!(written.replay.as_ref().unwrap().replays, 2);
+    assert!(
+        written
+            .outputs
+            .iter()
+            .all(|output| !output.evidence.side_effects.fallback_attempted)
+    );
+    drop(written);
+    let mut payloads = payloads.into_iter();
+    let staged = output_fanout::stage(
+        &targets,
+        false,
+        |_| Ok(()),
+        |path, format| {
+            let (payload, expected) = payloads.next().unwrap();
+            assert_eq!(format, expected);
+            fs::rename(payload, path).unwrap();
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(targets.iter().all(|(path, _)| !path.exists()));
+    let error = staged
+        .publish(|_| {
+            if targets[0].0.exists() {
+                token.cancel();
+            }
+            token.check()
+        })
+        .unwrap_err();
+    assert_eq!(error.to_diagnostic().code.as_str(), "SL_CANCELLED");
+    for (path, _) in &targets {
+        assert!(error.to_string().contains(path.to_str().unwrap()));
+    }
+    assert!(!targets[1].0.exists());
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2);
+    assert_eq!(prepared.snapshot().completed_executions, 1);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+    drop(prepared);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    assert_eq!(
+        native_rows(&targets[0].0, &dtype),
+        [
+            serde_json::json!({"entity":2,"amount":10}),
+            serde_json::json!({"entity":null,"amount":11}),
+            serde_json::json!({"entity":1,"amount":12}),
+        ],
+    );
+}

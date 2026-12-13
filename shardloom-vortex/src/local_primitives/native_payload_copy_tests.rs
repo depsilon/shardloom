@@ -79,7 +79,14 @@ fn observe<const RETAIN: bool>(
             let array = if old {
                 reference::copy_rows::<RETAIN>(source, rows, dtype, copy, context, &allocator)?
             } else {
-                super::copy_rows::<RETAIN>(source, rows, dtype, copy, context, &allocator)?
+                super::copy_rows::<RETAIN>(
+                    source,
+                    super::Rows::Indexed(rows),
+                    dtype,
+                    copy,
+                    context,
+                    &allocator,
+                )?
             };
             drop(allocator);
             let retained_bytes = context.memory().snapshot().reserved_bytes;
@@ -444,7 +451,7 @@ fn payload_copy_continuations_match_original_variant_wrappers_and_shredding() {
                 .map(drop)
                 .map_err(|error| error.to_string());
                 let mut inputs = super::Inputs {
-                    root: &rows,
+                    root: super::Rows::Indexed(&rows),
                     temporary: super::ReservedVec::new(context.memory())?,
                 };
                 let visit = super::Visit {
@@ -595,7 +602,7 @@ fn deep_child() {
                 );
                 let copied = super::copy_rows::<true>(
                     None,
-                    &[None],
+                    super::Rows::Indexed(&[None]),
                     source.dtype(),
                     CopyState::unmeasured(CopyPolicy::ValidateValues),
                     context,
@@ -605,7 +612,7 @@ fn deep_child() {
                 let leaf = inspect_defaults(copied, shape, DEPTH, 1);
                 let validated = super::copy_rows::<false>(
                     Some(&source),
-                    &[Some(0)],
+                    super::Rows::Indexed(&[Some(0)]),
                     source.dtype(),
                     CopyState::unmeasured(CopyPolicy::ValidateValues),
                     context,
@@ -624,7 +631,7 @@ fn deep_child() {
                         catch_unwind(AssertUnwindSafe(|| {
                             super::copy_rows::<true>(
                                 None,
-                                &[None],
+                                super::Rows::Indexed(&[None]),
                                 source.dtype(),
                                 CopyState::unmeasured(CopyPolicy::ValidateValues),
                                 context,
@@ -664,7 +671,7 @@ fn deep_child() {
             for invalid in [&invalid, &late] {
                 let error = super::copy_rows::<false>(
                     Some(invalid),
-                    &[Some(0)],
+                    super::Rows::Indexed(&[Some(0)]),
                     invalid.dtype(),
                     CopyState::unmeasured(CopyPolicy::ValidateValues),
                     context,
@@ -718,7 +725,7 @@ fn payload_copy_continuations_refund_denial_and_preserve_cancellation() {
             let before = context.memory().snapshot().reserved_bytes;
             let error = super::copy_rows::<true>(
                 None,
-                &[None],
+                super::Rows::Indexed(&[None]),
                 source.dtype(),
                 CopyState::unmeasured(CopyPolicy::ValidateValues),
                 context,
@@ -734,7 +741,7 @@ fn payload_copy_continuations_refund_denial_and_preserve_cancellation() {
             });
             let error = super::copy_rows::<true>(
                 None,
-                &[None],
+                super::Rows::Indexed(&[None]),
                 source.dtype(),
                 CopyState::unmeasured(CopyPolicy::ValidateValues),
                 context,
@@ -746,7 +753,7 @@ fn payload_copy_continuations_refund_denial_and_preserve_cancellation() {
             assert!(
                 super::copy_rows::<true>(
                     None,
-                    &[None],
+                    super::Rows::Indexed(&[None]),
                     source.dtype(),
                     CopyState::unmeasured(CopyPolicy::ValidateValues),
                     context,

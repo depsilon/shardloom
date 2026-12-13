@@ -16446,18 +16446,18 @@
           "Cargo.toml": "bf8898715f8c5c5592928a880f56202784e6121bdbeefe77d25e41b0b42c8b24",
           "src/allocation.rs": "69163d095c6e40c1acfbdc0e6ac33275ad800b21ed9f5390e29f3202a1f25960",
           "src/arrow.rs": "2c115eb6c7e0588b7d93ed0d3ad79883ff0e7d7812d423cb3826ad73f50b9b5d",
-          "src/buffer.rs": "103c53db0cbd9572c80c4e5b17acd64da4d8a697ab4665c6830aa4619f4cadba",
+          "src/buffer.rs": "527139ccb9f9900e7cfed9b9b673b98232a446037143d815f92eeb04e49d737b",
           "src/lib.rs": "86490bc88b61dfff06f039a2e50fda4272358361e734704ec8af8f34b9229868"
         },
         "added_files_sha256": {
           "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "README.shardloom.md": "22e9af3976ec5afc1137054f0bdcf37f212905d3027b4cbccd731a42005ac896",
-          "src/retained_owner.rs": "94ba171641ba03baabd8509db82151ef0eb64382e7148b2f1408a63e8e281a7a",
-          "src/retained_owner_tests.rs": "51ccc92e91325779f6b61c371312cb2157dd65268aa4dd461659e570f416f69d"
+          "README.shardloom.md": "136ddad7ba05ce510c6c26a1b58de98fdbf5375ec715f05298227bbc87d4edb3",
+          "src/retained_owner.rs": "5a83d37f3a97b004c2e2ff79830306c50a7852fd5deecf179234e95689fcea38",
+          "src/retained_owner_tests.rs": "8b6f193ff2df09a4205380e4b3e8b6de8ef65344bd183cdf1b56d5fe34261fd1"
         },
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "22e9af3976ec5afc1137054f0bdcf37f212905d3027b4cbccd731a42005ac896"
+          "sha256": "136ddad7ba05ce510c6c26a1b58de98fdbf5375ec715f05298227bbc87d4edb3"
         },
         "omitted_files": {
           "Cargo.lock": "Workspace/standalone checked lockfiles own resolution"

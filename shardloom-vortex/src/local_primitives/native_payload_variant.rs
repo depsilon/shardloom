@@ -94,7 +94,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
         ));
     }
     let rows = inputs.get(visit.rows);
-    if rows.iter().all(Option::is_none) {
+    if !rows.any_present() {
         return defaults(
             &visit.dtype,
             if RETAIN { rows.len() } else { 0 },
@@ -170,7 +170,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
             selected.values.push(if let Some(row) = row {
                 let code = dictionary
                     .codes()
-                    .execute_scalar(*row, &mut execution)
+                    .execute_scalar(row, &mut execution)
                     .map_err(vortex_error)?;
                 if code.is_null() {
                     None
@@ -212,7 +212,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
     if let Some(slice) = source.as_opt::<Slice>() {
         let mut selected = ReservedVec::new(context.memory())?;
         selected.reserve(rows.len())?;
-        for row in rows {
+        for row in rows.iter() {
             selected.values.push(
                 row.map(|row| {
                     row.checked_add(slice.slice_range().start)
@@ -254,10 +254,10 @@ pub(super) fn enter<'a, const RETAIN: bool>(
             selected.values.push(match row {
                 Some(row)
                     if validity
-                        .execute_is_valid(*row, &mut execution)
+                        .execute_is_valid(row, &mut execution)
                         .map_err(vortex_error)? =>
                 {
-                    Some(*row)
+                    Some(row)
                 }
                 _ => None,
             });
@@ -409,7 +409,8 @@ fn chunk(
     check(start, context)?;
     let chunks = source.as_opt::<Chunked>().expect("retained chunked source");
     let (rows, selected) = inputs.parent_and_child(parent, selected);
-    let chunk = rows[start]
+    let chunk = rows
+        .at(start)
         .map(|row| {
             chunks
                 .find_chunk_idx(row)
@@ -420,7 +421,8 @@ fn chunk(
     let mut end = start;
     selected.values.clear();
     while end < rows.len() {
-        let position = rows[end]
+        let position = rows
+            .at(end)
             .map(|row| chunks.find_chunk_idx(row).map_err(vortex_error))
             .transpose()?;
         if position.map(|(chunk, _)| chunk) != chunk {
@@ -519,10 +521,10 @@ pub(super) fn resume<'a, const RETAIN: bool>(
                     Some(row)
                         if variant
                             .core_storage()
-                            .is_valid(*row, &mut execution)
+                            .is_valid(row, &mut execution)
                             .map_err(vortex_error)? =>
                     {
-                        Some(*row)
+                        Some(row)
                     }
                     _ => None,
                 });

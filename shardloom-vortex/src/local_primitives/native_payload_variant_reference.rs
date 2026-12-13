@@ -246,7 +246,12 @@ pub(in crate::local_primitives::native_payload::copying::tests) fn copy<const RE
                 let metadata =
                     crate::native_payload_schema::reserve_metadata(child.dtype(), context)?;
                 let allocator = crate::owned_buffers::with_credit(allocator.clone(), metadata);
-                canonical_validation::validate(variant.core_storage(), child, rows, context)?;
+                canonical_validation::validate(
+                    variant.core_storage(),
+                    child,
+                    crate::local_primitives::native_payload::Rows::Indexed(rows),
+                    context,
+                )?;
                 copy_rows::<RETAIN>(
                     Some(child),
                     &visible.values,
@@ -293,7 +298,7 @@ pub(in crate::local_primitives::native_payload::copying::tests) fn copy<const RE
         return result_batch::copy_variant_constant::<RETAIN>(
             scalar,
             dtype,
-            rows,
+            crate::local_primitives::native_payload::Rows::Indexed(rows),
             allocator,
             context.memory(),
         );
@@ -357,7 +362,11 @@ fn copy_parquet<const RETAIN: bool>(
     let allocator = crate::owned_buffers::with_credit(allocator.clone(), metadata);
     // PreserveUnobserved is a numeric observation policy, not permission to
     // publish malformed Variant bytes or conflicting shredded fields.
-    validation::validate(&source, rows, context)?;
+    validation::validate(
+        &source,
+        crate::local_primitives::native_payload::Rows::Indexed(rows),
+        context,
+    )?;
     let copied = copy_rows::<RETAIN>(
         Some(&storage),
         rows,

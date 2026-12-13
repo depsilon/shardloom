@@ -47,64 +47,57 @@ fn record(
     )
 }
 
-pub(super) fn try_copy(
+pub(super) fn try_copy<'a>(
     array: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
-    if !matches!(dtype, DType::Utf8(_)) || indices.is_empty() {
+    let indices = indices.into();
+    let count = indices.map_or(array.len(), ArrayRef::len);
+    if !matches!(dtype, DType::Utf8(_)) || count == 0 {
         return Ok(None);
     }
     let Some(dictionary) = array.as_opt::<Dict>() else {
         return Ok(None);
     };
     let decline = |reason| {
-        record(
-            context,
-            indices.len(),
-            NativeIoDecisionOutcome::Declined,
-            reason,
-        )?;
+        record(context, count, NativeIoDecisionOutcome::Declined, reason)?;
         Ok(None)
     };
     if array.dtype().as_nonnullable() != dtype.as_nonnullable()
-        || (!dtype.is_nullable() && (array.dtype().is_nullable() || indices.dtype().is_nullable()))
-        || !matches!(indices.dtype(), DType::Primitive(PType::U64, _))
-        || !indices.is::<Primitive>()
-        || !indices.is_host()
+        || (!dtype.is_nullable()
+            && (array.dtype().is_nullable() || indices.is_some_and(|i| i.dtype().is_nullable())))
+        || indices.is_some_and(|i| {
+            !matches!(i.dtype(), DType::Primitive(PType::U64, _))
+                || !i.is::<Primitive>()
+                || !i.is_host()
+        })
     {
         return decline(NativeIoDecisionReason::RequiredValueEvaluation);
     }
     let domain = dictionary.values();
-    if domain.len() >= indices.len() {
+    let sparse = crate::local_primitives::dictionary_handoff::sparse_domain(domain.len(), count);
+    // Never execute a deferred code array merely to decide whether the new
+    // sparse representation is worthwhile.
+    if domain.len() >= count
+        && (!sparse
+            || count < 2
+            || super::numeric_gather::primitive_leaf(dictionary.codes()).is_none())
+    {
         return decline(NativeIoDecisionReason::RequiredRepresentationCopy);
     }
     let Some(metadata) = context.memory().try_reserve(METADATA_BYTES)? else {
         return decline(NativeIoDecisionReason::InsufficientHeadroom);
     };
-    let Some(mut mapping) = ReservedVec::try_with_capacity(context.memory(), domain.len())? else {
+    let Some(mut mapping) = Mapping::try_new(domain.len(), count, sparse, context)? else {
         return decline(NativeIoDecisionReason::InsufficientHeadroom);
     };
-    let Some(mut referenced) = ReservedVec::try_with_capacity(context.memory(), domain.len())?
-    else {
-        return decline(NativeIoDecisionReason::InsufficientHeadroom);
-    };
-    mapping.values.resize(domain.len(), UNSEEN);
     let selected = Selection::new(dictionary.codes(), indices, domain.len(), context)?;
-    for row in 0..indices.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let Some(code) = selected.code(row)? else {
-            continue;
-        };
-        if mapping.values[code] != UNSEEN {
-            continue;
-        }
-        mapping.values[code] = referenced.values.len();
-        referenced.values.push(code);
+    if !mapping.bind(&selected, context)? {
+        return decline(NativeIoDecisionReason::RequiredRepresentationCopy);
     }
+    let referenced = &mapping.referenced;
     // Select before canonicalization, exactly as the existing row copy does.
     // Executing the whole domain first could validate unused malformed text.
     // First-reference order preserves the selected-value error order.
@@ -112,7 +105,7 @@ pub(super) fn try_copy(
         Ok(Some(referenced.values[slot]))
     })?;
     let mut execution = context.native_session().create_execution_ctx();
-    let domain_values = super::select_column(domain, &domain_indices, dtype, &mut execution)?;
+    let domain_values = super::select_column(domain, Some(&domain_indices), dtype, &mut execution)?;
     let values = result_batch::VariableValues::try_new(&domain_values, &mut execution)?
         .ok_or_else(|| failed("dictionary gather requires selected native text values"))?;
     let allocator =
@@ -129,6 +122,15 @@ pub(super) fn try_copy(
             values.value(slot)
         },
     )?;
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|counts| {
+        counts.dictionary_selected_values += output_values.len() as u64;
+        counts.dictionary_value_bytes += output_values
+            .as_::<vortex::array::arrays::VarBin>()
+            .bytes()
+            .len() as u64;
+        counts.dictionary_mapping_bytes += mapping.capacity_bytes();
+    });
     // These are exactly the already observed, independently copied values.
     // Keep their checked native views so a later selection can compose codes
     // without re-expanding a row-sized text domain. No unused source value is
@@ -141,27 +143,106 @@ pub(super) fn try_copy(
         )
         .map_err(vortex_error)?
         .into_array();
-    let output_codes = selected.copy_codes(dtype, &mapping.values, &allocator, context)?;
+    let output_codes = selected.copy_codes(dtype, &mapping, &allocator, context)?;
     let output = DictArray::try_new(output_codes, output_values)
         .map_err(vortex_error)?
         .into_array();
     #[cfg(test)]
     crate::local_primitives::native_relational_join_cost::dictionary_copy(
-        indices.len(),
+        count,
         referenced.values.len(),
     );
     context.check_cancelled()?;
     record(
         context,
-        indices.len(),
+        count,
         NativeIoDecisionOutcome::Executed,
         NativeIoDecisionReason::OwnedRepresentation,
     )?;
     Ok(Some(output))
 }
 
+/// The lookup may be sorted, the receiving domain never is. Assign ordinal
+/// zero to the first referenced value, even when its physical code is large.
+struct Mapping {
+    keys: Option<ReservedVec<usize>>,
+    slots: ReservedVec<usize>,
+    referenced: ReservedVec<usize>,
+}
+
+impl Mapping {
+    fn try_new(
+        domain: usize,
+        rows: usize,
+        sparse: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let reserve = || ReservedVec::try_with_capacity(context.memory(), domain.min(rows));
+        let Some(mut slots) = reserve()? else {
+            return Ok(None);
+        };
+        let Some(referenced) = reserve()? else {
+            return Ok(None);
+        };
+        let keys = if sparse {
+            let Some(keys) = reserve()? else {
+                return Ok(None);
+            };
+            Some(keys)
+        } else {
+            None
+        };
+        slots.values.resize(domain.min(rows), UNSEEN);
+        Ok(Some(Self {
+            keys,
+            slots,
+            referenced,
+        }))
+    }
+
+    fn address(&self, code: usize) -> Result<usize> {
+        match &self.keys {
+            None => Ok(code),
+            Some(keys) => keys
+                .values
+                .binary_search(&code)
+                .map_err(|_| failed("selected dictionary code is missing from its mapping")),
+        }
+    }
+
+    fn bind(&mut self, selected: &Selection, context: &NativeExecutionContext<'_>) -> Result<bool> {
+        if let Some(keys) = &mut self.keys {
+            selected.visit(context, |code| keys.push(code))?;
+            let non_null = keys.values.len();
+            keys.values.sort_unstable();
+            keys.values.dedup();
+            context.check_cancelled()?;
+            if keys.values.len() == non_null {
+                return Ok(false);
+            }
+        }
+        selected.visit(context, |code| {
+            let slot = self.address(code)?;
+            if self.slots.values[slot] == UNSEEN {
+                self.slots.values[slot] = self.referenced.values.len();
+                self.referenced.values.push(code);
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    #[cfg(all(test, debug_assertions))]
+    fn capacity_bytes(&self) -> u64 {
+        let words = self.slots.values.capacity()
+            + self.referenced.values.capacity()
+            + self.keys.as_ref().map_or(0, |keys| keys.values.capacity());
+        (words * size_of::<usize>()) as u64
+    }
+}
+
 struct Selection {
-    indices: NativeNumericOwner,
+    indices: super::numeric_gather::Positions,
     codes: NativeNumericOwner,
     domain: usize,
 }
@@ -169,30 +250,12 @@ struct Selection {
 impl Selection {
     fn new(
         source_codes: &ArrayRef,
-        indices: &ArrayRef,
+        indices: Option<&ArrayRef>,
         domain: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         let mut execution = context.native_session().create_execution_ctx();
-        let indices = NativeNumericOwner::new(
-            indices
-                .as_opt::<Primitive>()
-                .expect("admitted indices")
-                .into_owned(),
-            &mut execution,
-        )?;
-        // Match the native selection boundary: all coordinates precede value
-        // access. Never interpret invalid selection or codes as an optional miss.
-        for (row, &position) in indices.primitive().as_slice::<u64>().iter().enumerate() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if indices.validity().value(row)
-                && usize::try_from(position).map_or(true, |position| position >= source_codes.len())
-            {
-                return Err(failed("gather index exceeds native input"));
-            }
-        }
+        let indices = super::numeric_gather::Positions::new(indices, source_codes.len(), context)?;
         let codes = source_codes
             .clone()
             .execute::<PrimitiveArray>(&mut execution)
@@ -210,11 +273,9 @@ impl Selection {
     }
 
     fn code(&self, row: usize) -> Result<Option<usize>> {
-        if !self.indices.validity().value(row) {
+        let Some(source) = self.indices.position(row)? else {
             return Ok(None);
-        }
-        let source = usize::try_from(self.indices.primitive().as_slice::<u64>()[row])
-            .map_err(vortex_error)?;
+        };
         let code = match self.codes.distinct_value(source)? {
             AggregateDistinctValue::Null => return Ok(None),
             AggregateDistinctValue::UInt64(code) => usize::try_from(code).map_err(vortex_error)?,
@@ -227,10 +288,26 @@ impl Selection {
         Ok(Some(code))
     }
 
+    fn visit(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        mut visit: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        for row in 0..self.indices.len {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if let Some(code) = self.code(row)? {
+                visit(code)?;
+            }
+        }
+        Ok(())
+    }
+
     fn copy_codes(
         &self,
         dtype: &DType,
-        mapping: &[usize],
+        mapping: &Mapping,
         allocator: &HostAllocatorRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
@@ -240,14 +317,16 @@ impl Selection {
             ($type:ty) => {
                 result_batch::build_numeric_column::<$type>(
                     &code_dtype,
-                    self.indices.primitive().len(),
+                    self.indices.len,
                     allocator,
                     |row| {
                         if row.is_multiple_of(1024) {
                             context.check_cancelled()?;
                         }
                         self.code(row)?
-                            .map(|code| mapping[code])
+                            .map(|code| mapping.address(code))
+                            .transpose()?
+                            .map(|slot| mapping.slots.values[slot])
                             .map(<$type>::try_from)
                             .transpose()
                             .map_err(vortex_error)

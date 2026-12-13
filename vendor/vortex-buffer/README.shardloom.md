@@ -1,5 +1,15 @@
 # ShardLoom Vortex buffer provider candidate
 
+## December 12 proof of a whole host allocation
+
+The local allocator can attach a typed owner and borrow it from the outermost
+buffer attachment. An opaque attachment still works and hides inner proofs.
+The accessor returns no owner through an export, reimport or unrecognized
+backing. A slice can share its parent's owner. The caller must separately
+verify the full allocation extent, pool and row mapping before reusing it.
+This extends the existing local patch with safe Rust. The upstream archive,
+license, ordered destruction and original opaque attachment API are unchanged.
+
 ## November 17 explicit retained buffer owners
 
 `Buffer::with_retained_owner` attaches a shared owner to the existing backing,

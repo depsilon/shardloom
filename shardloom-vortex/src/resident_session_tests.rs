@@ -26,6 +26,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_first_value(393_081)
+    }
+
+    fn with_first_value(first: u32) -> Self {
         let path = std::env::temp_dir().join(format!(
             "shardloom-resident-{}-{}",
             std::process::id(),
@@ -33,7 +37,7 @@ impl Fixture {
         ));
         std::fs::create_dir(&path).unwrap();
         let values = PrimitiveArray::new(
-            vec![393_081_u32, 912_778, 5_719, 194_797, 616_489],
+            vec![first, 912_778, 5_719, 194_797, 616_489],
             Validity::NonNullable,
         )
         .into_array();

@@ -4,6 +4,8 @@ use std::cell::RefCell;
 
 #[derive(Default, Debug, serde::Serialize)]
 pub(crate) struct Counts {
+    pub(crate) local_selection_capacity_bytes: u64,
+    pub(crate) take_index_bytes: u64,
     pub(crate) row_index_lookups: u64,
     pub(crate) row_index_probe_slots: u64,
     pub(crate) row_index_bucket_reads: u64,
@@ -71,6 +73,9 @@ pub(crate) struct Counts {
     pub(crate) numeric_output_copy_rows: u64,
     pub(crate) numeric_gather_direct_batches: u64,
     pub(crate) numeric_gather_direct_rows: u64,
+    pub(crate) dictionary_mapping_bytes: u64,
+    pub(crate) dictionary_selected_values: u64,
+    pub(crate) dictionary_value_bytes: u64,
     pub(crate) payload_numeric_validation_columns: u64,
     pub(crate) payload_numeric_validation_rows: u64,
     pub(crate) payload_variable_validation_columns: u64,
@@ -120,6 +125,11 @@ pub(crate) struct Counts {
     pub(crate) replay_captured_fragments: u64,
     pub(crate) replay_captured_rows: u64,
     pub(crate) join_output_rows: u64,
+    pub(crate) join_exact_membership_rows: u64,
+    pub(crate) join_build_ordinal_writes: u64,
+    pub(crate) join_probe_ordinal_writes: u64,
+    pub(crate) join_forwarded_columns: u64,
+    pub(crate) join_forwarded_capacity: u64,
     pub(crate) join_output_cells: u64,
     pub(crate) join_payload_validation_only_cells: u64,
     pub(crate) window_frame_bound_evaluations: u64,

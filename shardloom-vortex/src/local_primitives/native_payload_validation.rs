@@ -1,7 +1,7 @@
 //! Preserve streaming payload validation without retaining a copied population.
 
 use super::{
-    CopyPolicy, CopyState, NativeNumericOwner, ReservedVec, Value, check, copy_rows, result_batch,
+    CopyPolicy, CopyState, NativeNumericOwner, Rows, Value, check, copy_rows, result_batch,
     vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -31,15 +31,9 @@ pub(in crate::local_primitives) fn validate_record(
         let metadata = crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
         let allocator =
             crate::owned_buffers::with_credit(context.native_session().host_allocator(), metadata);
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(array.len())?;
-        for row in 0..array.len() {
-            check(row, context)?;
-            rows.values.push(Some(row));
-        }
         drop(copy_rows::<false>(
             Some(array),
-            &rows.values,
+            Rows::All(array.len()),
             array.dtype(),
             CopyState::unmeasured(CopyPolicy::ValidateValues),
             context,

@@ -638,6 +638,18 @@ impl NativeExecutionContext<'_> {
         &self.owner.memory
     }
 
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(super) fn scan_hits(
+        &self,
+        source: &Arc<SourceIdentity>,
+    ) -> super::source_segment_cache::ScanHits {
+        super::source_segment_cache::ScanHits::new(
+            &self.owner.source_segments,
+            source,
+            self.operation,
+        )
+    }
+
     #[cfg(feature = "vortex-local-primitives")]
     #[must_use]
     pub(crate) fn provider_background_workers(&self) -> usize {

@@ -556,3 +556,177 @@ fn source_facts_native_fastlanes_integer_dispatch_preserves_existing_semantics()
         }
     }
 }
+
+fn strict_cast(input: Expression, target_dtype: shardloom_core::LogicalDType) -> Expression {
+    Expression::new(
+        ExprId::new("convert").unwrap(),
+        ExpressionKind::Cast {
+            expr: Box::new(input),
+            target_dtype,
+        },
+    )
+}
+
+#[test]
+fn widening_alias_compares_the_original_encoded_column_and_preserves_nulls() {
+    use shardloom_core::LogicalDType;
+    use vortex::encodings::fastlanes::FoRData;
+    let values = [
+        Some(501u16),
+        Some(504),
+        None,
+        Some(500),
+        Some(507),
+        Some(503),
+        Some(501),
+        Some(505),
+    ];
+    let session = VortexSession::default();
+    let encoded = FoRData::encode(
+        PrimitiveArray::from_option_iter(values),
+        &mut session.create_execution_ctx(),
+    )
+    .unwrap();
+    let fixture = Fixture::new(
+        StructArray::new(
+            ["row_id", "value"].into(),
+            vec![
+                PrimitiveArray::from_iter(0i64..8).into_array(),
+                encoded.into_array(),
+            ],
+            values.len(),
+            Validity::NonNullable,
+        )
+        .into_array(),
+        values.len(),
+    );
+    for op in [
+        ComparisonOp::Eq,
+        ComparisonOp::NotEq,
+        ComparisonOp::Lt,
+        ComparisonOp::LtEq,
+        ComparisonOp::Gt,
+        ComparisonOp::GtEq,
+    ] {
+        let execute = |expr: Expression| {
+            let input = project(
+                fixture.scan(),
+                vec![("row_id", column("row_id")), ("alias", column("value"))],
+            );
+            let plan = project(
+                filter_expression(input, expr, op, ScalarValue::Int64(503)),
+                vec![("row_id", column("row_id"))],
+            );
+            prepare_relational(&plan, policy())
+                .unwrap()
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap()
+        };
+        let direct = execute(column("alias"));
+        assert!(observed(&direct, "for_calls") > 0);
+        assert!(!ids(&direct).contains(&2));
+        for target in [LogicalDType::Int64, LogicalDType::UInt64] {
+            let widened = execute(strict_cast(column("alias"), target));
+            assert_eq!(json_rows(&widened), json_rows(&direct));
+            assert!(widened.execution.native_io_certificate.is_certified());
+            assert_eq!(
+                observed(&widened, "for_calls"),
+                observed(&direct, "for_calls")
+            );
+            let reads = |result: &CollectedVortexRelational| {
+                let work = &result.execution.native_io_certificate.file_scans.sources[0];
+                (work.completed_read_bytes, work.completed_read_requests)
+            };
+            assert_eq!(reads(&widened), reads(&direct));
+        }
+    }
+}
+
+#[test]
+fn widening_predicate_can_reject_a_file_without_reading_any_values() {
+    use shardloom_core::LogicalDType;
+    let array = StructArray::new(
+        ["row_id", "n"].into(),
+        vec![
+            PrimitiveArray::from_iter(0i64..4).into_array(),
+            PrimitiveArray::from_option_iter([Some(-123i8), None, Some(19), Some(25)]).into_array(),
+        ],
+        4,
+        Validity::NonNullable,
+    )
+    .into_array();
+    let fixture = Fixture::with_strategy_statistics(
+        array,
+        4,
+        vec![],
+        super::super::super::super::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        vec![Stat::Min, Stat::Max, Stat::NullCount],
+    );
+    for expr in [column("n"), strict_cast(column("n"), LogicalDType::Int64)] {
+        let plan = project(
+            filter_expression(
+                fixture.scan(),
+                expr,
+                ComparisonOp::Gt,
+                ScalarValue::Int64(26),
+            ),
+            vec![("row_id", column("row_id"))],
+        );
+        let result = prepare_relational(&plan, policy())
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(ids(&result), Vec::<i64>::new());
+        let work = &result.execution.native_io_certificate.file_scans.sources[0];
+        assert_eq!(work.completed_read_bytes, 0);
+        assert_eq!(work.completed_read_requests, 0);
+    }
+}
+
+#[test]
+fn fallible_integer_conversion_cannot_hide_an_error_on_a_rejected_row() {
+    use shardloom_core::LogicalDType;
+    let values = PrimitiveArray::from_iter([1u64, u64::MAX, 2]).into_array();
+    let fixture = Fixture::new(single("n", values), 3);
+    let cast = || strict_cast(column("n"), LogicalDType::Int64);
+    let first_error = |plan: VortexRelationalPlan| {
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+        let error = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .err()
+            .unwrap();
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+        error.to_string()
+    };
+    let expected = first_error(project(fixture.scan(), vec![("value", cast())]));
+    assert!(expected.contains("cannot be converted"), "{expected}");
+    let rejected = filter_expression(
+        fixture.scan(),
+        cast(),
+        ComparisonOp::Eq,
+        ScalarValue::Int64(1),
+    );
+    assert_eq!(first_error(rejected), expected);
+    let tolerant = Expression::new(
+        ExprId::new("tolerant").unwrap(),
+        ExpressionKind::TryCast {
+            expr: Box::new(column("n")),
+            target_dtype: LogicalDType::Int64,
+        },
+    );
+    let plan = filter_expression(
+        fixture.scan(),
+        tolerant,
+        ComparisonOp::NotEq,
+        ScalarValue::Int64(1),
+    );
+    let result = prepare_relational(&plan, policy())
+        .unwrap()
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result), vec![serde_json::json!({"n": 2})]);
+}

@@ -14,7 +14,7 @@ use shardloom_core::{ColumnRef, PredicateExpr, Result};
 use shardloom_exec::live_memory::{LiveMemoryPool, LiveMemorySnapshot, MemoryLease};
 use vortex::{
     array::{buffer::BufferHandle, dtype::DType, memory::HostAllocatorRef},
-    buffer::{Alignment, ByteBuffer},
+    buffer::ByteBuffer,
     error::{SharedVortexResult, VortexError, VortexResult, vortex_err},
     layout::{
         DynLayout,
@@ -23,8 +23,10 @@ use vortex::{
     },
 };
 
-use super::resident_error;
-use crate::owned_buffers::{ReservedHostAllocator, is_owned_reservation_denial};
+use super::{resident_error, source_segment_cache::ScanHits};
+use crate::owned_buffers::{
+    ReservedHostAllocator, allocation_capacity, is_owned_reservation_denial, retain_credit,
+};
 
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_field_names)] // Each independent bound has explicit maximum semantics.
@@ -139,6 +141,7 @@ pub(crate) struct SegmentReuseCounters {
     pub(crate) completed_segments: u64,
     pub(crate) completed_segment_bytes: u64,
     pub(crate) copied_bytes: u64,
+    pub(crate) shared_session_bytes: u64,
     pub(crate) copy_nanos: u64,
     pub(crate) evictions: u64,
     pub(crate) pressure_bypasses: u64,
@@ -200,7 +203,7 @@ impl SegmentReuseSnapshot {
             .ok_or_else(|| resident_error("segment reuse summary is not an object"))?;
         let c = self.counters;
         object.insert("scan_segment_reuse".into(), serde_json::json!({
-            "scope": "one_prepared_execution;serialized_native_segment_bytes;known_owned_copy;no_decoded_or_answer_cache;generation_validated;optional_retention_bypasses_under_pressure",
+            "scope": "one_prepared_execution;serialized_native_segment_bytes;whole_session_buffer_or_owned_copy;no_decoded_or_answer_cache;generation_validated;optional_retention_bypasses_under_pressure",
             "admission_skipped": self.admission_skipped,
             "uncached_replays": self.uncached_replays,
             "discarded_attempt_nanos": self.discarded_attempt_nanos,
@@ -213,6 +216,7 @@ impl SegmentReuseSnapshot {
             "completed_segment_bytes": c.completed_segment_bytes,
             "completed_segment_bytes_scope": "logical_segment_completions_not_filesystem_or_device_reads",
             "copied_bytes": c.copied_bytes, "copy_nanos": c.copy_nanos,
+            "shared_session_bytes": c.shared_session_bytes,
             "copy_timing_scope": "direct_memcpy_only;allocation_and_admission_remain_in_query_wall",
             "evictions": c.evictions, "pressure_bypasses": c.pressure_bypasses,
             "entry_bypasses": c.entry_bypasses, "oversized_or_empty_bypasses": c.oversized_bypasses,
@@ -293,6 +297,7 @@ impl State {
 struct Inner {
     source: Arc<dyn SegmentSource>,
     validator: Arc<Validator>,
+    scan_hits: Option<ScanHits>,
     allocator: HostAllocatorRef,
     memory: LiveMemoryPool,
     retention: LiveMemoryPool,
@@ -313,14 +318,15 @@ impl ScanSegmentReuse {
         policy: SegmentReusePolicy,
         validator: impl Fn() -> VortexResult<()> + Send + Sync + 'static,
     ) -> Result<Self> {
-        Self::try_new(source, memory, policy, validator)?
+        Self::try_new(source, memory, policy, None, validator)?
             .ok_or_else(|| resident_error("test segment reuse table admission denied"))
     }
 
-    pub(crate) fn try_new(
+    pub(super) fn try_new(
         source: Arc<dyn SegmentSource>,
         memory: LiveMemoryPool,
         policy: SegmentReusePolicy,
+        scan_hits: Option<ScanHits>,
         validator: impl Fn() -> VortexResult<()> + Send + Sync + 'static,
     ) -> Result<Option<Self>> {
         if policy.max_entries == 0
@@ -351,6 +357,7 @@ impl ScanSegmentReuse {
         Ok(Some(Self(Arc::new(Inner {
             source,
             validator: Arc::new(validator),
+            scan_hits,
             allocator,
             memory,
             retention,
@@ -477,9 +484,9 @@ impl Inner {
             let mut guard = guard;
             let result = async {
                 let result = inner.read(id).await?;
-                let copied = inner.copy_for_retention(&result)?;
+                let retained = inner.retain(id, &result)?;
                 inner.validate()?;
-                if let Some(buffer) = copied {
+                if let Some(buffer) = retained {
                     let mut state = inner.lock()?;
                     if !state.closed && let Ok(index) = state.entries.binary_search_by_key(&id, |entry| entry.id)
                         && matches!(state.entries[index].value, EntryValue::Loading { token, .. } if token == accessed)
@@ -534,25 +541,18 @@ impl Inner {
         Ok(result)
     }
 
-    fn copy_for_retention(&self, result: &BufferHandle) -> VortexResult<Option<ByteBuffer>> {
+    fn retain(&self, id: SegmentId, result: &BufferHandle) -> VortexResult<Option<ByteBuffer>> {
         let Some(buffer) = result.as_host_opt() else {
             return Ok(None);
         };
-        // bytes::Bytes may discard empty owners; do not make an empty-owner claim.
+        // Empty segments cannot supply a nonempty shared range.
         if buffer.is_empty() || buffer.len() > self.policy.max_segment_bytes {
             self.lock()?.counters.oversized_bypasses += 1;
             return Ok(None);
         }
-        let capacity = buffer
-            .len()
-            .checked_add(
-                buffer
-                    .alignment()
-                    .max(Alignment::DEFAULT_ALIGNMENT)
-                    .as_usize(),
-            )
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| vortex_err!("segment retained allocation size overflow"))?;
+        let capacity = allocation_capacity(buffer.len(), buffer.alignment())?;
+        // Retain under the same scan bound whether sharing or copying. This
+        // lease follows every nonempty consumer slice, even after eviction.
         let lease = loop {
             if let Ok(lease) = self.retention.reserve(capacity) {
                 break lease;
@@ -563,6 +563,17 @@ impl Inner {
                 return Ok(None);
             }
         };
+        if let Some(hits) = &self.scan_hits
+            && let Some(whole) = hits.whole_buffer(id, buffer, capacity, &self.memory)?
+        {
+            let mut state = self.lock()?;
+            state.counters.shared_session_bytes = state
+                .counters
+                .shared_session_bytes
+                .checked_add(whole.len() as u64)
+                .ok_or_else(|| vortex_err!("segment shared byte counter overflow"))?;
+            return Ok(Some(retain_credit(whole, lease)));
+        }
         let mut copied = loop {
             match self.allocator.allocate(buffer.len(), buffer.alignment()) {
                 Ok(buffer) => break buffer,
@@ -580,12 +591,7 @@ impl Inner {
         copied.as_mut_slice().copy_from_slice(buffer.as_slice());
         let elapsed = u64::try_from(started.elapsed().as_nanos())
             .map_err(|_| vortex_err!("segment copy timing overflow"))?;
-        let alignment = copied.alignment();
-        let owner = RetainedBytes {
-            buffer: copied.freeze(),
-            _retention: lease,
-        };
-        let copied = ByteBuffer::from_bytes_aligned(bytes::Bytes::from_owner(owner), alignment);
+        let copied = retain_credit(copied.freeze(), lease);
         let mut state = self.lock()?;
         state.counters.copied_bytes = state
             .counters
@@ -598,18 +604,6 @@ impl Inner {
             .checked_add(elapsed)
             .ok_or_else(|| vortex_err!("segment copy timing counter overflow"))?;
         Ok(Some(copied))
-    }
-}
-
-// Both credits follow the final clone/slice, including after table eviction.
-struct RetainedBytes {
-    buffer: ByteBuffer,
-    _retention: MemoryLease,
-}
-
-impl AsRef<[u8]> for RetainedBytes {
-    fn as_ref(&self) -> &[u8] {
-        self.buffer.as_slice()
     }
 }
 

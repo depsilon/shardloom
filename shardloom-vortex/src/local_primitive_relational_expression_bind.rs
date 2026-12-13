@@ -149,7 +149,7 @@ impl Binder<'_> {
                 let (left, right) = comparison_operands(self, left, right)?;
                 (
                     DType::Bool(nullable(&left.dtype, &right.dtype)),
-                    Kind::Compare(left, *op, right),
+                    Expression::comparison(left, *op, right),
                 )
             }
             ExpressionKind::FunctionCall { name, args } => {

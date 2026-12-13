@@ -5,24 +5,43 @@ use shardloom_core::{
     PredicateProof, SegmentStats, StatValue, StatisticsExactness, prove_predicate_from_stats,
 };
 
+/// Table field IDs and physical names have already been resolved by the
+/// snapshot owner. A missing table proof must never consult names or Hive paths.
+#[derive(Clone, Copy)]
+pub(super) enum Mapping<'a> {
+    File(&'a [(String, Option<String>)]),
+    Table(&'a super::generic::FileMapping),
+}
+
 pub(super) fn excluded(
     metadata: &ArrowReaderMetadata,
     group: usize,
     predicate: &PredicateExpr,
     logical_schema: &arrow_schema::Schema,
-    partitions: &[(String, Option<String>)],
+    mapping: Mapping<'_>,
 ) -> bool {
     match predicate {
         PredicateExpr::AlwaysFalse => true,
         PredicateExpr::And(children) => children
             .iter()
-            .any(|child| excluded(metadata, group, child, logical_schema, partitions)),
+            .any(|child| excluded(metadata, group, child, logical_schema, mapping)),
         _ => {
             let Some(column) = predicate.column() else {
                 return false;
             };
             let Ok(rows) = u64::try_from(metadata.metadata().row_group(group).num_rows()) else {
                 return false;
+            };
+            let partitions = match mapping {
+                Mapping::Table(file) => {
+                    return logical_schema
+                        .index_of(column.as_str())
+                        .ok()
+                        .and_then(|index| file.constant(index))
+                        .and_then(|value| constant_stats(value, rows))
+                        .is_some_and(|stats| excluded_by_stats(predicate, &stats));
+                }
+                Mapping::File(partitions) => partitions,
             };
             // These facts come from admitted schema/partition mapping, not from
             // an absent statistics entry. Stored columns always use their own
@@ -82,6 +101,24 @@ pub(super) fn excluded(
             excluded_by_stats(predicate, &stats)
         }
     }
+}
+
+fn constant_stats(value: &shardloom_core::ScalarValue, rows: u64) -> Option<SegmentStats> {
+    use shardloom_core::ScalarValue;
+    let mut stats = SegmentStats::with_row_count(rows);
+    stats.exactness = StatisticsExactness::Exact;
+    stats.null_count = Some(if value.is_null() { rows } else { 0 });
+    if !value.is_null() {
+        // Keep both bounds within the existing 4 KiB per-field demand grant.
+        match value {
+            ScalarValue::Int64(_) | ScalarValue::Boolean(_) => {}
+            ScalarValue::Utf8(text) if text.len() <= 1024 => {}
+            _ => return None,
+        }
+        stats.min_value = Some(crate::query_primitive::primitive_scalar_literal(value).ok()?);
+        stats.max_value.clone_from(&stats.min_value);
+    }
+    Some(stats)
 }
 
 pub(super) fn mapped_stats(
@@ -166,5 +203,37 @@ fn bounds(statistics: &Statistics, dtype: &DataType) -> (Option<StatValue>, Opti
                 .map(|v| StatValue::Utf8(v.to_owned())),
         ),
         _ => (None, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shardloom_core::{ColumnRef, ComparisonOp, ScalarValue};
+
+    #[test]
+    fn singleton_proofs_are_typed_and_bounded() {
+        let not_equal = |value| PredicateExpr::Compare {
+            column: ColumnRef::new("partition").unwrap(),
+            op: ComparisonOp::NotEq,
+            value,
+        };
+        let stats = constant_stats(&ScalarValue::Int64(i64::MIN), 3).unwrap();
+        assert!(excluded_by_stats(
+            &not_equal(StatValue::Int64(i64::MIN)),
+            &stats
+        ));
+        assert!(!excluded_by_stats(
+            &not_equal(StatValue::Int64(i64::MAX)),
+            &stats
+        ));
+        let flag = constant_stats(&ScalarValue::Boolean(true), 3).unwrap();
+        assert!(excluded_by_stats(
+            &not_equal(StatValue::Boolean(true)),
+            &flag
+        ));
+        assert!(constant_stats(&ScalarValue::Float64(0.0), 3).is_none());
+        assert!(constant_stats(&ScalarValue::Utf8("x".repeat(1024)), 3).is_some());
+        assert!(constant_stats(&ScalarValue::Utf8("x".repeat(1025)), 3).is_none());
     }
 }

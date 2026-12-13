@@ -28,7 +28,7 @@ mod partition;
 #[path = "table/schema.rs"]
 mod schema;
 
-pub(super) use mapping::FileMapping;
+pub(in crate::universal_format_io::demanded) use mapping::FileMapping;
 use metadata::Metadata;
 
 #[derive(Clone, Copy)]
@@ -196,6 +196,10 @@ impl Snapshot {
             self.historical_fields.insert(id, field);
         }
         Ok(())
+    }
+
+    pub(super) fn has_deletes(&self) -> bool {
+        !self.deletes.is_empty()
     }
 
     pub(super) fn paths(&self) -> impl Iterator<Item = &Path> {

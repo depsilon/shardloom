@@ -32,6 +32,10 @@ use vortex::array::{
 mod copying;
 use copying::copy_rows;
 
+#[path = "native_payload_rows.rs"]
+mod rows;
+pub(super) use rows::Rows;
+
 #[path = "native_payload_storage.rs"]
 mod storage;
 pub(super) use storage::decimal_key;
@@ -150,11 +154,7 @@ pub(super) fn detach_with_policy(
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let indices =
-        super::native_relational_batch::index_array(array.len(), false, context, |row| {
-            Ok(Some(row))
-        })?;
-    take_record_with_policy(array, &indices, array.dtype(), policy, context)
+    take_record_with_policy(array, None, array.dtype(), policy, context)
 }
 
 /// Carry explicitly unobserved output fields without exempting their siblings
@@ -176,14 +176,10 @@ pub(super) fn detach_with_unobserved_fields(
     {
         return Err(failed("field copy policy exceeds its record"));
     }
-    let indices =
-        super::native_relational_batch::index_array(array.len(), false, context, |row| {
-            Ok(Some(row))
-        })?;
     let metadata = crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
     take_admitted::<true>(
         array,
-        &indices,
+        None,
         array.dtype(),
         CopyState {
             policy: CopyPolicy::ValidateValues,
@@ -204,16 +200,12 @@ pub(super) fn detach_with_scalar_count(
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<(ArrayRef, u64)> {
-    let indices =
-        super::native_relational_batch::index_array(array.len(), false, context, |row| {
-            Ok(Some(row))
-        })?;
-    take_record_with_scalar_count(array, &indices, array.dtype(), policy, context)
+    take_record_with_scalar_count(array, None, array.dtype(), policy, context)
 }
 
-pub(super) fn take_record_with_scalar_count(
+pub(super) fn take_record_with_scalar_count<'a>(
     array: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
@@ -222,7 +214,7 @@ pub(super) fn take_record_with_scalar_count(
     let scalars = Cell::new(0);
     let output = take_admitted::<true>(
         array,
-        indices,
+        indices.into(),
         dtype,
         CopyState {
             policy,
@@ -244,9 +236,9 @@ pub(super) fn take(
     take_with_policy(source, indices, dtype, CopyPolicy::ValidateValues, context)
 }
 
-pub(super) fn take_with_policy(
+pub(super) fn take_with_policy<'a>(
     source: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
@@ -256,7 +248,7 @@ pub(super) fn take_with_policy(
     let metadata = crate::native_payload_schema::reserve_metadata(dtype, context)?;
     take_admitted::<true>(
         source,
-        indices,
+        indices.into(),
         dtype,
         CopyState::unmeasured(policy),
         context,
@@ -274,9 +266,9 @@ pub(super) fn take_record(
     take_record_with_policy(source, indices, dtype, CopyPolicy::ValidateValues, context)
 }
 
-pub(super) fn take_record_with_policy(
+pub(super) fn take_record_with_policy<'a>(
     source: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
@@ -284,7 +276,7 @@ pub(super) fn take_record_with_policy(
     let metadata = crate::native_payload_schema::reserve_schema(dtype, context)?;
     take_admitted::<true>(
         source,
-        indices,
+        indices.into(),
         dtype,
         CopyState::unmeasured(policy),
         context,
@@ -294,16 +286,16 @@ pub(super) fn take_record_with_policy(
 
 /// Check exactly the selected payload in its existing visitation order while
 /// retaining no values. The source and selection keep their native owners.
-pub(super) fn validate_selection(
+pub(super) fn validate_selection<'a>(
     source: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     let metadata = crate::native_payload_schema::reserve_metadata(dtype, context)?;
     take_admitted::<false>(
         source,
-        indices,
+        indices.into(),
         dtype,
         CopyState::unmeasured(CopyPolicy::ValidateValues),
         context,
@@ -314,7 +306,7 @@ pub(super) fn validate_selection(
 
 fn take_admitted<const RETAIN: bool>(
     source: &ArrayRef,
-    indices: &ArrayRef,
+    indices: Option<&ArrayRef>,
     dtype: &DType,
     copy: CopyState<'_>,
     context: &NativeExecutionContext<'_>,
@@ -327,6 +319,17 @@ fn take_admitted<const RETAIN: bool>(
     }
     let allocator =
         crate::owned_buffers::with_credit(context.native_session().host_allocator(), metadata);
+    context.check_cancelled()?;
+    let Some(indices) = indices else {
+        return copy_rows::<RETAIN>(
+            Some(source),
+            Rows::All(source.len()),
+            dtype,
+            copy,
+            context,
+            &allocator,
+        );
+    };
     let mut execution = context.native_session().create_execution_ctx();
     let mut rows = ReservedVec::new(context.memory())?;
     rows.reserve(indices.len())?;
@@ -353,7 +356,14 @@ fn take_admitted<const RETAIN: bool>(
         };
         rows.values.push(index);
     }
-    copy_rows::<RETAIN>(Some(source), &rows.values, dtype, copy, context, &allocator)
+    copy_rows::<RETAIN>(
+        Some(source),
+        Rows::Indexed(&rows.values),
+        dtype,
+        copy,
+        context,
+        &allocator,
+    )
 }
 
 /// Typed empty/null output, including a missing outer-join side. Nonnullable
@@ -389,7 +399,7 @@ fn defaults_admitted(
     indices.values.resize(rows, None);
     copy_rows::<true>(
         None,
-        &indices.values,
+        Rows::Indexed(&indices.values),
         dtype,
         CopyState::unmeasured(CopyPolicy::ValidateValues),
         context,
@@ -492,7 +502,7 @@ fn validity<const RETAIN: bool>(
 #[allow(clippy::too_many_arguments)] // One existing selected leaf and its admitted owners.
 fn copy_leaf<const RETAIN: bool>(
     selected: Option<ArrayRef>,
-    rows: &[Option<usize>],
+    rows: Rows<'_>,
     dtype: &DType,
     copy: CopyState<'_>,
     context: &NativeExecutionContext<'_>,
@@ -539,7 +549,7 @@ fn copy_leaf<const RETAIN: bool>(
         .transpose()?;
     if !RETAIN
         && copy.policy == CopyPolicy::ValidateValues
-        && rows.iter().all(Option::is_some)
+        && rows.all_present()
         && let Some(selected) = &selected
         && validation::validate_typed_column(
             selected,
@@ -573,7 +583,7 @@ fn copy_leaf<const RETAIN: bool>(
                 counts.payload_validation_scalar_calls += 1;
             });
         }
-        let value = if rows[row].is_none() {
+        let value = if rows.at(row).is_none() {
             default_value(dtype)
         } else if let Some(numeric) = &numeric {
             numeric.stat_value(row).map(Value::from)

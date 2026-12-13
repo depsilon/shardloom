@@ -22,6 +22,7 @@ use vortex::{
         memory::HostMemorySessionExt as _,
         validity::Validity,
     },
+    buffer::Alignment,
     file::{OpenOptionsSessionExt as _, WriteOptionsSessionExt as _},
     io::session::RuntimeSessionExt as _,
     layout::{

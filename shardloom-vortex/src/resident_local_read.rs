@@ -23,6 +23,8 @@ use std::{
 pub(crate) struct LocalReadMetrics {
     pub(crate) requests: AtomicU64,
     pub(crate) bytes: AtomicU64,
+    #[cfg(test)]
+    pub(crate) completed_ranges: std::sync::OnceLock<std::sync::Mutex<Vec<(u64, u64)>>>,
 }
 
 #[derive(Clone)]
@@ -122,6 +124,10 @@ impl OwnedLocalRead {
             .read_at(&mut buffer[..length], start)
             .map_err(|error| resident_error(&error.to_string()))?;
         self.0.metrics.requests.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        if let Some(ranges) = self.0.metrics.completed_ranges.get() {
+            ranges.lock().unwrap().push((start, count as u64));
+        }
         self.0
             .metrics
             .bytes

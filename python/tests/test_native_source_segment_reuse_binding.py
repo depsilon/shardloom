@@ -145,13 +145,20 @@ class NativeSourceSegmentReuseTests(unittest.TestCase):
                                 self.assertEqual(int(fields[prefix + counter]), 0, counter)
                             completed = int(fields[prefix + "completed_segment_bytes"])
                             copied = int(fields[prefix + "copied_bytes"])
-                            # Sharing a proven owner may eventually eliminate
-                            # copies. Keep the bound without requiring waste.
+                            shared = int(fields[prefix + "shared_session_bytes"])
                             self.assertGreater(completed, 0)
-                            self.assertLessEqual(copied, completed)
-                            if len(reports) == 2:
+                            self.assertEqual(copied + shared, completed)
+                            if len(reports) == 1:
+                                self.assertEqual(shared, 0)
+                                self.assertEqual(report["sources"][0]["completed_read_bytes"], 684)
+                            else:
                                 served = report["sources"][0]["segment_reuse"]
+                                self.assertEqual(served["cross_call_hits"], 2)
+                                self.assertEqual(shared, 240)
+                                self.assertEqual(copied, 0)
                                 self.assertEqual(completed, served["cross_call_hit_segment_bytes"])
+                        elif len(reports) == 1:
+                            self.assertEqual(report["sources"][0]["completed_read_bytes"], 1128)
                     self.check_pair(*reports)
                     second = reports[1]["sources"][0]
                     self.assertEqual(second["completed_read_bytes"], 0)

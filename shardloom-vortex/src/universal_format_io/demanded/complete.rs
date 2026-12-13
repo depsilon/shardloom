@@ -194,7 +194,7 @@ impl LocalColumnarSource {
         let prepared = Arc::new(PreparedColumnarSource {
             source: Arc::clone(self),
             projection: (0..header.len()).collect(),
-            row_groups: self.prepare_row_groups(None, &[], cancellation)?,
+            row_groups: self.prepare_row_groups(None, &[], &[], cancellation)?,
             max_rows: None,
             metadata,
             region_selection: None,

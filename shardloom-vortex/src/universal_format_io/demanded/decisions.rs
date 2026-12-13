@@ -27,12 +27,9 @@ impl RegionSelection {
         if !demand.predicates.iter().any(Option::is_some) {
             return Ok(None);
         }
-        if !source.is_parquet()
-            && source
-                .other
-                .as_ref()
-                .is_none_or(|source| source.format != "orc")
-        {
+        if source.other.as_ref().is_some_and(|source| {
+            !matches!(source.format, "parquet" | "orc") || source.has_deletes()
+        }) {
             return Ok(Some(Self::Unavailable));
         }
         let excluded = source

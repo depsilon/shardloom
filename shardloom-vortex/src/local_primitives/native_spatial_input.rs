@@ -1,6 +1,6 @@
 //! Selected coordinate/offset views. No decoded geometry collection is built.
 
-use super::{NativeNumericOwner, native_list, result_batch, vortex_error};
+use super::{NativeNumericOwner, native_list, vortex_error};
 use crate::{
     native_spatial::{
         Kind,
@@ -322,31 +322,17 @@ impl Row {
 
 pub(super) fn validate_selection(
     source: Option<&ArrayRef>,
-    rows: &[Option<usize>],
+    rows: super::native_payload::Rows<'_>,
     kind: Kind,
     context: &NativeExecutionContext<'_>,
     allocator: &vortex::array::memory::HostAllocatorRef,
 ) -> Result<()> {
-    use super::result_batch::Value;
-    use vortex::array::dtype::{Nullability, PType};
     context.check_cancelled()?;
-    if !rows.iter().any(Option::is_some) {
+    if !rows.any_present() {
         return Ok(());
     }
     let source = source.ok_or_else(|| failed("spatial source is absent"))?;
-    let indices = result_batch::build_column(
-        &DType::Primitive(
-            PType::U64,
-            Nullability::from(rows.iter().any(Option::is_none)),
-        ),
-        rows.len(),
-        allocator,
-        |row| {
-            check(row, context)?;
-            Ok(rows[row].map_or(Value::Null, |index| Value::UInt(index as u64)))
-        },
-    )?;
-    let column = Column::from_storage(source.take(indices).map_err(vortex_error)?, kind, context)?;
+    let column = Column::from_storage(rows.select(source, context, allocator)?, kind, context)?;
     for index in 0..rows.len() {
         column.row(index, context)?.validate(context)?;
     }

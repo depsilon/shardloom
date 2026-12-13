@@ -324,7 +324,7 @@ impl ColumnarReader {
                     group.index,
                     pred,
                     &logical_schema,
-                    file.partitions,
+                    super::statistics::Mapping::File(file.partitions),
                 )
             {
                 self.row_groups_pruned += 1;
@@ -337,7 +337,7 @@ impl ColumnarReader {
                     group.index,
                     pred,
                     &logical_schema,
-                    file.partitions,
+                    super::statistics::Mapping::File(file.partitions),
                 )
             {
                 self.row_groups_pruned += 1;
@@ -568,7 +568,7 @@ impl ColumnarReader {
                     (
                         Some((
                             parquet::arrow::arrow_reader::RowSelection::from_consecutive_ranges(
-                                stage1.surviving_ranges.iter().cloned(),
+                                stage1.surviving_ranges.value().iter().cloned(),
                                 total,
                             ),
                             stage1.survivors,

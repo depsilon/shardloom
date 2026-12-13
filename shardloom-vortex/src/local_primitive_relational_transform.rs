@@ -566,14 +566,7 @@ fn filter_rows(
     // including lazy/fallible branches and nullable Boolean projections.
     let predicate =
         native_relational_expression::keys(&predicate.evaluate(array, context)?, context)?;
-    let mut rows = LocalSelection::new(array.len(), context)?;
-    for row in 0..array.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if predicate.cell(row)? == KeyCell::Boolean(true) {
-            rows.push(row)?;
-        }
-    }
-    Ok(rows)
+    LocalSelection::from_predicate(array.len(), context, |row| {
+        Ok(predicate.cell(row)? == KeyCell::Boolean(true))
+    })
 }

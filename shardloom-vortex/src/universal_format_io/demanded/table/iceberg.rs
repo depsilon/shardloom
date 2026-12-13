@@ -129,7 +129,16 @@ pub(super) fn read(
     let mut manifests = Vec::new();
     if let Some(list) = selected.get("manifest-list").and_then(Value::as_str) {
         let path = metadata::local_path(&snapshot.root, list)?;
-        let list = snapshot.metadata.records(&path, "avro")?;
+        let identity = snapshot.metadata.identity(&path)?;
+        let mut file_counts = false;
+        let list = snapshot.metadata.held_records(
+            &identity,
+            "avro",
+            Some(&mut |schema| {
+                file_counts = has_file_counts(schema, memory)?;
+                Ok(())
+            }),
+        )?;
         for row in &list.value().rows {
             let content = row.get("content").map_or(Ok(0), |v| {
                 v.as_u64()
@@ -154,6 +163,11 @@ pub(super) fn read(
                     "Iceberg manifest sequence exceeds selected snapshot",
                 ));
             }
+            if let Some(minimum) = row.get("min_sequence_number").filter(|v| !v.is_null())
+                && minimum.as_u64().is_none_or(|minimum| minimum > sequence)
+            {
+                return Err(failed("invalid Iceberg minimum manifest sequence"));
+            }
             let name = metadata::string(row, "manifest_path")?;
             snapshot.metadata.retain(name.len() as u64 * 4 + 512)?;
             manifests.push(Manifest {
@@ -162,6 +176,7 @@ pub(super) fn read(
                 content,
                 sequence,
                 bytes: Some(metadata::unsigned(row, "manifest_length")?),
+                empty: file_counts && no_live_files(row)?,
             });
         }
     } else if version == 1 {
@@ -176,6 +191,7 @@ pub(super) fn read(
                 content: 0,
                 sequence: 0,
                 bytes: None,
+                empty: false,
             });
         }
     } else {
@@ -187,18 +203,27 @@ pub(super) fn read(
     for manifest in manifests {
         cancellation.check()?;
         let path = metadata::local_path(&snapshot.root, &manifest.path)?;
+        let identity = snapshot.metadata.identity(&path)?;
         if manifest
             .bytes
-            .is_some_and(|bytes| std::fs::metadata(&path).is_ok_and(|v| v.len() != bytes))
+            .is_some_and(|bytes| bytes != identity.generation.len)
         {
             return Err(failed("Iceberg manifest size differs from manifest list"));
         }
-        if !seen.insert(path.clone()) {
+        if !seen.insert(path) {
             return Err(failed(
                 "Iceberg snapshot references a manifest more than once",
             ));
         }
-        let entries = snapshot.metadata.records(&path, "avro")?;
+        if manifest.empty {
+            if !specs.contains_key(&manifest.spec) {
+                return Err(failed(
+                    "Iceberg manifest references an unknown partition spec",
+                ));
+            }
+            continue;
+        }
+        let entries = snapshot.metadata.held_records(&identity, "avro", None)?;
         let properties = &entries.value().properties;
         let file_version: u32 = properties
             .get("format-version")
@@ -414,6 +439,68 @@ struct Manifest {
     content: u64,
     sequence: u64,
     bytes: Option<u64>,
+    empty: bool,
+}
+
+/// File counts belong to Iceberg field IDs 504 and 505. A matching column
+/// name from a different schema cannot authorize dropping a whole manifest.
+/// Unknown declarations or insufficient scratch retain the ordinary reader.
+fn has_file_counts(schema: &[u8], memory: &LiveMemoryPool) -> Result<bool> {
+    let bytes = (schema.len() as u64)
+        .saturating_mul(32)
+        .saturating_add(8192);
+    let Some(_scratch) = memory.try_reserve(bytes)? else {
+        return Ok(false);
+    };
+    let Ok(document) = serde_json::from_slice::<Value>(schema) else {
+        return Ok(false);
+    };
+    let Some(fields) = document.get("fields").and_then(Value::as_array) else {
+        return Ok(false);
+    };
+    for (id, name) in [(504, "added_files_count"), (505, "existing_files_count")] {
+        let mut matching = fields
+            .iter()
+            .filter(|field| field["name"] == name || field["field-id"] == id);
+        let Some(field) = matching.next() else {
+            return Ok(false);
+        };
+        let dtype = &field["type"];
+        if matching.next().is_some() || field["name"] != name || field["field-id"] != id
+            || !(dtype == "int" || dtype.as_array().is_some_and(|types|
+                matches!(&types[..], [a, b] if (a == "int" && b == "null") || (a == "null" && b == "int"))
+            ))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A null or absent count means a manifest may contain live entries. Deleted
+/// entries alone contribute neither data rows nor active delete files.
+fn no_live_files(row: &Value) -> Result<bool> {
+    let count = |name| match row.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| failed("invalid Iceberg manifest file count")),
+    };
+    if (count("added_files_count")?, count("existing_files_count")?) != (Some(0), Some(0)) {
+        return Ok(false);
+    }
+    for name in ["added_rows_count", "existing_rows_count"] {
+        if row
+            .get(name)
+            .is_some_and(|v| !v.is_null() && v.as_u64() != Some(0))
+        {
+            return Err(failed(
+                "Iceberg empty file counts conflict with live row counts",
+            ));
+        }
+    }
+    Ok(true)
 }
 
 fn partition_specs(table: &Value, version: u32) -> Result<BTreeMap<i64, Vec<Value>>> {

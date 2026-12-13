@@ -1,7 +1,7 @@
 //! Session-owned immutable native segments, independent of an operation reader.
 
 use super::{SourceIdentity, resident_error};
-use crate::owned_buffers::ReservedHostAllocator;
+use crate::owned_buffers::{ReservedHostAllocator, allocation_capacity, retain_credit};
 use shardloom_core::{Result, native_file_scan::NativeSourceSegmentCacheSnapshot};
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease, OptionalMemoryReclaimer};
 use std::sync::{
@@ -10,7 +10,7 @@ use std::sync::{
 };
 use vortex::{
     array::buffer::BufferHandle,
-    buffer::{Alignment, ByteBuffer},
+    buffer::ByteBuffer,
     error::{VortexResult, vortex_err},
     layout::segments::SegmentId,
 };
@@ -23,6 +23,7 @@ struct Entry {
     source: Weak<SourceIdentity>,
     segment: SegmentId,
     buffer: ByteBuffer,
+    capacity: u64,
     accessed: u64,
     operation: u64,
     completed: bool,
@@ -246,16 +247,7 @@ impl Store {
         if input.is_empty() || input.len() > MAX_SEGMENT_BYTES {
             return Ok(CopyOutcome::default());
         }
-        let capacity = input
-            .len()
-            .checked_add(
-                input
-                    .alignment()
-                    .max(Alignment::DEFAULT_ALIGNMENT)
-                    .as_usize(),
-            )
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| vortex_err!("native segment cache allocation overflow"))?;
+        let capacity = allocation_capacity(input.len(), input.alignment())?;
         let Some(retained) = self.reserve_copy(source, segment, operation, epoch, capacity)? else {
             return Ok(CopyOutcome::default());
         };
@@ -267,14 +259,7 @@ impl Store {
             return Ok(CopyOutcome::default());
         };
         output.as_mut_slice().copy_from_slice(input.as_slice());
-        let alignment = output.alignment();
-        let buffer = ByteBuffer::from_bytes_aligned_with_owner(
-            bytes::Bytes::from_owner(Retained {
-                buffer: output.freeze(),
-                _retention: retained,
-            }),
-            alignment,
-        );
+        let buffer = retain_credit(output.freeze(), retained);
         let mut outcome = CopyOutcome {
             copied_bytes: input.len() as u64,
             stored: false,
@@ -302,6 +287,7 @@ impl Store {
             source: owner,
             segment,
             buffer,
+            capacity,
             accessed,
             operation,
             completed: false,
@@ -514,13 +500,54 @@ impl OptionalMemoryReclaimer for Store {
     }
 }
 
-struct Retained {
-    buffer: ByteBuffer,
-    _retention: MemoryLease,
+/// The provider returns an opaque `BufferHandle`. Only the store that created
+/// a complete allocation can vouch for its capacity and exact visible range.
+pub(super) struct ScanHits {
+    store: Arc<Store>,
+    source: Weak<SourceIdentity>,
+    operation: u64,
 }
-impl AsRef<[u8]> for Retained {
-    fn as_ref(&self) -> &[u8] {
-        self.buffer.as_slice()
+
+impl ScanHits {
+    pub(super) fn new(store: &Arc<Store>, source: &Arc<SourceIdentity>, operation: u64) -> Self {
+        Self {
+            store: Arc::clone(store),
+            source: Arc::downgrade(source),
+            operation,
+        }
+    }
+
+    /// Return the store's own clone, never a view supplied by the caller.
+    /// Both buffers are live during comparison. Eviction or another operation
+    /// taking over the entry simply leaves the ordinary bounded copy in place.
+    pub(super) fn whole_buffer(
+        &self,
+        segment: SegmentId,
+        received: &ByteBuffer,
+        capacity: u64,
+        memory: &LiveMemoryPool,
+    ) -> VortexResult<Option<ByteBuffer>> {
+        if !self.store.memory.owns_same_pool(memory) {
+            return Ok(None);
+        }
+        let Some(_source) = self.source.upgrade() else {
+            return Ok(None);
+        };
+        let state = self.store.lock()?;
+        Ok(state
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.completed
+                    && entry.operation != self.operation
+                    && entry.accessed_operation == self.operation
+                    && entry.segment == segment
+                    && entry.source.ptr_eq(&self.source)
+                    && entry.capacity == capacity
+                    && entry.buffer.alignment() == received.alignment()
+                    && std::ptr::eq(entry.buffer.as_slice(), received.as_slice())
+            })
+            .map(|entry| entry.buffer.clone()))
     }
 }
 

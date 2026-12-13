@@ -1,8 +1,8 @@
 //! Matched source references enter the existing group, state and finalizer.
 
 use super::{
-    Aggregate, Function, GroupOrdinals, KeyColumn, NativeExecutionContext, Result, Spec, failed,
-    update, update_integer_parts, update_numeric_parts,
+    Aggregate, Function, GroupOrdinals, KeyColumn, NativeExecutionContext, Result, Spec,
+    accumulate_numeric, failed, update,
 };
 use crate::local_primitives::{
     native_numeric_owner::NativeNumericOwner,
@@ -88,40 +88,29 @@ impl Aggregate<'_> {
                     Some(rows),
                     context,
                 )?;
+            } else if measure.function == Function::Count {
+                // Input::validate has already checked every selected cell,
+                // including floating inputs and hidden join fields, in order.
+                ordinals.count_runs(
+                    measure.column.is_some(),
+                    owner.map(NativeNumericOwner::validity),
+                    Some(rows),
+                    context,
+                    |group, run| {
+                        run.apply(&mut self.states.values[group * width + measure_index].count)
+                    },
+                )?;
             } else if matches!(measure.function, Function::Sum | Function::Avg) {
                 let owner = owner.ok_or_else(|| failed("matched numeric measure is absent"))?;
-                if owner.is_integer() {
-                    owner.visit_selected_integer(rows, |row, value| {
-                        if row.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
-                        if let Some(value) = value {
-                            let index = ordinals.at(row) * width + measure_index;
-                            let state = &mut self.states.values[index];
-                            update_integer_parts(&mut state.count, &mut state.sum, value)?;
-                        }
-                        Ok(())
-                    })?;
-                } else {
-                    owner.visit_selected_numeric(rows, |row, value, integer| {
-                        if row.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
-                        if let Some(value) = value {
-                            let index = ordinals.at(row) * width + measure_index;
-                            let state = &mut self.states.values[index];
-                            update_numeric_parts(
-                                &mut state.count,
-                                &mut state.sum,
-                                &mut state.specials,
-                                value,
-                                integer,
-                                context.float_policy(),
-                            )?;
-                        }
-                        Ok(())
-                    })?;
-                }
+                accumulate_numeric(
+                    &mut self.states.values,
+                    &ordinals,
+                    width,
+                    measure_index,
+                    owner,
+                    Some(rows),
+                    context,
+                )?;
             } else {
                 for (row, group) in ordinals.iter() {
                     if row.is_multiple_of(1024) {

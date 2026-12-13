@@ -35,6 +35,7 @@ pub(super) mod schema;
 use decoder::Decoder;
 #[path = "table.rs"]
 mod table;
+pub(super) use table::FileMapping;
 
 type TextFactory<'a> =
     dyn Fn(&Path, &LiveMemoryPool, &CancellationToken) -> Result<Arc<TextSource>> + 'a;
@@ -49,6 +50,23 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(super) fn has_deletes(&self) -> bool {
+        self.table
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.has_deletes())
+    }
+
+    pub(super) fn table_mapping(&self, index: usize, projection: &[usize]) -> Option<&FileMapping> {
+        // A visible row offset can depend on deletes in earlier files.
+        if self.has_deletes() {
+            return None;
+        }
+        let file = self.files.get(index)?;
+        file.table
+            .as_ref()
+            .filter(|mapping| mapping.permits_exclusion(&self.schema, &file.schema, projection))
+    }
+
     pub(super) fn row_count_hint(&self, cancellation: &CancellationToken) -> Result<Option<usize>> {
         if self.table.is_some() {
             return Ok(None);
@@ -208,6 +226,7 @@ fn admit_collection_with_table(
     let mut fingerprint_read_bytes = 0_u64;
     let mut content_fingerprints = Vec::new();
     let mut row_groups_total = 0_usize;
+    let mut table_rows = 0_u64;
     for collected in &collection.files {
         cancellation.check()?;
         credit.resize(add(
@@ -352,7 +371,9 @@ fn admit_collection_with_table(
                 files.len(),
                 &discovered,
                 rows,
+                table_rows,
             )?);
+            table_rows = add(table_rows, rows)?;
         } else {
             let discovered = schema::with_partitions(&discovered, &collected.partitions)?;
             schema = Some(schema::merge(
@@ -615,7 +636,6 @@ pub(super) struct Reader {
     batch_rows: usize,
     active_region: Option<super::SourceGroup>,
     region_rows: u64,
-    file_row_offset: u64,
     row_groups_read: usize,
     rows: u64,
     decoded_rows: u64,
@@ -636,7 +656,6 @@ impl Reader {
             batch_rows: super::batch_work::MAX_ROWS,
             active_region: None,
             region_rows: 0,
-            file_row_offset: 0,
             row_groups_read: 0,
             rows: 0,
             decoded_rows: 0,
@@ -786,13 +805,15 @@ impl Reader {
                             Ok::<_, shardloom_core::ShardLoomError>(batch.slice(0, rows))
                         })?
                     };
-                    let physical_first = add(self.file_row_offset, self.region_rows)?;
-                    let first = if source.table.is_some() {
+                    // Physical coordinates include earlier files and skipped groups.
+                    // Only deletes compress the visible source sequence.
+                    let physical_first = self.active_region.map_or(Ok(self.rows), |region| {
+                        add(region.first_row, self.region_rows)
+                    })?;
+                    let first = if source.has_deletes() {
                         self.rows
                     } else {
-                        self.active_region.map_or(Ok(self.rows), |region| {
-                            add(region.first_row, self.region_rows)
-                        })?
+                        physical_first
                     };
                     self.region_rows = add(self.region_rows, rows as u64)?;
                     if self
@@ -908,18 +929,6 @@ impl Reader {
             } else {
                 schema::local_projection(&file.schema, &source.schema, &prepared.projection)
             };
-            self.file_row_offset =
-                if let (Some(metadata), Some(region)) = (&file.parquet, self.active_region) {
-                    (0..region.index).try_fold(0_u64, |sum, index| {
-                        add(
-                            sum,
-                            u64::try_from(metadata.metadata().row_group(index).num_rows())
-                                .map_err(failed)?,
-                        )
-                    })?
-                } else {
-                    0
-                };
             let input = open(Arc::clone(&file.identity))?;
             self.cost = if matches!(source.format, "parquet" | "orc" | "avro") {
                 let physical = file.schema.project(&projection).map_err(failed)?;

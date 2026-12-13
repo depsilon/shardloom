@@ -1,5 +1,176 @@
 use super::*;
 
+#[cfg(debug_assertions)]
+#[test]
+fn set_alignment_owns_cast_values_without_an_identity_index() {
+    use crate::local_primitives::{logical_field_from_native_array, native_relational_observation};
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let source = [
+        (
+            "entity".to_owned(),
+            DType::Primitive(PType::U64, Nullability::Nullable),
+        ),
+        (
+            "amount".to_owned(),
+            DType::Primitive(PType::U32, Nullability::NonNullable),
+        ),
+    ];
+    let target = [
+        ("id".to_owned(), source[0].1.clone()),
+        (
+            "value".to_owned(),
+            DType::Primitive(PType::U64, Nullability::Nullable),
+        ),
+    ];
+    let out = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input = keyed(&[Some(42), None, Some(1)], &[u32::MAX, 0, 14]);
+            let obs = native_relational_observation::Session::start();
+            let output = cast_batch(&input, &source, &target, context)?;
+            assert_eq!(obs.finish().take_index_bytes, 0);
+            assert_eq!(output.len(), input.len());
+            assert_eq!(
+                cast_batch(&input.slice(0..0).unwrap(), &source, &target, context)?.len(),
+                0
+            );
+            let explicit = native_relational_observation::Session::start();
+            let indices = index_array(3, false, context, |i| Ok(Some([1, 1, 0][i])))?;
+            let gathered = crate::local_primitives::native_relational_batch::take_column(
+                &logical_field_from_native_array(&input, "entity")?,
+                &indices,
+                &source[0].1,
+                context,
+            )?;
+            assert_eq!(explicit.finish().take_index_bytes, 3 * 8);
+            let mut exec = context.native_session().create_execution_ctx();
+            assert!(gathered.execute_scalar(0, &mut exec).unwrap().is_null());
+            assert!(gathered.execute_scalar(1, &mut exec).unwrap().is_null());
+            assert_eq!(
+                gathered
+                    .execute_scalar(2, &mut exec)
+                    .unwrap()
+                    .as_primitive()
+                    .as_::<u64>(),
+                Some(42)
+            );
+            Ok(output)
+        })
+        .unwrap();
+    drop(session);
+    let native = VortexSession::default();
+    let mut exec = native.create_execution_ctx();
+    for ((name, dtype), expected) in target.iter().zip([
+        [Some(42u64), None, Some(1)],
+        [Some(u64::from(u32::MAX)), Some(0), Some(14)],
+    ]) {
+        let column = logical_field_from_native_array(&out, name).unwrap();
+        assert_eq!(column.dtype(), dtype);
+        for (row, value) in expected.into_iter().enumerate() {
+            assert_eq!(
+                column
+                    .execute_scalar(row, &mut exec)
+                    .unwrap()
+                    .as_primitive()
+                    .as_::<u64>(),
+                value
+            );
+        }
+    }
+    let retained = logical_field_from_native_array(&out, "id").unwrap();
+    drop((out, exec, native));
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(retained);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn set_alignment_keeps_nested_identity_until_a_parent_masks_a_child() {
+    use crate::local_primitives::{native_payload, native_relational_observation};
+    use vortex::array::arrays::BoolArray;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut exec = context.native_session().create_execution_ctx();
+            for hidden in [false, true] {
+                let child = PrimitiveArray::from_iter([
+                    5.0f64,
+                    if hidden { f64::INFINITY } else { -7.0 },
+                    11.0,
+                ])
+                .into_array();
+                let record = StructArray::try_new(
+                    FieldNames::from(["x"]),
+                    vec![child],
+                    3,
+                    if hidden {
+                        Validity::Array(BoolArray::from_iter([true, false, true]).into_array())
+                    } else {
+                        Validity::NonNullable
+                    },
+                )
+                .unwrap()
+                .into_array();
+                let fields = [("record".to_owned(), record.dtype().clone())];
+                let input = StructArray::from_fields(&[("record", record)])
+                    .unwrap()
+                    .into_array();
+                for detach in [false, true] {
+                    let obs = native_relational_observation::Session::start();
+                    let output = if detach {
+                        native_payload::detach(&input, context)?
+                    } else {
+                        cast_batch(&input, &fields, &fields, context)?
+                    };
+                    assert_eq!(obs.finish().take_index_bytes, if hidden { 24 } else { 0 });
+                    assert_eq!(input.dtype(), output.dtype());
+                    for row in 0..input.len() {
+                        assert_eq!(
+                            input.execute_scalar(row, &mut exec).unwrap(),
+                            output.execute_scalar(row, &mut exec).unwrap()
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn set_alignment_has_no_row_scratch_with_an_exact_output_grant() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let rows = 8192;
+    let input =
+        StructArray::from_fields(&[("id", PrimitiveArray::from_iter(0..rows as u64).into_array())])
+            .unwrap()
+            .into_array();
+    let fields = [(
+        "id".to_owned(),
+        DType::Primitive(PType::U64, Nullability::NonNullable),
+    )];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let before = context.memory().snapshot();
+            // Allow bounded column metadata alongside a single payload. There
+            // is no space to keep an extra index or uncredited parent copy.
+            let available = rows as u64 * 8 + 4096;
+            let _occupied = context
+                .memory()
+                .reserve(before.limit_bytes - before.reserved_bytes - available)?;
+            let out = cast_batch(&input, &fields, &fields, context)?;
+            assert_eq!(out.len(), rows);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
 #[test]
 fn native_selection_preserves_values_nulls_and_row_order() {
     let input = keyed(&[Some(11), None, Some(29), Some(41)], &[5, 6, 7, 8]);

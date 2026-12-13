@@ -1,7 +1,7 @@
 //! Selected vector relations without densifying coordinates or reconstructing codes.
 
 use super::{
-    NativeExecutionContext, NativeNumericOwner, Value, check, failed, native_list, result_batch,
+    NativeExecutionContext, NativeNumericOwner, check, failed, native_list, result_batch,
     vortex_error,
 };
 use crate::native_vector::{Kind, Metadata};
@@ -9,7 +9,6 @@ use shardloom_core::Result;
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
     arrays::{PrimitiveArray, StructArray, struct_::StructArrayExt as _},
-    dtype::{DType, Nullability, PType},
     memory::HostAllocatorRef,
 };
 use vortex::mask::Mask;
@@ -50,13 +49,13 @@ fn numeric_range(
 
 pub(super) fn validate_selection(
     source: Option<&ArrayRef>,
-    rows: &[Option<usize>],
+    rows: super::Rows<'_>,
     metadata: &Metadata,
     context: &NativeExecutionContext<'_>,
     allocator: &HostAllocatorRef,
 ) -> Result<()> {
     context.check_cancelled()?;
-    if !rows.iter().any(Option::is_some) {
+    if !rows.any_present() {
         return Ok(());
     }
     let source = source.ok_or_else(|| failed("vector source is absent"))?;
@@ -69,19 +68,9 @@ pub(super) fn validate_selection(
         .and_then(|n| u64::try_from(n).ok())
         .ok_or_else(|| failed("vector selection admission overflow"))?;
     let _selection = context.memory().reserve(bytes)?;
-    let indices = result_batch::build_column(
-        &DType::Primitive(
-            PType::U64,
-            Nullability::from(rows.iter().any(Option::is_none)),
-        ),
-        rows.len(),
-        allocator,
-        |row| Ok(rows[row].map_or(Value::Null, |index| Value::UInt(index as u64))),
-    )?;
     let mut execution = context.native_session().create_execution_ctx();
-    let selected = source
-        .take(indices)
-        .map_err(vortex_error)?
+    let selected = rows
+        .select(source, context, allocator)?
         .execute::<StructArray>(&mut execution)
         .map_err(vortex_error)?;
     let valid = selected
@@ -110,7 +99,7 @@ fn list(
 
 fn validate_sparse(
     selected: &StructArray,
-    rows: &[Option<usize>],
+    rows: super::Rows<'_>,
     valid: &Mask,
     metadata: &Metadata,
     execution: &mut ExecutionCtx,
@@ -160,7 +149,7 @@ fn validate_sparse(
 
 fn validate_quantized(
     selected: &StructArray,
-    rows: &[Option<usize>],
+    rows: super::Rows<'_>,
     valid: &Mask,
     metadata: &Metadata,
     execution: &mut ExecutionCtx,

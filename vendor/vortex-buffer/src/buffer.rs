@@ -3,6 +3,7 @@
 // Modified by ShardLoom on 2026-10-24: opt-in preservation of explicit Bytes
 // owners for empty buffers and Arrow/Bytes conversions without changing
 // ordinary empty-slice semantics.
+// Modified by ShardLoom on 2026-12-12: opt-in typed outer owner inspection.
 
 use std::any::type_name;
 use std::cmp::Ordering;
@@ -28,6 +29,7 @@ use crate::BufferBacking;
 use crate::BufferMut;
 use crate::ByteBuffer;
 use crate::debug::TruncatedDebug;
+use crate::retained_owner::Attachment;
 use crate::trusted_len::TrustedLen;
 
 /// An immutable buffer of items of `T`.
@@ -121,7 +123,29 @@ impl<T> Buffer<T> {
     /// conversions and nonempty slices retain them; ordinary empty slices may
     /// still detach. Explicitly owned empty buffers retain the owner as well.
     /// The retained buffer cannot be recovered by `try_into_mut`.
-    pub fn with_retained_owner(mut self, owner: Arc<dyn Send + Sync>) -> Self {
+    pub fn with_retained_owner(self, owner: Arc<dyn Send + Sync>) -> Self {
+        self.attach(Attachment::Opaque(owner))
+    }
+
+    /// As [`Buffer::with_retained_owner`], with borrowed access to this owner
+    /// while it is the outermost attachment.
+    pub fn with_typed_retained_owner(self, owner: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        self.attach(Attachment::Typed(owner))
+    }
+
+    /// Inspect only the outer attachment. A nonempty slice shares the same
+    /// owner, so matching its type alone does not establish a complete view.
+    pub fn retained_owner<O: std::any::Any>(&self) -> Option<&O> {
+        let BufferBacking::Retained(retained) = self.backing.as_deref()? else {
+            return None;
+        };
+        match retained.owner.as_ref()? {
+            Attachment::Typed(owner) => owner.downcast_ref(),
+            Attachment::Opaque(_) => None,
+        }
+    }
+
+    fn attach(mut self, owner: Attachment) -> Self {
         self.backing = Some(Arc::new(BufferBacking::Retained(
             crate::retained_owner::RetainedBufferOwner {
                 backing: self.backing.take(),
