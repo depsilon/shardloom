@@ -249,9 +249,7 @@ fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases
             let PreparedRoot::Bound(root) = &prepared.root else {
                 panic!("bound plan")
             };
-            let NodeKind::FileKernel(kernel) = &root.kind else {
-                panic!("projection kernel")
-            };
+            assert!(root.is_file_projection());
             let range = ProbeRuntimeFilter {
                 probe_columns: vec![alias.into()],
                 empty_build: false,
@@ -262,14 +260,21 @@ fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases
                 }),
                 bloom: None,
             };
+            let filters = [range];
+            let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
+            assert_eq!(path.probes[0].probe_columns, ["entity"]);
             assert_eq!(
-                prepared.file_kernel_should_unwrap_for_probe_filters(
-                    &kernel.declaration,
-                    &root.fields,
-                    &[range]
-                ),
+                std::ptr::eq(path.probes.as_ptr(), filters.as_ptr()),
+                alias == "entity"
+            );
+            assert_eq!(
+                path.use_probe_scan(),
                 selective,
                 "flat={flat} alias={alias}"
+            );
+            assert_eq!(
+                matches!(path.file_probe, scan::FileProbe::Narrow(_)),
+                selective
             );
             let empty = ProbeRuntimeFilter {
                 probe_columns: vec![alias.into()],
@@ -277,11 +282,20 @@ fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases
                 key_predicate: None,
                 bloom: None,
             };
-            assert!(prepared.file_kernel_should_unwrap_for_probe_filters(
-                &kernel.declaration,
-                &root.fields,
-                &[empty]
-            ));
+            let filters = [empty];
+            let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
+            assert!(path.use_probe_scan());
+            assert!(matches!(path.file_probe, scan::FileProbe::Exclude));
+
+            // Failure to map one component drops that entire composite probe
+            // without suppressing the next independently proven filter.
+            let mut missing = filters[0].clone();
+            missing.probe_columns.push("absent".into());
+            let both = [missing, filters[0].clone()];
+            let path = source_path::ScanPath::build(&prepared, root, &both).unwrap();
+            assert_eq!(path.probes.len(), 1);
+            assert_eq!(path.probes[0].probe_columns, ["entity"]);
+            assert!(matches!(path.file_probe, scan::FileProbe::Exclude));
         }
     }
 }
@@ -301,6 +315,20 @@ fn native_pipeline_long_flat_alias_chain_is_lowered_without_rebuilding_a_tree() 
     let plan = transforms(fixture.scan(), stages, true);
     let prepared = prepare_relational(&plan, policy()).unwrap();
     assert!(prepared.root_has_file_kernel());
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        panic!("bound projection")
+    };
+    let filters = [
+        crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter {
+            probe_columns: vec![name.into()],
+            empty_build: true,
+            key_predicate: None,
+            bloom: None,
+        },
+    ];
+    let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
+    assert!(std::ptr::eq(path.probes.as_ptr(), filters.as_ptr()));
+    assert!(matches!(path.file_probe, scan::FileProbe::Exclude));
     let initial = prepared.snapshot().reserved_without_source_segment_cache();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())

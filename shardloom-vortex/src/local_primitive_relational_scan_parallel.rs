@@ -11,58 +11,16 @@ use super::super::{
 use super::batch_input::parallel as parquet;
 use super::{
     ArrayRef, DType, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
-    NativeExecutionContext, Node, NodeKind, PipelineKind, PipelineStage, PreparedVortexRelational,
-    PreparedVortexSource, Result, ScanSource, add, failed, ranges, scan,
-    source_path::{self, Probes, Step},
+    NativeExecutionContext, Node, PipelineKind, PipelineStage, PreparedVortexRelational,
+    PreparedVortexSource, Result, ScanSource, failed, ranges, scan,
+    source_path::{self, ScanPath, Step},
 };
 use std::{ops::Range, sync::Arc};
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
 const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
-struct SourceChain<'n, 'p> {
-    source: &'n ScanSource,
-    plan: &'n LocalVortexScanPlan,
-    columns: &'n [String],
-    fields: &'n [(String, DType)],
-    residual: Option<&'n MaterializedPredicateEvaluator>,
-    finite_float_predicate: bool,
-    steps: Vec<Step<'n>>,
-    probes: Probes<'p>,
-}
-
-impl<'n, 'p> SourceChain<'n, 'p> {
-    fn build(input: &'n Node, probes: &'p [ProbeRuntimeFilter]) -> Option<Self> {
-        let mut probes = Probes::Borrowed(probes);
-        let mut steps = Vec::new();
-        let source = source_path::walk(&input.kind, &input.fields, |step| {
-            step.propagate(&mut probes);
-            steps.push(step);
-            Some(())
-        })?;
-        let NodeKind::Scan {
-            source: target,
-            plan,
-            columns,
-            residual,
-            finite_float_predicate,
-            ..
-        } = source.kind
-        else {
-            return None;
-        };
-        Some(Self {
-            source: target,
-            plan,
-            columns,
-            fields: source.fields,
-            residual: residual.as_ref(),
-            finite_float_predicate: *finite_float_predicate,
-            steps,
-            probes,
-        })
-    }
-
+impl ScanPath<'_, '_> {
     // The declaration owns the compiled expressions. Workers need only
     // their handles and the output names for each admitted step.
     fn worker_transforms(&self) -> Vec<PipelineStage> {
@@ -84,15 +42,6 @@ impl<'n, 'p> SourceChain<'n, 'p> {
         }
         transforms
     }
-
-    fn record_projections(&self, metrics: &Metrics<'_>) -> Result<()> {
-        for step in &self.steps {
-            if let Step::ProjectionKernel = step {
-                metrics.pipeline.record_projection_scan()?;
-            }
-        }
-        Ok(())
-    }
 }
 
 enum Target<'a> {
@@ -109,7 +58,7 @@ struct Admitted<'a> {
     transforms: Vec<PipelineStage>,
 }
 
-impl SourceChain<'_, '_> {
+impl ScanPath<'_, '_> {
     fn admit<'a>(
         &self,
         prepared: &'a PreparedVortexRelational,
@@ -118,10 +67,12 @@ impl SourceChain<'_, '_> {
     ) -> Result<Option<Admitted<'a>>> {
         #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
         let _ = metrics;
-        let vortex = |rows: u64, dtype: &DType| {
-            if scan::empty_probe(dtype, self.residual.is_some(), &self.probes) {
-                return Ok(None);
-            }
+        if self.plan.source_order_limit.is_some()
+            || matches!(self.file_probe, scan::FileProbe::Exclude)
+        {
+            return Ok(None);
+        }
+        let vortex = |rows: u64| {
             let splits = usize::try_from(rows.div_ceil(SPLIT_ROWS)).unwrap_or(usize::MAX);
             ranges::admit(
                 &prepared.session,
@@ -135,14 +86,15 @@ impl SourceChain<'_, '_> {
         let Some((ranges, target)) = (match self.source {
             ScanSource::File(index) => {
                 let file = &prepared.sources[*index];
-                vortex(file.file().row_count(), file.dtype())?
-                    .map(|ranges| (ranges, Target::File(file)))
+                vortex(file.file().row_count())?.map(|ranges| (ranges, Target::File(file)))
             }
             #[cfg(feature = "vortex-write")]
             ScanSource::OwnedArray { index, .. } => {
                 let owned = &prepared.owned_array_sources[*index].1;
-                vortex(owned.row_count(), owned.dtype())?
-                    .map(|ranges| (ranges, Target::Owned(owned)))
+                if scan::empty_probe(owned.dtype(), self.residual.is_some(), &self.probes) {
+                    return Ok(None);
+                }
+                vortex(owned.row_count())?.map(|ranges| (ranges, Target::Owned(owned)))
             }
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
             ScanSource::Batch { index, projection } => {
@@ -178,7 +130,7 @@ struct WorkerScan {
     columns: Vec<String>,
     fields: Vec<(String, DType)>,
     residual: Option<MaterializedPredicateEvaluator>,
-    probes: Vec<ProbeRuntimeFilter>,
+    probes: Arc<[ProbeRuntimeFilter]>,
     scan_rows: usize,
     batch_rows: usize,
 }
@@ -261,15 +213,15 @@ impl WorkerScan {
             probes: &self.probes,
             batch_rows: self.batch_rows,
         };
-        let mut apply = |mut array| {
-            for stage in &self.transforms {
-                context.check_cancelled()?;
-                let Some(selected) = stage.apply_expression(&array, context)? else {
-                    return Ok(());
-                };
-                array = selected;
-            }
-            consume(array)
+        let mut apply = |array| {
+            source_path::apply(
+                self.transforms
+                    .iter()
+                    .map(|stage| Step::pipeline(stage).expect("worker transforms are row-local")),
+                array,
+                context,
+                consume,
+            )
         };
         let mut accept = |array| delivery.accept(&array, context, &mut read.counts, &mut apply);
         match reader {
@@ -391,7 +343,7 @@ impl Admitted<'_> {
     #[allow(clippy::too_many_arguments)]
     fn execute<O: Operator>(
         self,
-        chain: &SourceChain<'_, '_>,
+        chain: &ScanPath<'_, '_>,
         prepared: &PreparedVortexRelational,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
@@ -414,7 +366,11 @@ impl Admitted<'_> {
                 fields: chain.fields.to_vec(),
                 columns: chain.columns.to_vec(),
                 residual: chain.residual.cloned(),
-                probes: chain.probes.to_vec(),
+                probes: match &reader {
+                    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                    Reader::Batch(input) => input.probes(),
+                    _ => Arc::from(chain.probes.as_ref()),
+                },
                 scan_rows: scan::scan_batch_rows(metrics, batch_rows),
                 batch_rows,
             };
@@ -447,15 +403,20 @@ impl Admitted<'_> {
         };
         match target {
             Target::File(source) => {
-                let updated = scan::file_plan(source, chain.plan, &chain.probes)?;
-                let plan = updated.as_ref().unwrap_or(chain.plan);
-                scan::with_file(source, plan, context, metrics, |file, ctx| {
-                    Ok(run(Reader::File(file.clone(), Box::new(plan.clone())), ctx)?.delivered)
-                })?;
+                scan::with_file(
+                    source,
+                    chain.plan,
+                    &chain.file_probe,
+                    context,
+                    metrics,
+                    |file, plan, ctx| {
+                        Ok(run(Reader::File(file.clone(), Box::new(plan.clone())), ctx)?.delivered)
+                    },
+                )?;
             }
             #[cfg(feature = "vortex-write")]
             Target::Owned(source) => {
-                let updated = scan::owned_plan(source, chain.plan, &chain.probes)?;
+                let updated = scan::owned_plan(source, chain.plan, &chain.probes);
                 let plan = updated.as_ref().unwrap_or(chain.plan);
                 scan::with_owned(source, plan, true, context, metrics, || {
                     let totals = run(Reader::Owned(source.clone(), plan.clone()), context)?;
@@ -472,10 +433,7 @@ impl Admitted<'_> {
                 })?;
             }
         }
-        if chain.finite_float_predicate {
-            add(&metrics.pipeline.finite_float_scans, 1)?;
-        }
-        chain.record_projections(metrics)
+        chain.finish(metrics)
     }
 }
 
@@ -492,7 +450,7 @@ pub(super) fn run_parallel_aggregate(
         return Ok(None);
     }
 
-    let Some(chain) = SourceChain::build(input, &[]) else {
+    let Some(chain) = ScanPath::build(prepared, input, &[]) else {
         return Ok(None);
     };
     // A borrowed producer must release its batch on the consuming thread.
@@ -558,26 +516,25 @@ pub(super) fn run_parallel_aggregate(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_run_parallel_join<'a>(
     prepared: &PreparedVortexRelational,
-    left: &Node,
+    input: &source_path::Input<'_, '_>,
     join: Join<'a>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
-    left_filters: &[ProbeRuntimeFilter],
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<Option<Join<'a>>> {
     if context.cpu_lanes() <= 1 {
         return Ok(Some(join));
     }
-    let Some(chain) = SourceChain::build(left, left_filters) else {
+    let Some(chain) = input.scan.as_ref() else {
         return Ok(Some(join));
     };
     let Some(admitted) = chain.admit(prepared, context, metrics)? else {
         return Ok(Some(join));
     };
-    let join = Arc::new(join.into_shared(&left.fields, context)?);
+    let join = Arc::new(join.into_shared(&input.node.fields, context)?);
     admitted.execute(
-        &chain,
+        chain,
         prepared,
         context,
         metrics,

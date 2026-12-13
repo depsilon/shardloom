@@ -1,7 +1,7 @@
 //! Streaming expression/projection/filter/range and retained native ordering.
 
 use super::super::native_relational_keys::Cell as KeyCell;
-use super::source_path::{self, Probes, Step};
+use super::source_path::{self, Step};
 use super::{
     ArrayRef, FieldNames, LocalSelection, Metrics, NativeExecutionContext, Node, NodeKind,
     PipelineKind, PipelineStage, PreparedVortexRelational, ReservedVec, Result, StructArray,
@@ -79,19 +79,9 @@ impl PipelineStage {
         array: &ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<ArrayRef>> {
-        match &self.kind {
-            PipelineKind::Project(expressions) => {
-                project_array(&self.fields, expressions, array, context).map(Some)
-            }
-            PipelineKind::Filter(predicate) => {
-                filter_array(predicate, &self.fields, array, context)
-            }
-            PipelineKind::Limit { .. }
-            | PipelineKind::Observe(_)
-            | PipelineKind::ApplicationBatch(_) => {
-                Err(failed("stateful pipeline stage requires ordered execution"))
-            }
-        }
+        Step::pipeline(self)
+            .ok_or_else(|| failed("stateful pipeline stage requires ordered execution"))?
+            .apply(array, context)
     }
 }
 
@@ -126,8 +116,7 @@ impl PreparedVortexRelational {
     ) -> Result<()> {
         match kind {
             NodeKind::Project { input, expressions } => {
-                let mut child_filters = Probes::Borrowed(probe_filters);
-                Step::Project(fields, expressions).propagate(&mut child_filters);
+                let child_filters = Step::Project(fields, expressions).probes(probe_filters);
                 self.run_with_probe_filters(
                     input,
                     context,
@@ -140,8 +129,7 @@ impl PreparedVortexRelational {
             }
             NodeKind::Filter { input, predicate } => {
                 let recipe = predicate.filter_recipe();
-                let mut child_filters = Probes::Borrowed(probe_filters);
-                Step::Filter(fields, predicate).propagate(&mut child_filters);
+                let child_filters = Step::Filter(fields, predicate).probes(probe_filters);
                 if let NodeKind::Retained(binding) = input.semantic_kind()
                     && !binding.definition.recursive()
                 {

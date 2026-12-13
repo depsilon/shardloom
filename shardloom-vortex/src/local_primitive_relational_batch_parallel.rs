@@ -451,6 +451,12 @@ impl Completion {
 }
 
 impl OperatorInput {
+    pub(in crate::local_primitives::prepared_relational) fn probes(
+        &self,
+    ) -> Arc<[ProbeRuntimeFilter]> {
+        Arc::clone(&self.groups.probes)
+    }
+
     pub(in crate::local_primitives::prepared_relational) fn read(
         &self,
         range: Range<usize>,

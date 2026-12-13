@@ -104,20 +104,34 @@ pub(crate) struct ProbeRuntimeFilter {
 
 impl ProbeRuntimeFilter {
     pub(crate) fn remap(&self, mut map: impl FnMut(&str) -> Option<String>) -> Option<Self> {
-        let mut probe_columns = Vec::with_capacity(self.probe_columns.len());
-        for column in &self.probe_columns {
-            probe_columns.push(map(column)?);
-        }
-        let key_predicate = self
-            .key_predicate
-            .as_ref()
-            .and_then(|predicate| remap_predicate(predicate, &mut map));
-        Some(Self {
+        let columns = self
+            .probe_columns
+            .iter()
+            .map(|column| map(column))
+            .collect::<Option<_>>()?;
+        Some(self.with_columns(columns))
+    }
+
+    /// The predicate and the Bloom filter refer to the same ordered keys.
+    /// Reuse the resolved names, including repeated bounds on a single key.
+    pub(crate) fn with_columns(&self, probe_columns: Vec<String>) -> Self {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| counts.source_probe_remaps += 1);
+        debug_assert_eq!(self.probe_columns.len(), probe_columns.len());
+        let key_predicate = self.key_predicate.as_ref().and_then(|predicate| {
+            remap_predicate(predicate, &mut |name| {
+                self.probe_columns
+                    .iter()
+                    .position(|key| key == name)
+                    .map(|index| probe_columns[index].clone())
+            })
+        });
+        Self {
             probe_columns,
             empty_build: self.empty_build,
             key_predicate,
             bloom: self.bloom.clone(),
-        })
+        }
     }
 }
 

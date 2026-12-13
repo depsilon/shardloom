@@ -2000,44 +2000,33 @@ impl PreparedVortexRelational {
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
         context.check_cancelled()?;
-        native_pipeline::record_operator(metrics)?;
-        self.run_node_kind(
-            Some(node),
-            &node.kind,
-            &node.fields,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            probe_filters,
-            consume,
-        )
+        let input = source_path::Input::resolve(self, node, probe_filters, false);
+        self.run_input(&input, context, metrics, batch_rows, parameter, consume)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn run_node_kind(
+    fn run_input(
         &self,
-        node: Option<&Node>,
-        kind: &NodeKind,
-        fields: &[(String, DType)],
+        input: &source_path::Input<'_, '_>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
         parameter: Option<&ArrayRef>,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        native_pipeline::record_operator(metrics)?;
+        if let Some(path) = &input.scan
+            && (path.steps.is_empty() || path.use_probe_scan())
+        {
+            return scan::run(path, self, context, metrics, batch_rows, consume);
+        }
+        let node = input.node;
+        let kind = &node.kind;
+        let fields = &node.fields;
+        let probe_filters = input.filters;
         match kind {
-            NodeKind::FileKernel(kernel) => self.run_file_kernel_node(
-                kernel,
-                fields,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                probe_filters,
-                consume,
-            ),
+            NodeKind::FileKernel(kernel) => {
+                Self::run_file_kernel_node(kernel, context, metrics, batch_rows, consume)
+            }
             NodeKind::Unary { input, operation } => self.run_unary_node(
                 input, operation, context, metrics, batch_rows, parameter, consume,
             ),
@@ -2080,15 +2069,7 @@ impl PreparedVortexRelational {
                 probe_filters,
                 consume,
             ),
-            NodeKind::Scan { .. } => self.run_scan_node(
-                kind,
-                fields,
-                context,
-                metrics,
-                batch_rows,
-                probe_filters,
-                consume,
-            ),
+            NodeKind::Scan { .. } => unreachable!("direct scans resolve at the input boundary"),
             NodeKind::Join { left, right, spec } => self.run_join_node(
                 left,
                 right,
@@ -2120,69 +2101,22 @@ impl PreparedVortexRelational {
                 probe_filters,
                 consume,
             ),
-            _ => self.run_aux_node_kind(
-                node, kind, fields, context, metrics, batch_rows, parameter, consume,
-            ),
+            _ => self.run_aux_node_kind(node, context, metrics, batch_rows, parameter, consume),
         }
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn run_scan_node(
-        &self,
-        kind: &NodeKind,
-        fields: &[(String, DType)],
-        context: &NativeExecutionContext<'_>,
-        metrics: &Metrics<'_>,
-        batch_rows: usize,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<()> {
-        let NodeKind::Scan {
-            source,
-            plan,
-            columns,
-            residual,
-            finite_float_predicate,
-            ..
-        } = kind
-        else {
-            unreachable!("run_scan_node requires NodeKind::Scan")
-        };
-        scan::run(
-            source,
-            &self.sources,
-            #[cfg(feature = "vortex-write")]
-            &self.owned_array_sources,
-            plan,
-            columns,
-            residual.as_ref(),
-            probe_filters,
-            fields,
-            context,
-            metrics,
-            batch_rows,
-            consume,
-        )?;
-        if *finite_float_predicate {
-            add(&metrics.pipeline.finite_float_scans, 1)?;
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn run_aux_node_kind(
         &self,
-        node: Option<&Node>,
-        kind: &NodeKind,
-        fields: &[(String, DType)],
+        node: &Node,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
         parameter: Option<&ArrayRef>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        let kind = &node.kind;
+        let fields = &node.fields;
         match kind {
             NodeKind::Unadmitted => Err(failed(
                 "native_pipeline_missing_operator: no native implementation was admitted",
@@ -2217,64 +2151,33 @@ impl PreparedVortexRelational {
             NodeKind::Outer => {
                 let array = parameter.ok_or_else(|| failed("outer row binding is absent"))?;
                 if array.len() != 1
-                    || array.dtype() != &DType::struct_(fields.to_vec(), Nullability::NonNullable)
+                    || array.dtype() != &DType::struct_(fields.clone(), Nullability::NonNullable)
                 {
                     return Err(failed("outer row binding changed its prepared schema"));
                 }
                 consume(array.clone())
             }
-            NodeKind::Subquery { .. } => self.run_subquery(
-                node.ok_or_else(|| failed("subquery node is absent"))?,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                consume,
-            ),
+            NodeKind::Subquery { .. } => {
+                self.run_subquery(node, context, metrics, batch_rows, parameter, consume)
+            }
             NodeKind::GapFill { input, spec } => self.run_gap_fill_node(
                 input, spec, context, metrics, batch_rows, parameter, consume,
             ),
             NodeKind::Window { input, spec } => self.run_window_node(
                 input, spec, context, metrics, batch_rows, parameter, consume,
             ),
-            _ => unreachable!("all other NodeKind variants dispatch directly in run_node_kind"),
+            _ => unreachable!("all other NodeKind variants dispatch directly in run_input"),
         }
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn run_file_kernel_node(
-        &self,
         kernel: &native_pipeline::FileKernel,
-        fields: &[(String, DType)],
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
-        parameter: Option<&ArrayRef>,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        if !probe_filters.is_empty()
-            && kernel.operation.is_projection()
-            && self.file_kernel_should_unwrap_for_probe_filters(
-                &kernel.declaration,
-                fields,
-                probe_filters,
-            )
-        {
-            self.run_node_kind(
-                None,
-                &kernel.declaration,
-                fields,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                probe_filters,
-                consume,
-            )?;
-            return metrics.pipeline.record_projection_scan();
-        }
         let executed = kernel
             .operation
             .consume(context, metrics, batch_rows, consume)?;
@@ -2712,16 +2615,12 @@ impl PreparedVortexRelational {
         let join_cost_active = join_cost::is_active();
         #[cfg(not(test))]
         let join_cost_active = false;
-        let mut join = if parameter.is_none() && !join_cost_active {
+        context.check_cancelled()?;
+        let try_workers = context.cpu_lanes() > 1 && parameter.is_none() && !join_cost_active;
+        let input = source_path::Input::resolve(self, left, &left_filters, try_workers);
+        let mut join = if try_workers {
             match scan_parallel::try_run_parallel_join(
-                self,
-                left,
-                join,
-                context,
-                metrics,
-                batch_rows,
-                &left_filters,
-                consume,
+                self, &input, join, context, metrics, batch_rows, consume,
             )? {
                 Some(returned) => returned,
                 None => return Ok(()),
@@ -2731,13 +2630,12 @@ impl PreparedVortexRelational {
         };
         #[cfg(test)]
         let probe_input_cost = cost.scope(JoinPhase::ProbeInput);
-        self.run_with_probe_filters(
-            left,
+        self.run_input(
+            &input,
             context,
             metrics,
             batch_rows,
             parameter,
-            &left_filters,
             &mut |array| {
                 #[cfg(test)]
                 cost.input(false, array.len());

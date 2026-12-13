@@ -189,54 +189,82 @@ pub(super) fn has_infallible_empty_build(
     })
 }
 
-pub(super) fn admitted_runtime_predicate(
-    probe_filters: &[ProbeRuntimeFilter],
-    source_dtype: &DType,
-) -> Option<PredicateExpr> {
-    let mut combined: Option<PredicateExpr> = None;
-    for filter in probe_filters {
-        let Some(pred) = &filter.key_predicate else {
-            continue;
-        };
-        if super::provider::predicate_preserves_typed_semantics(pred, source_dtype)
-            && super::super::predicate_to_vortex_expr(
-                pred,
-                source_dtype,
-                super::super::VortexQueryPrimitiveKind::FilterAndProject,
-            )
-            .is_ok()
-        {
-            combined = Some(super::provider::conjoin(combined, pred.clone()));
-        }
-    }
-    combined
+/// A runtime key predicate and its admitted Vortex expression are one fact.
+/// Retain the compiled expression while checking file statistics.
+struct RuntimePredicate {
+    predicate: PredicateExpr,
+    expression: vortex::array::expr::Expression,
 }
 
-pub(super) fn plan_with_runtime_predicate(
+impl RuntimePredicate {
+    fn compile(
+        predicate: &PredicateExpr,
+        dtype: &DType,
+    ) -> Result<vortex::array::expr::Expression> {
+        super::super::predicate_to_vortex_expr(
+            predicate,
+            dtype,
+            super::super::VortexQueryPrimitiveKind::FilterAndProject,
+        )
+    }
+
+    fn admit(probes: &[ProbeRuntimeFilter], dtype: &DType) -> Option<Self> {
+        let mut combined = None;
+        let expressions = probes.iter().filter_map(|probe| {
+            let predicate = probe.key_predicate.as_ref()?;
+            if !super::provider::predicate_preserves_typed_semantics(predicate, dtype) {
+                return None;
+            }
+            let expression = Self::compile(predicate, dtype).ok()?;
+            combined = Some(super::provider::conjoin(combined.take(), predicate.clone()));
+            Some(expression)
+        });
+        let expression = vortex::array::expr::and_collect(expressions)?;
+        Some(Self {
+            predicate: combined?,
+            expression,
+        })
+    }
+
+    fn apply(self, plan: &LocalVortexScanPlan) -> LocalVortexScanPlan {
+        let mut updated = plan.clone();
+        updated.filter = Some(match updated.filter.take() {
+            Some(prior) => vortex::array::expr::and_collect(
+                vortex::expr::forms::conjuncts(&prior)
+                    .into_iter()
+                    .chain(std::iter::once(self.expression)),
+            )
+            .expect("runtime filter conjunction always contains an expression"),
+            None => self.expression,
+        });
+        updated.pushdown_predicate = Some(super::provider::conjoin(
+            updated.pushdown_predicate.take(),
+            self.predicate,
+        ));
+        updated
+    }
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) fn admitted_runtime_predicate(
+    probes: &[ProbeRuntimeFilter],
+    dtype: &DType,
+) -> Option<PredicateExpr> {
+    RuntimePredicate::admit(probes, dtype).map(|admitted| admitted.predicate)
+}
+
+#[cfg(feature = "vortex-write")]
+fn plan_with_runtime_predicate(
     plan: &LocalVortexScanPlan,
     predicate: PredicateExpr,
-    source_dtype: &DType,
+    dtype: &DType,
 ) -> Result<LocalVortexScanPlan> {
-    let expr = super::super::predicate_to_vortex_expr(
-        &predicate,
-        source_dtype,
-        super::super::VortexQueryPrimitiveKind::FilterAndProject,
-    )?;
-    let mut updated = plan.clone();
-    updated.filter = Some(match updated.filter.take() {
-        Some(prior) => vortex::array::expr::and_collect(
-            vortex::expr::forms::conjuncts(&prior)
-                .into_iter()
-                .chain(std::iter::once(expr)),
-        )
-        .expect("runtime filter conjunction always contains an expression"),
-        None => expr,
-    });
-    updated.pushdown_predicate = Some(super::provider::conjoin(
-        updated.pushdown_predicate.take(),
+    let expression = RuntimePredicate::compile(&predicate, dtype)?;
+    Ok(RuntimePredicate {
         predicate,
-    ));
-    Ok(updated)
+        expression,
+    }
+    .apply(plan))
 }
 
 pub(super) fn empty_probe(
@@ -250,33 +278,43 @@ pub(super) fn empty_probe(
         })
 }
 
-pub(super) fn selective_file_predicate(
-    source: &PreparedVortexSource,
-    probes: &[ProbeRuntimeFilter],
-) -> Option<PredicateExpr> {
-    admitted_runtime_predicate(probes, source.dtype()).filter(|pred| {
-        super::super::file_pruning::runtime_predicate_is_selective_on_file(source.file(), pred)
-    })
+pub(super) enum FileProbe {
+    Unchanged,
+    Exclude,
+    Bloom,
+    Narrow(Box<LocalVortexScanPlan>),
 }
 
-pub(super) fn file_probe_filters_can_prune_or_narrow(
-    source: &PreparedVortexSource,
-    residual_present: bool,
-    probes: &[ProbeRuntimeFilter],
-) -> bool {
-    empty_probe(source.dtype(), residual_present, probes)
-        || probes.iter().any(|probe| probe.bloom.is_some())
-        || selective_file_predicate(source, probes).is_some()
-}
-
-pub(super) fn file_plan(
-    source: &PreparedVortexSource,
-    plan: &LocalVortexScanPlan,
-    probes: &[ProbeRuntimeFilter],
-) -> Result<Option<LocalVortexScanPlan>> {
-    selective_file_predicate(source, probes)
-        .map(|pred| plan_with_runtime_predicate(plan, pred, source.dtype()))
-        .transpose()
+impl FileProbe {
+    pub(super) fn assess(
+        source: &PreparedVortexSource,
+        plan: &LocalVortexScanPlan,
+        residual_present: bool,
+        probes: &[ProbeRuntimeFilter],
+    ) -> Self {
+        if probes.is_empty() {
+            return Self::Unchanged;
+        }
+        if empty_probe(source.dtype(), residual_present, probes) {
+            return Self::Exclude;
+        }
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| {
+            counts.source_probe_assessments += 1;
+        });
+        if let Some(runtime) = RuntimePredicate::admit(probes, source.dtype())
+            && super::super::file_pruning::runtime_predicate_is_selective_on_file(
+                source.file(),
+                &runtime.predicate,
+            )
+        {
+            Self::Narrow(Box::new(runtime.apply(plan)))
+        } else if probes.iter().any(|probe| probe.bloom.is_some()) {
+            Self::Bloom
+        } else {
+            Self::Unchanged
+        }
+    }
 }
 
 #[cfg(feature = "vortex-write")]
@@ -284,53 +322,47 @@ pub(super) fn owned_plan(
     source: &crate::owned_array_source::OwnedArraySource,
     plan: &LocalVortexScanPlan,
     probes: &[ProbeRuntimeFilter],
-) -> Result<Option<LocalVortexScanPlan>> {
-    admitted_runtime_predicate(probes, source.dtype())
-        .map(|pred| plan_with_runtime_predicate(plan, pred, source.dtype()))
-        .transpose()
+) -> Option<LocalVortexScanPlan> {
+    RuntimePredicate::admit(probes, source.dtype()).map(|runtime| runtime.apply(plan))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
-    source: &ScanSource,
-    files: &[PreparedVortexSource],
-    #[cfg(feature = "vortex-write")] owned_array_sources: &[(
-        shardloom_core::DatasetUri,
-        crate::owned_array_source::OwnedArraySource,
-    )],
-    plan: &LocalVortexScanPlan,
-    columns: &[String],
-    residual: Option<&MaterializedPredicateEvaluator>,
-    probe_filters: &[ProbeRuntimeFilter],
-    fields: &[(String, DType)],
+    path: &super::source_path::ScanPath<'_, '_>,
+    prepared: &super::PreparedVortexRelational,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
     let delivery = Delivery {
-        fields,
-        columns,
-        residual,
-        probes: probe_filters,
+        fields: path.fields,
+        columns: path.columns,
+        residual: path.residual,
+        probes: &path.probes,
         batch_rows,
+    };
+    let fields = path.fields;
+    let plan = path.plan;
+    let residual = path.residual;
+    let probe_filters = path.probes.as_ref();
+    let mut apply = |array| {
+        super::source_path::apply(path.steps.iter().rev().copied(), array, context, consume)
     };
     let mut accept = |array: ArrayRef| {
         let mut counts = ScanBatchCounts::default();
-        let result = delivery.accept(&array, context, &mut counts, consume);
+        let result = delivery.accept(&array, context, &mut counts, &mut apply);
         counts.merge_into(metrics)?;
         result
     };
     let scan_batches = scan_batch_rows(metrics, batch_rows);
-    match source {
-        ScanSource::File(index) => {
-            let source = &files[*index];
-            if empty_probe(source.dtype(), residual.is_some(), probe_filters) {
-                return prune_empty_file(source, plan, context, metrics);
-            }
-            let updated = file_plan(source, plan, probe_filters)?;
-            let plan = updated.as_ref().unwrap_or(plan);
-            with_file(source, plan, context, metrics, |file, context| {
+    match path.source {
+        ScanSource::File(index) => with_file(
+            &prepared.sources[*index],
+            plan,
+            &path.file_probe,
+            context,
+            metrics,
+            |file, plan, context| {
                 read_file_range(
                     file,
                     plan,
@@ -340,8 +372,8 @@ pub(super) fn run(
                     scan_batches,
                     &mut accept,
                 )
-            })
-        }
+            },
+        ),
         ScanSource::Memory(projection) => run_memory_scan(
             projection,
             residual.is_some(),
@@ -353,7 +385,7 @@ pub(super) fn run(
         ),
         #[cfg(feature = "vortex-write")]
         ScanSource::OwnedArray { index, .. } => {
-            let owned = &owned_array_sources[*index].1;
+            let owned = &prepared.owned_array_sources[*index].1;
             run_owned_array_with_probe_filters(
                 owned,
                 plan,
@@ -373,9 +405,10 @@ pub(super) fn run(
             delivery,
             context,
             metrics,
-            consume,
+            &mut apply,
         ),
-    }
+    }?;
+    path.finish(metrics)
 }
 
 fn run_memory_scan(
@@ -457,7 +490,7 @@ fn run_batch_scan(
     )
 }
 
-pub(super) fn prune_empty_file(
+fn prune_empty_file(
     source: &PreparedVortexSource,
     plan: &LocalVortexScanPlan,
     context: &NativeExecutionContext<'_>,
@@ -489,10 +522,20 @@ pub(super) fn prune_empty_file(
 pub(super) fn with_file(
     source: &PreparedVortexSource,
     plan: &LocalVortexScanPlan,
+    probe: &FileProbe,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
-    read: impl FnOnce(&vortex::file::VortexFile, &NativeExecutionContext<'_>) -> Result<u64>,
+    read: impl FnOnce(
+        &vortex::file::VortexFile,
+        &LocalVortexScanPlan,
+        &NativeExecutionContext<'_>,
+    ) -> Result<u64>,
 ) -> Result<()> {
+    let plan = match probe {
+        FileProbe::Exclude => return prune_empty_file(source, plan, context, metrics),
+        FileProbe::Narrow(updated) => updated.as_ref(),
+        FileProbe::Unchanged | FileProbe::Bloom => plan,
+    };
     source.with_admitted_native_execution(context, |file, context| {
         let observation = super::super::native_file_scan_evidence::Observation::plan(
             source,
@@ -535,7 +578,7 @@ pub(super) fn with_file(
             return observation.complete(source, context, 0, 0, pruning_checks, 0);
         }
         add(&metrics.data_scans, 1)?;
-        let delivered = read(file, context)?;
+        let delivered = read(file, plan, context)?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
@@ -616,7 +659,7 @@ fn run_owned_array_with_probe_filters(
         }
         return Ok(());
     }
-    let updated = owned_plan(owned, plan, probe_filters)?;
+    let updated = owned_plan(owned, plan, probe_filters);
     let plan = updated.as_ref().unwrap_or(plan);
     with_owned(owned, plan, count_source_scan, context, metrics, || {
         read_owned_range(
