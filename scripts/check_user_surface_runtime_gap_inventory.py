@@ -622,7 +622,7 @@ def front_door_gap_rows(repo_root: Path) -> tuple[list[dict[str, Any]], list[str
                     "arbitrary_sql_python_dataframe_breadth",
                 },
                 user_visible_refs=[
-                    "python/src/shardloom/context.py:FRONT_DOOR_PARITY_ROWS",
+                    "python/src/shardloom/_workflow_catalog.py:FRONT_DOOR_PARITY_ROWS",
                     "docs/architecture/sql-python-dataframe-front-door-parity.md",
                 ],
                 required_evidence=list(row["required_evidence"]),
@@ -665,7 +665,7 @@ def dataframe_method_gap_rows(repo_root: Path) -> tuple[list[dict[str, Any]], li
                 runtime_execution=bool(row.get("runtime_execution")),
                 benchmark_range=False,
                 user_visible_refs=[
-                    "python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS",
+                    "python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS",
                     "python/README.md",
                 ],
                 required_evidence=list(row.get("required_evidence") or []),

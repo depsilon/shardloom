@@ -143,6 +143,22 @@ class NativeUnaryBindingTests(unittest.TestCase):
         self.assertFalse(envelope.fallback.allowed)
         self.assertEqual(envelope.field("external_engine_invoked"), "false")
 
+    def test_typed_dataframe_unary_never_serializes_parent_or_table_expression(self):
+        import shardloom as sl
+        from shardloom import _relational_sql
+
+        source = sl.from_rows(ROWS, schema=SCHEMA, client=self.client())
+        with (
+            patch.object(_relational_sql, "frame_stages", side_effect=AssertionError("rendered frame")),
+            patch.object(_relational_sql, "_render_group", side_effect=AssertionError("rendered stage")),
+        ):
+            for kind in KINDS:
+                with self.subTest(kind=kind):
+                    frame = apply(source, kind)
+                    table = frame.collect(check=True).to_arrow()
+                    self.assertEqual(table.to_pylist(), expected(kind, ROWS))
+                    self.assertEqual(table.schema, arrow_schema(kind))
+
     def test_native_unary_families_columnar_and_scalar_input_across_all_terminals(self):
         import pyarrow as pa
         import shardloom as sl

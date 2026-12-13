@@ -17,6 +17,7 @@ import signal
 import sys
 
 from local_uat_storage import GIB, MIB, check_budgets, require_local_path
+from native_python_sources import python_source_hash, verify_python_source
 from run_clickbench_query_uat import file_sha256, run_command, strict_json
 
 
@@ -43,6 +44,7 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
     summary = {
         "schema_version": "shardloom.native_result_stream_python_acceptance.v1",
+        "python_source_sha256": python_source_hash(),
         "status": "running", "build_commit": args.build_commit,
         "binary": str(binary), "binary_sha256": file_sha256(binary),
         "source_rows": row_count, "large_result_rows_per_case": expected_count,
@@ -169,6 +171,9 @@ def main() -> int:
         if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != generation
                 or file_sha256(source) != summary["source_sha256"]):
             raise ValueError("source changed during acceptance")
+        if file_sha256(binary) != summary["binary_sha256"] or file_sha256(Path(__file__).resolve()) != summary["harness_sha256"]:
+            raise ValueError("native executable or acceptance harness changed")
+        verify_python_source(summary["python_source_sha256"], loaded=sl.__file__)
         summary["status"] = "passed"
         guard()
         return 0

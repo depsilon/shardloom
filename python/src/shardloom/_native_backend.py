@@ -284,6 +284,13 @@ class NativeBackend:
             timeout=self.timeout,
         )
 
+    def selected_result(self, result, flags, allocation):
+        """Retain exactly the classified positions under the same native grant."""
+        return _checked_native_call(
+            self.session._selected_result, result, flags,
+            resources=native_resources(self.module, allocation), timeout=self.timeout,
+        )
+
     def from_rows(self, rows, schema, allocation):
         from ._input_schema import normalize_schema
 

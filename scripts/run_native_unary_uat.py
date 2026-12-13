@@ -18,6 +18,7 @@ import signal
 import sys
 
 from local_uat_storage import GIB, MIB, check_budgets, require_local_path
+from native_python_sources import python_source_hash, verify_python_source
 from run_clickbench_query_uat import file_sha256, strict_json
 from native_report_evidence import require_relational_source_evidence
 
@@ -131,6 +132,7 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
     summary = {
         "schema_version": "shardloom.native_unary_python_acceptance.v1",
+        "python_source_sha256": python_source_hash(),
         "status": "running", "build_commit": args.build_commit,
         "binary_sha256": file_sha256(binary), "cases": [],
         "harness_sha256": file_sha256(Path(__file__).resolve()),
@@ -292,6 +294,7 @@ def main() -> int:
             raise ValueError("the acceptance harness changed during execution")
         if file_sha256(Path(__file__).resolve().parents[1] / "python/src/shardloom/query.py") != summary["python_query_sha256"]:
             raise ValueError("the Python query implementation changed during acceptance")
+        verify_python_source(summary["python_source_sha256"], loaded=sl.__file__)
         summary["status"] = "passed"
         guard()
         return 0

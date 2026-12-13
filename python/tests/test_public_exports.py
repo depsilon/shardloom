@@ -206,6 +206,66 @@ for name in (
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_workflows_only_import_the_report_family_requested(self) -> None:
+        script = r'''
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom
+from shardloom import client
+from shardloom import _client_reports
+
+owners = {f"shardloom.{module}" for module in _client_reports._OWNERS.values()}
+assert not owners.intersection(sys.modules)
+assert set(_client_reports.__all__).issubset(dir(client))
+shardloom.sql("SELECT value FROM 'absent.vortex' LIMIT 1", transport="subprocess")
+shardloom.read_vortex("absent.vortex", transport="subprocess").select("value")
+assert shardloom.ShardLoomContext and shardloom.ShardLoomSession
+ctx = shardloom.ShardLoomContext(transport="subprocess")
+ctx.sql("SELECT value FROM 'absent.vortex' LIMIT 1")
+context_module = sys.modules["shardloom.context"]
+assert "DATAFRAME_METHOD_CAPABILITY_ROWS" in dir(context_module)
+assert "shardloom._dataframe_catalog" not in sys.modules
+assert "shardloom._workflow_catalog" not in sys.modules
+
+routes = ctx.user_route_capability_report()
+assert routes.rows is context_module.USER_ROUTE_CAPABILITY_ROWS
+assert routes.rows is sys.modules["shardloom._workflow_catalog"].USER_ROUTE_CAPABILITY_ROWS
+assert "shardloom._dataframe_catalog" not in sys.modules
+from shardloom.context import DATAFRAME_METHOD_CAPABILITY_ROWS
+assert DATAFRAME_METHOD_CAPABILITY_ROWS is sys.modules["shardloom._dataframe_catalog"].DATAFRAME_METHOD_CAPABILITY_ROWS
+assert ctx.local_output_sink_scope_report().dataframe_methods is DATAFRAME_METHOD_CAPABILITY_ROWS
+assert not owners.intersection(sys.modules), owners.intersection(sys.modules)
+
+from shardloom.client import EvidenceSchemaRegistryReport
+assert owners.intersection(sys.modules) == {"shardloom._client_evidence"}
+assert get_type_hints(client.ShardLoomClient.evidence_schema)["return"] is EvidenceSchemaRegistryReport
+assert shardloom.diagnostics.EvidenceSchemaRegistryReport is EvidenceSchemaRegistryReport
+assert pickle.loads(b"cshardloom.client\nEvidenceSchemaRegistryReport\n.") is EvidenceSchemaRegistryReport
+for name in _client_reports.__all__:
+    report = getattr(client, name)
+    assert report.__name__ == name and report is getattr(client, name)
+    if name in shardloom._exports.EXPORTS:
+        assert report is getattr(shardloom, name), name
+assert owners.issubset(sys.modules)
+for module, names in (
+    (context_module, ("EngineSelectionPlan", "ComputeCapabilityMatrix", "VortexIngestSmokeReport")),
+    (sys.modules["shardloom.query"], ("EngineSelectionPlan", "VortexIngestSmokeReport")),
+    (sys.modules["shardloom.session"], ("VortexIngestSmokeReport",)),
+):
+    for name in names:
+        assert name in module.__all__ and name in dir(module)
+        assert getattr(module, name) is getattr(client, name)
+    assert not hasattr(module, "NoSuchReport")
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_generated_python_stubs_are_current_and_checked_in(self) -> None:
         for name in ("__init__.pyi", "diagnostics.pyi", "testing.pyi"):
             self.assertTrue((PACKAGE / name).is_file(), f"missing generated typing stub {name}")

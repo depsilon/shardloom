@@ -31,7 +31,7 @@ def evidence(fields, suffix):
     raise AssertionError(f"missing completed native evidence: {suffix}")
 
 
-def write_sources(native, root, extension, *, sparse_join_keys=False):
+def write_sources(native, root, extension, *, sparse_join_keys=False, hidden_text=False):
     import pyarrow as pa
     import pyarrow.parquet as parquet
     from shardloom._result_schema import _arrow_type
@@ -48,6 +48,8 @@ def write_sources(native, root, extension, *, sparse_join_keys=False):
             schema = pa.schema([pa.field(field, _arrow_type(dtype, pa), dtype.nullable)
                                 for field, dtype in SCHEMAS[name]])
             table = pa.Table.from_pylist(rows, schema=schema)
+            if hidden_text and name in {"s", "t"}:
+                table = table.append_column("payload", pa.array([f"{name}-é-{row['id']}" for row in rows]))
             path = root / f"{name}.{extension}"
             if extension == "parquet":
                 parquet.write_table(table, path, row_group_size=257, use_dictionary=True)
@@ -191,11 +193,28 @@ class NativeOptimizationActivationTests(unittest.TestCase):
                             compare(expected, actual, item.contract)
                             self.assertTrue(report["complete_consumption"])
                             self.check_work(report["fields"], requirement, extension, item.id)
-                            if (requirement, extension, surface) == ("cyclic", "vortex", "dataframe"):
+                            if (requirement, extension) == ("cyclic", "vortex"):
                                 work = evidence(report["fields"], "join_work")["cyclic"]
-                                self.assertGreater(work["middle_payload_rows_validated"], 0)
-                                self.assertGreater(work["last_payload_rows_validated"], 0)
-                                self.assertGreater(work["payload_cells_validated"], 0)
+                                # Hidden integer IDs are infallible. No surface
+                                # should have to gather them for validation.
+                                self.assertEqual(work["middle_payload_rows_validated"], 0)
+                                self.assertEqual(work["last_payload_rows_validated"], 0)
+                                self.assertEqual(work["payload_cells_validated"], 0)
+
+    def test_cyclic_join_still_checks_hidden_text_on_both_inputs(self):
+        item, expected, requirement = next(case for case in declarations() if case[2] == "cyclic")
+        with tempfile.TemporaryDirectory() as directory:
+            sources = write_sources(self.native, Path(directory), "vortex", hidden_text=True)
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("external execution")):
+                actual, report = execute(item.relation, sources, "dataframe", native=self.native,
+                                         binary=None, memory_bytes=128 << 20, parallelism=2)
+            compare(expected, actual, item.contract)
+            self.assertTrue(report["complete_consumption"])
+            self.check_work(report["fields"], requirement, "vortex", item.id)
+            work = evidence(report["fields"], "join_work")["cyclic"]
+            self.assertEqual(work["middle_payload_rows_validated"], 104)
+            self.assertEqual(work["last_payload_rows_validated"], 88)
+            self.assertEqual(work["payload_cells_validated"], 192)
 
 
 if __name__ == "__main__":

@@ -60,6 +60,8 @@ class WorkflowSchemaReport:
     def observed_row_count(self) -> int:
         """Return the bounded row count used for schema discovery."""
 
+        if self.fields:
+            return self.fields[0].observed_row_count
         return len(self.smoke_report.result_rows)
 
     @property
@@ -338,7 +340,7 @@ class WorkflowQuarantineReport:
         """Return the bounded quarantine outcome status."""
 
         if self.sink_report is not None:
-            return "written"
+            return "written" if self.sink_report.status == "success" else "write_failed"
         if not self.rows:
             return "not_emitted_no_quarantine_rows"
         if self.target_uri is not None:
@@ -399,7 +401,7 @@ class WorkflowQuarantineReport:
     def write_io(self) -> bool:
         """Whether quarantine emitted a local sink through ShardLoom."""
 
-        return self.sink_report is not None and self.sink_report.output_path is not None
+        return self.quarantine_status == "written" and self.output_path is not None
 
     @property
     def fallback_attempted(self) -> bool:
@@ -466,9 +468,9 @@ class WorkflowNotebookPreview:
     def schema_report(self) -> WorkflowSchemaReport:
         """Return schema evidence inferred from the same bounded rows."""
 
-        from .query import _workflow_schema_report
+        from ._workflow_quality import inspect_sample
 
-        return _workflow_schema_report(self.workflow, self.smoke_report)
+        return inspect_sample(self.workflow, self.smoke_report).schema
 
     @property
     def fallback_attempted(self) -> bool:

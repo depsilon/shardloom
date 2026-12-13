@@ -8,7 +8,14 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from typing import NamedTuple
+
 from ._temporal import temporal_parts
+from ._workflow_io import (
+    _TABLE_SELECTORS, _prepare_vortex_schema_hints, _public_workflow_input_format,
+    input_columns, unique_sources,
+)
+from ._workflow_stages import computed_columns, output_columns, stage_groups, unary_request
 
 
 def identifier(value, *, label="relation name"):
@@ -163,10 +170,9 @@ class Catalog:
             self._views.clear()
 
 
-def _input_arguments(sources, state_for, *, relations=()):
+def _input_arguments(sources, binding_for, *, relations=()):
     from ._native_backend import _native_fields
     from .client import _schema_command_arg
-    from .query import _public_workflow_input_format
 
     files, tables, owners, batches, ranges = [], [], [], [], []
     relations = list(relations)
@@ -176,7 +182,7 @@ def _input_arguments(sources, state_for, *, relations=()):
             continue
         seen.add(source.uri)
         if source._bound_frame is not None:
-            relations.append((source.uri, state_for(source._bound_frame).plan))
+            relations.append((source.uri, binding_for(source._bound_frame).plan))
         elif source.native_input is not None:
             owners.append((source.uri, source.native_input))
         elif source.memory_input:
@@ -193,21 +199,21 @@ def _input_arguments(sources, state_for, *, relations=()):
                 raise ValueError("native object input requires an owned native source")
         else:
             format_name = _public_workflow_input_format(source)
-            if format_name in {"iceberg", "delta", "hudi"}:
+            if format_name in _TABLE_SELECTORS:
                 selection = dict(source.table_snapshot)
                 tables.append((source.uri, format_name, selection.get("snapshot_id"),
                                selection.get("version"), selection.get("instant")))
             else:
-                files.append((source.uri, format_name, _schema_command_arg(source.schema or None)))
+                hints = _prepare_vortex_schema_hints(source)
+                files.append((source.uri, format_name, _schema_command_arg(hints)))
     return dict(files=files, tables=tables, sources=owners, batches=batches, ranges=ranges, relations=relations)
 
 
-def _dependencies(frame):
+def _dependencies(frame, declared):
     root = frame.source.relation
     if root is not None:
         yield from (relation for _, relation in root.relations)
-    yield from (operation.right_frame for operation in frame.operations if operation.right_frame is not None)
-    yield from (source._bound_frame for source in frame._declared_sources() if source._bound_frame is not None)
+    yield from (source._bound_frame for source in declared if source._bound_frame is not None)
 
 
 def _typed_stage(module, parent, relation, operation, columns):
@@ -218,7 +224,20 @@ def _typed_stage(module, parent, relation, operation, columns):
         return parent.as_relation() if relation is None else relation
 
     kind = operation.kind
-    if kind == "select" and operation._declaration:
+    if kind == "set_index":
+        return relation, columns
+    if kind == "with_column" and operation._declaration:
+        # An unknown or scoped schema needs the native SQL binder to expand
+        # REPLACE OR ADD. Never guess a wildcard's fields on the client.
+        if columns is None or not all(_plain_column_name(name) for name in columns):
+            return None
+        node, = operation._declaration
+        columns = computed_columns(columns, node.name)
+        relation = input_relation().project([
+            (name, node.bind(module) if name == node.name else module.Expression.column(name))
+            for name in columns
+        ])
+    elif kind == "select" and operation._declaration:
         expressions = [(node.name, node.bind(module)) for node in operation._declaration]
         relation = input_relation().project(expressions)
         columns = tuple(name for name, _ in expressions)
@@ -236,150 +255,153 @@ def _typed_stage(module, parent, relation, operation, columns):
             raise ValueError("invalid DataFrame limit")
         count, offset = parts
         relation = input_relation().limit(int(count), offset=int(offset))
+    elif request := unary_request(operation):
+        relation = input_relation().unary(request.function, request.options, keep=request.keep)
+        columns = output_columns(operation, columns)
     else:
         return None
     return relation, columns
 
 
-def _source_plan(backend, source, state_for, spill):
+def _source_plan(backend, source, binding_for, spill):
     root = source.relation
     if root is None:
-        arguments = _input_arguments((source,), state_for)
+        arguments = _input_arguments((source,), binding_for)
         parents = [plan for _, plan in arguments.pop("relations")]
         if parents:
             return parents[0]
         scan = backend.module.Relation.scan(source.uri)
         return backend.session.plan(scan, **arguments, spill=spill)
-    relations = [(name, state_for(value).plan) for name, value in root.relations]
+    relations = [(name, binding_for(value).plan) for name, value in root.relations]
     parameters = [(name, native_parameter(backend.module, value)) for name, value in root.parameters]
     return backend.session.sql(
-        root.statement, **_input_arguments(root.source_bindings, state_for, relations=relations),
+        root.statement, **_input_arguments(root.source_bindings, binding_for, relations=relations),
         parameters=parameters, spill=spill,
     )
 
 
+class _Binding(NamedTuple):
+    plan: object
+    references: frozenset[str]
+
+
+def _bind_stages(backend, current, binding, binding_for, spill):
+    """Lower this frame's operations over its already-bound source."""
+    from ._native_backend import _checked_native_call
+    from ._relational_sql import _render_group
+
+    plan, references = binding.plan, set(binding.references)
+    columns = input_columns(current.source)
+    relation = None
+    for _, group in stage_groups(current.operations):
+        operation = group[0]
+        if operation.kind == "group_by" and len(group) == 1:
+            raise ValueError("group_by requires an aggregate before execution")
+        typed = _checked_native_call(_typed_stage, backend.module, plan, relation, operation, columns)
+        if typed is not None:
+            relation, columns = typed
+            continue
+        if relation is not None:
+            # Attach the parent owners once per contiguous group. The
+            # declaration alone cannot retain a one-shot input producer.
+            plan = _checked_native_call(backend.session.plan, relation, inputs=[plan], spill=spill)
+            relation = None
+        if operation.kind == "observe":
+            plan = _checked_native_call(plan.observe, operation.values[0], list(operation.values[1:]))
+            continue
+        if operation.kind == "application_batch":
+            function = operation.batch_function
+            plan = _checked_native_call(plan.map_batches, function._for_client(current.client))
+            columns = output_columns(operation, columns)
+            continue
+        relations = [("__sl_input", plan)]
+        if operation.right_frame is not None:
+            child = binding_for(operation.right_frame)
+            relations.append(("__sl_right", child.plan))
+            references.update(child.references)
+            group = (replace(operation, right_statement="SELECT * FROM __sl_right"), *group[1:])
+        rendered = _render_group("SELECT * FROM __sl_input", group, columns,
+                                 0,
+                                 bound_source="__sl_input")
+        if rendered is None:
+            raise ValueError("DataFrame stage has no admitted native relational lowering")
+        extra = tuple(item for op in group for item in op.source_bindings if item.uri not in references)
+        plan = _checked_native_call(backend.session.sql, rendered.statement,
+            **_input_arguments(extra, binding_for, relations=relations), spill=spill)
+        references = set(plan.source_references)
+        columns = rendered.columns
+    if relation is not None:
+        plan = _checked_native_call(backend.session.plan, relation, inputs=[plan], spill=spill)
+    return _Binding(plan, frozenset(references))
+
+
 def native_declaration(backend, frame, spill=None, *, inspect_only=False):
-    """Bind a DAG iteratively, without rendering child plans into parent SQL."""
-    from ._native_backend import NativePlanState, _checked_native_call
-    from ._relational_sql import _render_stages
-    from .query import _workflow_batch_inputs, _workflow_source_bindings
+    """Bind the immutable relation graph once in dependency order, without I/O."""
+    from ._native_backend import _checked_native_call
 
-    # Inspection may reuse an existing binding. On a cache miss, keep every
-    # intermediate local so even a failed explain cannot evict a prepared
-    # child with different spill settings or register new session owners.
-    snapshots = {} if inspect_only else None
+    # A frozen frame and its source each own a distinct state. Replacing a
+    # declaration (including its snapshot) creates a fresh state. Only the
+    # session and spill options can vary across uses of the same owner.
+    key = (id(backend), spill)
+    root = frame._native_plan
+    with root.lock:
+        if root.key == key and root.plan is not None:
+            return root.plan
 
-    def state_for(owner):
-        state = owner._native_plan
-        if snapshots is None:
-            return state
-        if state not in snapshots:
-            local = NativePlanState()
-            with state.lock:
-                local.key, local.plan, local.references = state.key, state.plan, state.references
-            snapshots[state] = local
-        return snapshots[state]
+    # Hold the exact binding we saw, even if another action prepares the same
+    # child with different spill options before its parent has been lowered.
+    bound = {}
 
-    def remember(state):
+    def binding_for(owner):
+        return bound[owner._native_plan]
+
+    def publish_locked(state, binding):
+        bound[state] = binding
         if not inspect_only:
+            state.key, state.plan, state.references = key, binding.plan, binding.references
             with backend._plans_lock:
                 backend._plans.add(state)
+
+    def source_binding(source):
+        state = source._native_plan
+        if state not in bound:
+            with state.lock:
+                if state.key == key and state.plan is not None:
+                    bound[state] = _Binding(state.plan, state.references)
+                else:
+                    plan = _checked_native_call(_source_plan, backend, source, binding_for, spill)
+                    publish_locked(state, _Binding(plan, frozenset(plan.source_references)))
+        return bound[state]
 
     pending = [(frame, False)]
     active = set()
     while pending:
         current, ready = pending.pop()
-        state = state_for(current)
-        declared = current._declared_sources()
-        key = (id(backend), spill, tuple(
-            (source.uri, source.source_format, source.table_snapshot)
-            for source in declared
-        ))
-        with state.lock:
-            cached = state.key == key and state.plan is not None
-        if cached:
+        state = current._native_plan
+        if state in bound:
             continue
         if not ready:
-            if id(current) in active:
+            if state in active:
                 raise ValueError("cyclic relation declaration is not supported")
-            # Check conflicts over the whole declaration before visiting children.
-            # A repeated source can appear in more than one expression or stage.
-            _workflow_source_bindings(declared)
-            _workflow_batch_inputs(declared)
-            active.add(id(current))
-            pending.append((current, True))
-            for dependency in reversed(tuple(_dependencies(current))):
-                if dependency.client is not frame.client:
-                    raise ValueError("relation belongs to another context")
-                pending.append((dependency, False))
-            continue
-        active.remove(id(current))
-        source = current.source
-        source_state = state_for(source)
-        with source_state.lock:
-            if source_state.key == key:
-                plan = source_state.plan
-                references = set(source_state.references)
-            else:
-                plan = _checked_native_call(_source_plan, backend, source, state_for, spill)
-                references = set(plan.source_references)
-                source_state.key, source_state.plan = key, plan
-                source_state.references = frozenset(references)
-        remember(source_state)
-        columns = tuple(name for name, _ in source.schema) or None
-        operations = iter(current.operations)
-        queued = None
-        relation = None
-        while True:
-            operation = queued if queued is not None else next(operations, None)
-            queued = None
-            if operation is not None:
-                typed = _checked_native_call(_typed_stage, backend.module, plan, relation, operation, columns)
-                if typed is not None:
-                    relation, columns = typed
+            with state.lock:
+                if state.key == key and state.plan is not None:
+                    bound[state] = _Binding(state.plan, state.references)
                     continue
-            if relation is not None:
-                # Attach the parent owners once per contiguous group. The
-                # declaration alone cannot retain a one-shot input producer.
-                plan = _checked_native_call(backend.session.plan, relation, inputs=[plan], spill=spill)
-                relation = None
-            if operation is None:
-                break
-            if operation.kind == "observe":
-                plan = _checked_native_call(plan.observe, operation.values[0], list(operation.values[1:]))
-                continue
-            if operation.kind == "application_batch":
-                function = operation.batch_function
-                plan = _checked_native_call(plan.map_batches, function._for_client(current.client))
-                columns = tuple(name for name, _ in function.output_schema)
-                continue
-            group = [operation]
-            if operation.kind == "group_by":
-                aggregate = next(operations, None)
-                if aggregate is None or aggregate.kind != "aggregate":
-                    raise ValueError("group_by requires an aggregate before execution")
-                group.append(aggregate)
-            if group[-1].kind == "aggregate":
-                queued = next(operations, None)
-                if queued is not None and queued.kind == "having":
-                    group.append(queued)
-                    queued = None
-            relations = [("__sl_input", plan)]
-            if operation.right_frame is not None:
-                child = state_for(operation.right_frame)
-                relations.append(("__sl_right", child.plan))
-                references.update(child.references)
-                group[0] = replace(operation, right_statement="SELECT * FROM __sl_right")
-            rendered = _render_stages("SELECT * FROM __sl_input", tuple(group), columns,
-                                      bound_source="__sl_input")
-            if rendered is None:
-                raise ValueError("DataFrame stage has no admitted native relational lowering")
-            extra = tuple(item for op in group for item in op.source_bindings if item.uri not in references)
-            plan = _checked_native_call(backend.session.sql, rendered.statement,
-                **_input_arguments(extra, state_for, relations=relations), spill=spill)
-            references = set(plan.source_references)
-            columns = rendered.columns
+            # Reject conflicting sources before binding any child.
+            declared = unique_sources(current._declared_sources())
+            active.add(state)
+            pending.append((current, True))
+            children = {}
+            for child in _dependencies(current, declared):
+                if child.client is not frame.client:
+                    raise ValueError("relation belongs to another context")
+                if child._native_plan not in bound:
+                    children[child._native_plan] = child
+            pending.extend((child, False) for child in reversed(children.values()))
+            continue
+        active.remove(state)
+        source = source_binding(current.source)
+        binding = _bind_stages(backend, current, source, binding_for, spill) if current.operations else source
         with state.lock:
-            state.key, state.plan, state.references = key, plan, frozenset(references)
-        remember(state)
-    return state_for(frame).plan
+            publish_locked(state, binding)
+    return bound[root].plan

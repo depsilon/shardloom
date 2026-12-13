@@ -25,6 +25,7 @@ import sys
 import time
 
 from local_uat_storage import GIB, MIB, check_budgets, require_local_path
+from native_python_sources import python_source_hash, verify_python_source
 from run_clickbench_query_uat import (
     equivalent, extract_result, file_sha256, run_command, stop_process, strict_json,
 )
@@ -129,14 +130,6 @@ def paired_order(sample: int) -> tuple[str, str]:
 def generation(path: Path) -> tuple[int, ...]:
     value = path.stat()
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
-
-
-def python_source_hash(root: Path) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
-        digest.update(path.relative_to(root).as_posix().encode())
-        digest.update(bytes.fromhex(file_sha256(path)))
-    return digest.hexdigest()
 
 
 class Worker:
@@ -331,6 +324,7 @@ def execute(args) -> Path:
                               "input_sha256": file_sha256(raw_source), "prepare": preparation,
                               "expected_rows": rows}
         sys.path.insert(0, str(python_root))
+        import shardloom as sl
         from shardloom import ShardLoomClient
         for surface in SURFACES:
             for case in selected_cases:
@@ -406,6 +400,7 @@ def execute(args) -> Path:
         for name, binary in binaries.items():
             if file_sha256(binary) != summary["binaries"][name]["sha256"]:
                 raise ValueError(f"{name} binary changed during the paired run")
+        verify_python_source(summary["python_source_sha256"], root=python_root / "shardloom", loaded=sl.__file__)
         summary["status"] = "passed"
         summary["fallback_attempted"] = False
         summary["external_engine_invoked"] = False

@@ -2697,6 +2697,20 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.session.plan(join(plan, output, asof)).collect()
                     self.assertFalse(caught.exception.diagnostic["fallback"]["attempted"])
 
+    def test_star_selection_keeps_demand_and_probe_guards_in_both_orders(self):
+        if __package__:
+            from .native_join_selection_cases import check_star
+        else:
+            from native_join_selection_cases import check_star
+        check_star(self)
+
+    def test_selected_join_work_and_hidden_demand_on_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_surfaces
+        else:
+            from native_join_selection_cases import check_surfaces
+        check_surfaces(self)
+
     def test_hidden_join_columns_preserve_selected_and_complete_build_validation(self):
         import pyarrow.parquet as parquet
         import shardloom as sl

@@ -9093,7 +9093,7 @@ jobs:
         )
 
         rows = module._load_dataframe_method_rows_from_source(
-            REPO_ROOT / "python" / "src" / "shardloom" / "context.py"
+            REPO_ROOT / "python" / "src" / "shardloom" / "_dataframe_catalog.py"
         )
         by_method = {row["method"]: row for row in rows}
 

@@ -337,6 +337,10 @@ REQUIRED_SOURCE_MARKERS = {
         "def session(",
         "DATAFRAME_METHOD_CAPABILITY_ROWS",
     ],
+    "python/src/shardloom/_dataframe_catalog.py": [
+        "def _df_method(",
+        "DATAFRAME_METHOD_CAPABILITY_ROWS:",
+    ],
     "python/src/shardloom/session.py": [
         "class ShardLoomSession",
         "class SessionSqlResult",
@@ -486,8 +490,8 @@ def _constant_name(target: ast.AST) -> str | None:
     return target.id if isinstance(target, ast.Name) else None
 
 
-def _load_dataframe_method_rows_from_source(context_path: Path) -> tuple[dict[str, Any], ...]:
-    tree = ast.parse(read_text(context_path), filename=str(context_path))
+def _load_dataframe_method_rows_from_source(catalog_path: Path) -> tuple[dict[str, Any], ...]:
+    tree = ast.parse(read_text(catalog_path), filename=str(catalog_path))
     constants: dict[str, Any] = {}
     dataframe_rows_node: ast.AST | None = None
 
@@ -567,7 +571,7 @@ def _load_dataframe_method_rows(repo_root: Path) -> tuple[dict[str, Any], ...]:
         except TypeError as exc:
             if sys.version_info >= (3, 10) or "dataclass" not in str(exc) or "slots" not in str(exc):
                 raise
-            return _load_dataframe_method_rows_from_source(src / "shardloom" / "context.py")
+            return _load_dataframe_method_rows_from_source(src / "shardloom" / "_dataframe_catalog.py")
 
         return tuple(
             {
@@ -1278,7 +1282,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 or any(f"{method}:" in blocker for method in REQUIRED_ALIAS_METHODS)
                 or "DataFrame method matrix missing method" in blocker
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_or_lazy_rows_present",
         ),
         _row(
@@ -1289,14 +1293,14 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_GENERATED_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
             "ctx_sql",
             "ctx.sql local-source/source-free bridge",
             [blocker for blocker in blockers if blocker.startswith("sql:")],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_row_present",
         ),
         _row(
@@ -1307,7 +1311,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_MATERIALIZATION_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_materialization_rows_present",
         ),
         _row(
@@ -1318,7 +1322,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_TRANSFORM_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1329,7 +1333,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_SUMMARY_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1340,7 +1344,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_METADATA_PROFILE_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="metadata_first_profile_rows_present",
         ),
         _row(
@@ -1351,7 +1355,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_TOP_N_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1362,7 +1366,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_SOURCE_ORDER_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1373,7 +1377,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_SAMPLING_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1390,7 +1394,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                     ]
                 )
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1401,7 +1405,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_RESHAPE_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1412,7 +1416,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_WINDOW_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1423,7 +1427,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_PLAN_TRANSFORM_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_lazy_plan_rows_present",
         ),
         _row(
@@ -1434,7 +1438,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_EXPRESSION_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1445,7 +1449,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_COMBINE_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1456,7 +1460,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_NULL_RUNTIME_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1467,7 +1471,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_INDEX_METADATA_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="admitted_runtime_rows_present",
         ),
         _row(
@@ -1478,7 +1482,7 @@ def validate_method_matrix(rows: tuple[dict[str, Any], ...]) -> tuple[list[dict[
                 for blocker in blockers
                 if any(f"{method}:" in blocker for method in REQUIRED_UNSUPPORTED_METHODS)
             ],
-            ["python/src/shardloom/context.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
+            ["python/src/shardloom/_dataframe_catalog.py:DATAFRAME_METHOD_CAPABILITY_ROWS"],
             status_when_passed="deterministic_blockers_present",
         ),
     ]

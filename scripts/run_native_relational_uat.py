@@ -18,6 +18,7 @@ import signal
 import sys
 
 from local_uat_storage import GIB, MIB, check_budgets, require_local_path
+from native_python_sources import python_source_hash, verify_python_source
 from run_clickbench_query_uat import file_sha256
 from run_native_unary_uat import require_unique_report_fields
 from native_relational_composition_cases import cases as composition_cases
@@ -187,6 +188,7 @@ def main() -> int:
     }
     summary = {
         "schema_version": "shardloom.native_relational_python_acceptance.v1",
+        "python_source_sha256": python_source_hash(),
         "status": "running", "build_commit": args.build_commit, "cases": [],
         "acceptance_family": args.family,
         "materializations": args.materializations,
@@ -394,6 +396,7 @@ def main() -> int:
             if file_sha256(path) != summary[key]:
                 raise ValueError(f"{key} changed during acceptance")
         compact_envelopes()
+        verify_python_source(summary["python_source_sha256"], loaded=sl.__file__)
         summary["status"] = "passed"
         guard()
         return 0

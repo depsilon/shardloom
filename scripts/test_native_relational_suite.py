@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A family union must preserve complete coverage and immutable provenance."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,54 @@ import sys
 import tempfile
 import unittest
 
+from native_python_sources import python_source_hash, verify_python_source
 from run_native_relational_suite import (
     FAMILIES, combine_summaries, file_sha256, run_family, source_identity,
 )
+
+
+class PythonSourceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.module = self.root / "nested" / "_workflow.py"
+        self.module.parent.mkdir()
+        self.module.write_text("version = 1\n")
+        (self.root / "__init__.py").touch()
+        (self.root / "query.py").touch()
+        self.digest = python_source_hash(self.root)
+
+    def test_resident_digest_covers_modules_but_ignores_bytecode(self):
+        expected = hashlib.sha256()
+        for name in ("__init__.py", "nested/_workflow.py", "query.py"):
+            expected.update(name.encode())
+            expected.update(bytes.fromhex(file_sha256(self.root / name)))
+        self.assertEqual(self.digest, expected.hexdigest())
+        self.module.with_suffix(".pyc").write_bytes(b"compiled")
+        verify_python_source(self.digest, root=self.root, loaded=str(self.root / "__init__.py"))
+
+    def test_changes_to_any_module_invalidate_evidence(self):
+        added = self.root / "_another.py"
+        added.touch()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            verify_python_source(self.digest, root=self.root)
+        added.unlink()
+        self.module.write_text("version = 2\n")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            verify_python_source(self.digest, root=self.root)
+        self.module.unlink()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            verify_python_source(self.digest, root=self.root)
+
+    def test_import_must_match_the_recorded_package(self):
+        other = self.module.with_name("__init__.py")
+        other.touch()
+        with self.assertRaisesRegex(ValueError, "imported"):
+            verify_python_source(python_source_hash(self.root), root=self.root, loaded=str(other))
+        (self.root / "__init__.py").unlink()
+        with self.assertRaisesRegex(ValueError, "absent"):
+            python_source_hash(self.root)
 
 
 class NativeRelationalSuiteTests(unittest.TestCase):

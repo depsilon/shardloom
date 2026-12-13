@@ -18,6 +18,7 @@ import sys
 import time
 
 from local_uat_storage import MIB, StorageGuardError, accounted_bytes
+from native_python_sources import python_source_hash, verify_python_source
 from native_workflow_materialization import MATERIALIZATIONS
 from native_workflow_protocol import strict_json
 from run_clickbench_query_uat import file_sha256, stop_process
@@ -164,6 +165,7 @@ def main() -> int:
     if root.exists():
         parser.error("suite destination must be new; prior evidence is never replaced")
     runner = Path(__file__).with_name("run_native_relational_uat.py")
+    python_digest = python_source_hash()
     frozen = {str(path): file_sha256(path) for path in (
         binary, runner, Path(__file__).resolve(),
         args.nested_fixture_generator.resolve(strict=True),
@@ -204,6 +206,8 @@ def main() -> int:
                     raise ValueError(f"family must produce exactly one summary: {family}")
                 path = paths[0]
                 summary = strict_json(path.read_text())
+                if summary.get("python_source_sha256") != python_digest:
+                    raise ValueError(f"family used different ShardLoom Python sources: {family}")
                 cohorts.append({"family": family, "path": str(path), "sha256": file_sha256(path)})
                 print(json.dumps({"family": family, "status": summary["status"],
                                   "checks": len(summary["cases"])}), flush=True)
@@ -211,6 +215,7 @@ def main() -> int:
                 raise ValueError("native suite executable or controller changed")
             if expected_path and file_sha256(expected_path) != expected_sha:
                 raise ValueError("frozen expected case manifest changed")
+            verify_python_source(python_digest)
             report = combine_summaries(cohorts, expected)
             report["suite_controller_sha256"] = frozen[str(Path(__file__).resolve())]
             report["expected_manifest"] = ({"path": str(expected_path), "sha256": expected_sha}
