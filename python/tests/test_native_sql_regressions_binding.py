@@ -103,6 +103,37 @@ class NativeSqlRegressionTests(unittest.TestCase):
                     else:
                         self.assertEqual(actual, expected)
 
+    def test_sql_admission_separates_unsupported_features_from_invalid_values(self):
+        from shardloom.errors import ShardLoomCommandError
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "admission.csv"
+            path.write_bytes(b"id,label\n1,alpha\n2,beta\n")
+            source = "'" + path.as_posix().replace("'", "''") + "'"
+            # Cover the canonical binder, specialized syntax, and failures
+            # after binding. Both transports must retain the original reason.
+            cases = (
+                (f"SELECT label COLLATE nocase AS folded FROM {source}", "COLLATE", "SL_UNSUPPORTED_SQL"),
+                (f"SELECT id FROM {source} WHERE label ILIKE 'a%'", "ILIKE", "SL_UNSUPPORTED_SQL"),
+                (f"SELECT id FROM {source} WHERE id IN (SELECT a.id FROM {source} AS b)",
+                 "subquery source qualifier", "SL_UNSUPPORTED_SQL"),
+                (f"SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM {source} QUALIFY rn = 1",
+                 "QUALIFY", "SL_UNSUPPORTED_SQL"),
+                (f"SELECT CAST(id AS decimal(41,2)) FROM {source}", "decimal", "SL_INVALID_INPUT"),
+                (f"SELECT missing FROM {source}", "missing", "SL_INVALID_INPUT"),
+                ("SELECT value FROM range(0, 10, 0)", "step", "SL_INVALID_INPUT"),
+            )
+            for transport in ("native", "subprocess"):
+                with self.context(transport) as context:
+                    for sql, detail, expected in cases:
+                        with self.subTest(transport=transport, sql=sql):
+                            with self.assertRaises(ShardLoomCommandError) as caught:
+                                context.sql(sql).collect(check=True)
+                            error = caught.exception
+                            self.assertIn(detail, str(error))
+                            self.assertEqual(error.diagnostics[0].code, expected)
+                            self.assertFalse(error.envelope.fallback.attempted)
+
     def test_incompatible_branches_name_the_operation_and_explain_the_cast(self):
         from shardloom.errors import ShardLoomCommandError
 

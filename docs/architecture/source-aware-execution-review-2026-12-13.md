@@ -144,6 +144,14 @@ require explicit unsupported nodes when the metadata schema cannot represent
 a set or window operator. A two-input union has two scans. An unsupported
 metadata node does not change executable SQL admission.
 
+SQL admission also owns the diagnostic category. The first integrated check
+rejected all 18 unsupported statements in the reference matrix but returned
+the wrong code. The canonical binder and specialized syntax now identify
+unsupported features when they reject them. Both transports report
+`SL_UNSUPPORTED_SQL` for these policies. Bad values and missing columns
+retain `SL_INVALID_INPUT`. The public regression tests exercise both outcomes.
+No diagnostic depends on matching a fragment of the reason text.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,
@@ -180,9 +188,15 @@ The vector payload and math checks do not certify an index service.
   new names or paths. A running test can still miss an important input.
 - Compiler inputs accounted for 1,622 of 1,624 first-party Rust files
   across default, release and optional configurations. The remaining two
-  were independent fixture producers. The Python inventory found 171
-  selected test modules and 19 helpers. Assertion coverage requires separate
-  checks against observed work and independently expected answers.
+  were independent fixture producers. The Python inventory at the review
+  revision found 171 selected test modules and 19 helpers. As the work
+  progressed, the three source shards selected 174 test modules.
+- The [CI matrix](../release/ci-gate-matrix.md) distinguishes test discovery,
+  started cases, successful callbacks and skip events. A skipped class can
+  leave many methods unstarted. The core job installs its locked I/O readers
+  before discovery. The clean wheel runs the guide program through native
+  Python and the explicit process transport. A structural check of the
+  example alone cannot prove it works after installation.
 - Removed four unreferenced test builders and three unused imports. Kept
   protocol methods, mixins and fixture exports whose callers use indirection.
   CLI tests use the [same directory owner](../../shardloom-cli/tests/support/test_dir.rs)
