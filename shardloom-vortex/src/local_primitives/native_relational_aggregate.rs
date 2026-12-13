@@ -589,30 +589,33 @@ impl<'a> Aggregate<'a> {
         }
         // Distinct state keys embed worker-local group ordinals. Retain one
         // charged map until their exact sets have been unioned in global order.
-        let mut distinct_group_mapping = spec
+        let keep_mapping = spec
             .measures
             .iter()
-            .any(|measure| measure.function == Function::CountDistinct)
-            .then(|| ReservedVec::new(context.memory()))
-            .transpose()?;
+            .any(|measure| measure.function == Function::CountDistinct);
         let mut mapped = ReservedVec::new(context.memory())?;
         for batch in other_groups.indexed_batches()? {
             let batch_start = batch.start();
             context.check_cancelled()?;
+            if !keep_mapping {
+                mapped.values.clear();
+            }
+            let prior = mapped.values.len();
             self.groups
                 .as_mut()
                 .ok_or_else(|| failed("grouped target rows absent during merge"))?
-                .intern_merged_batch(batch, context, batch_rows, &mut mapped)?;
-            if let Some(mapping) = &mut distinct_group_mapping {
-                mapping.reserve(mapped.values.len())?;
-                mapping.values.extend_from_slice(&mapped.values);
-            }
+                .intern_merged_batch(
+                    batch,
+                    context,
+                    batch_rows,
+                    (!spec.measures.is_empty()).then_some(&mut mapped),
+                )?;
             if spec.measures.is_empty() {
                 continue;
             }
             let total_groups = self.groups.as_ref().map_or(0, RowSet::rows);
             self.reserve_states_for_merged(total_groups, context)?;
-            for (local_row, &target_group) in mapped.values.iter().enumerate() {
+            for (local_row, &target_group) in mapped.values[prior..].iter().enumerate() {
                 if local_row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
@@ -658,8 +661,8 @@ impl<'a> Aggregate<'a> {
                 }
             }
         }
-        if let Some(mapping) = &distinct_group_mapping {
-            distinct_merge::merge_grouped(self, &other, &mapping.values, context, batch_rows)?;
+        if keep_mapping {
+            distinct_merge::merge_grouped(self, &other, &mapped.values, context, batch_rows)?;
         }
         context.check_cancelled().map(|()| other_count)
     }
@@ -1780,57 +1783,51 @@ fn accumulate_distinct(
     batch_rows: usize,
     consume: &mut dyn FnMut(usize, Option<Cell>) -> Result<()>,
 ) -> Result<()> {
-    let mut rows = ReservedVec::new(context.memory())?;
-    rows.reserve(groups.len())?;
-    for row in 0..groups.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if !values.is_null(row)? {
-            rows.values.push(row);
-        }
+    if groups.len() != values.len() || column.len() != values.len() {
+        return Err(failed("distinct measure and group lengths differ"));
     }
-    if rows.values.is_empty() {
-        return Ok(());
-    }
-    let group_slice = match groups {
-        GroupOrdinals::Scalar(_) => None,
-        GroupOrdinals::Grouped(ordinals) => Some(ordinals.values.as_slice()),
+    let distinct_rows = super::native_relational_rows::DistinctMeasureRows {
+        measure_column: column,
+        measure_values: values,
+        group_at: |row| Ok((groups.at(row), None)),
     };
-    let distinct_rows = super::native_relational_rows::DistinctMeasureRows::new(
-        group_slice,
-        column,
-        values,
-        &rows.values,
-    );
-    distinct.insert_rows(
+    insert_distinct_rows(
+        distinct,
         &distinct_rows,
+        observe_values,
         context,
         batch_rows,
-        Some(&mut |array| {
-            let groups = keys(&logical_field_from_native_array(&array, "group")?, context)?;
-            let values = observe_values
-                .then(|| keys(&logical_field_from_native_array(&array, "value")?, context))
-                .transpose()?;
-            for row in 0..array.len() {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                let Cell::NonnegativeInteger(group) = groups.cell(row)? else {
-                    return Err(failed("distinct group ordinal is invalid"));
-                };
-                consume(
-                    usize::try_from(group).map_err(vortex_error)?,
-                    values
-                        .as_ref()
-                        .map(|values| values.raw_cell(row))
-                        .transpose()?,
-                )?;
+        consume,
+    )
+}
+
+/// Apply only newly retained pairs to the accumulator. Both input and
+/// remapped partials borrow the keys prepared during publication.
+fn insert_distinct_rows(
+    distinct: &mut RowSet<'_>,
+    rows: &impl super::native_relational_rows::Rows,
+    observe_values: bool,
+    context: &NativeExecutionContext<'_>,
+    batch_rows: usize,
+    consume: &mut dyn FnMut(usize, Option<Cell>) -> Result<()>,
+) -> Result<()> {
+    distinct.insert_rows(rows, context, batch_rows, &mut |batch| {
+        let groups = batch.key(0)?;
+        let values = observe_values.then(|| batch.key(1)).transpose()?;
+        for row in 0..batch.array.len() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
             }
-            Ok(())
-        }),
-    )?;
-    Ok(())
+            let Cell::NonnegativeInteger(group) = groups.cell(row)? else {
+                return Err(failed("distinct group ordinal is invalid"));
+            };
+            consume(
+                usize::try_from(group).map_err(vortex_error)?,
+                values.map(|values| values.raw_cell(row)).transpose()?,
+            )?;
+        }
+        Ok(())
+    })
 }
 
 fn update_distinct(

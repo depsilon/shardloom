@@ -431,3 +431,63 @@ fn count_distinct_range_merge_declines_order_sensitive_distinct_and_float_sums()
     );
     assert!(!spec.admits_parallel_range_merge());
 }
+
+#[test]
+fn count_distinct_range_merge_reuses_hashes_only_for_unchanged_ordinals() {
+    let session = ResidentVortexSession::new(16 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut spec = specification(true);
+            spec.measures.truncate(1);
+            spec.fields.truncate(2);
+            let shared = spec
+                .try_clone_for_parallel_merge()
+                .expect("exact sets admit merge");
+            let mut aggregate = Aggregate::new_for_execution(&spec, context.memory())?;
+            let make = |groups: [i64; 4], names: [Option<&str>; 4]| {
+                input(
+                    &groups.map(Some),
+                    VarBinViewArray::from_iter_nullable_str(names).into_array(),
+                    &[Some(true); 4],
+                )
+            };
+            // Adopt, repeat an identical partial, then preserve
+            // two ordinals and swap two, with both overlap and fresh payload.
+            let first = make([1, 2, 3, 2], [Some("a"), Some("b"), Some("c"), None]);
+            let second = make([1, 3, 2, 4], [Some("a"), Some("d"), Some("b"), Some("e")]);
+            for (array, reused, rehashes) in [(first.clone(), 0, 0), (first, 6, 0), (second, 6, 2)]
+            {
+                #[cfg(not(debug_assertions))]
+                let _ = (reused, rehashes);
+                let mut partial = Aggregate::new_shared(shared.clone(), context.memory())?;
+                partial.consume(&array, context, 2)?;
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                aggregate.merge_from(partial, context, 2)?;
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observation.finish();
+                    assert_eq!(counts.key_merged_hash_reuses, reused);
+                    assert_eq!(counts.variable_hash_on_demand_values, rehashes);
+                    assert_eq!(counts.variable_hash_values, rehashes);
+                    assert_eq!(counts.variable_hash_slot_bytes, 0);
+                }
+            }
+            let value = Cell::NonnegativeInteger;
+            assert_eq!(
+                output(&aggregate, context)?,
+                vec![
+                    vec![value(1), value(1)],
+                    vec![value(2), value(1)],
+                    vec![value(3), value(2)],
+                    vec![value(4), value(1)],
+                ]
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

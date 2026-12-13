@@ -44,12 +44,10 @@ fn partial_text_keys_reuse_index_hashes_across_retained_segments() {
             let mut mapping = ReservedVec::new(context.memory())?;
             #[cfg(debug_assertions)]
             let observation = super::super::native_relational_observation::Session::start();
-            let mut groups = Vec::new();
             for batch in source.indexed_batches()? {
-                target.intern_merged_batch(batch, context, 1, &mut mapping)?;
-                groups.extend_from_slice(&mapping.values);
+                target.intern_merged_batch(batch, context, 1, Some(&mut mapping))?;
             }
-            assert_eq!(groups, [1, 3, 2, 4, 0, 5]);
+            assert_eq!(mapping.values, [1, 3, 2, 4, 0, 5]);
             assert_eq!(target.rows(), 6);
             #[cfg(debug_assertions)]
             {
@@ -64,6 +62,40 @@ fn partial_text_keys_reuse_index_hashes_across_retained_segments() {
             let repeated = target.intern_batch(words(&raw), context, 2)?;
             assert_eq!(repeated.values, [1, 3, 2, 3, 4, 0, 5]);
             assert_eq!(target.rows(), 6);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn transient_dictionary_slots_respect_headroom_and_release_their_entire_credit() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let len = MAX_EPOCH_DOMAIN_COMPARE_LEN + 1;
+            let batch =
+                Batch::for_membership(large_dictionary(len, false), &["k0".into()], context)?;
+            let (domain, valid, _, binary) =
+                batch.variable_dict_epoch().expect("dictionary retained");
+            let snapshot = memory.snapshot();
+            let bytes = crate::local_primitives::native_capacity::bytes::<u32>(len)?;
+            let pressure =
+                memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - bytes * 16)?;
+            let threshold = memory.snapshot().reserved_bytes;
+            let admit = |rows| EpochDomainMap::admit(None, domain, valid, binary, rows, context);
+            let one = memory.reserve(1)?;
+            assert!(admit(len)?.is_none());
+            drop(one);
+            assert!(admit(len - 1)?.is_none());
+            let slots = admit(len)?.expect("exactly enough headroom");
+            assert_eq!(memory.snapshot().reserved_bytes, threshold + bytes);
+            assert!(slots.into_reusable().is_none());
+            assert_eq!(memory.snapshot().reserved_bytes, threshold);
+            drop(pressure);
+            assert_eq!(memory.snapshot().reserved_bytes, snapshot.reserved_bytes);
             Ok(())
         })
         .unwrap();

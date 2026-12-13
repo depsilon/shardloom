@@ -377,7 +377,9 @@ impl Table {
     }
 
     /// Borrow retained batches in source order without resolving row ordinals.
-    pub(super) fn batches(&self) -> impl ExactSizeIterator<Item = (usize, &Batch)> + Clone {
+    pub(super) fn batches(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (usize, &Batch)> + DoubleEndedIterator + Clone {
         self.segments
             .values
             .iter()

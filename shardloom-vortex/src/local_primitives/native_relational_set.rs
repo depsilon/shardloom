@@ -27,6 +27,8 @@ mod inline_cache_tests;
 #[path = "native_relational_set_retained_tests.rs"]
 mod retained_tests;
 
+type PublishedBatch<'a> = &'a mut dyn FnMut(&Batch) -> Result<()>;
+
 pub(super) enum SharedRef<'a, T: ?Sized + 'static> {
     Borrowed(&'a T),
     Shared(std::sync::Arc<T>),
@@ -53,7 +55,7 @@ impl<T: ?Sized + 'static> std::ops::Deref for SharedRef<'_, T> {
 }
 
 /// Keep each partial batch paired with the index that owns its compact ordinals.
-/// Only unchanged group keys use this view. Remapped DISTINCT keys use `Rows::hash`.
+/// The retained hash is valid only while every key component is unchanged.
 #[derive(Clone, Copy)]
 pub(super) struct IndexedBatch<'a> {
     batch: &'a Batch,
@@ -61,12 +63,20 @@ pub(super) struct IndexedBatch<'a> {
     index: &'a RowIndex,
 }
 
-impl IndexedBatch<'_> {
+impl<'a> IndexedBatch<'a> {
+    pub(super) fn batch(&self) -> &'a Batch {
+        self.batch
+    }
+
     pub(super) fn start(&self) -> usize {
         self.start
     }
 
-    fn hash(&self, row: usize) -> Result<u64> {
+    pub(super) fn retained_hash(&self, row: usize) -> Result<u64> {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.key_merged_hash_reuses += 1;
+        });
         self.start
             .checked_add(row)
             .and_then(|entry| self.index.entry_hash(entry))
@@ -178,7 +188,15 @@ impl<'a> RowSet<'a> {
         batch_rows: usize,
         consume: Option<&mut dyn FnMut(ArrayRef) -> Result<()>>,
     ) -> Result<u64> {
-        self.ingest(array, other, context, batch_rows, consume, None)
+        let mut emit = consume.map(|consume| move |batch: &Batch| consume(batch.array.clone()));
+        self.ingest(
+            array,
+            other,
+            context,
+            batch_rows,
+            emit.as_mut().map(|emit| emit as &mut _),
+            None,
+        )
     }
 
     pub(super) fn insert_rows(
@@ -186,9 +204,10 @@ impl<'a> RowSet<'a> {
         rows: &impl Rows,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        consume: Option<&mut dyn FnMut(ArrayRef) -> Result<()>>,
-    ) -> Result<u64> {
-        self.ingest_rows(rows, None, context, batch_rows, consume, None)
+        consume: PublishedBatch<'_>,
+    ) -> Result<()> {
+        self.ingest_rows(rows, None, context, batch_rows, Some(consume), None)?;
+        Ok(())
     }
 
     /// Map each input row to a stable first-occurrence group ordinal, retaining
@@ -256,38 +275,21 @@ impl<'a> RowSet<'a> {
         }))
     }
 
+    /// Append to a caller-owned ordinal map only when later operations need it.
     pub(super) fn intern_merged_batch(
         &mut self,
         source: IndexedBatch<'_>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        mapping: &mut ReservedVec<usize>,
+        mut mapping: Option<&mut ReservedVec<usize>>,
     ) -> Result<()> {
-        self.index.ensure_building()?;
         if !self.nulls_equal {
             return Err(failed("group ordinals require null-equal membership"));
         }
-        if batch_rows == 0 {
-            return Err(failed("set output batch rows must be positive"));
+        if let Some(mapping) = &mut mapping {
+            mapping.reserve(source.len())?;
         }
-        let batch = source.batch;
-        mapping.values.clear();
-        mapping.reserve(batch.len())?;
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(batch.len())?;
-        for row in 0..batch.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let hash = source.hash(row)?;
-            #[cfg(all(test, debug_assertions))]
-            super::native_relational_observation::record(|counts| {
-                counts.key_merged_hash_reuses += 1;
-            });
-            let group = self.intern_position(batch, row, hash, &mut selected, context)?;
-            mapping.values.push(group);
-        }
-        self.publish_selected_rows(batch, &selected.values, context, batch_rows, None)?;
+        self.ingest_rows(&source, None, context, batch_rows, None, mapping)?;
         Ok(())
     }
 
@@ -351,7 +353,7 @@ impl<'a> RowSet<'a> {
         other: Option<(&Self, bool)>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        consume: Option<&mut dyn FnMut(ArrayRef) -> Result<()>>,
+        consume: Option<PublishedBatch<'_>>,
         mapping: Option<&mut ReservedVec<usize>>,
     ) -> Result<u64> {
         self.index.ensure_building()?;
@@ -383,7 +385,7 @@ impl<'a> RowSet<'a> {
         other: Option<(&Self, bool)>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        consume: Option<&mut dyn FnMut(ArrayRef) -> Result<()>>,
+        consume: Option<PublishedBatch<'_>>,
         mut mapping: Option<&mut ReservedVec<usize>>,
     ) -> Result<u64> {
         self.index.ensure_building()?;
@@ -481,12 +483,11 @@ impl<'a> RowSet<'a> {
         selected: &[usize],
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        mut consume: Option<&mut dyn FnMut(ArrayRef) -> Result<()>>,
+        mut consume: Option<PublishedBatch<'_>>,
     ) -> Result<u64> {
         for rows in selected.chunks(batch_rows) {
             context.check_cancelled()?;
             let array = batch.gather(&self.fields, rows, context)?;
-            let output = consume.as_ref().map(|_| array.clone());
             // The index already owns the full hash of every retained key.
             // Remapping a DISTINCT group can still request a fresh value hash.
             let retained = if self.nulls_equal {
@@ -495,8 +496,13 @@ impl<'a> RowSet<'a> {
                 Batch::new(array, &self.names, context)?
             };
             self.table.push(retained)?;
-            if let (Some(consume), Some(output)) = (consume.as_mut(), output) {
-                consume(output)?;
+            if let Some(consume) = consume.as_mut() {
+                let (_, published) = self
+                    .table
+                    .batches()
+                    .next_back()
+                    .ok_or_else(|| failed("published membership batch is absent"))?;
+                consume(published)?;
             }
         }
         if self.table.rows() != self.index.unique_rows() {
