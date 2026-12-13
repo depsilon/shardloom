@@ -38,10 +38,32 @@ pub(super) struct Summary {
     pub(super) requirements: Requirements,
 }
 
-enum Target {
-    Definition(usize),
+pub(super) enum Target<T = usize> {
+    Definition(T),
     Input(usize),
     Leaf(ParsedRelationLeaf),
+}
+
+/// Inspection and lowering differ only in the value stored for a CTE.
+/// A quoted path bypasses the entire lexical namespace.
+impl<T: Clone> Target<T> {
+    pub(super) fn resolve(
+        name: &str,
+        quoted: bool,
+        ctes: &BTreeMap<String, T>,
+        inputs: &BTreeMap<String, usize>,
+    ) -> NativeResult<Self> {
+        if !quoted && (!ctes.is_empty() || !inputs.is_empty()) {
+            let key = name.to_ascii_lowercase();
+            if let Some(cte) = ctes.get(&key) {
+                return Ok(Self::Definition(cte.clone()));
+            }
+            if let Some(&index) = inputs.get(&key) {
+                return Ok(Self::Input(index));
+            }
+        }
+        make_relation_leaf(name, quoted).map(Self::Leaf)
+    }
 }
 
 #[derive(Default)]
@@ -71,28 +93,8 @@ impl Graph {
         index
     }
 
-    pub(super) fn source(
-        &mut self,
-        name: &str,
-        quoted: bool,
-        ctes: &BTreeMap<String, usize>,
-        inputs: &BTreeMap<String, usize>,
-        scalar: bool,
-    ) -> NativeResult<()> {
-        let key = name.to_ascii_lowercase();
-        let target = if !quoted && let Some(&index) = ctes.get(&key) {
-            Target::Definition(index)
-        } else if !quoted && let Some(&index) = inputs.get(&key) {
-            Target::Input(index)
-        } else {
-            Target::Leaf(make_relation_leaf(name, quoted)?)
-        };
+    pub(super) fn reference(&mut self, target: Target, scalar: bool) {
         self.current.edges.push((target, scalar));
-        Ok(())
-    }
-
-    pub(super) fn leaf(&mut self, leaf: ParsedRelationLeaf, scalar: bool) {
-        self.current.edges.push((Target::Leaf(leaf), scalar));
     }
 
     pub(super) fn finish(mut self) -> NativeResult<Summary> {

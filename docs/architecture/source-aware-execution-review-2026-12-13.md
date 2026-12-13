@@ -46,6 +46,20 @@ the first three results of an intervening sort.
 | Ordering, windows and sets | Preserve stable source positions, reuse compatible window state and retain exact keys. One order does not license reuse for a different frame, direction, peer rule or null policy. | Compare memory and spill results, including evictions, equal keys, distinct nulls and a changed prefix. Count copies, lookups and visits separately. |
 | Delivery | One result supplies native batches, consumers and translation sinks under explicit ownership. The [public checks](../../python/tests/test_native_binding.py) also write and reopen real Vortex data. | Close producers before consuming retained values. Check slow consumers, independent errors, and final release. A placeholder artifact proves only the artifact path. Actual Vortex payload checks are separate and do not close CG-3. |
 
+The [declaration tests](../../shardloom-cli/src/sql_native_relational_memory_tests.rs)
+track three references to two generated inputs. Deriving each source identity
+once reduced six derivations to two. Spelling out the default step preserves
+identity. Changing the endpoint from exclusive to inclusive changes the
+source. All seven rows still appear on each execution. The same declaration
+keeps one case-insensitive index of registered names through lowering.
+
+An explicit CTE retention choice or a view of existing fields needs no
+reference count for retention. A union already determines how outputs are
+named. In that case three reference walks became zero. A simple projection
+can still need one walk for output naming. A computed CTE with two consumers
+can [share its result](../../shardloom-cli/src/sql_canonical_plan_lowering_tests.rs)
+unless the user explicitly asks to inline it.
+
 ## Encoded sequence contract
 
 A signed or unsigned arithmetic sequence with a proved integer domain can

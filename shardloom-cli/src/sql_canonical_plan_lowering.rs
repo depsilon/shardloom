@@ -8,12 +8,14 @@
 #[path = "sql_canonical_dependencies.rs"]
 mod dependencies;
 pub(super) use dependencies::Requirements;
+use dependencies::Target;
 #[path = "sql_canonical_subquery.rs"]
 mod subquery;
 #[path = "sql_canonical_window.rs"]
 mod window;
 
 use super::super::memory_inputs;
+use super::declaration::SourceBindings;
 use super::{
     Aggregate, AggregateFunction, ColumnRef, ExprId, Expression, ExpressionKind, Filter, Join,
     JoinColumn, JoinKind, Limit, Lowered, Lowerer, NativeResult, NativeWindowFunction, NullOrder,
@@ -230,10 +232,17 @@ fn rel_uses_positional_names(rel: &LogicalRelation) -> bool {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static CTE_REFERENCE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Count direct uses once per lexical scope. Later definitions may refer to
 /// earlier ones, so walk them backwards and remove each name before reading
 /// its own definition. Nested scopes still shadow outer names.
 fn cte_references(ctes: &[LogicalCte], body: &LogicalRelation) -> Vec<usize> {
+    #[cfg(test)]
+    CTE_REFERENCE_WALKS.set(CTE_REFERENCE_WALKS.get() + 1);
     let mut counts = BTreeMap::new();
     let shadowed = BTreeSet::new();
     count_rel_cte_refs(body, &shadowed, &mut counts);
@@ -248,9 +257,20 @@ fn cte_references(ctes: &[LogicalCte], body: &LogicalRelation) -> Vec<usize> {
 /// A direct field view adds no work to share. Retaining its entire input
 /// would hide the independent projections and row intervals of its consumers.
 /// Computed definitions still share work, and an explicit choice always wins.
-fn retain_definition(cte: &LogicalCte, references: usize) -> bool {
-    cte.materialized
-        .unwrap_or_else(|| references >= 2 && !is_source_view(&cte.query))
+fn cte_retention<'a>(
+    ctes: &'a [LogicalCte],
+    body: &'a LogicalRelation,
+) -> impl Iterator<Item = (&'a LogicalCte, bool)> {
+    // A count is needed only for an implicit choice on a computed relation.
+    // Share one lexical walk across all such definitions in this scope.
+    let mut references = None;
+    ctes.iter().enumerate().map(move |(index, cte)| {
+        let retain = cte.materialized.unwrap_or_else(|| {
+            !is_source_view(&cte.query)
+                && references.get_or_insert_with(|| cte_references(ctes, body))[index] >= 2
+        });
+        (cte, retain)
+    })
 }
 
 fn is_source_view(rel: &LogicalRelation) -> bool {
@@ -275,12 +295,10 @@ fn is_source_view(rel: &LogicalRelation) -> bool {
 }
 
 fn with_cte_uses_positional_names(ctes: &[LogicalCte], body: &LogicalRelation) -> bool {
-    ctes.iter()
-        .zip(cte_references(ctes, body))
-        .any(|(cte, refs)| {
-            cte.materialized == Some(true) || refs >= 2 || rel_uses_positional_names(&cte.query)
-        })
+    ctes.iter().any(|cte| cte.materialized == Some(true))
         || rel_uses_positional_names(body)
+        || ctes.iter().any(|cte| rel_uses_positional_names(&cte.query))
+        || cte_references(ctes, body).into_iter().any(|uses| uses >= 2)
 }
 
 fn agg_uses_positional_names(spec: &LogicalAggregateSpec) -> bool {
@@ -954,22 +972,10 @@ fn function_expr_supported(
 /// Inspects source declarations, bound input usage, nesting depth, and metadata size.
 pub(super) fn inspect_canonical_plan(
     bound: &CanonicalPlan,
-    bound_names: &[String],
+    bindings: &mut SourceBindings,
 ) -> NativeResult<CanonicalPlanSummary> {
-    let mut bound_lookup = BTreeMap::new();
-    for (index, name) in bound_names.iter().enumerate() {
-        validate_sql_identifier(name)?;
-        if bound_lookup
-            .insert(name.to_ascii_lowercase(), index)
-            .is_some()
-        {
-            return Err(unsupported_sql_error(
-                "relation bindings must be distinct ignoring case",
-            ));
-        }
-    }
     let mut state = InspectState {
-        bound_lookup,
+        bindings,
         dependencies: dependencies::Graph::default(),
         scalar: false,
         max_depth: 0,
@@ -996,8 +1002,8 @@ pub(super) fn inspect_canonical_plan(
     })
 }
 
-struct InspectState {
-    bound_lookup: BTreeMap<String, usize>,
+struct InspectState<'a> {
+    bindings: &'a mut SourceBindings,
     dependencies: dependencies::Graph,
     scalar: bool,
     max_depth: usize,
@@ -1007,7 +1013,7 @@ fn inspect_relation(
     rel: &LogicalRelation,
     ctes: &BTreeMap<String, usize>,
     depth: usize,
-    state: &mut InspectState,
+    state: &mut InspectState<'_>,
 ) -> NativeResult<()> {
     state.max_depth = state.max_depth.max(depth);
     match rel {
@@ -1015,16 +1021,17 @@ fn inspect_relation(
             reference,
             quoted_path,
             ..
-        } => state.dependencies.source(
-            reference,
-            *quoted_path,
-            ctes,
-            &state.bound_lookup,
-            state.scalar,
-        ),
+        } => {
+            let target = Target::resolve(reference, *quoted_path, ctes, &state.bindings.names)?;
+            state.dependencies.reference(target, state.scalar);
+            Ok(())
+        }
         LogicalRelation::TableFunction { name, args, .. } => {
-            let leaf = ParsedRelationLeaf::memory(memory_inputs::bound_range(name, args)?)?;
-            state.dependencies.leaf(leaf, state.scalar);
+            let series = memory_inputs::bound_range(name, args)?;
+            let leaf = state.bindings.declare_series(series)?;
+            state
+                .dependencies
+                .reference(Target::Leaf(leaf), state.scalar);
             Ok(())
         }
         LogicalRelation::Subquery { input, .. } => inspect_relation(input, ctes, depth + 1, state),
@@ -1094,12 +1101,10 @@ fn inspect_relation(
             ctes: defs, body, ..
         } => {
             let mut inner_ctes = ctes.clone();
-            for (cte, refs) in defs.iter().zip(cte_references(defs, body)) {
+            for (cte, retain) in cte_retention(defs, body) {
                 let parent = state.dependencies.begin();
                 inspect_relation(&cte.query, &inner_ctes, depth + 1, state)?;
-                let index = state
-                    .dependencies
-                    .define(parent, retain_definition(cte, refs));
+                let index = state.dependencies.define(parent, retain);
                 inner_ctes.insert(cte.name.to_ascii_lowercase(), index);
             }
             inspect_relation(body, &inner_ctes, depth, state)
@@ -1117,7 +1122,7 @@ fn inspect_aggregate_sources(
     having: Option<&LogicalExpr>,
     ctes: &BTreeMap<String, usize>,
     depth: usize,
-    state: &mut InspectState,
+    state: &mut InspectState<'_>,
 ) -> NativeResult<()> {
     inspect_relation(input, ctes, depth, state)?;
     for g in group_by {
@@ -1180,7 +1185,7 @@ pub(super) fn has_unnamed_aggregate(bound: &CanonicalPlan) -> bool {
 /// Lowers an admitted SQL plan into the native `Lowered` relational plan.
 pub(super) fn lower_bound_sql_plan(
     bound: &CanonicalPlan,
-    bound_names: &[String],
+    bindings: &SourceBindings,
     file_names: Vec<(usize, String)>,
     lowerer: &mut Lowerer<'_, '_>,
 ) -> NativeResult<Lowered> {
@@ -1194,11 +1199,7 @@ pub(super) fn lower_bound_sql_plan(
     }
     let mut ctx = CanonicalLowering {
         lowerer,
-        bound_lookup: bound_names
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name.to_ascii_lowercase(), idx))
-            .collect(),
+        bindings,
         ctes: BTreeMap::new(),
         source_names: bound.source_names,
         file_names,
@@ -1212,7 +1213,7 @@ pub(super) fn lower_bound_sql_plan(
 
 struct CanonicalLowering<'a, 'b, 'session> {
     lowerer: &'a mut Lowerer<'b, 'session>,
-    bound_lookup: BTreeMap<String, usize>,
+    bindings: &'a SourceBindings,
     ctes: BTreeMap<String, ScopedRelation>,
     source_names: bool,
     file_names: Vec<(usize, String)>,
@@ -1320,8 +1321,10 @@ impl CanonicalLowering<'_, '_, '_> {
                 alias,
             } => self.lower_source(reference, *quoted_path, alias.as_deref()),
             LogicalRelation::TableFunction { name, args, alias } => {
-                let leaf = ParsedRelationLeaf::memory(memory_inputs::bound_range(name, args)?)?;
-                self.lower_leaf(&leaf, alias.as_deref())
+                let leaf = self
+                    .bindings
+                    .series(memory_inputs::bound_range(name, args)?)?;
+                self.lower_leaf(leaf, alias.as_deref())
             }
             LogicalRelation::Subquery { input, alias } => {
                 let lowered = self.lower_relation(input)?;
@@ -1436,7 +1439,7 @@ impl CanonicalLowering<'_, '_, '_> {
         body: &LogicalRelation,
     ) -> NativeResult<ScopedRelation> {
         let saved = self.ctes.clone();
-        for (cte, refs) in ctes.iter().zip(cte_references(ctes, body)) {
+        for (cte, retain) in cte_retention(ctes, body) {
             let mut cte_rel = self.lower_relation(&cte.query)?;
             if !cte.columns.is_empty() {
                 if cte.columns.len() != cte_rel.entries.len() {
@@ -1463,7 +1466,7 @@ impl CanonicalLowering<'_, '_, '_> {
                 };
             }
             let cte_key = cte.name.to_ascii_lowercase();
-            if retain_definition(cte, refs) {
+            if retain {
                 cte_rel.plan = Plan::Materialized(Arc::new(cte_rel.plan));
             }
             self.ctes.insert(cte_key, cte_rel);
@@ -1479,23 +1482,19 @@ impl CanonicalLowering<'_, '_, '_> {
         quoted_path: bool,
         alias: Option<&str>,
     ) -> NativeResult<ScopedRelation> {
-        let qualifier = alias
-            .map(str::to_owned)
-            .or_else(|| (!quoted_path).then(|| reference.to_string()));
-        if !quoted_path && let Some(cte) = self.ctes.get(&reference.to_ascii_lowercase()).cloned() {
-            return Ok(cte.with_qualifier(qualifier.as_deref()));
+        let qualifier = alias.or_else(|| (!quoted_path).then_some(reference));
+        match Target::resolve(reference, quoted_path, &self.ctes, &self.bindings.names)? {
+            Target::Definition(cte) => Ok(cte.with_qualifier(qualifier)),
+            Target::Input(index) => {
+                let lowered = self.lowerer.bound_input(index)?;
+                Ok(ScopedRelation::from_columns(
+                    lowered.plan,
+                    lowered.columns,
+                    qualifier,
+                ))
+            }
+            Target::Leaf(leaf) => self.lower_leaf(&leaf, qualifier),
         }
-        if !quoted_path && let Some(&index) = self.bound_lookup.get(&reference.to_ascii_lowercase())
-        {
-            let lowered = self.lowerer.bound_input(index)?;
-            return Ok(ScopedRelation::from_columns(
-                lowered.plan,
-                lowered.columns,
-                qualifier.as_deref(),
-            ));
-        }
-        let leaf = make_relation_leaf(reference, quoted_path)?;
-        self.lower_leaf(&leaf, qualifier.as_deref())
     }
 
     fn lower_leaf(

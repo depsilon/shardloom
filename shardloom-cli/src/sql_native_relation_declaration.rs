@@ -1,6 +1,7 @@
 //! Parsed SQL templates use the same immutable inputs as typed declarations.
 //! Source names bind into syntax slots; no SQL string or data is substituted.
 
+use super::super::memory_inputs::Series;
 use super::{
     BTreeMap, BTreeSet, BoundRelations, DatasetUri, Expression, Lowered, Lowerer, NativeResult,
     ParsedRelationLeaf, ParsedRelationQuery, Plan, VortexRelationalPreparation, dynamic,
@@ -8,6 +9,48 @@ use super::{
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::Arc;
+
+/// Immutable after source admission. Every lowering of this declaration
+/// borrows the same lexical slots and exact generated input identities.
+#[derive(Default)]
+pub(super) struct SourceBindings {
+    pub(super) names: BTreeMap<String, usize>,
+    series: BTreeMap<Series, ParsedRelationLeaf>,
+}
+
+impl SourceBindings {
+    fn new<'a>(names: impl Iterator<Item = &'a str>) -> NativeResult<Self> {
+        let mut bindings = Self::default();
+        for (index, name) in names.enumerate() {
+            super::validate_sql_identifier(name)?;
+            if bindings
+                .names
+                .insert(name.to_ascii_lowercase(), index)
+                .is_some()
+            {
+                return Err(unsupported_sql_error(
+                    "relation bindings must be distinct ignoring case",
+                ));
+            }
+        }
+        Ok(bindings)
+    }
+
+    pub(super) fn declare_series(&mut self, series: Series) -> NativeResult<ParsedRelationLeaf> {
+        use std::collections::btree_map::Entry;
+        let leaf = match self.series.entry(series) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(ParsedRelationLeaf::memory(series.into())?),
+        };
+        Ok(leaf.clone())
+    }
+
+    pub(super) fn series(&self, series: Series) -> NativeResult<&ParsedRelationLeaf> {
+        self.series
+            .get(&series)
+            .ok_or_else(|| unsupported_sql_error("generated SQL source was not declared"))
+    }
+}
 
 /// Every alias borrows the exact listing admitted at the source boundary.
 /// Only a direct single-file Vortex binding can supply file column names.
@@ -49,7 +92,7 @@ enum SqlDeclarationBody {
     Canonical {
         plan: Box<super::canonical::CanonicalPlan>,
         requirements: super::canonical::Requirements,
-        bound_names: Vec<String>,
+        bindings: SourceBindings,
     },
 }
 
@@ -99,14 +142,12 @@ impl NativeSqlDeclaration {
         parameters: BTreeMap<String, Expression>,
         route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
     ) -> NativeResult<Self> {
-        let names = relations
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        let mut legacy = match super::bind_syntax(raw, Some(&parameters), route)? {
+        let syntax = super::bind_syntax(raw, Some(&parameters), route)?;
+        let mut bindings = SourceBindings::new(relations.iter().map(|(name, _)| name.as_str()))?;
+        let mut legacy = match syntax {
             super::NativeSyntax::Legacy(query) => query,
             super::NativeSyntax::Canonical(plan) => {
-                let summary = super::canonical::inspect_canonical_plan(&plan, &names)?;
+                let summary = super::canonical::inspect_canonical_plan(&plan, &mut bindings)?;
                 // A captured outer column is an execution parameter. As for
                 // explicit outer.* syntax, bind it to the enclosing row in
                 // the native deferred operator before any input is opened.
@@ -121,7 +162,7 @@ impl NativeSqlDeclaration {
                         query: SqlDeclarationBody::Canonical {
                             plan,
                             requirements: summary.requirements,
-                            bound_names: names,
+                            bindings,
                         },
                         source_names: None,
                         metadata_bytes: summary.metadata_bytes,
@@ -135,7 +176,7 @@ impl NativeSqlDeclaration {
                 }
             }
         };
-        relation_sources::scopes::bind_inputs(&mut legacy, &names)?;
+        relation_sources::scopes::bind_inputs(&mut legacy, bindings.names)?;
         let admission = visit::Admission::inspect(&legacy, &CancellationToken::default())?;
         let metadata_bytes = admission.bytes;
         let sources = admission
@@ -252,14 +293,9 @@ impl NativeSqlDeclaration {
         }
         match &self.query {
             SqlDeclarationBody::Legacy(query) => lowerer.query(query),
-            SqlDeclarationBody::Canonical {
-                plan, bound_names, ..
-            } => super::canonical::lower_bound_sql_plan(
-                plan,
-                bound_names,
-                state.aliases,
-                &mut lowerer,
-            ),
+            SqlDeclarationBody::Canonical { plan, bindings, .. } => {
+                super::canonical::lower_bound_sql_plan(plan, bindings, state.aliases, &mut lowerer)
+            }
         }
     }
 }
@@ -346,6 +382,24 @@ mod tests {
             assert_eq!(*count, if raw.contains("UNION") { 2 } else { 1 });
             assert!(leaf.memory_input.is_some());
             assert!(!leaf.declared_identifier);
+        }
+    }
+
+    #[test]
+    fn both_grammars_reject_colliding_or_invalid_input_names() {
+        for statement in ["SELECT id FROM orders", "SELECT 1 AS n"] {
+            for (names, expected) in [
+                (
+                    vec![binding("orders"), binding("ORDERS")],
+                    "distinct ignoring case",
+                ),
+                (vec![binding("a-b")], "ASCII letters"),
+            ] {
+                let error = NativeSqlDeclaration::new(statement, &names, BTreeMap::new())
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains(expected), "{statement}: {error}");
+            }
         }
     }
 

@@ -79,20 +79,14 @@ fn drain_shared(queries: impl IntoIterator<Item = Arc<Query>>) {
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 pub(in super::super) fn bind_inputs(
     query: &mut Query,
-    inputs: &[String],
+    inputs: BTreeMap<String, usize>,
 ) -> Result<(), ShardLoomError> {
-    let mut scope = Scope::new();
-    for (index, name) in inputs.iter().enumerate() {
-        super::validate_sql_identifier(name)?;
-        if scope
-            .insert(name.to_ascii_lowercase(), Arc::new(Query::Input(index)))
-            .is_some()
-        {
-            return Err(unsupported_sql_error(
-                "relation bindings must be distinct ignoring case",
-            ));
-        }
-    }
+    let scope = Scope(
+        inputs
+            .into_iter()
+            .map(|(name, index)| (name, Arc::new(Query::Input(index))))
+            .collect(),
+    );
     bind(query, &scope, &BTreeSet::new())
 }
 

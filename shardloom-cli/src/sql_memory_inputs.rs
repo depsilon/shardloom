@@ -72,6 +72,27 @@ fn first_clause(statement: &str, keywords: &[&str]) -> Result<usize, ShardLoomEr
 
 const SERIES: [(&str, bool); 2] = [("range", false), ("generate_series", true)];
 
+/// Exact SQL arguments after resolving the implicit step and function spelling.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Series {
+    start: i64,
+    end: i64,
+    step: i64,
+    inclusive: bool,
+}
+
+impl From<Series> for MemoryInput {
+    fn from(series: Series) -> Self {
+        Self::Range {
+            start: series.start,
+            end: series.end,
+            step: series.step,
+            column: "value".into(),
+            inclusive: series.inclusive,
+        }
+    }
+}
+
 pub(super) fn parse_range(raw: &str) -> Result<Option<MemoryInput>, ShardLoomError> {
     let raw = raw.trim();
     for (name, inclusive) in SERIES {
@@ -90,7 +111,8 @@ pub(super) fn parse_range(raw: &str) -> Result<Option<MemoryInput>, ShardLoomErr
             )));
         }
         let args = split_sql_csv(&args[1..args.len() - 1])?;
-        return range_input(name, inclusive, &args, |raw| raw.parse().ok()).map(Some);
+        return range_input(name, inclusive, &args, |raw| raw.parse().ok())
+            .map(|series| Some(series.into()));
     }
     Ok(None)
 }
@@ -106,7 +128,7 @@ pub(super) fn range_function(name: &str) -> Option<(&'static str, bool)> {
 pub(super) fn bound_range(
     function: &str,
     args: &[shardloom_plan::sql_binder::LogicalTableArg],
-) -> Result<MemoryInput, ShardLoomError> {
+) -> Result<Series, ShardLoomError> {
     use shardloom_plan::sql_binder::{LogicalExpr, LogicalTableArg};
 
     let (name, inclusive) = range_function(function)
@@ -127,7 +149,7 @@ fn range_input<T>(
     inclusive: bool,
     args: &[T],
     integer: impl Fn(&T) -> Option<i64>,
-) -> Result<MemoryInput, ShardLoomError> {
+) -> Result<Series, ShardLoomError> {
     if !(2..=3).contains(&args.len()) {
         return Err(unsupported_sql_error(&format!(
             "{name} requires start, end and optional step"
@@ -139,11 +161,10 @@ fn range_input<T>(
         })
     };
     // The ordinary memory leaf validates the bounds and owns the identity.
-    Ok(MemoryInput::Range {
+    Ok(Series {
         start: literal(&args[0])?,
         end: literal(&args[1])?,
         step: args.get(2).map_or(Ok(1), literal)?,
-        column: "value".into(),
         inclusive,
     })
 }
