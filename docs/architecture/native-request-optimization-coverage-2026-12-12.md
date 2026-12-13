@@ -57,15 +57,53 @@ allows its unused values to be dropped. Floating-point data requires an
 applicable finite-value proof. A name alone is insufficient after an alias swap.
 These are requested scan fields. They do not measure bytes fetched.
 
-All 30 unique-key combinations across the three formats and five interfaces
-used direct aggregation and checked complete values. All 15 duplicate-key
-controls declined it and kept the exact repeated rows. Two join orders,
-a simple predicate, a computed predicate and an unfiltered control run on
-a second 4,351-row fixture. The two simple probes can reach the scan.
+The first three pairings use the same format on both sides. Across five
+interfaces all 30 unique-key cases used direct aggregation and all 15
+duplicate-key controls kept the exact repeated rows. The two mixed pairings
+put a Vortex probe opposite a private Parquet or Arrow IPC build. They add
+20 unique-key cases and 10 duplicate controls with the same outcomes.
+These checks compare complete results and executed scan fields.
+
+The [mixed join checks](../../shardloom-vortex/src/local_primitive_relational_source_demand_join_lifecycle_tests.rs)
+cover inner, left, right, full, semi and anti joins. A directly bound Vortex
+probe can drop a hidden integer after checking the source descriptor. The
+streamed build still validates its complete retained payload before matching.
+A hidden invalid float on a matched probe still fails. In the
+[daily report](../../python/tests/test_native_shared_provider_binding.py)
+the scan applies the customer filter on `active` and emits only `k` and
+`region`. The check inspects both the filter and the output fields on all
+five interfaces.
+
+The second fixture has 4,351 rows. It covers two join orders, a simple
+predicate, a computed predicate and an unfiltered control. The two simple
+probes can reach the scan.
 The computed predicate blocks that pushdown while the later aggregate can
 still consume matches. Independent [encoded cases](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
 check matched and unmatched invalid values, including nested children and a
 second join key. An error after updating state must never cause replay.
+
+### Exact SQL literals and delimited input
+
+The [admitted semantics matrix](../../scripts/check_admitted_semantics_matrix.py)
+caught a regression in `CAST(amount AS numeric(10,2)) >= 10.00`. The
+[binder](../../shardloom-plan/src/sql_cast_literal.rs) now uses the original
+digits opposite an explicit decimal cast. Both operand orders, signs,
+parentheses, ranges, membership and null-safe comparisons retain the
+declared scale. A binary cast compares against the string's UTF-8 bytes.
+Computed floats and columns still require a compatible type. The
+[SQL tests](../../shardloom-cli/src/sql_native_relational_aggregate_expression_tests.rs)
+check `9007199254740993.01`, a parenthesized debit and an inexact
+`TRY_CAST`. All 153 matrix cases pass with the original references.
+
+The [text adapter](../../shardloom-cli/src/sql_local_source_runtime/direct_text.rs)
+shares one decoder across discovery and projected replay. Once a CSV or TSV
+column resolves to text, replay keeps the field spelling. Previously a
+mixed column could collapse `0001` and `1` into one group or round two
+different amounts to the same value. The [regressions](../../shardloom-cli/src/public_relational_format_demand_tests.rs)
+cover inferred fields, partial hints, declared UTF-8, nulls, repeated reads
+and numeric promotion. A numeric column inferred as Float64 still has
+Float64 precision. Declare UTF-8 at ingestion when exact decimal spelling
+matters, then cast to the required precision and scale.
 
 ### Wide filters and reuse of resident columns
 
@@ -184,6 +222,7 @@ For a targeted rerun, use the CLI and extension from the same build.
 ```sh
 cargo test --locked --profile ci-native -p shardloom-vortex --lib --features release-user-surfaces
 cargo test --locked -p shardloom-cli --features release-user-surfaces --lib --tests
+python -B scripts/check_admitted_semantics_matrix.py --skip-build --binary "$SHARDLOOM_SURFACE_TEST_BINARY"
 git grep -n -w dead_code HEAD -- 'shardloom-*/src/*.rs'
 SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python -B -m unittest \
   python.tests.test_native_shared_provider_binding \
@@ -202,13 +241,16 @@ effect on the other operators. Follow the [timing policy](../skills/benchmarking
 and keep the existing pause until the maintainer requests a new pass.
 
 1. Pin the merged revision, ordinary build, resource grants, input generations,
-   references, declarations and case order. Verify the two original failures
-   stay visible. Use the last complete run as the comparator for prepared
-   Vortex. The earlier incomplete run has no complete total.
+   references, declarations and case order. Keep the original guard failure
+   for high-cardinality grouping and the engine error for top-k visible.
+   Use the complete `b4f8332cc` run as the comparator for prepared Vortex.
+   The earlier incomplete run has no complete total.
 2. Evaluate the frozen 159 prepared Vortex requests as one population. Keep
    the 34 joins visible within it. Evaluate all 318 matched Parquet and Arrow IPC
    requests as the separate cross-engine population. Retain all four sizes,
-   including the null-heavy and skewed inputs. Do not select cases by time.
+   including the null-heavy and skewed inputs. Keep the 12 additional
+   Parquet interface checks for joins, top-k and windows separate from
+   both populations. Do not select cases by time.
 3. Validate complete results and inspect source fields, direct updates,
    duplicate declines and resource evidence outside the isolated execution.
    Report a complete engine total only for a fully valid population. A lower

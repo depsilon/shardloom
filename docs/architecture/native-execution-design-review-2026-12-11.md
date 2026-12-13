@@ -133,9 +133,11 @@ column was excluded by SQL and requested by the equivalent DataFrame. The
 source reader owns demand on its own side. A prepared file on the other side
 retains all its selected and build-side validation obligations.
 
-For a private demand-capable child opposite a single prepared Vortex file,
-remove only the private child's unused output slots. Keep the existing mask
-and validation for the prepared fields, even when no consumer retains them.
+The original correction removed the private child's unused output slots
+opposite a single prepared Vortex file. The [December 13 checks](native-request-optimization-coverage-2026-12-12.md#a-query-that-used-to-miss-the-optimization)
+also allow a directly bound Vortex probe to drop unused fields with an
+applicable source proof when the build accepts private demand. Keep the
+complete streamed build validation and all unproved selected-value checks.
 Reuse the binder's key, condition, computed-expression and row-carrier rules.
 No pushdown through caller-owned inputs, effect boundaries or unknown ownership.
 Rebind the physical projection through the existing demand union. Excluded

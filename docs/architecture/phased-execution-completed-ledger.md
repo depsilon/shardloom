@@ -19,13 +19,15 @@ phase plan first.
 
 - [x] **Public request optimization and cleanup, December 13**
   — The [item 20 review](native-request-optimization-coverage-2026-12-12.md)
-  covers `97a787e2d` through `79691e194` on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
+  covers the [#1737 changes](https://github.com/depsilon/shardloom/pull/1737)
+  through `ec54ff888` on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
   It traces a request from binding to the scan, matched rows and result.
   For 8,197 fact rows, SQL changed from zero to 622 direct aggregate
   updates. A DataFrame projecting after the same join requested four
-  fact fields instead of 13, retaining hidden validation. The 30 unique-key
-  combinations used the direct path. All 15 duplicate-key controls kept
-  their multiplicity. The tests check values and actual consumption.
+  fact fields instead of 13, retaining hidden validation. The 30 same-format
+  and 20 mixed-format unique-key cases used direct aggregation. All 25
+  duplicate-key controls kept their multiplicity. The tests check values
+  and actual consumption.
   No work count is a speed measurement.
   - The shared binder resolves whole-row operations on the actual fields.
     A 256-column filter now binds without overflowing the stack. Parquet
@@ -39,12 +41,19 @@ phase plan first.
     cover the Rust wildcard variant, Python imports and remaining conditional
     lint attributes. The public route fields matched the previous build in
     164 scenarios including 52 unsupported outcomes.
-  - Local verification passed 3,412 workspace tests, 4,677 native Vortex
-    tests with the same 42 manual exclusions and 1,668 CLI tests with
+  - The [exact literal and input checks](native-request-optimization-coverage-2026-12-12.md#exact-sql-literals-and-delimited-input)
+    preserve decimal precision, binary bytes and distinct text keys.
+    The projected CSV and TSV reader shares discovery's decoder. The
+    original 153 semantics cases pass. The Unix spill accumulator follows
+    its query owner. Recovery retains its separate platform contract.
+    The mock log guard checks active and retained bytes independently.
+    Production limits are unchanged.
+  - Local verification passed 3,413 workspace tests, 4,678 native Vortex
+    tests with the same 42 manual exclusions and 1,670 CLI tests with
     three Windows-only exclusions. All seven CLI feature combinations,
-    297 Python checks with plan observation, 13 output-window tests and
+    298 Python checks with plan observation, 13 output-window tests and
     11 public contract checks passed. The installed Python 3.13 wheel on
-    macOS passed 551 tests without skips, including the new activation,
+    macOS passed 552 tests without skips, including the new activation,
     schema and delivery cases. Binary and wheel identities, all eight
     step logs and uninstall were verified. The local package dry run passed
     without the optional Conda or benchmark steps.
