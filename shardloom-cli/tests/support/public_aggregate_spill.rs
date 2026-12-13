@@ -1,4 +1,4 @@
-use super::{complete_result, field, run_facade, run_route, unique_vortex_binding_dir};
+use super::{TestDir, complete_result, field, run_facade, run_route};
 use arrow_array::{Int64Array, RecordBatch, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
 use std::{
@@ -10,15 +10,7 @@ use std::{
 #[allow(clippy::too_many_lines)] // One bounded fixture proves both public front doors and effect denial.
 fn public_aggregate_spill_sql_dataframe_exact_values_cleanup_and_effect_admission() {
     const ROWS: usize = 131_072;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = unique_vortex_binding_dir("native-aggregate-spill");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let root = TestDir::new("native-aggregate-spill");
     let workspace = root.join("workspace");
     let source = root.join("renamed.vortex");
     let ipc = root.join("source.arrow");

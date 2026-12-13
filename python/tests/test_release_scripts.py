@@ -1265,93 +1265,25 @@ class ReleaseScriptTests(unittest.TestCase):
             blockers,
         )
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     def test_website_readiness_flags_duplicate_suffixed_artifacts(self) -> None:
         module = self._load_script_module(
             "check_website_readiness.py",
             "website_readiness_duplicate_suffix_for_test",
         )
 
-        target = REPO_ROOT / "target"
-        target.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=target) as tempdir:
+        with tempfile.TemporaryDirectory() as tempdir:
             duplicate = Path(tempdir) / "benchmarks 2.json"
             duplicate.write_text("{}", encoding="utf-8")
             blockers: list[str] = []
 
             module.check_duplicate_suffixed_artifacts(
                 [Path(tempdir)],
-                REPO_ROOT,
+                Path(tempdir),
                 blockers,
             )
 
         self.assertEqual(len(blockers), 1)
         self.assertIn("duplicate suffixed generated artifact remains", blockers[0])
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def test_release_readiness_consumes_the_declared_prepared_input_formats(self) -> None:
         producer = self._load_script_module(
@@ -1415,42 +1347,27 @@ class ReleaseScriptTests(unittest.TestCase):
             module.runtime_gap_family_burn_down_blockers(mismatched),
         )
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     def test_clickbench_olap_coverage_accepts_relative_output_path(self) -> None:
-        output = Path("target/clickbench-olap-runtime-coverage-test-relative.json")
-        result = subprocess.run(
-            [
-                sys.executable,
-                "scripts/check_clickbench_olap_runtime_coverage.py",
-                "--output",
-                output.as_posix(),
-            ],
-            cwd=REPO_ROOT,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        self.assertIn(f"wrote {output.as_posix()}", result.stdout)
-        report_path = REPO_ROOT / output
-        self.assertTrue(report_path.exists())
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        # Verify both a relative CLI argument and a repository-relative report name.
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT) as tempdir:
+            output = Path(tempdir).relative_to(REPO_ROOT) / "coverage.json"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "scripts/check_clickbench_olap_runtime_coverage.py",
+                    "--output",
+                    output.as_posix(),
+                ],
+                cwd=REPO_ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn(f"wrote {output.as_posix()}", result.stdout)
+            report_path = REPO_ROOT / output
+            self.assertTrue(report_path.exists())
+            report = json.loads(report_path.read_text(encoding="utf-8"))
         self.assertEqual(report["status"], "passed", report["blockers"])
         self.assertEqual(report["admitted_query_count"], 43)
         self.assertEqual(report["implementation_required_count"], 0)
@@ -1628,8 +1545,7 @@ class ReleaseScriptTests(unittest.TestCase):
             "check_benchmark_optimization_targets_row_chunks_for_test",
         )
 
-        (REPO_ROOT / "target").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=REPO_ROOT / "target") as tempdir:
+        with tempfile.TemporaryDirectory() as tempdir:
             temp_path = Path(tempdir)
             chunk_path = temp_path / "published-benchmark-rows-000.json"
             chunk_path.write_text(
@@ -1650,14 +1566,14 @@ class ReleaseScriptTests(unittest.TestCase):
                         "published_benchmark_rows": [],
                         "published_benchmark_rows_inlined": "summary_only",
                         "published_benchmark_row_chunks": [
-                            {"path": str(chunk_path.relative_to(REPO_ROOT))}
+                            {"path": chunk_path.name}
                         ],
                     }
                 ),
                 encoding="utf-8",
             )
 
-            report = module.build_report(artifact, top_n=2)
+            report = module.build_report(artifact, top_n=2, repo_root=temp_path)
 
         self.assertEqual(report["status"], "passed", report["blockers"])
         self.assertEqual(report["published_benchmark_row_count"], 5)
@@ -1921,14 +1837,6 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertTrue(
             any("fallback_attempted=false" in blocker for blocker in report["blockers"])
         )
-
-
-
-
-
-
-
-
 
     def _dependabot_pr(self, number: int, title: str) -> dict[str, object]:
         return {

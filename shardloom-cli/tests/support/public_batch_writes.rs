@@ -1,12 +1,12 @@
 //! Exercise the real batch protocol: every writer uses create-if-absent
 //! publication, including resident single writes with overwrite permission.
 
-use super::{complete_result, run_facade, unique_vortex_binding_dir};
+use super::{TestDir, complete_result, run_facade};
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead as _, BufReader, Write as _},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
 };
 
@@ -21,22 +21,6 @@ const FORMATS: [&str; 8] = [
     "csv",
 ];
 const ORIGINAL: &[u8] = b"existing destination must survive rejected writes";
-
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new() -> Self {
-        let root = unique_vortex_binding_dir("batch-writes");
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 struct Worker(Child);
 
@@ -139,10 +123,10 @@ fn write(
 
 #[test]
 fn resident_batch_writes_create_new_destinations_with_either_overwrite_setting() {
-    let fixture = Fixture::new();
+    let fixture = TestDir::new("batch-writes");
     for overwrite in [false, true] {
         for format in FORMATS {
-            let path = fixture.0.join(format!("create-{overwrite}.{format}"));
+            let path = fixture.join(format!("create-{overwrite}.{format}"));
             let (ok, envelope, demands) = write(&path, format, false, overwrite, None);
             assert!(ok, "{format}: {envelope}");
             assert_eq!(demands, 3);
@@ -166,8 +150,7 @@ fn resident_batch_writes_create_new_destinations_with_either_overwrite_setting()
             json!({"id": null, "label": null}),
             json!({"id": -3, "label": "next"}),
         ];
-        let jsonl =
-            fs::read_to_string(fixture.0.join(format!("create-{overwrite}.jsonl"))).unwrap();
+        let jsonl = fs::read_to_string(fixture.join(format!("create-{overwrite}.jsonl"))).unwrap();
         assert_eq!(
             jsonl
                 .lines()
@@ -175,7 +158,7 @@ fn resident_batch_writes_create_new_destinations_with_either_overwrite_setting()
                 .collect::<Vec<_>>(),
             expected
         );
-        let source = fixture.0.join(format!("create-{overwrite}.vortex"));
+        let source = fixture.join(format!("create-{overwrite}.vortex"));
         let sql = format!("SELECT * FROM '{}'", source.display());
         let (ok, stdout) = run_facade(&[
             "run",
@@ -199,15 +182,15 @@ fn resident_batch_writes_create_new_destinations_with_either_overwrite_setting()
             expected
         );
     }
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 2 * FORMATS.len());
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 2 * FORMATS.len());
 }
 
 #[test]
 fn single_batch_write_rejections_preserve_existing_files_before_input_demand() {
-    let fixture = Fixture::new();
+    let fixture = TestDir::new("batch-writes");
     for (streaming, overwrite) in [(false, false), (false, true), (true, false), (true, true)] {
         for format in FORMATS {
-            let path = fixture.0.join(format!("existing.{format}"));
+            let path = fixture.join(format!("existing.{format}"));
             fs::write(&path, ORIGINAL).unwrap();
             let (ok, envelope, demands) = write(&path, format, streaming, overwrite, None);
             assert!(!ok, "{streaming}/{overwrite}/{format}: {envelope}");
@@ -215,14 +198,14 @@ fn single_batch_write_rejections_preserve_existing_files_before_input_demand() {
             assert_eq!(fs::read(&path).unwrap(), ORIGINAL);
         }
     }
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), FORMATS.len());
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), FORMATS.len());
 }
 
 #[test]
 fn batch_fanout_keeps_existing_target_rejection_for_resident_and_streaming_input() {
-    let fixture = Fixture::new();
-    let primary = fixture.0.join("new.vortex");
-    let existing = fixture.0.join("existing.jsonl");
+    let fixture = TestDir::new("batch-writes");
+    let primary = fixture.join("new.vortex");
+    let existing = fixture.join("existing.jsonl");
     fs::write(&existing, ORIGINAL).unwrap();
     for streaming in [false, true] {
         let (ok, envelope, demands) = write(&primary, "vortex", streaming, true, Some(&existing));
@@ -235,5 +218,5 @@ fn batch_fanout_keeps_existing_target_rejection_for_resident_and_streaming_input
         assert!(!primary.exists());
         assert_eq!(fs::read(&existing).unwrap(), ORIGINAL);
     }
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&fixture).unwrap().count(), 1);
 }

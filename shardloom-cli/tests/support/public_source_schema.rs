@@ -1,25 +1,8 @@
 use super::*;
 
-struct SourceDirectory(std::path::PathBuf);
-
-impl SourceDirectory {
-    fn new(name: &str) -> Self {
-        let root = unique_vortex_binding_dir(name);
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-
-impl Drop for SourceDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn declared_json_numeric_schema_rejects_incompatible_values_before_publication() {
-    let directory = SourceDirectory::new("json-schema-rejection");
-    let root = &directory.0;
+    let root = TestDir::new("json-schema-rejection");
     for (case, value, dtype) in [
         ("negative", "-1", "uint64"),
         ("fraction", "1.25", "int64"),
@@ -65,8 +48,7 @@ fn declared_json_numeric_schema_rejects_incompatible_values_before_publication()
 #[test]
 #[allow(clippy::too_many_lines)] // Verify count/aggregate producers and complete typed rows across every sink.
 fn compatibility_sql_reuses_native_producers_and_preserves_path_values_through_every_sink() {
-    let directory = SourceDirectory::new("format-strategy");
-    let root = &directory.0;
+    let root = TestDir::new("format-strategy");
     let source = root.join("input.csv");
     let source = source.to_str().unwrap();
     std::fs::write(
@@ -229,8 +211,7 @@ fn wildcard_queries_ignore_physical_preparation_metadata_for_public_sources() {
     use arrow_schema::{DataType, Field, Schema};
     use std::{fs::File, sync::Arc};
 
-    let directory = SourceDirectory::new("source-schema");
-    let root = &directory.0;
+    let root = TestDir::new("source-schema");
     let expected = serde_json::json!([
         {"label":"north","EventTime":61_000_000,"amount":10},
         {"label":null,"EventTime":null,"amount":20},
@@ -394,9 +375,9 @@ fn prepared_request(
 #[test]
 fn preparation_reports_completed_metadata_work_on_fresh_and_reused_sources() {
     use serde_json::{Value, json};
-    let directory = SourceDirectory::new("preparation-evidence");
+    let directory = TestDir::new("preparation-evidence");
     for action in ["collect", "write_jsonl"] {
-        let path = directory.0.join(format!("{action}.csv"));
+        let path = directory.join(format!("{action}.csv"));
         std::fs::write(&path, "value,metric\n1,42\n2,13\n3,12\n").unwrap();
         let path = path.to_str().unwrap();
         // Availability, consultation and skipping the data scan are independent.
@@ -435,7 +416,7 @@ fn preparation_reports_completed_metadata_work_on_fresh_and_reused_sources() {
                 "SELECT {}",
                 query.replace("FROM t", &format!("FROM '{path}'"))
             );
-            let target = directory.0.join(format!("{i}.jsonl"));
+            let target = directory.join(format!("{i}.jsonl"));
             let report = prepared_request(path, &sql, action, &target);
             let field = |name| complete_result::field_value(&report, name);
             assert_eq!(field("public_workflow_preparation_included"), "true");

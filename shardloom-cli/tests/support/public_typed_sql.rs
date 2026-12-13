@@ -7,15 +7,14 @@ use serde_json::{Value, json};
 use std::{fs, path::PathBuf, sync::Arc};
 
 struct Fixture {
-    root: PathBuf,
+    _root: TestDir,
     vortex: PathBuf,
     empty_vortex: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let root = unique_vortex_binding_dir("public-typed-sql");
-        fs::create_dir_all(&root).unwrap();
+        let root = TestDir::new("public-typed-sql");
         let ipc = root.join("typed.arrow");
         let vortex = root.join("typed.vortex");
         let empty_ipc = root.join("typed-empty.arrow");
@@ -63,16 +62,10 @@ impl Fixture {
         write_ipc(&empty_ipc, &schema, &empty_batch);
         prepare_vortex(&empty_ipc, &empty_vortex);
         Self {
-            root,
+            _root: root,
             vortex,
             empty_vortex,
         }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -298,7 +291,8 @@ fn public_sql_typed_keys_execute_complete_native_results() {
 #[cfg(all(unix, feature = "vortex-local-primitives", feature = "vortex-write"))]
 #[test]
 fn public_sql_route_inspects_typed_queries_without_touching_missing_sources() {
-    let root = unique_vortex_binding_dir("public-typed-sql-missing");
+    let dir = TestDir::new("public-typed-sql-missing");
+    let root = dir.join("absent");
     let missing = root.join("does-not-exist.vortex");
     let mut statements = typed_sql_cases(&missing);
     statements.push((

@@ -1,4 +1,4 @@
-use super::{field, run_facade, run_route, unique_vortex_binding_dir};
+use super::{TestDir, field, run_facade, run_route};
 use arrow_array::{RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use std::{collections::BTreeMap, sync::Arc};
@@ -10,15 +10,7 @@ fn public_weighted_count_spill_sql_dataframe_full_values_typed_evidence_and_lazy
     // Distinct 128-byte keys exceed the 1-MiB spill arena even when an upstream
     // dictionary combines duplicate source rows into weighted records first.
     const GROUPS: usize = 12_288;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = unique_vortex_binding_dir("native-weighted-count-spill");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let root = TestDir::new("native-weighted-count-spill");
     let workspace = root.join("workspace");
     let source = root.join("categories.vortex");
     let ipc = root.join("source.arrow");

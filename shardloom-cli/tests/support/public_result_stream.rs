@@ -1,4 +1,4 @@
-use super::{field, run_facade, unique_vortex_binding_dir};
+use super::{TestDir, field, run_facade};
 use arrow_array::{Int64Array, RecordBatch, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
 use std::{fs, path::PathBuf, sync::Arc};
@@ -8,14 +8,13 @@ const LIMIT: usize = 70_004;
 const FIRST_KEY: i64 = 13;
 
 struct Fixture {
-    root: PathBuf,
+    root: TestDir,
     source: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let root = unique_vortex_binding_dir("public-result-stream");
-        fs::create_dir(&root).unwrap();
+        let root = TestDir::new("public-result-stream");
         let ipc = root.join("source.arrow");
         let source = root.join("source.vortex");
         let schema = Arc::new(Schema::new(vec![
@@ -53,12 +52,6 @@ impl Fixture {
         )
         .unwrap();
         Self { root, source }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

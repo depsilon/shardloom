@@ -1,20 +1,38 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
 mod support;
 
-use std::{fs, path::PathBuf};
+use std::fs;
 
 use support::{assert_common_typed_slots, field, run_command};
+
+#[test]
+fn fixture_directory_cleans_nested_outputs_on_return_and_unwind() {
+    let sibling = TestDir::new("fixture-cleanup");
+    let sentinel = sibling.join("keep");
+    fs::write(&sentinel, "untouched").unwrap();
+    for fail in [false, true] {
+        let dir = TestDir::new("fixture-cleanup");
+        let root = dir.to_path_buf();
+        let outcome = std::panic::catch_unwind(move || {
+            let nested = dir.join("output");
+            fs::create_dir(&nested).unwrap();
+            fs::write(nested.join("data"), "fixture").unwrap();
+            assert!(!fail, "simulated test failure");
+        });
+        assert_eq!(outcome.is_err(), fail);
+        assert!(!root.exists());
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "untouched");
+    }
+}
 
 fn run_ci_work_shaping(args: &[&str]) -> String {
     let mut command_args = vec!["ci-work-shaping-plan"];
     command_args.extend_from_slice(args);
     command_args.extend_from_slice(&["--format", "json"]);
     run_command(&command_args, true)
-}
-
-fn temp_changed_paths_file(name: &str, content: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("shardloom-{}-{name}", std::process::id()));
-    fs::write(&path, content).expect("changed paths fixture can be written");
-    path
 }
 
 #[test]
@@ -103,10 +121,13 @@ fn benchmark_artifact_change_scans_public_artifacts_without_declaring_rerun() {
 
 #[test]
 fn workflow_and_release_change_escalates_to_release_proof_lane() {
-    let changed_paths = temp_changed_paths_file(
-        "ci-work-shaping-release-paths.txt",
+    let dir = TestDir::new("ci-work-shaping");
+    let changed_paths = dir.join("release-paths.txt");
+    fs::write(
+        &changed_paths,
         ".github/workflows/ci.yml\ndocs/release/ci-gate-matrix.md\n",
-    );
+    )
+    .expect("write changed paths");
     let changed_paths_arg = changed_paths.to_string_lossy().to_string();
     let output = run_ci_work_shaping(&[
         "--mode",

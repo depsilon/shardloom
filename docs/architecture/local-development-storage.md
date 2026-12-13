@@ -1050,9 +1050,24 @@ Do not infer that the existing CloudDocs backlog is disposable from these checks
 
 ## Shared Cargo Target Reuse and In-Place Artifact Replacement
 
-- Root `Cargo.toml` sets `debug = 1` and `incremental = false` on `[profile.dev]` and `[profile.test]`, matching `[profile.ci-native]` so git worktrees never emit split `incremental/` caches or `.rcgu.o` explosion regardless of local config.
-- `.gitignore` excludes `.cargo/config.toml`; checkouts and worktrees share the non-synced `/Users/dylan/.cache/shardloom/cargo-target` directory rather than creating isolated `100+ GiB` per-worktree `target/` trees.
-- `scripts/maintain_shared_cargo_target.py` resolves Cargo's active `target_directory` via `cargo metadata` and prunes superseded `<crate>-<old_hash>` executables/rlibs and matching `.fingerprint` entries after builds (invoked automatically by `scripts/build_native_python.py`, whose `--output-dir` defaults to `<resolved_target_directory>/native-python-dev` for in-place atomic replacement).
+Use `cargo metadata --offline --no-deps --format-version 1` in the checkout
+that will build the code. Verify `target_directory` is local and shared before
+starting a build. An ignored `.cargo/config.toml` applies only where installed.
+The root Cargo profiles disable incremental compilation for development and
+tests and keep level 1 debug information. The `ci-native` profile inherits
+the development settings and enables optimization.
+
+`scripts/build_native_python.py` replaces the staged library atomically. Its
+default output directory is `<resolved_target_directory>/native-python-dev`.
+It leaves Cargo artifacts alone. Run `scripts/maintain_shared_cargo_target.py`
+explicitly for maintenance after checking that the shared target is idle and
+that no comparison needs the older builds.
+
+CLI integration tests use [TestDir](../../shardloom-cli/tests/support/test_dir.rs)
+to own the files created by a test and its child processes. Put inputs, outputs,
+sidecars and spill subdirectories under that owner. The owner creates a new
+directory exclusively and removes it on scope exit, including assertion
+failures. Never clear a fixed directory in the checkout before a test.
 
 ## Provider References
 

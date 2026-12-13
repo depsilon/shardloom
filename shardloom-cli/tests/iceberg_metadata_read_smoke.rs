@@ -1,8 +1,11 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn run_iceberg_metadata_read_smoke_json(args: &[String]) -> Output {
@@ -41,19 +44,9 @@ fn run_with_exact_memory(args: &[String], memory_bytes: u64) -> Output {
 #[test]
 fn iceberg_manifest_buffers_share_the_metadata_allocation_and_allow_retry() {
     for list in [true, false] {
-        let metadata = write_metadata_fixture(
-            if list {
-                "list-budget"
-            } else {
-                "manifest-budget"
-            },
-            0,
-        );
-        let source = temp_manifest_file_path(if list {
-            "list-budget"
-        } else {
-            "manifest-budget"
-        });
+        let dir = TestDir::new("iceberg-manifest-budget");
+        let metadata = write_metadata_fixture(&dir, 0);
+        let source = dir.join("source.manifest.avro");
         if list {
             write_manifest_list_fixture(&source, false);
         } else {
@@ -112,18 +105,17 @@ fn iceberg_manifest_buffers_share_the_metadata_allocation_and_allow_retry() {
         let text = String::from_utf8(retried.stdout).unwrap();
         assert!(text.contains("provider_decode_transients"));
         assert!(text.contains(&field("fallback_attempted", "false")));
-        fs::remove_file(metadata).unwrap();
-        fs::remove_file(source).unwrap();
     }
 }
 
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_parquet_scan_requires_remaining_shared_credits_and_allows_retry() {
-    let metadata = write_metadata_fixture("parquet-budget", 0);
-    let manifest = temp_manifest_file_path("parquet-budget");
-    let first = temp_iceberg_path("parquet-budget-first", "parquet");
-    let second = temp_iceberg_path("parquet-budget-second", "parquet");
+    let dir = TestDir::new("iceberg-parquet-budget");
+    let metadata = write_metadata_fixture(&dir, 0);
+    let manifest = dir.join("file.manifest.avro");
+    let first = dir.join("parquet-budget-first.parquet");
+    let second = dir.join("parquet-budget-second.parquet");
     write_iceberg_parquet_data_file(
         &first,
         (0..20_000).collect(),
@@ -165,36 +157,10 @@ fn iceberg_parquet_scan_requires_remaining_shared_credits_and_allows_retry() {
     let text = String::from_utf8(retried.stdout).unwrap();
     assert!(text.contains(&field("data_file_scan_actual_row_count", "20001")));
     assert!(text.contains(&field("external_engine_invoked", "false")));
-    for path in [metadata, manifest, first, second] {
-        fs::remove_file(path).unwrap();
-    }
 }
 
-fn temp_metadata_path(name: &str) -> PathBuf {
-    temp_iceberg_path(name, "json")
-}
-
-fn temp_manifest_list_path(name: &str) -> PathBuf {
-    temp_iceberg_path(name, "avro")
-}
-
-fn temp_manifest_file_path(name: &str) -> PathBuf {
-    temp_iceberg_path(name, "manifest.avro")
-}
-
-fn temp_iceberg_path(name: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "shardloom-iceberg-{name}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
-}
-
-fn write_metadata_fixture(name: &str, delete_files: u64) -> PathBuf {
-    let path = temp_metadata_path(name);
+fn write_metadata_fixture(dir: &Path, delete_files: u64) -> PathBuf {
+    let path = dir.join("metadata.json");
     let metadata = format!(
         r#"{{
   "format-version": 2,
@@ -264,8 +230,8 @@ fn write_metadata_fixture(name: &str, delete_files: u64) -> PathBuf {
     path
 }
 
-fn write_metadata_evolution_fixture(name: &str) -> PathBuf {
-    let path = temp_metadata_path(name);
+fn write_metadata_evolution_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("metadata.json");
     let metadata = r#"{
   "format-version": 2,
   "table-uuid": "iceberg-orders-evolution-fixture",
@@ -327,8 +293,8 @@ fn write_metadata_evolution_fixture(name: &str) -> PathBuf {
     path
 }
 
-fn write_metadata_unsafe_schema_fixture(name: &str) -> PathBuf {
-    let path = temp_metadata_path(name);
+fn write_metadata_unsafe_schema_fixture(dir: &Path) -> PathBuf {
+    let path = dir.join("metadata.json");
     let metadata = r#"{
   "format-version": 2,
   "table-uuid": "iceberg-orders-unsafe-schema-fixture",
@@ -877,7 +843,8 @@ fn write_manifest_file_delete_semantics_fixture(path: &std::path::Path) {
 
 #[test]
 fn iceberg_metadata_read_smoke_exposes_scoped_metadata_summary() {
-    let path = write_metadata_fixture("summary", 0);
+    let dir = TestDir::new("iceberg-summary");
+    let path = write_metadata_fixture(&dir, 0);
     let path_arg = path.to_string_lossy().to_string();
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -942,7 +909,8 @@ fn iceberg_metadata_read_smoke_exposes_scoped_metadata_summary() {
 
 #[test]
 fn iceberg_metadata_read_smoke_selects_explicit_snapshot_and_time_travel() {
-    let path = write_metadata_fixture("snapshot-selection", 0);
+    let dir = TestDir::new("iceberg-snapshot-selection");
+    let path = write_metadata_fixture(&dir, 0);
     let path_arg = path.to_string_lossy().to_string();
 
     let snapshot_args = vec![
@@ -988,7 +956,8 @@ fn iceberg_metadata_read_smoke_selects_explicit_snapshot_and_time_travel() {
 
 #[test]
 fn iceberg_metadata_read_smoke_blocks_unknown_snapshot_delete_metrics() {
-    let path = write_metadata_fixture("unknown-delete-metrics", 0);
+    let dir = TestDir::new("iceberg-unknown-delete-metrics");
+    let path = write_metadata_fixture(&dir, 0);
     let mut metadata = fs::read_to_string(&path).expect("read metadata fixture");
     metadata = metadata.replace(",\n        \"total-delete-files\": \"0\"", "");
     fs::write(&path, metadata).expect("rewrite metadata without delete metrics");
@@ -1020,7 +989,8 @@ fn iceberg_metadata_read_smoke_blocks_unknown_snapshot_delete_metrics() {
 
 #[test]
 fn iceberg_metadata_read_smoke_reports_safe_schema_partition_evolution() {
-    let path = write_metadata_evolution_fixture("safe-evolution");
+    let dir = TestDir::new("iceberg-safe-evolution");
+    let path = write_metadata_evolution_fixture(&dir);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
         path.to_string_lossy().to_string(),
@@ -1060,7 +1030,8 @@ fn iceberg_metadata_read_smoke_reports_safe_schema_partition_evolution() {
 
 #[test]
 fn iceberg_metadata_read_smoke_blocks_missing_partition_source_ids() {
-    let path = write_metadata_fixture("missing-partition-source-id", 0);
+    let dir = TestDir::new("iceberg-missing-partition-source-id");
+    let path = write_metadata_fixture(&dir, 0);
     let metadata = fs::read_to_string(&path)
         .expect("read metadata fixture")
         .replace(
@@ -1096,7 +1067,8 @@ fn iceberg_metadata_read_smoke_blocks_missing_partition_source_ids() {
 
 #[test]
 fn iceberg_metadata_read_smoke_blocks_unsafe_schema_evolution_without_fallback() {
-    let path = write_metadata_unsafe_schema_fixture("unsafe-schema-evolution");
+    let dir = TestDir::new("iceberg-unsafe-schema-evolution");
+    let path = write_metadata_unsafe_schema_fixture(&dir);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
         path.to_string_lossy().to_string(),
@@ -1129,7 +1101,8 @@ fn iceberg_metadata_read_smoke_blocks_unsafe_schema_evolution_without_fallback()
 
 #[test]
 fn iceberg_metadata_read_smoke_blocks_delete_file_runtime_without_fallback() {
-    let path = write_metadata_fixture("delete-files", 1);
+    let dir = TestDir::new("iceberg-delete-files");
+    let path = write_metadata_fixture(&dir, 1);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
         path.to_string_lossy().to_string(),
@@ -1166,8 +1139,9 @@ fn iceberg_metadata_read_smoke_blocks_delete_file_runtime_without_fallback() {
 #[cfg(not(feature = "universal-format-io"))]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_manifest_list_without_feature() {
-    let path = write_metadata_fixture("manifest-list-feature-disabled", 0);
-    let manifest_list_path = temp_manifest_list_path("manifest-list-feature-disabled");
+    let dir = TestDir::new("iceberg-manifest-list-feature-disabled");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_list_path = dir.join("list.avro");
     let manifest_list_arg = manifest_list_path.to_string_lossy().to_string();
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1210,8 +1184,9 @@ fn iceberg_metadata_read_smoke_blocks_manifest_list_without_feature() {
 #[cfg(not(feature = "universal-format-io"))]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_manifest_file_without_feature() {
-    let path = write_metadata_fixture("manifest-file-feature-disabled", 0);
-    let manifest_file_path = temp_manifest_file_path("manifest-file-feature-disabled");
+    let dir = TestDir::new("iceberg-manifest-file-feature-disabled");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_file_path = dir.join("file.manifest.avro");
     let manifest_file_arg = manifest_file_path.to_string_lossy().to_string();
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1254,7 +1229,8 @@ fn iceberg_metadata_read_smoke_blocks_manifest_file_without_feature() {
 #[cfg(not(feature = "universal-format-io"))]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_data_file_scan_without_feature() {
-    let path = write_metadata_fixture("data-file-scan-feature-disabled", 0);
+    let dir = TestDir::new("iceberg-data-file-scan-feature-disabled");
+    let path = write_metadata_fixture(&dir, 0);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
         path.to_string_lossy().to_string(),
@@ -1285,8 +1261,9 @@ fn iceberg_metadata_read_smoke_blocks_data_file_scan_without_feature() {
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_reads_manifest_list_summary_with_feature() {
-    let path = write_metadata_fixture("manifest-list-summary", 0);
-    let manifest_list_path = temp_manifest_list_path("manifest-list-summary");
+    let dir = TestDir::new("iceberg-manifest-list-summary");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_list_path = dir.join("list.avro");
     write_manifest_list_fixture(&manifest_list_path, false);
     let manifest_list_arg = manifest_list_path.to_string_lossy().to_string();
     let args = vec![
@@ -1348,8 +1325,9 @@ fn iceberg_metadata_read_smoke_reads_manifest_list_summary_with_feature() {
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_manifest_list_rows_missing_partition_spec_id() {
-    let path = write_metadata_fixture("manifest-list-missing-spec-id", 0);
-    let manifest_list_path = temp_manifest_list_path("manifest-list-missing-spec-id");
+    let dir = TestDir::new("iceberg-manifest-list-missing-spec-id");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_list_path = dir.join("list.avro");
     write_manifest_list_missing_spec_id_fixture(&manifest_list_path);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1383,9 +1361,10 @@ fn iceberg_metadata_read_smoke_blocks_manifest_list_rows_missing_partition_spec_
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_reads_manifest_file_split_plan_with_feature() {
-    let path = write_metadata_fixture("manifest-file-split-plan", 0);
-    let manifest_list_path = temp_manifest_list_path("manifest-file-split-plan-list");
-    let manifest_file_path = temp_manifest_file_path("manifest-file-split-plan");
+    let dir = TestDir::new("iceberg-manifest-file-split-plan");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_list_path = dir.join("list.avro");
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_list_fixture(&manifest_list_path, false);
     write_manifest_file_fixture(&manifest_file_path, false);
     let manifest_file_arg = manifest_file_path.to_string_lossy().to_string();
@@ -1457,8 +1436,9 @@ fn iceberg_metadata_read_smoke_reads_manifest_file_split_plan_with_feature() {
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_split_plan_ignores_manifest_metrics_map_children() {
-    let path = write_metadata_fixture("manifest-file-metrics-map-split-plan", 0);
-    let manifest_file_path = temp_manifest_file_path("manifest-file-metrics-map-split-plan");
+    let dir = TestDir::new("iceberg-manifest-file-metrics-map-split-plan");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_file_metrics_map_fixture(&manifest_file_path);
     let manifest_file_arg = manifest_file_path.to_string_lossy().to_string();
     let args = vec![
@@ -1507,9 +1487,10 @@ fn iceberg_metadata_read_smoke_split_plan_ignores_manifest_metrics_map_children(
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_executes_declared_local_data_file_scan() {
-    let path = write_metadata_fixture("local-data-file-scan", 0);
-    let first_data_path = temp_iceberg_path("local-data-a", "parquet");
-    let second_data_path = temp_iceberg_path("local-data-b", "parquet");
+    let dir = TestDir::new("iceberg-local-data-file-scan");
+    let path = write_metadata_fixture(&dir, 0);
+    let first_data_path = dir.join("local-data-a.parquet");
+    let second_data_path = dir.join("local-data-b.parquet");
     write_iceberg_parquet_data_file(
         &first_data_path,
         vec![1, 2],
@@ -1522,7 +1503,7 @@ fn iceberg_metadata_read_smoke_executes_declared_local_data_file_scan() {
         vec!["east", "north", "south"],
         vec![30.0, 40.0, 50.0],
     );
-    let manifest_file_path = temp_manifest_file_path("local-data-file-scan");
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_file_scan_fixture(&manifest_file_path, &first_data_path, &second_data_path);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1590,22 +1571,20 @@ fn iceberg_metadata_read_smoke_executes_declared_local_data_file_scan() {
     assert!(stdout.contains(&field("fallback_attempted", "false")));
     assert!(stdout.contains(&field("external_engine_invoked", "false")));
     assert!(!stdout.contains("\"feature\":\"data_file_scan\""));
-
-    fs::remove_file(first_data_path).expect("remove first data file");
-    fs::remove_file(second_data_path).expect("remove second data file");
 }
 
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_executes_single_slash_file_uri_data_file_scan() {
-    let path = write_metadata_fixture("single-slash-file-uri-data-file-scan", 0);
-    let first_data_path = temp_iceberg_path("single-slash-local-data-a", "parquet");
-    let second_data_path = temp_iceberg_path("single-slash-local-data-b", "parquet");
+    let dir = TestDir::new("iceberg-single-slash-file-uri-data-file-scan");
+    let path = write_metadata_fixture(&dir, 0);
+    let first_data_path = dir.join("single-slash-local-data-a.parquet");
+    let second_data_path = dir.join("single-slash-local-data-b.parquet");
     write_iceberg_parquet_data_file(&first_data_path, vec![1], vec!["east"], vec![10.5]);
     write_iceberg_parquet_data_file(&second_data_path, vec![2], vec!["west"], vec![20.25]);
     let first_manifest_path = format!("file:{}", first_data_path.display());
     let second_manifest_path = format!("file:{}", second_data_path.display());
-    let manifest_file_path = temp_manifest_file_path("single-slash-file-uri-data-file-scan");
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_file_scan_fixture_with_paths(
         &manifest_file_path,
         &first_data_path,
@@ -1638,16 +1617,14 @@ fn iceberg_metadata_read_smoke_executes_single_slash_file_uri_data_file_scan() {
     assert!(stdout.contains(&field("planned_data_file_non_local_path_count", "0")));
     assert!(stdout.contains(&field("fallback_attempted", "false")));
     assert!(stdout.contains(&field("external_engine_invoked", "false")));
-
-    fs::remove_file(first_data_path).expect("remove first data file");
-    fs::remove_file(second_data_path).expect("remove second data file");
 }
 
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_remote_data_file_scan_without_fallback() {
-    let path = write_metadata_fixture("remote-data-file-scan", 0);
-    let manifest_file_path = temp_manifest_file_path("remote-data-file-scan");
+    let dir = TestDir::new("iceberg-remote-data-file-scan");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_file_remote_data_path_fixture(&manifest_file_path);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1684,8 +1661,9 @@ fn iceberg_metadata_read_smoke_blocks_remote_data_file_scan_without_fallback() {
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_delete_manifest_summary_without_fallback() {
-    let path = write_metadata_fixture("delete-manifest-summary", 0);
-    let manifest_list_path = temp_manifest_list_path("delete-manifest-summary");
+    let dir = TestDir::new("iceberg-delete-manifest-summary");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_list_path = dir.join("list.avro");
     write_manifest_list_fixture(&manifest_list_path, true);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1732,8 +1710,9 @@ fn iceberg_metadata_read_smoke_blocks_delete_manifest_summary_without_fallback()
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_blocks_deleted_manifest_file_entries_without_fallback() {
-    let path = write_metadata_fixture("deleted-manifest-file-entry", 0);
-    let manifest_file_path = temp_manifest_file_path("deleted-manifest-file-entry");
+    let dir = TestDir::new("iceberg-deleted-manifest-file-entry");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_file_fixture(&manifest_file_path, true);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),
@@ -1780,8 +1759,9 @@ fn iceberg_metadata_read_smoke_blocks_deleted_manifest_file_entries_without_fall
 #[cfg(feature = "universal-format-io")]
 #[test]
 fn iceberg_metadata_read_smoke_classifies_delete_file_types_without_fallback() {
-    let path = write_metadata_fixture("delete-file-types", 0);
-    let manifest_file_path = temp_manifest_file_path("delete-file-types");
+    let dir = TestDir::new("iceberg-delete-file-types");
+    let path = write_metadata_fixture(&dir, 0);
+    let manifest_file_path = dir.join("file.manifest.avro");
     write_manifest_file_delete_semantics_fixture(&manifest_file_path);
     let args = vec![
         "iceberg-metadata-read-smoke".to_string(),

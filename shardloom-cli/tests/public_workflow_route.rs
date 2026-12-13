@@ -1,3 +1,7 @@
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use test_dir::TestDir;
+
 use std::process::Command;
 
 #[allow(dead_code)]
@@ -94,15 +98,7 @@ fn public_native_array_sink_reopens_full_nullable_projection_and_filter_values()
     use std::sync::Arc;
     const ROWS: usize = 40_000;
     const LIMIT: usize = 10_003;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = unique_vortex_binding_dir("native-array-sink");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let root = TestDir::new("native-array-sink");
     let ipc = root.join("source.arrow");
     let source = root.join("shipments.vortex");
     let schema = Arc::new(Schema::new(vec![
@@ -272,7 +268,7 @@ fn public_native_array_sink_reopens_full_nullable_projection_and_filter_values()
     feature = "universal-format-io"
 ))]
 mod columnar_compatibility {
-    use super::{field, run_facade, unique_vortex_binding_dir};
+    use super::{TestDir, field, run_facade};
     use arrow_array::{Array as _, Int64Array, RecordBatch, StringArray, UInt64Array};
     use arrow_schema::{DataType, Field, Schema, SchemaRef};
     use serde_json::{Value, json};
@@ -284,11 +280,10 @@ mod columnar_compatibility {
 
     const ROWS: usize = 4097;
     const PROJECTION: &str = r#"{"structured_columns":[{"name":"note","source":"text_value"},{"name":"id","source":"exact_identifier"},{"name":"position","source":"row_ordinal"}]}"#;
-    struct Fixture(PathBuf);
+    struct Fixture(TestDir);
     impl Fixture {
         fn new() -> Self {
-            let root = unique_vortex_binding_dir("columnar-compatibility");
-            fs::create_dir(&root).unwrap();
+            let root = TestDir::new("columnar-compatibility");
             let fixture = Self(root);
             let schema = Arc::new(Schema::new(vec![
                 Field::new("row_ordinal", DataType::UInt64, false),
@@ -332,11 +327,6 @@ mod columnar_compatibility {
         }
         fn source(&self) -> PathBuf {
             self.0.join("source.vortex")
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
     fn identifier(row: usize) -> i64 {
@@ -703,15 +693,7 @@ fn verify_public_sort_spill(text: bool) {
     use std::sync::Arc;
     const ROWS: usize = 131_072;
     const OFFSET: usize = 123_456;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = unique_vortex_binding_dir("native-sort-spill");
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let root = TestDir::new("native-sort-spill");
     let workspace = root.join("workspace");
     let ipc = root.join("source.arrow");
     let source = root.join("shipments.vortex");
@@ -972,27 +954,6 @@ fn local_primitive_struct_fixture() -> String {
         .to_string()
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-fn unique_vortex_binding_dir(name: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    unique_vortex_binding_dir_at(name, nanos)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn unique_vortex_binding_dir_at(name: &str, nanos: u128) -> std::path::PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    // Clock precision does not guarantee different readings in parallel tests.
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-    let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "shardloom-public-{name}-{}-{nanos}-{sequence}",
-        std::process::id()
-    ))
-}
-
 #[cfg(all(
     unix,
     feature = "vortex-local-primitives",
@@ -1001,8 +962,7 @@ fn unique_vortex_binding_dir_at(name: &str, nanos: u128) -> std::path::PathBuf {
 ))]
 #[test]
 fn prepared_and_direct_file_sql_execute_the_selected_plan_once() {
-    let dir = unique_vortex_binding_dir("shared-sql");
-    std::fs::create_dir(&dir).unwrap();
+    let dir = TestDir::new("shared-sql");
     let input = dir.join("source.csv");
     std::fs::write(&input, "value,metric\n1,10\n2,20\n3,30\n").unwrap();
     let fixture = local_primitive_struct_fixture();
@@ -1084,18 +1044,16 @@ fn prepared_and_direct_file_sql_execute_the_selected_plan_once() {
             );
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[cfg(feature = "vortex-local-primitives")]
 #[test]
 fn vortex_binding_directories_are_unique_for_parallel_calls_in_one_clock_tick() {
-    let paths = std::thread::scope(|scope| {
+    let dirs = std::thread::scope(|scope| {
         let workers = (0..8)
             .map(|_| {
                 scope.spawn(|| {
                     (0..32)
-                        .map(|_| unique_vortex_binding_dir_at("same-clock-tick", 42))
+                        .map(|_| TestDir::new("same-clock-tick"))
                         .collect::<Vec<_>>()
                 })
             })
@@ -1105,16 +1063,20 @@ fn vortex_binding_directories_are_unique_for_parallel_calls_in_one_clock_tick() 
             .flat_map(|worker| worker.join().unwrap())
             .collect::<Vec<_>>()
     });
-    let count = paths.len();
-    let unique = paths.into_iter().collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(count, 256);
-    assert_eq!(unique.len(), count);
+    let paths = dirs
+        .iter()
+        .map(|dir| dir.to_path_buf())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(dirs.len(), 256);
+    assert_eq!(paths.len(), dirs.len());
+    assert!(paths.iter().all(|path| path.is_dir()));
+    drop(dirs);
+    assert!(paths.iter().all(|path| !path.exists()));
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-fn copy_partitioned_vortex_fixture(name: &str) -> std::path::PathBuf {
-    let dir = unique_vortex_binding_dir(name);
-    std::fs::create_dir_all(&dir).expect("create partitioned fixture dir");
+fn copy_partitioned_vortex_fixture(name: &str) -> TestDir {
+    let dir = TestDir::new(name);
     let fixture = std::path::PathBuf::from(local_primitive_struct_fixture());
     std::fs::copy(&fixture, dir.join("part-000.vortex")).expect("copy first partition");
     std::fs::copy(&fixture, dir.join("part-001.vortex")).expect("copy second partition");
@@ -1131,7 +1093,7 @@ fn public_sql_file_collections_return_complete_typed_rows_and_shared_writers() {
         r#"{"paths":["part-000.vortex","part-001.vortex"]}"#,
     )
     .unwrap();
-    for input in [&dir, &manifest] {
+    for input in [dir.as_ref(), &manifest] {
         for (query, expected) in [
             (
                 "SELECT metric FROM data WHERE value > 2 ORDER BY metric DESC LIMIT 4",
@@ -1219,7 +1181,6 @@ fn public_sql_file_collections_return_complete_typed_rows_and_shared_writers() {
         std::fs::read_to_string(&output).unwrap(),
         "{\"metric\":50}\n{\"metric\":50}\n{\"metric\":40}\n{\"metric\":40}\n"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(all(
@@ -1230,8 +1191,7 @@ fn public_sql_file_collections_return_complete_typed_rows_and_shared_writers() {
 ))]
 #[test]
 fn public_raw_sql_prepares_vortex_for_text_aggregates_and_writes() {
-    let root = unique_vortex_binding_dir("raw-text-aggregate");
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("raw-text-aggregate");
     let source = root.join("dirty.csv");
     std::fs::write(
         &source,
@@ -1306,7 +1266,6 @@ fn public_raw_sql_prepares_vortex_for_text_aggregates_and_writes() {
             assert_eq!(rows, *expected.as_array().unwrap());
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(
@@ -1318,8 +1277,7 @@ fn public_raw_sql_prepares_vortex_for_text_aggregates_and_writes() {
 #[test]
 #[allow(clippy::too_many_lines)] // Compare both raw-format normalization paths with complete native rows.
 fn public_raw_sql_preserves_csv_null_groups_and_jsonl_nested_paths() {
-    let root = unique_vortex_binding_dir("raw-null-nested");
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("raw-null-nested");
     let collect = |source: &std::path::Path,
                    format: &str,
                    schema: Option<&str>,
@@ -1438,7 +1396,6 @@ fn public_raw_sql_preserves_csv_null_groups_and_jsonl_nested_paths() {
             .as_array()
             .unwrap()
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn field(key: &str, value: &str) -> String {
@@ -1586,8 +1543,7 @@ fn disabled_build_cannot_collect_or_export_through_another_owner() {
 #[test]
 fn declared_writers_are_inert_and_preflight_precedes_source_access() {
     use std::os::unix::fs::symlink;
-    let root = unique_vortex_binding_dir("inert-writers");
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("inert-writers");
     let cycle = root.join("cycle");
     symlink(&cycle, &cycle).unwrap();
     let target = cycle.join("out.jsonl");
@@ -1652,7 +1608,6 @@ fn declared_writers_are_inert_and_preflight_precedes_source_access() {
         );
         assert!(denied.contains(&field("source_io_performed", "false")));
     }
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -1946,7 +1901,6 @@ fn public_run_native_vortex_directory_count_uses_partitioned_binding() {
         "--format",
         "json",
     ]);
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(ok, "{stdout}");
     assert!(stdout.contains("\"status\":\"success\""));
@@ -2036,7 +1990,6 @@ fn public_run_native_vortex_directory_count_accepts_vtx_parts() {
         "--format",
         "json",
     ]);
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(ok, "{stdout}");
     assert!(stdout.contains("\"status\":\"success\""));
@@ -2090,7 +2043,6 @@ fn public_run_native_vortex_manifest_aggregate_uses_partitioned_state() {
         "--format",
         "json",
     ]);
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(ok, "{stdout}");
     assert!(stdout.contains("\"status\":\"success\""));
@@ -2181,7 +2133,6 @@ fn public_run_native_vortex_manifest_rejects_duplicate_entries() {
         "--format",
         "json",
     ]);
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(!ok, "{stdout}");
     assert!(stdout.contains("\"status\":\"error\""));
@@ -2523,7 +2474,8 @@ fn public_route_blocks_collect_fanout_before_execution() {
 
 #[test]
 fn public_route_admits_native_vortex_primitive_row_export_payloads() {
-    let _ = std::fs::remove_file("target/native-vortex-output.jsonl");
+    let dir = TestDir::new("inert-row-export");
+    let output = dir.join("native-vortex-output.jsonl");
     let stdout = run_route(&[
         "route",
         "cli",
@@ -2536,7 +2488,7 @@ fn public_route_admits_native_vortex_primitive_row_export_payloads() {
         "--execution-policy",
         "native_vortex",
         "--output",
-        "target/native-vortex-output.jsonl",
+        output.to_str().unwrap(),
         "--bounded",
         "true",
         "--vortex-primitive",
@@ -2546,6 +2498,7 @@ fn public_route_admits_native_vortex_primitive_row_export_payloads() {
         "--format",
         "json",
     ]);
+    assert!(!output.exists());
 
     assert!(stdout.contains("\"command\":\"route\""));
     if cfg!(feature = "vortex-local-primitives") {
@@ -2578,6 +2531,8 @@ fn public_route_admits_native_vortex_primitive_row_export_payloads() {
 
 #[test]
 fn public_route_admits_native_vortex_tail_row_export_payloads() {
+    let dir = TestDir::new("inert-row-export");
+    let output = dir.join("native-vortex-tail-output.jsonl");
     let stdout = run_route(&[
         "route",
         "cli",
@@ -2590,7 +2545,7 @@ fn public_route_admits_native_vortex_tail_row_export_payloads() {
         "--execution-policy",
         "native_vortex",
         "--output",
-        "target/native-vortex-tail-output.jsonl",
+        output.to_str().unwrap(),
         "--bounded",
         "true",
         "--vortex-primitive",
@@ -2602,6 +2557,7 @@ fn public_route_admits_native_vortex_tail_row_export_payloads() {
         "--format",
         "json",
     ]);
+    assert!(!output.exists());
 
     assert!(stdout.contains("\"command\":\"route\""));
     if cfg!(feature = "vortex-local-primitives") {
@@ -2661,6 +2617,8 @@ fn public_route_blocks_native_vortex_tail_collect_without_explicit_count() {
 
 #[test]
 fn public_route_admits_native_vortex_sample_row_export_payloads() {
+    let dir = TestDir::new("inert-row-export");
+    let output = dir.join("native-vortex-sample-output.csv");
     let stdout = run_route(&[
         "route",
         "cli",
@@ -2673,7 +2631,7 @@ fn public_route_admits_native_vortex_sample_row_export_payloads() {
         "--execution-policy",
         "native_vortex",
         "--output",
-        "target/native-vortex-sample-output.csv",
+        output.to_str().unwrap(),
         "--bounded",
         "true",
         "--vortex-primitive",
@@ -2687,6 +2645,7 @@ fn public_route_admits_native_vortex_sample_row_export_payloads() {
         "--format",
         "json",
     ]);
+    assert!(!output.exists());
 
     assert!(stdout.contains("\"command\":\"route\""));
     if cfg!(feature = "vortex-local-primitives") {
@@ -2714,7 +2673,8 @@ fn public_route_admits_native_vortex_sample_row_export_payloads() {
 
 #[test]
 fn public_route_admits_native_vortex_sort_row_export_payloads() {
-    let _ = std::fs::remove_file("target/native-vortex-sort-output.jsonl");
+    let dir = TestDir::new("inert-row-export");
+    let output = dir.join("native-vortex-sort-output.jsonl");
     let stdout = run_route(&[
         "route",
         "cli",
@@ -2727,7 +2687,7 @@ fn public_route_admits_native_vortex_sort_row_export_payloads() {
         "--execution-policy",
         "native_vortex",
         "--output",
-        "target/native-vortex-sort-output.jsonl",
+        output.to_str().unwrap(),
         "--bounded",
         "true",
         "--vortex-primitive",
@@ -2741,6 +2701,7 @@ fn public_route_admits_native_vortex_sort_row_export_payloads() {
         "--format",
         "json",
     ]);
+    assert!(!output.exists());
 
     assert!(stdout.contains("\"command\":\"route\""));
     if cfg!(feature = "vortex-local-primitives") {
@@ -3114,9 +3075,7 @@ fn public_run_native_vortex_profile_marks_projected_metadata_scope() {
 
 #[test]
 fn public_run_routes_local_sql_vortex_middle_without_direct_runtime() {
-    let workspace = std::path::Path::new("target/public-workflow-run-facade");
-    let _ = std::fs::remove_dir_all(workspace);
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-run-facade");
     let input = workspace.join("fact.csv");
     std::fs::write(&input, "id,label\n1,alpha\n2,beta\n3,gamma\n").expect("write csv");
     let statement = format!("SELECT id,label FROM '{}' LIMIT 2", input.display());
@@ -3203,9 +3162,7 @@ fn public_run_routes_local_sql_vortex_middle_without_direct_runtime() {
 
 #[test]
 fn public_run_blocks_extensionless_local_sql_source_but_preserves_declared_format() {
-    let workspace = std::path::Path::new("target/public-workflow-extensionless-source");
-    let _ = std::fs::remove_dir_all(workspace);
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-extensionless-source");
     let input = workspace.join("fact");
     std::fs::write(&input, "id,label\n1,alpha\n2,beta\n").expect("write extensionless csv");
     let statement = format!("SELECT id,label FROM '{}' LIMIT 1", input.display());
@@ -3271,12 +3228,9 @@ fn public_run_blocks_extensionless_local_sql_source_but_preserves_declared_forma
 
 #[test]
 fn public_run_executes_local_write_through_prepared_vortex_row_export() {
-    let workspace = std::path::Path::new("target/public-workflow-write-facade");
-    let _ = std::fs::remove_dir_all(workspace);
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-write-facade");
     let input = workspace.join("fact.csv");
     let output = workspace.join("out.csv");
-    let _ = std::fs::remove_file(&output);
     std::fs::write(&input, "id,label\n1,alpha\n2,beta\n").expect("write csv");
     let statement = format!("SELECT id,label FROM '{}' LIMIT 2", input.display());
     let (success, stdout) = run_facade(&[
@@ -3360,14 +3314,10 @@ fn public_run_executes_local_write_through_prepared_vortex_row_export() {
 
 #[test]
 fn public_run_executes_local_fanout_through_native_relational_writer() {
-    let workspace = std::path::Path::new("target/public-workflow-fanout-facade");
-    let _ = std::fs::remove_dir_all(workspace);
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-fanout-facade");
     let input = workspace.join("fact.csv");
     let primary = workspace.join("out.jsonl");
     let fanout = workspace.join("out.csv");
-    let _ = std::fs::remove_file(&primary);
-    let _ = std::fs::remove_file(&fanout);
     std::fs::write(&input, "id,label\n1,alpha\n2,beta\n").expect("write csv");
     let statement = format!("SELECT id,label FROM '{}' LIMIT 2", input.display());
     let fanout_arg = format!("csv={}", fanout.to_str().expect("utf8 fanout path"));
@@ -3465,9 +3415,7 @@ fn public_run_executes_local_fanout_through_native_relational_writer() {
 #[cfg(all(feature = "vortex-write", feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_executes_local_operation_summary_through_direct_source_demand() {
-    let workspace = std::path::Path::new("target/public-workflow-local-vortex-facade");
-    let _ = std::fs::remove_dir_all(workspace);
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-local-vortex-facade");
     let input = workspace.join("fact.csv");
     std::fs::write(&input, "id,value,metric\n1,2,1.5\n2,4,2.5\n3,6,3.5\n").expect("write csv");
     let plan = format!(
@@ -3542,10 +3490,8 @@ fn public_run_executes_local_operation_summary_through_direct_source_demand() {
 #[cfg(all(unix, feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_executes_declared_memory_rows_with_attached_route_envelope() {
-    let workspace = std::path::Path::new("target/public-workflow-memory-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-memory-facade");
     let output = workspace.join("user-rows.jsonl");
-    let _ = std::fs::remove_file(&output);
     let binding = serde_json::json!({"memory://inline":{"input_format":"memory","memory_input":{"kind":"rows","schema":[["id","int64"],["label","utf8"]],"rows":[["1","alpha"]]}}}).to_string();
     let Some(stdout) = run_relational_write(
         &[
@@ -3601,12 +3547,9 @@ fn public_run_executes_declared_memory_rows_with_attached_route_envelope() {
 #[cfg(all(unix, feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_forwards_declared_memory_fanout_with_attached_route_envelope() {
-    let workspace = std::path::Path::new("target/public-workflow-memory-fanout-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-memory-fanout-facade");
     let primary = workspace.join("user-rows.jsonl");
     let fanout = workspace.join("user-rows.csv");
-    let _ = std::fs::remove_file(&primary);
-    let _ = std::fs::remove_file(&fanout);
     let fanout_arg = format!("csv={}", fanout.to_str().expect("utf8 fanout path"));
     let binding = serde_json::json!({"memory://inline":{"input_format":"memory","memory_input":{"kind":"rows","schema":[["id","int64"],["label","utf8"]],"rows":[["1","alpha"]]}}}).to_string();
     let Some(stdout) = run_relational_write(
@@ -3672,10 +3615,8 @@ fn public_run_forwards_declared_memory_fanout_with_attached_route_envelope() {
 #[cfg(all(unix, feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_executes_source_free_range_with_attached_route_envelope() {
-    let workspace = std::path::Path::new("target/public-workflow-range-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-range-facade");
     let output = workspace.join("range.csv");
-    let _ = std::fs::remove_file(&output);
     let Some(stdout) = run_relational_write(
         &[
             "run",
@@ -3719,10 +3660,8 @@ fn public_run_executes_source_free_range_with_attached_route_envelope() {
 #[cfg(all(unix, feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_executes_source_free_sequence_with_attached_route_envelope() {
-    let workspace = std::path::Path::new("target/public-workflow-sequence-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-sequence-facade");
     let output = workspace.join("sequence.jsonl");
-    let _ = std::fs::remove_file(&output);
     let Some(stdout) = run_relational_write(
         &[
             "run",
@@ -4086,8 +4025,7 @@ fn zero_decode_aggregate_rejects_before_source_open_but_metadata_count_remains_a
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[test]
 fn file_count_rejects_conversion_before_reading_or_creating_a_preparation() {
-    let workspace = unique_vortex_binding_dir("unread-text");
-    std::fs::create_dir(&workspace).unwrap();
+    let workspace = TestDir::new("unread-text");
     let input = workspace.join("missing.csv");
     let statement = format!("SELECT COUNT(*) FROM '{}'", input.display());
     for policy in ["vortex_middle", "prepare_once"] {
@@ -4126,16 +4064,14 @@ fn file_count_rejects_conversion_before_reading_or_creating_a_preparation() {
             assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
         }
     }
-    std::fs::remove_dir(workspace).unwrap();
 }
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[test]
 fn file_sql_metadata_count_uses_the_shared_pipeline_without_decoding() {
     let fixture = local_primitive_struct_fixture();
-    let workspace = unique_vortex_binding_dir("metadata-spill");
-    std::fs::create_dir(&workspace).unwrap();
-    let spill = serde_json::json!({"workspace":workspace,"quota_bytes":33_554_432,"buffer_bytes":4_194_304}).to_string();
+    let workspace = TestDir::new("metadata-spill");
+    let spill = serde_json::json!({"workspace":workspace.as_ref(),"quota_bytes":33_554_432,"buffer_bytes":4_194_304}).to_string();
     for (suffix, name, grant) in [
         ("", "count_all", false),
         (" AS n", "n", false),
@@ -4203,7 +4139,6 @@ fn file_sql_metadata_count_uses_the_shared_pipeline_without_decoding() {
             assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
         }
     }
-    std::fs::remove_dir(&workspace).unwrap();
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -4401,10 +4336,8 @@ fn public_run_executes_native_vortex_sample_fraction_payload() {
 #[cfg(all(unix, feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_executes_source_free_values_with_attached_route_envelope() {
-    let workspace = std::path::Path::new("target/public-workflow-values-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-values-facade");
     let output = workspace.join("values.jsonl");
-    let _ = std::fs::remove_file(&output);
     let Some(stdout) = run_relational_write(
         &[
             "run",
@@ -4451,10 +4384,8 @@ fn public_run_executes_source_free_values_with_attached_route_envelope() {
 #[cfg(all(unix, feature = "vortex-local-primitives"))]
 #[test]
 fn public_run_executes_source_free_range_sql_with_attached_route_envelope() {
-    let workspace = std::path::Path::new("target/public-workflow-range-sql-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-range-sql-facade");
     let output = workspace.join("range-sql.jsonl");
-    let _ = std::fs::remove_file(&output);
     let Some(stdout) = run_relational_write(
         &[
             "run",
@@ -4499,11 +4430,9 @@ fn public_run_executes_source_free_range_sql_with_attached_route_envelope() {
 
 #[test]
 fn public_prepare_attaches_route_envelope_to_ingest_path_or_gate() {
-    let workspace = std::path::Path::new("target/public-workflow-prepare-facade");
-    std::fs::create_dir_all(workspace).expect("create test workspace");
+    let workspace = TestDir::new("public-workflow-prepare-facade");
     let input = workspace.join("fact.csv");
     let output = workspace.join("fact.vortex");
-    let _ = std::fs::remove_file(&output);
     std::fs::write(&input, "id,label\n1,alpha\n2,beta\n").expect("write csv");
     let (success, stdout) = run_facade(&[
         "prepare",
