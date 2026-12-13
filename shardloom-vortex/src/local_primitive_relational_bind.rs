@@ -933,7 +933,7 @@ impl<'a> Binder<'a> {
             .fields
             .iter()
             .zip(&right.fields)
-            .map(|((name, left), (_, right))| Ok((name.clone(), common_dtype(left, right)?)))
+            .map(|((name, left), (_, right))| Ok((name.clone(), common_dtype(left, right, "set")?)))
             .collect::<Result<Vec<_>>>()?;
         if set.kind != SetKind::UnionAll {
             for (_, dtype) in &fields {
@@ -1109,7 +1109,7 @@ fn validate_key_pair(left: &DType, right: &DType, scope: SchemaScope<'_>) -> Res
     ))
 }
 
-fn common_dtype(left: &DType, right: &DType) -> Result<DType> {
+fn common_dtype(left: &DType, right: &DType, operation: &'static str) -> Result<DType> {
     let nullability = if left.is_nullable() || right.is_nullable() {
         Nullability::Nullable
     } else {
@@ -1145,17 +1145,17 @@ fn common_dtype(left: &DType, right: &DType) -> Result<DType> {
                 (true, 17..=32) => PType::I32,
                 (true, 33..=64) => PType::I64,
                 _ => {
-                    return Err(failed(
-                        "set integer domains have no lossless native common dtype",
-                    ));
+                    return Err(failed(&format!(
+                        "{operation} integer domains have no lossless native common dtype. Use an explicit cast for the intended range",
+                    )));
                 }
             };
             return Ok(DType::Primitive(ptype, nullability));
         }
     }
-    Err(failed(
-        "set branches require a lossless common scalar schema",
-    ))
+    Err(failed(&format!(
+        "{operation} requires a lossless common scalar type. Use an explicit cast to align the inputs",
+    )))
 }
 
 fn predicate_bytes(predicate: &PredicateExpr, depth: usize) -> Result<usize> {

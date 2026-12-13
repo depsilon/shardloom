@@ -275,7 +275,7 @@ impl Binder<'_> {
         let mut element = DType::Null;
         for value in &values {
             selected_operand(&value.dtype, self.schema_scope())?;
-            element = common(&element, &value.dtype)?;
+            element = common(&element, &value.dtype, "list construction")?;
         }
         if element == DType::Null {
             element = if dense_argument {
@@ -368,7 +368,7 @@ impl Binder<'_> {
                 let condition = args.pop().expect("length bound");
                 boolean(&condition.dtype)?;
                 (
-                    common(&yes.dtype, &no.dtype)?,
+                    common(&yes.dtype, &no.dtype, "CASE")?,
                     Kind::Conditional(Box::new(condition), Box::new(yes), Box::new(no)),
                 )
             }
@@ -385,7 +385,7 @@ impl Binder<'_> {
             ScalarTypeRule::Coalesce => {
                 let mut dtype = DType::Null;
                 for arg in &args {
-                    dtype = common(&dtype, &arg.dtype)?;
+                    dtype = common(&dtype, &arg.dtype, "COALESCE")?;
                 }
                 (dtype, Kind::Coalesce(args))
             }
@@ -788,7 +788,7 @@ pub(in crate::local_primitives) fn arithmetic_dtype(
     let dtype = if floating(left) || floating(right) {
         PType::F64
     } else {
-        let common = common(left, right)?;
+        let common = common(left, right, "arithmetic")?;
         match common {
             DType::Primitive(ptype, _) if integer(ptype).is_some_and(|(signed, _)| !signed) => {
                 PType::U64
@@ -1015,7 +1015,7 @@ fn comparison_operands(
         (&left.dtype, &right.dtype),
         (DType::Decimal(..), DType::Decimal(..))
     ) {
-        let dtype = common(&left.dtype, &right.dtype)?;
+        let dtype = common(&left.dtype, &right.dtype, "comparison")?;
         let left_dtype = dtype.with_nullability(left.dtype.nullability());
         let right_dtype = dtype.with_nullability(right.dtype.nullability());
         left = bound_cast(binder, left, left_dtype)?;
@@ -1080,7 +1080,7 @@ fn selected_operand(dtype: &DType, scope: crate::native_payload_schema::Scope<'_
     }
 }
 
-fn common(left: &DType, right: &DType) -> Result<DType> {
+fn common(left: &DType, right: &DType, operation: &'static str) -> Result<DType> {
     if left == &DType::Null {
         Ok(right.as_nullable())
     } else if right == &DType::Null {
@@ -1093,6 +1093,6 @@ fn common(left: &DType, right: &DType) -> Result<DType> {
             nullable(left, right),
         ))
     } else {
-        common_dtype(left, right)
+        common_dtype(left, right, operation)
     }
 }
