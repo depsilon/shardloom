@@ -161,10 +161,23 @@ and workflow markers verbatim for contract checking.
 
 ### python_test_shards — python-test-shards
 
+Only the core shard installs the locked PyArrow and Avro readers. It runs the
+source-package tests for IPC, temporal input and result delivery. The native
+wheel job runs both transports from the published quickstart in an isolated
+installation.
+
+`test_count` counts discovered cases. `started_count` includes cases that
+`unittest` starts and explicitly skips. A skipped class fixture contributes
+one skip event to `skipped_count` even if all its methods remain in
+`not_started_count`. Only a successful test callback adds to `passed_count`.
+Expected failures are recorded separately. Module coverage describes discovery.
+
+- The core shard runs `python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt` before the tests.
 - Commands: `python scripts/run_python_test_shard.py --shard ${{ matrix.shard }}`
 - Artifacts: `target/python-test-shards/${{ matrix.shard }}.json`; `python-test-shard-${{ matrix.shard }}`
 - Release blockers: `Python test shards`
-- Workflow markers: `core`; `front_door_benchmark_publication`; `release_scripts`; `fail-fast: false`
+- The install step uses `if: matrix.shard == 'core'`. The other shards are
+  `front_door_benchmark_publication` and `release_scripts`. All use `fail-fast: false`.
 
 ### python_tests — python-tests
 

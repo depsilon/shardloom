@@ -260,6 +260,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         lane_id="python_test_shards",
         job_id="python-test-shards",
         commands=(
+            "python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt",
             "python scripts/run_python_test_shard.py --shard ${{ matrix.shard }}",
         ),
         artifact_refs=(
@@ -270,7 +271,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "Python test shards",
         ),
         workflow_markers=(
-            "core",
+            "if: matrix.shard == 'core'",
             "front_door_benchmark_publication",
             "release_scripts",
             "fail-fast: false",
@@ -834,7 +835,7 @@ def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
             blockers.append(f"workflow job {lane.job_id} must aggregate failures but honor cancellation")
     # Require each grouped check exactly once. A comment or a different
     # command with the same prefix cannot satisfy a missing check.
-    if lane.job_id in {"rust-baseline", "rust-feature-matrix", "python-tests"}:
+    if lane.job_id in {"rust-baseline", "rust-feature-matrix", "python-test-shards", "python-tests"}:
         commands = re.findall(r"(?m)^ +(?:run: )?((?:cargo|python) [^\n]+)$", job_section)
         if lane.job_id == "rust-feature-matrix" and not re.search(
             r"(?m)^        run: \$\{\{ matrix\.command \}\}$", job_section

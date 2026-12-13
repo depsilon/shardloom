@@ -17,7 +17,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA_VERSION = "shardloom.python_test_shard_evidence.v1"
+SCHEMA_VERSION = "shardloom.python_test_shard_evidence.v2"
 DEFAULT_OUTPUT_DIR = ROOT / "target" / "python-test-shards"
 SHARDS: dict[str, tuple[str, ...]] = {
     "release_scripts": ("test_release_scripts",),
@@ -108,12 +108,22 @@ def ensure_import_paths(repo_root: Path) -> None:
             sys.path.insert(0, path_text)
 
 
-def run_unittest_modules(modules: list[str]) -> tuple[unittest.TestResult, float, int]:
+class ShardResult(unittest.TextTestResult):
+    # A class fixture can skip many methods with one event. Subtest skips
+    # can also produce several events during one method.
+    passed_count = 0
+
+    def addSuccess(self, test: unittest.TestCase) -> None:
+        self.passed_count += 1
+        super().addSuccess(test)
+
+
+def run_unittest_modules(modules: list[str]) -> tuple[ShardResult, float, int]:
     loader = unittest.TestLoader()
     suite = loader.loadTestsFromNames(modules)
     test_count = suite.countTestCases()
     started = time.perf_counter()
-    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    result = unittest.TextTestRunner(verbosity=1, resultclass=ShardResult).run(suite)
     elapsed = time.perf_counter() - started
     return result, elapsed, test_count
 
@@ -125,7 +135,7 @@ def write_evidence(
     modules: list[str],
     test_count: int,
     elapsed_seconds: float,
-    result: unittest.TestResult,
+    result: ShardResult,
 ) -> dict[str, Any]:
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -133,6 +143,11 @@ def write_evidence(
         "shard_id": shard,
         "module_count": len(modules),
         "test_count": test_count,
+        "started_count": result.testsRun,
+        "not_started_count": test_count - result.testsRun,
+        "passed_count": result.passed_count,
+        "expected_failure_count": len(result.expectedFailures),
+        "unexpected_success_count": len(result.unexpectedSuccesses),
         "modules": modules,
         "command": f"python scripts/run_python_test_shard.py --shard {shard}",
         "elapsed_seconds": round(elapsed_seconds, 3),
