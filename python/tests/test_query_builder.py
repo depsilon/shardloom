@@ -22,9 +22,6 @@ from shardloom.query import (
     WorkflowOperation,
     WorkflowSource,
     _embedded_vortex_input_uri,
-    _normalize_local_output_format,
-    _public_write_request_for_format,
-    _vortex_expression_scalar_payload,
 )
 
 _FAKE_CLI_ENVELOPE_PRELUDE = textwrap.dedent(

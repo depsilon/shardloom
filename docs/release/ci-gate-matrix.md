@@ -182,6 +182,12 @@ dedicated jobs. Each other suite runs in its own process so expanded archive
 fixtures are released between suites. A failing suite fails the job. The
 three client test shards still supply their own evidence.
 
+The [reference fixture tests](../../scripts/test_reference_fixtures.py)
+regenerate the [decimal cases](../../scripts/generate_decimal_output_reference.py)
+in a temporary directory and check the [window totals](../../scripts/generate_native_window_float_reference.py)
+against exact rational arithmetic. The checked-in files consumed by Rust stay
+read-only during verification.
+
 The Python job runs the following checks.
 
 - `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`
