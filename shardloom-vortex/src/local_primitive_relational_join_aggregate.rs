@@ -219,36 +219,17 @@ impl<'a> Plan<'a> {
                 {
                     break;
                 }
-                for filter in join.probe_runtime_filters(context)? {
-                    let remapped = filter.remap(|left_name| {
-                        let key_pos = stage
-                            .spec
-                            .left_keys
-                            .iter()
-                            .position(|key| key == left_name)?;
-                        let origin = stage.probe.values.get(key_pos)?;
-                        if origin.source != 0 {
-                            return None;
-                        }
-                        let (fact_name, fact_dtype) = self.fact.fields.get(origin.column)?;
-                        let stage_dtype = stage
-                            .node
-                            .fields
-                            .iter()
-                            .find_map(|(name, dtype)| (name == left_name).then_some(dtype))
-                            .or(Some(fact_dtype))?;
-                        (fact_dtype == stage_dtype).then(|| fact_name.clone())
-                    });
-                    if let Some(mut mapped) = remapped {
-                        if used_footer {
-                            metrics.pipeline.finite_join_filter.set(true);
-                        }
-                        if direct && target == FactProbeFilterTarget::FileOrRetained {
-                            mapped.bloom = None;
-                        }
-                        fact_probe_filters.push(mapped);
-                    }
+                let keys = stage
+                    .probe
+                    .values
+                    .iter()
+                    .map(|origin| &self.fact.fields[origin.column].0);
+                let need_bloom = !direct || target != FactProbeFilterTarget::FileOrRetained;
+                let filters = join.probe_filters_for(keys, need_bloom, context)?;
+                if used_footer && !filters.is_empty() {
+                    metrics.pipeline.finite_join_filter.set(true);
                 }
+                fact_probe_filters.extend(filters);
             }
         }
         work.probe_filters_pushed = u64::try_from(fact_probe_filters.len()).unwrap_or(u64::MAX);
@@ -570,7 +551,9 @@ fn bind_join<'a>(
             return Ok(None);
         };
         let origin = origins.values[index];
-        if origin.source != 0 {
+        // The key belongs to the left input. A joined output with the same
+        // name may be an unrelated column on the right.
+        if origin.source != 0 || left.fields[index].1 != fact.fields[origin.column].1 {
             return Ok(None);
         }
         probe.values.push(origin);

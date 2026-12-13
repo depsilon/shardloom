@@ -14,7 +14,7 @@ use shardloom_core::{
         NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason, NativeIoObservedWork,
     },
 };
-use vortex::{io::runtime::BlockingRuntime as _, mask::Mask};
+use vortex::io::runtime::BlockingRuntime as _;
 
 pub(super) const SCAN_ROWS: usize = 8192;
 
@@ -95,12 +95,8 @@ impl Delivery<'_> {
             .scan_batches
             .checked_add(1)
             .ok_or_else(|| failed("scan batch counter overflow"))?;
-        let bloom_mask = if probe_filters.is_empty() {
-            None
-        } else {
-            apply_bloom_mask(array, probe_filters, context)?
-        };
-        if bloom_mask.as_ref().is_some_and(Mask::all_false) {
+        let mask = apply_bloom_mask(array, probe_filters, None, context)?.into_mask();
+        if mask.all_false() {
             return Ok(());
         }
         let selection = if let Some(predicate) = residual {
@@ -111,16 +107,13 @@ impl Delivery<'_> {
             let mut values =
                 super::super::prepared_unary::values::NativeBatch::new(array, columns, context)?;
             LocalSelection::from_predicate(array.len(), context, |row| {
-                if bloom_mask.as_ref().is_some_and(|mask| !mask.value(row)) {
+                if !mask.value(row) {
                     return Ok(false);
                 }
                 predicate.matches_with(&mut |column| values.stat(column, row))
             })?
         } else {
-            LocalSelection::from_mask(
-                &bloom_mask.unwrap_or_else(|| Mask::new_true(array.len())),
-                context,
-            )?
+            LocalSelection::from_mask(&mask, context)?
         };
         selection.for_each_batch(array, fields, batch_rows, context, consume)
     }
@@ -309,7 +302,10 @@ impl FileProbe {
             )
         {
             Self::Narrow(Box::new(runtime.apply(plan)))
-        } else if probes.iter().any(|probe| probe.bloom.is_some()) {
+        } else if probes
+            .iter()
+            .any(|probe| probe.admitted_bloom(source.dtype()).is_some())
+        {
             Self::Bloom
         } else {
             Self::Unchanged
@@ -733,15 +729,7 @@ pub(super) fn run_owned_source_pushdown(
         if array.len() > SCAN_ROWS {
             return Err(failed("scan exceeded its admitted batch size"));
         }
-        let bloom_mask = if probe_filters.is_empty() {
-            None
-        } else {
-            apply_bloom_mask(&array, probe_filters, context)?
-        };
-        if bloom_mask.as_ref().is_some_and(Mask::all_false) {
-            return Ok(());
-        }
-        let mask = bloom_mask.unwrap_or_else(|| Mask::new_true(array.len()));
+        let mask = apply_bloom_mask(&array, probe_filters, None, context)?.into_mask();
         LocalSelection::from_mask(&mask, context)?.for_each_batch(
             &array,
             fields,

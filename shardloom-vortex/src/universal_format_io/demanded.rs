@@ -2,6 +2,7 @@
 //! Parquet supplies metadata and decoding only; native operators own evaluation.
 
 use crate::{
+    local_primitives::native_relational_probe_filter::SourceFilterSatisfaction,
     resident_memory_source::ResidentMemorySource,
     resident_session::{
         LocalReadMetrics, NativeExecutionContext, OwnedLocalRead, ResidentVortexSession,
@@ -345,7 +346,7 @@ impl PreparedColumnarSource {
                     first_row: 0,
                     rows: 0,
                 },
-                last_batch_filter_satisfaction: BatchFilterSatisfaction::default(),
+                last_batch_filter_satisfaction: SourceFilterSatisfaction::default(),
             })
         }
     }
@@ -430,7 +431,7 @@ impl PreparedColumnarSource {
                 first_row: 0,
                 rows: 0,
             },
-            last_batch_filter_satisfaction: BatchFilterSatisfaction::default(),
+            last_batch_filter_satisfaction: SourceFilterSatisfaction::default(),
         })
     }
 
@@ -568,13 +569,6 @@ impl BatchRowSelection {
     }
 }
 
-/// Exact Stage-1 predicate/filter evaluation provenance for a delivered batch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BatchFilterSatisfaction {
-    pub(crate) mandatory_predicate_satisfied: bool,
-    pub(crate) probe_filters_satisfied: bool,
-}
-
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct ColumnarReader {
     prepared: Arc<PreparedColumnarSource>,
@@ -614,7 +608,7 @@ pub(crate) struct ColumnarReader {
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     early_filter_groups_evaluated: usize,
     last_batch_selection: BatchRowSelection,
-    last_batch_filter_satisfaction: BatchFilterSatisfaction,
+    last_batch_filter_satisfaction: SourceFilterSatisfaction,
 }
 
 struct WrappedAlignment {
@@ -785,10 +779,10 @@ impl ColumnarReader {
         Option<(
             ResidentMemorySource,
             BatchRowSelection,
-            BatchFilterSatisfaction,
+            SourceFilterSatisfaction,
         )>,
     > {
-        self.last_batch_filter_satisfaction = BatchFilterSatisfaction::default();
+        self.last_batch_filter_satisfaction = SourceFilterSatisfaction::default();
         if self.empty_short_circuit {
             self.prepared
                 .source
@@ -829,7 +823,7 @@ impl ColumnarReader {
                 .map(|source| {
                     let selection = BatchRowSelection::Contiguous { first_row, rows };
                     self.last_batch_selection = selection.clone();
-                    (source, selection, BatchFilterSatisfaction::default())
+                    (source, selection, SourceFilterSatisfaction::default())
                 });
                 drop(owner);
                 result

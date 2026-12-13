@@ -381,8 +381,10 @@ fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
                 Validity::NonNullable,
             )
             .into_array();
-            let mask = apply_bloom_mask(&input, &[remapped], context)?.unwrap();
+            let mask = apply_bloom_mask(&input, &[remapped], None, context)?.into_mask();
             assert!(mask.value(0) && mask.value(1) && !mask.value(2));
+            assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes + 1);
+            drop(mask);
             assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes);
             Ok((last, bytes))
         })

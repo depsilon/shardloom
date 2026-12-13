@@ -199,6 +199,18 @@ impl<'a> Join<'a> {
         &self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Vec<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+        self.probe_filters_for(self.spec.left_keys.iter(), true, context)
+    }
+
+    /// Use the consumer's bound input names in key order. An output alias
+    /// or an unused membership representation cannot change the probe.
+    pub(super) fn probe_filters_for<'k>(
+        &self,
+        keys: impl ExactSizeIterator<Item = &'k String>,
+        need_bloom: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Vec<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+        debug_assert_eq!(keys.len(), self.spec.left_keys.len());
         let (table, index) = match &self.membership {
             Some(membership) => (membership.table(), membership.index()),
             None => (&self.right, &self.index),
@@ -206,7 +218,8 @@ impl<'a> Join<'a> {
         super::native_relational_probe_filter::build_probe_filters(
             self.spec.kind,
             self.spec.asof.is_some(),
-            &self.spec.left_keys,
+            keys,
+            need_bloom,
             table,
             index,
             context,

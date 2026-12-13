@@ -149,6 +149,84 @@ fn native_file_scan_evidence_alias_probe_maps_the_physical_key_and_assesses_it_o
 }
 
 #[test]
+fn native_file_scan_evidence_grouped_join_uses_input_keys_when_output_names_collide() {
+    use vortex::array::expr::stats::Stat;
+    let fact = Fixture::with_strategy_statistics(
+        keyed(&[Some(1), Some(2), None, Some(1000)], &[10, 20, 30, 40]),
+        4,
+        vec![],
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        vec![Stat::Min, Stat::Max, Stat::NullCount],
+    );
+    let dim = Fixture::new(keyed(&[Some(2), None], &[77, 88]), 1);
+    for output in ["label", "entity"] {
+        let input = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+            left: fact.scan(),
+            right: dim.scan(),
+            kind: JoinKind::Inner,
+            keys: vec![VortexRelationalJoinKey {
+                left: ColumnRef::new("entity").unwrap(),
+                right: ColumnRef::new("entity").unwrap(),
+            }],
+            condition: None,
+            columns: vec![
+                VortexRelationalJoinColumn {
+                    side: Side::Right,
+                    column: ColumnRef::new("amount").unwrap(),
+                    output_column: output.into(),
+                },
+                VortexRelationalJoinColumn {
+                    side: Side::Left,
+                    column: ColumnRef::new("amount").unwrap(),
+                    output_column: "value".into(),
+                },
+            ],
+        }));
+        let plan = VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+            input,
+            group_by: vec![ColumnRef::new(output).unwrap()],
+            grouping_sets: None,
+            measures: vec![VortexSimpleAggregateMeasure::new(
+                "sum",
+                Some(ColumnRef::new("value").unwrap()),
+                "total".into(),
+            )],
+        }));
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        #[cfg(debug_assertions)]
+        {
+            let counts = observation.finish();
+            assert_eq!(counts.source_bloom_builds, 0);
+            assert_eq!(counts.source_probe_remaps, 0);
+        }
+        let rows = json_rows(&result);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][output], json!(77));
+        assert_eq!(rows[0]["total"].as_f64(), Some(20.0));
+        let certificate = &result.execution.native_io_certificate;
+        let work = &certificate.join_work.direct_aggregate;
+        assert_eq!(work.probe_filters_pushed, 1, "output={output}");
+        assert!(work.source_batches_direct > 0);
+        let scanned = certificate
+            .file_scans
+            .contracts
+            .iter()
+            .find(|scan| scan.route == NativeFileScanRoute::RelationalScan)
+            .unwrap();
+        assert_eq!(scanned.delivered_rows, 1);
+        assert_eq!(
+            scanned.pushed_predicate_columns.as_ref().unwrap(),
+            &["entity"]
+        );
+    }
+}
+
+#[test]
 fn native_file_scan_evidence_adaptive_join_reports_actual_shared_owner_work() {
     let keys = (0..128)
         .map(Some)

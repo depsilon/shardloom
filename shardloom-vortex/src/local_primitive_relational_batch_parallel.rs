@@ -202,7 +202,7 @@ impl RowGroups {
                 source,
                 transport_bounds: false,
                 first_row: selection.first_row(),
-                filter_status: satisfaction.into(),
+                filter_status: satisfaction,
             })?;
         }
         reader.report()
