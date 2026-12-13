@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public SQL coverage recovered from sql_local_source_runtime_smoke.rs at 42eb2a033.
 
-The fixture identifies each statement by its original line. It keeps the literal
-inputs and answers, including duplicate rows. The current contract uses typed
-temporal scalars, floating SUM results and a single type per CSV column. The
-date fill at line 4504 casts CSV text explicitly. The old CLI route is retired.
+The fixture identifies each statement by its original line. It restores 137
+literal answers and adds 12 answers derived from the archived inputs and 30
+explicit rejection checks. The current contract uses typed temporal scalars,
+floating SUM results and a single type per CSV column. The date fill at line
+4504 casts CSV text explicitly. The old CLI route is retired.
 """
 
 from __future__ import annotations
@@ -61,8 +62,11 @@ class NativeSqlRegressionTests(unittest.TestCase):
         cls.sl = sl
 
     def test_read_only_sql_on_original_source_values(self):
+        from shardloom.errors import ShardLoomCommandError
+
         cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        self.assertEqual(len(cases), 134)
+        self.assertEqual(len(cases), 179)
+        self.assertEqual(sum("error" in case for case in cases), 30)
         self.assertEqual(len({case["line"] for case in cases}), len(cases))
         with tempfile.TemporaryDirectory() as directory, self.sl.context(
             transport="native", memory_bytes=128 << 20, max_parallelism=2,
@@ -78,6 +82,14 @@ class NativeSqlRegressionTests(unittest.TestCase):
                         path.write_bytes(source["data"].encode("utf-8"))
                         paths.append(path.as_posix().replace("'", "''"))
                     sql = case["sql"].format(*paths)
+                    if "error" in case:
+                        self.assertNotIn("rows", case)
+                        with self.assertRaises(ShardLoomCommandError) as caught:
+                            context.sql(sql).collect(check=True)
+                        self.assertEqual(caught.exception.diagnostics[0].code, "SL_INVALID_INPUT")
+                        self.assertIn(case["error"], str(caught.exception))
+                        self.assertFalse(caught.exception.envelope.fallback.attempted)
+                        continue
                     result = context.sql(sql).collect(check=True)
                     self.assertFalse(result.fallback_attempted)
                     types = case.get("types", {})

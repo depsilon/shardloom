@@ -185,6 +185,26 @@ impl ScalarDefinition {
     pub fn accepts_arity(&self, count: usize) -> bool {
         (self.min_args..=self.max_args).contains(&count)
     }
+
+    /// Return the same canonical requirement at binding and evaluation.
+    /// Successful calls do not construct diagnostic text.
+    #[must_use]
+    pub fn arity_error(&self, count: usize) -> Option<String> {
+        if self.accepts_arity(count) {
+            return None;
+        }
+        let name = self.name;
+        Some(match (self.min_args, self.max_args) {
+            (0, 0) => format!("function '{name}' takes no arguments, got {count}"),
+            (1, 1) => format!("function '{name}' requires 1 argument, got {count}"),
+            (min, max) if min == max => {
+                format!("function '{name}' requires {min} arguments, got {count}")
+            }
+            (min, max) => {
+                format!("function '{name}' requires {min} through {max} arguments, got {count}")
+            }
+        })
+    }
 }
 
 macro_rules! definitions {
@@ -1151,6 +1171,33 @@ pub fn primitive_scalar(name: &str) -> Option<&'static ScalarDefinition> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scalar_arity_explains_exact_and_ranged_requirements() {
+        for (name, count, message) in [
+            (
+                "st_emptypoint",
+                1,
+                "function 'st_emptypoint' takes no arguments, got 1",
+            ),
+            ("lower", 2, "function 'lower' requires 1 argument, got 2"),
+            (
+                "date_diff_days",
+                1,
+                "function 'date_diff_days' requires 2 arguments, got 1",
+            ),
+            (
+                "utf8_concat",
+                129,
+                "function 'concat' requires 2 through 128 arguments, got 129",
+            ),
+        ] {
+            let definition = scalar(name).unwrap();
+            assert_eq!(definition.arity_error(count).as_deref(), Some(message));
+            assert!(definition.arity_error(definition.min_args).is_none());
+            assert!(definition.arity_error(definition.max_args).is_none());
+        }
+    }
+
     #[test]
     fn definitions_have_unique_names_bounded_arities_and_stable_aliases() {
         let mut names = std::collections::BTreeSet::new();

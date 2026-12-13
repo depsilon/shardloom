@@ -18,11 +18,23 @@
     "rows": [{"id": 2, "adjusted": 17.5, "doubled": 1.0}, {"id": 3, "adjusted": 23.5, "doubled": 1.5}]
   },
   {
+    "line": 3153,
+    "inputs": [{"format": "csv", "data": "id,amount,ratio\n1,8,0.25\n2,15,0.5\n3,21,0.75\n4,,1.25\n"}],
+    "sql": "SELECT id,amount / 0 AS broken FROM '{}' LIMIT 10",
+    "error": "integer arithmetic overflow or division by zero"
+  },
+  {
     "line": 3186,
     "inputs": [{"format": "csv", "data": "id,amount\n1,12.34\n2,15.50\n3,21.25\n"}],
     "sql": "SELECT id,CAST(amount AS decimal128(10,2)) + CAST('1.25' AS decimal128(10,2)) AS adjusted,CAST(amount AS decimal128(10,2)) / 2 AS half,CAST(amount AS decimal128(10,2)) * CAST('1.50' AS decimal128(3,2)) AS scaled FROM '{}' WHERE CAST(amount AS decimal128(10,2)) + 0 >= CAST('12.34' AS decimal128(10,2)) LIMIT 10",
     "types": {"adjusted": "decimal128", "half": "decimal128", "scaled": "decimal128"},
     "rows": [{"id": 1, "adjusted": "13.59", "half": "6.170000", "scaled": "18.5100"}, {"id": 2, "adjusted": "16.75", "half": "7.750000", "scaled": "23.2500"}, {"id": 3, "adjusted": "22.50", "half": "10.625000", "scaled": "31.8750"}]
+  },
+  {
+    "line": 3237,
+    "inputs": [{"format": "csv", "data": "id,amount\n1,12.34\n2,15.50\n3,21.25\n"}],
+    "sql": "SELECT id,CAST(amount AS decimal128(10,2)) / 3 AS broken FROM '{}' LIMIT 10",
+    "error": "decimal128 division requires an exact quotient"
   },
   {
     "line": 3271,
@@ -49,10 +61,28 @@
     "rows": [{"id": 2, "gross": 40, "spread": 10, "midpoint": 10.0}, {"id": 3, "gross": 50, "spread": 17, "midpoint": 13.0}, {"id": 4, "gross": null, "spread": null, "midpoint": null}]
   },
   {
+    "line": 3476,
+    "inputs": [{"format": "csv", "data": "id,amount,tax\n1,8,2\n2,15,5\n3,21,4\n4,12,\n"}],
+    "sql": "SELECT id,(amount + tax) / 0 AS gross FROM '{}' LIMIT 10",
+    "error": "integer arithmetic overflow or division by zero"
+  },
+  {
+    "line": 3498,
+    "inputs": [{"format": "csv", "data": "id,amount,tax\n1,8,2\n2,15,5\n3,21,4\n4,12,\n"}],
+    "sql": "SELECT id,(amount + missing_tax) * 2 AS gross FROM '{}' LIMIT 10",
+    "error": "column \"missing_tax\" is not present"
+  },
+  {
     "line": 3530,
     "inputs": [{"format": "csv", "data": "id,amount\n1,-5\n2,3\n3,-4\n4,\n"}],
     "sql": "SELECT id,ABS(amount) AS magnitude FROM '{}' WHERE ABS(amount) >= 4 LIMIT 10",
     "rows": [{"id": 1, "magnitude": 5}, {"id": 3, "magnitude": 4}]
+  },
+  {
+    "line": 3565,
+    "inputs": [{"format": "csv", "data": "id,amount\n1,-5\n2,3\n3,-4\n4,\n"}],
+    "sql": "SELECT id,ABS(missing) AS magnitude FROM '{}' LIMIT 10",
+    "error": "column \"missing\" is not present"
   },
   {
     "line": 3602,
@@ -61,11 +91,23 @@
     "rows": [{"id": 2, "lower": 3.0, "upper": 2.0}]
   },
   {
+    "line": 3648,
+    "inputs": [{"format": "csv", "data": "id,amount,ratio\n1,3.2,1.2\n2,3.8,1.8\n3,-2.3,-1.2\n4,,2.0\n"}],
+    "sql": "SELECT id,FLOOR(missing) AS lower FROM '{}' LIMIT 10",
+    "error": "column \"missing\" is not present"
+  },
+  {
     "line": 3687,
     "inputs": [{"format": "csv", "data": "id,amount,active,event_date,event_ts\n1,8,true,2026-05-19,2026-05-19T12:34:56Z\n2,15,false,2027-01-02,2027-01-02T03:04:05Z\n"}],
     "sql": "SELECT id,CAST(amount AS float64) AS amount_float,CAST(active AS utf8) AS active_text,CAST(event_date AS date32) AS event_day,CAST(event_ts AS timestamp_micros) AS event_time FROM '{}' WHERE id >= 1 LIMIT 2",
     "types": {"event_day": "date32", "event_time": "timestamp_micros"},
     "rows": [{"id": 1, "amount_float": 8.0, "active_text": "true", "event_day": "2026-05-19", "event_time": "2026-05-19T12:34:56Z"}, {"id": 2, "amount_float": 15.0, "active_text": "false", "event_day": "2027-01-02", "event_time": "2027-01-02T03:04:05Z"}]
+  },
+  {
+    "line": 3734,
+    "inputs": [{"format": "csv", "data": "id,amount,active,event_date,event_ts\n1,8,true,2026-05-19,2026-05-19T12:34:56Z\n2,15,false,2027-01-02,2027-01-02T03:04:05Z\n"}],
+    "sql": "SELECT id,CAST(label AS decimal128(39,2)) AS unsupported FROM '{}' LIMIT 10",
+    "error": "decimal CAST precision/scale"
   },
   {
     "line": 3771,
@@ -81,10 +123,28 @@
     "rows": [{"id": 3, "raw_amount": "15"}]
   },
   {
+    "line": 3849,
+    "inputs": [{"format": "csv", "data": "id,label\n1, Alpha \n2,BETA\n3,gamma\n"}],
+    "sql": "SELECT id,LOWER(label) AS lowered,UPPER(label) AS raised,TRIM(label) AS trimmed FROM '{}' WHERE id >= 1 LIMIT 2",
+    "rows": [{"id": 1, "lowered": " alpha ", "raised": " ALPHA ", "trimmed": "Alpha"}, {"id": 2, "lowered": "beta", "raised": "BETA", "trimmed": "BETA"}]
+  },
+  {
+    "line": 3895,
+    "inputs": [{"format": "csv", "data": "id,label\n1, Alpha \n2,BETA\n3,gamma\n"}],
+    "sql": "SELECT id,LOWER(missing) AS lowered FROM '{}' LIMIT 10",
+    "error": "column \"missing\" is not present"
+  },
+  {
     "line": 3927,
     "inputs": [{"format": "csv", "data": "id,label\n1,alpha\n2,beta\n3,écho\n"}],
     "sql": "SELECT id,LENGTH(label) AS label_len FROM '{}' WHERE LENGTH(label) >= 4 LIMIT 10",
     "rows": [{"id": 1, "label_len": 5}, {"id": 2, "label_len": 4}, {"id": 3, "label_len": 4}]
+  },
+  {
+    "line": 3964,
+    "inputs": [{"format": "csv", "data": "id,label\n1,alpha\n2,beta\n3,écho\n"}],
+    "sql": "SELECT id,LENGTH(missing) AS missing_len FROM '{}' LIMIT 10",
+    "error": "column \"missing\" is not present"
   },
   {
     "line": 4001,
@@ -112,6 +172,12 @@
     "rows": [{"id": 1, "next_week": "2026-05-26", "prior_day": "2026-05-18"}, {"id": 2, "next_week": "2027-01-09", "prior_day": "2027-01-01"}]
   },
   {
+    "line": 4260,
+    "inputs": [{"format": "csv", "data": "id,event_date\n1,2026-05-19\n2,2027-01-02\n"}],
+    "sql": "SELECT id,DATE_ADD_DAYS(CAST(event_date AS date32),18446744073709551615) AS too_far FROM '{}' LIMIT 10",
+    "error": "temporal arithmetic exceeds signed 64-bit result"
+  },
+  {
     "line": 4298,
     "inputs": [{"format": "csv", "data": "id,event_ts\n1,2026-05-19T12:34:00Z\n2,2026-05-19T12:34:45Z\n3,\n4,2026-05-19T12:35:00Z\n"}],
     "sql": "SELECT id,TIMESTAMP_ADD_SECONDS(CAST(event_ts AS timestamp_micros), 90) AS shifted_ts,TIMESTAMP_SUB_SECONDS(event_ts, 45) AS prior_ts FROM '{}' WHERE TIMESTAMP_ADD_SECONDS(event_ts, 60) >= TIMESTAMP '2026-05-19T12:35:45Z' LIMIT 10",
@@ -119,10 +185,22 @@
     "rows": [{"id": 2, "shifted_ts": "2026-05-19T12:36:15Z", "prior_ts": "2026-05-19T12:34:00Z"}, {"id": 4, "shifted_ts": "2026-05-19T12:36:30Z", "prior_ts": "2026-05-19T12:34:15Z"}]
   },
   {
+    "line": 4359,
+    "inputs": [{"format": "csv", "data": "id,event_ts\n1,2026-05-19T12:34:00Z\n2,2026-05-19T12:34:45Z\n3,\n4,2026-05-19T12:35:00Z\n"}],
+    "sql": "SELECT id,TIMESTAMP_ADD_SECONDS(CAST(event_ts AS timestamp_micros),18446744073709551615) AS too_far FROM '{}' LIMIT 10",
+    "error": "temporal arithmetic exceeds signed 64-bit result"
+  },
+  {
     "line": 4398,
     "inputs": [{"format": "csv", "data": "id,start_date,end_date,start_ts,end_ts\n1,2026-05-19,2026-05-20,2026-05-19T12:00:00Z,2026-05-19T12:01:30Z\n2,2026-05-19,2026-05-21,2026-05-19T12:00:00Z,2026-05-19T12:03:05Z\n3,2026-05-19,2026-05-23,,2026-05-19T12:05:00Z\n4,2026-05-20,2026-05-24,2026-05-19T12:00:10Z,2026-05-19T12:10:10Z\n"}],
     "sql": "SELECT id,DATE_DIFF_DAYS(CAST(end_date AS date32), start_date) AS age_days,TIMESTAMP_DIFF_SECONDS(CAST(end_ts AS timestamp_micros), start_ts) AS elapsed_seconds FROM '{}' WHERE DATE_DIFF_DAYS(end_date, start_date) >= 2 LIMIT 10",
     "rows": [{"id": 2, "age_days": 2, "elapsed_seconds": 185}, {"id": 3, "age_days": 4, "elapsed_seconds": null}, {"id": 4, "age_days": 4, "elapsed_seconds": 600}]
+  },
+  {
+    "line": 4467,
+    "inputs": [{"format": "csv", "data": "id,start_date,end_date,start_ts,end_ts\n1,2026-05-19,2026-05-20,2026-05-19T12:00:00Z,2026-05-19T12:01:30Z\n2,2026-05-19,2026-05-21,2026-05-19T12:00:00Z,2026-05-19T12:03:05Z\n3,2026-05-19,2026-05-23,,2026-05-19T12:05:00Z\n4,2026-05-20,2026-05-24,2026-05-19T12:00:10Z,2026-05-19T12:10:10Z\n"}],
+    "sql": "SELECT id,DATE_DIFF_DAYS(start_date) AS bad_delta FROM '{}' LIMIT 10",
+    "error": "function 'date_diff_days' requires 2 arguments, got 1"
   },
   {
     "line": 4504,
@@ -132,11 +210,23 @@
     "rows": [{"id": 1, "label_clean": "alpha", "amount_clean": 8, "event_day": "2026-05-19"}, {"id": 2, "label_clean": "unknown", "amount_clean": 0, "event_day": "2026-01-01"}, {"id": 3, "label_clean": "beta", "amount_clean": 15, "event_day": "2027-01-02"}]
   },
   {
+    "line": 4547,
+    "inputs": [{"format": "csv", "data": "id,label,amount,event_date\n1,alpha,8,2026-05-19\n2,,,\n3,beta,15,2027-01-02\n"}],
+    "sql": "SELECT id,COALESCE(label, 0) AS label_clean FROM '{}' LIMIT 10",
+    "error": "COALESCE requires a lossless common scalar type"
+  },
+  {
     "line": 4587,
     "inputs": [{"format": "csv", "data": "id,label,amount,event_date\n1,alpha,8,2026-05-19\n2,missing,0,2026-01-01\n3,beta,15,2027-01-02\n"}],
     "sql": "SELECT id,NULLIF(label, 'missing') AS label_clean,NULLIF(amount, 0) AS amount_clean,NULLIF(CAST(event_date AS date32), DATE '2026-01-01') AS event_day FROM '{}' WHERE id >= 1 LIMIT 3",
     "types": {"event_day": "date32"},
     "rows": [{"id": 1, "label_clean": "alpha", "amount_clean": 8, "event_day": "2026-05-19"}, {"id": 2, "label_clean": null, "amount_clean": null, "event_day": null}, {"id": 3, "label_clean": "beta", "amount_clean": 15, "event_day": "2027-01-02"}]
+  },
+  {
+    "line": 4630,
+    "inputs": [{"format": "csv", "data": "id,label,amount,event_date\n1,alpha,8,2026-05-19\n2,missing,0,2026-01-01\n3,beta,15,2027-01-02\n"}],
+    "sql": "SELECT id,NULLIF(label, 0) AS label_clean FROM '{}' LIMIT 10",
+    "error": "incompatible key types require an explicit lossless cast"
   },
   {
     "line": 4688,
@@ -146,10 +236,34 @@
     "rows": [{"id": 1, "size_band": "small", "cutoff_day": "2025-12-31", "label_choice": "fallback-alpha"}, {"id": 2, "size_band": "large", "cutoff_day": "2026-12-31", "label_choice": "preferred-beta"}, {"id": 3, "size_band": "small", "cutoff_day": "2026-12-31", "label_choice": "fallback-gamma"}]
   },
   {
+    "line": 4739,
+    "inputs": [{"format": "csv", "data": "id,label,amount,event_date,preferred_label,fallback_label,empty_label\n1,alpha,8,2025-12-31,preferred-alpha,fallback-alpha,\n2,beta,15,2026-05-19,preferred-beta,fallback-beta,\n3,gamma,,2026-06-01,preferred-gamma,fallback-gamma,\n"}],
+    "sql": "SELECT id,CASE WHEN amount >= 10 THEN 'large' ELSE 0 END AS size_band FROM '{}' LIMIT 10",
+    "error": "CASE requires a lossless common scalar type"
+  },
+  {
+    "line": 4748,
+    "inputs": [{"format": "csv", "data": "id,label,amount,event_date,preferred_label,fallback_label,empty_label\n1,alpha,8,2025-12-31,preferred-alpha,fallback-alpha,\n2,beta,15,2026-05-19,preferred-beta,fallback-beta,\n3,gamma,,2026-06-01,preferred-gamma,fallback-gamma,\n"}],
+    "sql": "SELECT id,CASE WHEN amount >= 10 THEN amount ELSE fallback_label END AS mixed_case FROM '{}' LIMIT 10",
+    "error": "CASE requires a lossless common scalar type"
+  },
+  {
+    "line": 4757,
+    "inputs": [{"format": "csv", "data": "id,label,amount,event_date,preferred_label,fallback_label,empty_label\n1,alpha,8,2025-12-31,preferred-alpha,fallback-alpha,\n2,beta,15,2026-05-19,preferred-beta,fallback-beta,\n3,gamma,,2026-06-01,preferred-gamma,fallback-gamma,\n"}],
+    "sql": "SELECT id,CASE WHEN amount >= 10 THEN empty_label ELSE fallback_label END AS label_or_empty FROM '{}' LIMIT 10",
+    "rows": [{"id": 1, "label_or_empty": "fallback-alpha"}, {"id": 2, "label_or_empty": null}, {"id": 3, "label_or_empty": "fallback-gamma"}]
+  },
+  {
     "line": 4781,
     "inputs": [{"format": "csv", "data": "id,label,amount,active,event_date\n1,alpha,8,true,2025-12-31\n2,,15,false,2026-05-19\n3,gamma,,,\n"}],
     "sql": "SELECT id,amount >= 10 AS is_large,label IS NULL AS missing_label,active IS NOT TRUE AS inactive_or_unknown,event_date >= DATE '2026-01-01' AS current_year FROM '{}' WHERE id >= 1 LIMIT 3",
     "rows": [{"id": 1, "is_large": false, "missing_label": false, "inactive_or_unknown": false, "current_year": false}, {"id": 2, "is_large": true, "missing_label": true, "inactive_or_unknown": true, "current_year": true}, {"id": 3, "is_large": null, "missing_label": false, "inactive_or_unknown": true, "current_year": null}]
+  },
+  {
+    "line": 4828,
+    "inputs": [{"format": "csv", "data": "id,label,amount,active,event_date\n1,alpha,8,true,2025-12-31\n2,,15,false,2026-05-19\n3,gamma,,,\n"}],
+    "sql": "SELECT id,missing >= 10 AS missing_flag FROM '{}' LIMIT 10",
+    "error": "column \"missing\" is not present"
   },
   {
     "line": 4868,
@@ -168,6 +282,13 @@
     "inputs": [{"format": "csv", "data": "id,region,label,amount\n1,east,alpha,10\n2,east,alpha,12\n3,west,beta,8\n4,west,beta,14\n5,north,gamma,20\n"}],
     "sql": "SELECT DISTINCT region,label FROM '{}' WHERE amount >= 8 ORDER BY region,label LIMIT 2",
     "rows": [{"region": "east", "label": "alpha"}, {"region": "north", "label": "gamma"}]
+  },
+  {
+    "line": 5015,
+    "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,east,12\n3,west,8\n4,west,14\n5,north,3\n"}],
+    "sql": "SELECT DISTINCT region,count(*) AS rows FROM '{}' GROUP BY region HAVING count(*) >= 2 LIMIT 5",
+    "unordered": true,
+    "rows": [{"region": "east", "rows": 2}, {"region": "west", "rows": 2}]
   },
   {
     "line": 5049,
@@ -218,10 +339,22 @@
     "rows": [{"id": 1, "region": "east", "label": "alpha", "previous_label": null, "next2_label": "gamma"}, {"id": 2, "region": "east", "label": "gamma", "previous_label": "beta", "next2_label": null}, {"id": 3, "region": "west", "label": "kappa", "previous_label": "omega", "next2_label": null}, {"id": 4, "region": "east", "label": "beta", "previous_label": "alpha", "next2_label": null}, {"id": 5, "region": "west", "label": "omega", "previous_label": null, "next2_label": "zeta"}, {"id": 6, "region": "west", "label": "zeta", "previous_label": "kappa", "next2_label": null}]
   },
   {
+    "line": 7107,
+    "inputs": [{"format": "csv", "data": "id,region,amount,label\n1,east,10,alpha\n2,east,30,gamma\n3,west,15,kappa\n4,east,20,beta\n5,west,5,omega\n6,west,25,zeta\n"}],
+    "sql": "SELECT id,LEAD(label, 0) OVER (PARTITION BY region ORDER BY amount ASC) AS bad_lead FROM '{}' LIMIT 6",
+    "error": "LEAD window offset must be at least 1"
+  },
+  {
     "line": 7147,
     "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,30\n2,east,30\n3,east,20\n4,east,10\n5,west,10\n6,west,5\n"}],
     "sql": "SELECT id,region,amount,NTILE(2) OVER (PARTITION BY region ORDER BY amount DESC) AS bucket,PERCENT_RANK() OVER (PARTITION BY region ORDER BY amount DESC) AS percent_rank,CUME_DIST() OVER (PARTITION BY region ORDER BY amount DESC) AS cume_dist FROM '{}' LIMIT 6",
     "rows": [{"id": 1, "region": "east", "amount": 30, "bucket": 1, "percent_rank": 0.0, "cume_dist": 0.5}, {"id": 2, "region": "east", "amount": 30, "bucket": 1, "percent_rank": 0.0, "cume_dist": 0.5}, {"id": 3, "region": "east", "amount": 20, "bucket": 2, "percent_rank": 0.6666666666666666, "cume_dist": 0.75}, {"id": 4, "region": "east", "amount": 10, "bucket": 2, "percent_rank": 1.0, "cume_dist": 1.0}, {"id": 5, "region": "west", "amount": 10, "bucket": 1, "percent_rank": 0.0, "cume_dist": 0.5}, {"id": 6, "region": "west", "amount": 5, "bucket": 2, "percent_rank": 1.0, "cume_dist": 1.0}]
+  },
+  {
+    "line": 7203,
+    "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,30\n2,east,30\n3,east,20\n4,east,10\n5,west,10\n6,west,5\n"}],
+    "sql": "SELECT id,NTILE(0) OVER (PARTITION BY region ORDER BY amount DESC) AS bucket FROM '{}' LIMIT 6",
+    "error": "NTILE window bucket count must be at least 1"
   },
   {
     "line": 7237,
@@ -270,6 +403,12 @@
     "rows": [{"unique_customers": 4}]
   },
   {
+    "line": 7618,
+    "inputs": [{"format": "csv", "data": "id,region,customer_id,amount\n1,east,c1,10\n2,east,c1,12\n3,east,c2,14\n4,east,,16\n5,west,c3,7\n6,west,c4,8\n7,west,c3,9\n"}],
+    "sql": "SELECT sum(DISTINCT amount) FROM '{}' LIMIT 1",
+    "rows": [{"sum_distinct_amount": 76.0}]
+  },
+  {
     "line": 7652,
     "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,west,5\n3,east,12\n4,west,\n5,north,3\n"}],
     "sql": "SELECT region,count(*),sum(amount) FROM '{}' WHERE amount >= 0 GROUP BY region LIMIT 10",
@@ -295,6 +434,19 @@
     "line": 7785,
     "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,west,5\n3,east,12\n4,west,14\n5,north,3\n"}],
     "sql": "SELECT region,count(*) AS rows FROM '{}' WHERE amount >= 0 GROUP BY region HAVING sum(amount) >= 10 AND count(*) >= 2 AND count(DISTINCT id) >= 2 ORDER BY rows DESC LIMIT 10",
+    "rows": [{"region": "east", "rows": 2}, {"region": "west", "rows": 2}]
+  },
+  {
+    "line": 7827,
+    "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,west,5\n3,east,12\n4,west,14\n5,north,3\n"}],
+    "sql": "SELECT region,count(*) AS rows FROM '{}' GROUP BY region HAVING amount >= 10 LIMIT 10",
+    "error": "column \"amount\" is not present"
+  },
+  {
+    "line": 7849,
+    "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,west,5\n3,east,12\n4,west,14\n5,north,3\n"}],
+    "sql": "SELECT region,count(*) AS rows FROM '{}' GROUP BY region HAVING sum(DISTINCT amount) >= 10 LIMIT 10",
+    "unordered": true,
     "rows": [{"region": "east", "rows": 2}, {"region": "west", "rows": 2}]
   },
   {
@@ -326,6 +478,18 @@
     "types": {"total_amount": "float64"},
     "unordered": true,
     "rows": [{"region": "east", "segment": "enterprise", "rows": 1, "total_amount": 7.0}, {"region": "east", "segment": "retail", "rows": 2, "total_amount": 22.0}, {"region": "west", "segment": "enterprise", "rows": 1, "total_amount": 3.0}, {"region": "west", "segment": "retail", "rows": 1, "total_amount": 5.0}]
+  },
+  {
+    "line": 8130,
+    "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,west,5\n"}],
+    "sql": "SELECT count(*) AS metric,sum(amount) AS metric FROM '{}' LIMIT 1",
+    "error": "duplicate projected column name \"metric\""
+  },
+  {
+    "line": 8158,
+    "inputs": [{"format": "csv", "data": "id,region,amount\n1,east,10\n2,west,5\n"}],
+    "sql": "SELECT region,count(*) AS region FROM '{}' GROUP BY region LIMIT 10",
+    "error": "duplicate projected column name \"region\""
   },
   {
     "line": 8199,
@@ -368,6 +532,12 @@
     "inputs": [{"format": "csv", "data": "id,label,amount\n1,alpha,8\n2,beta,15\n3,gamma,21\n4,delta,13\n"}],
     "sql": "SELECT id,label FROM '{}' WHERE label RLIKE '^(alpha|gamma)$' LIMIT 10",
     "rows": [{"id": 1, "label": "alpha"}, {"id": 3, "label": "gamma"}]
+  },
+  {
+    "line": 8428,
+    "inputs": [{"format": "csv", "data": "id,label,amount\n1,alpha,8\n2,beta,15\n3,gamma,21\n4,delta,13\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE label REGEXP '[' LIMIT 10",
+    "error": "regex pattern is invalid"
   },
   {
     "line": 8467,
@@ -430,6 +600,12 @@
     "rows": [{"id": 3, "ratio": 0.75}, {"id": 4, "ratio": 1.25}]
   },
   {
+    "line": 8705,
+    "inputs": [{"format": "csv", "data": "id,amount,ratio\n1,8,0.25\n2,15,0.5\n3,21,0.75\n4,,1.25\n"}],
+    "sql": "SELECT id FROM '{}' WHERE amount / 0 >= 1 LIMIT 10",
+    "error": "integer arithmetic overflow or division by zero"
+  },
+  {
     "line": 8734,
     "inputs": [{"format": "csv", "data": "id,amount\n1,8\n2,15\n3,21\n4,\n"}],
     "sql": "SELECT id,amount FROM '{}' WHERE amount + 2.5 >= 17.5 LIMIT 10",
@@ -440,6 +616,18 @@
     "inputs": [{"format": "csv", "data": "id,amount,tax\n1,8,2\n2,15,5\n3,21,4\n4,12,\n"}],
     "sql": "SELECT id,amount FROM '{}' WHERE (amount + tax) * 2 >= 40 AND ABS(amount - tax) > 8 LIMIT 10",
     "rows": [{"id": 2, "amount": 15}, {"id": 3, "amount": 21}]
+  },
+  {
+    "line": 8820,
+    "inputs": [{"format": "csv", "data": "id,amount,tax\n1,8,2\n2,15,5\n3,21,4\n4,12,\n"}],
+    "sql": "SELECT id FROM '{}' WHERE (amount + tax) / 0 >= 1 LIMIT 10",
+    "error": "integer arithmetic overflow or division by zero"
+  },
+  {
+    "line": 8842,
+    "inputs": [{"format": "csv", "data": "id,amount,tax\n1,8,2\n2,15,5\n3,21,4\n4,12,\n"}],
+    "sql": "SELECT id FROM '{}' WHERE (amount + missing_tax) * 2 >= 1 LIMIT 10",
+    "error": "column \"missing_tax\" is not present"
   },
   {
     "line": 8876,
@@ -476,6 +664,45 @@
     "inputs": [{"format": "csv", "data": "id,label\n1,alpha\n2,beta\n3,gamma\n"}, {"format": "csv", "data": "active,score\nfalse,10\ntrue,30\ntrue,20\n"}],
     "sql": "SELECT id,label FROM '{}' WHERE EXISTS (SELECT * FROM '{}' WHERE active IS TRUE ORDER BY score DESC LIMIT 1) LIMIT 10",
     "rows": [{"id": 1, "label": "alpha"}, {"id": 2, "label": "beta"}, {"id": 3, "label": "gamma"}]
+  },
+  {
+    "line": 9181,
+    "inputs": [{"format": "csv", "data": "id,label\n1,alpha\n2,beta\n3,gamma\n"}, {"format": "csv", "data": "active\nfalse\nfalse\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE NOT EXISTS (SELECT 1 FROM '{}' WHERE active IS TRUE LIMIT 1) LIMIT 10",
+    "rows": [{"id": 1, "label": "alpha"}, {"id": 2, "label": "beta"}, {"id": 3, "label": "gamma"}]
+  },
+  {
+    "line": 9241,
+    "inputs": [{"format": "csv", "data": "region,id,amount\neast,1,10\neast,2,13\nwest,3,20\nnorth,4,12\nnorth,5,15\nnorth,6,18\n"}, {"format": "csv", "data": "rows,active,score\n2,true,10\n3,true,20\n1,false,30\n"}],
+    "sql": "SELECT region,count(*) AS rows,sum(amount) AS total FROM '{}' GROUP BY region HAVING rows IN (SELECT rows FROM '{}' WHERE active IS TRUE ORDER BY score DESC LIMIT 2) ORDER BY total DESC LIMIT 10",
+    "types": {"total": "float64"},
+    "rows": [{"region": "north", "rows": 3, "total": 45.0}, {"region": "east", "rows": 2, "total": 23.0}]
+  },
+  {
+    "line": 9312,
+    "inputs": [{"format": "csv", "data": "region,id,amount\neast,1,10\neast,2,13\nwest,3,20\nnorth,4,12\nnorth,5,15\nnorth,6,18\n"}, {"format": "csv", "data": "active,score\nfalse,10\ntrue,30\ntrue,20\n"}],
+    "sql": "SELECT region,count(*) AS rows,sum(amount) AS total FROM '{}' GROUP BY region HAVING EXISTS (SELECT * FROM '{}' WHERE active IS TRUE ORDER BY score DESC LIMIT 1) ORDER BY total DESC LIMIT 10",
+    "types": {"total": "float64"},
+    "rows": [{"region": "north", "rows": 3, "total": 45.0}, {"region": "east", "rows": 2, "total": 23.0}, {"region": "west", "rows": 1, "total": 20.0}]
+  },
+  {
+    "line": 9364,
+    "inputs": [{"format": "csv", "data": "region,id,amount\neast,1,10\neast,2,13\nwest,3,20\nnorth,4,12\nnorth,5,15\nnorth,6,18\n"}, {"format": "csv", "data": "threshold,active,score\n20,true,10\n22,true,20\n99,false,30\n"}],
+    "sql": "SELECT region,count(*) AS rows,sum(amount) AS total FROM '{}' GROUP BY region HAVING total > ALL (SELECT threshold FROM '{}' WHERE active IS TRUE ORDER BY score DESC LIMIT 2) ORDER BY total DESC LIMIT 10",
+    "types": {"total": "float64"},
+    "rows": [{"region": "north", "rows": 3, "total": 45.0}, {"region": "east", "rows": 2, "total": 23.0}]
+  },
+  {
+    "line": 9427,
+    "inputs": [{"format": "csv", "data": "id,label,amount\n1,alpha,8\n2,beta,15\n3,gamma,21\n4,delta,13\n"}, {"format": "csv", "data": "id\n1\n3\nNULL\n"}],
+    "sql": "SELECT id FROM '{}' WHERE id IN (SELECT missing_id FROM '{}') LIMIT 10",
+    "error": "column \"missing_id\" is not present"
+  },
+  {
+    "line": 9457,
+    "inputs": [{"format": "csv", "data": "id,label,amount\n1,alpha,8\n2,beta,15\n3,gamma,21\n4,delta,13\n"}, {"format": "csv", "data": "id\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n"}],
+    "sql": "SELECT id FROM '{}' WHERE id IN (SELECT id FROM '{}') LIMIT 10",
+    "rows": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]
   },
   {
     "line": 9489,
@@ -774,6 +1001,18 @@
     "rows": [{"f.id": 3, "d.segment": "consumer"}, {"f.id": 4, "d.segment": "enterprise"}, {"f.id": 2, "d.segment": "enterprise"}]
   },
   {
+    "line": 11756,
+    "inputs": [{"format": "csv", "data": "id,customer_id,region,amount\n1,10,na,8\n2,20,na,15\n3,30,eu,21\n4,40,na,12\n5,50,eu,23\n"}, {"format": "csv", "data": "customer_id,region,segment,discount\n10,na,seed,1\n20,na,enterprise,2\n30,eu,consumer,3\n40,na,enterprise,4\n50,eu,startup,5\n"}],
+    "sql": "SELECT f.id,d.segment,f.amount + d.discount AS adjusted FROM '{}' AS f INNER JOIN '{}' AS d ON f.customer_id = d.customer_id AND f.region = d.region WHERE f.amount >= 10 LIMIT 2",
+    "rows": [{"f.id": 2, "d.segment": "enterprise", "adjusted": 17}, {"f.id": 3, "d.segment": "consumer", "adjusted": 24}]
+  },
+  {
+    "line": 11834,
+    "inputs": [{"format": "csv", "data": "id,customer_id,region,amount\n1,10,na,8\n2,20,na,15\n3,30,eu,21\n4,40,na,12\n5,50,eu,23\n"}, {"format": "csv", "data": "customer_id,region,segment,discount\n10,na,seed,1\n20,na,enterprise,2\n30,eu,consumer,3\n40,na,enterprise,4\n50,eu,startup,5\n"}],
+    "sql": "SELECT f.id,CONCAT(d.segment,'-',f.region) AS segment_region,d.segment,f.amount + d.discount AS adjusted FROM '{}' AS f INNER JOIN '{}' AS d ON f.customer_id = d.customer_id AND f.region = d.region WHERE f.amount >= 10 ORDER BY f.amount DESC LIMIT 3",
+    "rows": [{"f.id": 5, "segment_region": "startup-eu", "d.segment": "startup", "adjusted": 28}, {"f.id": 3, "segment_region": "consumer-eu", "d.segment": "consumer", "adjusted": 24}, {"f.id": 2, "segment_region": "enterprise-na", "d.segment": "enterprise", "adjusted": 17}]
+  },
+  {
     "line": 11945,
     "inputs": [{"format": "csv", "data": "id,customer_id,amount\n1,10,8\n2,20,15\n3,30,21\n4,99,13\n5,20,5\n"}, {"format": "csv", "data": "customer_id,segment\n10,seed\n20,enterprise\n30,enterprise\n"}],
     "sql": "SELECT count(*) AS rows,sum(f.amount) AS total_amount FROM '{}' AS f INNER JOIN '{}' AS d ON f.customer_id = d.customer_id WHERE d.segment = 'enterprise' LIMIT 1",
@@ -816,10 +1055,46 @@
     "rows": [{"f.id": 2, "d.segment": "enterprise"}, {"f.id": 3, "d.segment": "startup"}]
   },
   {
+    "line": 12585,
+    "inputs": [{"format": "csv", "data": "id,label,amount,active,mixed\n1,alpha,8,true,8\n2,beta,,false,beta\n3,gamma,21,true,21\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE id >= 1 ORDER BY amount DESC LIMIT 2",
+    "error": "ORDER BY requires explicit NULLS FIRST or NULLS LAST"
+  },
+  {
+    "line": 12605,
+    "inputs": [{"format": "csv", "data": "id,label,amount,active,mixed\n1,alpha,8,true,8\n2,beta,,false,beta\n3,gamma,21,true,21\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE id >= 1 ORDER BY active DESC LIMIT 2",
+    "rows": [{"id": 1, "label": "alpha"}, {"id": 3, "label": "gamma"}]
+  },
+  {
+    "line": 12626,
+    "inputs": [{"format": "csv", "data": "id,label,amount,active,mixed\n1,alpha,8,true,8\n2,beta,,false,beta\n3,gamma,21,true,21\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE id >= 1 ORDER BY mixed DESC LIMIT 2",
+    "rows": [{"id": 2, "label": "beta"}, {"id": 1, "label": "alpha"}]
+  },
+  {
+    "line": 12649,
+    "inputs": [{"format": "csv", "data": "id,label,amount,active,mixed\n1,alpha,8,true,8\n2,beta,,false,beta\n3,gamma,21,true,21\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE id >= 1 ORDER BY amount DESC,amount ASC LIMIT 2",
+    "error": "ORDER BY requires explicit NULLS FIRST or NULLS LAST"
+  },
+  {
+    "line": 12680,
+    "inputs": [{"format": "csv", "data": "id,label\n1,alpha\n2,al_pha\n3,al%pha\n4,alxpha\n"}],
+    "sql": "SELECT id,label FROM '{}' WHERE label LIKE 'al!_%' ESCAPE '!' LIMIT 10",
+    "rows": [{"id": 2, "label": "al_pha"}]
+  },
+  {
     "line": 13104,
     "inputs": [{"format": "csv", "data": "id,label,amount\n1,alpha,8\n2,beta,15\n"}],
     "sql": "SELECT id FROM '{}' WHERE NOT amount >= 10 LIMIT 10",
     "rows": [{"id": 1}]
+  },
+  {
+    "line": 13138,
+    "inputs": [{"format": "csv", "data": "id,event_date\n1,2026-05-19\n"}],
+    "sql": "SELECT id FROM '{}' WHERE event_date >= DATE '2026-02-30' LIMIT 10",
+    "error": "DATE literals must use DATE 'YYYY-MM-DD'"
   },
   {
     "line": 13166,

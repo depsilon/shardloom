@@ -334,11 +334,8 @@ impl Binder<'_> {
         let definition = builtins::scalar(name)
             .or_else(|| builtins::primitive_scalar(name))
             .ok_or_else(|| failed(&format!("function '{name}' has no admitted native kernel")))?;
-        if !definition.accepts_arity(args.len()) {
-            return Err(failed(&format!(
-                "function '{}' requires {} through {} arguments",
-                definition.name, definition.min_args, definition.max_args
-            )));
+        if let Some(message) = definition.arity_error(args.len()) {
+            return Err(failed(&message));
         }
         if vector_functions::handles(definition.type_rule) {
             return vector_functions::bind(self, definition, args, fields, depth);

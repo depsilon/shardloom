@@ -201,14 +201,8 @@ impl Resolver<'_> {
                     format!("function {name:?} has no admitted reference result type"),
                 )
             })?;
-        if !definition.accepts_arity(args.len()) {
-            return Err(EvalFailure::invalid(
-                "function_arity",
-                format!(
-                    "function {name:?} requires {} through {} arguments",
-                    definition.min_args, definition.max_args
-                ),
-            ));
+        if let Some(message) = definition.arity_error(args.len()) {
+            return Err(EvalFailure::invalid("function_arity", message));
         }
         if definition.type_rule == super::builtins::ScalarTypeRule::DecimalOutput {
             let (_, output, count) = super::explicit_decimal::declaration(definition.name, args)?;
