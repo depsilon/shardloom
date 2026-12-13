@@ -1467,7 +1467,7 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "948d4f4dad3572103379c23c8f8db5646f0bb6126366e013ac04923b7a2d3aac",
+    "source_identity": "463b5a28dce12d95da051e44fc058b5b58bd7d62a4dd457b7c854d211f636043",
     "source_inputs": {
       "Cargo.lock": "9dbded31fc197fc20cd51bf5ea2189b6b4d2501e68d54063bf19db28311fceca",
       "Cargo.toml": "f3f78b64da69f729223844a61880363cb35e4b01cee6eb0d6c2cbc650dd57bcb",
@@ -1486,7 +1486,7 @@
       "python/src/shardloom/_dataframe_catalog.py": "e1c7ec56de32164e0ccae9740fb8524a9dfcf1a8cd918391bf3952b4c031d4d9",
       "python/src/shardloom/_exports.py": "d64ff8a8d3b0e1e07e53049e6cda95166c44a8a9b5b0260c0f8a77e7c4ceb5b6",
       "python/src/shardloom/_query_reports.py": "1f0d90b1a170b5a0248bad100672eab7d78f5cde057db03629d94f8cba1ecb79",
-      "python/src/shardloom/_result_schema.py": "50cb51c7a0fbbcbc7fbc8193aea7fae964ea808a8174c945e72127c69e99397f",
+      "python/src/shardloom/_result_schema.py": "aa22eb0e05edf445a9d547fc0168052f449bbdd75c3c8eed8052a068cd357877",
       "python/src/shardloom/_version.py": "6a6c4829890fd02484c3b229d952ed2f79bc4f535c44946d57758a65f3ebfd9c",
       "python/src/shardloom/_window.py": "812f97e1daaba678a9bab26261eb43dd5db17771a3e83d6479aa174f1cd6b316",
       "python/src/shardloom/_workflow_catalog.py": "b8e2662dc7f2f392121eeaeafb48ba685dc6d2f151e39b8fd07e67fe63584bf4",
