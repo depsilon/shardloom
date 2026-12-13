@@ -273,8 +273,28 @@ class NativeSqlRegressionTests(unittest.TestCase):
                 0,
                 [],
             ),
-            # The scan owns the predicate. OFFSET and LIMIT count matching rows.
-            ("SELECT * FROM range(0, 40) WHERE value > 20 LIMIT 3 OFFSET 2", 19, [23, 24, 25]),
+            # The exact sequence interval starts at 21. OFFSET counts matches.
+            ("SELECT * FROM range(0, 40) WHERE value > 20 LIMIT 3 OFFSET 2", 3, [23, 24, 25]),
+            (
+                "SELECT * FROM generate_series(60, -100, -3) WHERE value < 33 AND value >= -6 LIMIT 3 OFFSET 2",
+                3,
+                [24, 21, 18],
+            ),
+            ("SELECT * FROM range(-5, 25, 2) WHERE value = 0 LIMIT 2", 0, []),
+            (
+                "SELECT * FROM range(0, 1000000000000) WHERE value > 999999999900 LIMIT 2 OFFSET 97",
+                2,
+                [999999999998, 999999999999],
+            ),
+            ("SELECT * FROM range(0, 1000000) WHERE value >= 999998", 2, [999998, 999999]),
+            (
+                "SELECT * FROM range(-9223372036854775808, 9223372036854775807, 9223372036854775807) "
+                "WHERE value > 0 LIMIT 2",
+                1,
+                [9223372036854775806],
+            ),
+            # The hole leaves two intervals. Keep the normal predicate and limit.
+            ("SELECT * FROM range(0, 40) WHERE value <> 20 LIMIT 3 OFFSET 19", 39, [19, 21, 22]),
             ("SELECT value FROM range(0, 40) ORDER BY value DESC LIMIT 3 OFFSET 2", 40, [37, 36, 35]),
             (
                 "SELECT value FROM (SELECT value FROM range(0, 40) UNION ALL "
@@ -330,7 +350,7 @@ class NativeSqlRegressionTests(unittest.TestCase):
                 ):
                     filtered = frame.collect(check=True)
                     self.assertEqual(filtered.to_rows(), tuple({name: value} for value in (23, 24, 25)))
-                    self.assertEqual(filtered.envelope.field_int("relational_scan_rows_delivered"), 19)
+                    self.assertEqual(filtered.envelope.field_int("relational_scan_rows_delivered"), 3)
                     self.assertFalse(filtered.fallback_attempted)
 
     def test_file_range_reopens_with_the_same_position_across_transports(self):

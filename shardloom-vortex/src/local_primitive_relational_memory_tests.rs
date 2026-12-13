@@ -79,6 +79,76 @@ fn native_relational_generated_input_seeks_exact_nested_range() {
 }
 
 #[test]
+fn generated_predicate_interval_precedes_materialization_and_releases_credit() {
+    use crate::relational_query::VortexRelationalLimit;
+    use shardloom_core::{ComparisonOp, PredicateExpr, StatValue};
+
+    for (start, step, bound, op, offset, count, expected) in [
+        (
+            0,
+            1,
+            89_992,
+            ComparisonOp::Gt,
+            2,
+            3,
+            vec![89_995, 89_996, 89_997],
+        ),
+        (200_000, -2, 16, ComparisonOp::LtEq, 1, 2, vec![14, 12]),
+        (0, 2, 13, ComparisonOp::Eq, 0, 5, vec![]),
+        (0, 1, 99_999, ComparisonOp::GtEq, 1, 5, vec![]),
+    ] {
+        let prepared = prepare_relational_with_schema(policy(), |schemas| {
+            let uri = DatasetUri::new("memory://filtered-sequence")?;
+            schemas.register_memory_source(uri.clone(), |session| {
+                ResidentMemorySource::from_int64_range(session, "n", start, step, 100_000)
+            })?;
+            let VortexRelationalPlan::Scan(mut scan) = memory_scan(uri) else {
+                unreachable!()
+            };
+            scan.predicate = Some(PredicateExpr::Compare {
+                column: ColumnRef::new("n")?,
+                op,
+                value: StatValue::Int64(bound),
+            });
+            Ok(VortexRelationalPlan::Limit(Box::new(
+                VortexRelationalLimit {
+                    input: VortexRelationalPlan::Scan(scan),
+                    count,
+                    offset,
+                },
+            )))
+        })
+        .unwrap();
+        let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(prepared.collect_jsonl(&cancelled).is_err());
+        for _ in 0..2 {
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                json_rows(&result),
+                expected
+                    .iter()
+                    .map(|n| serde_json::json!({"n":n}))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(result.execution.scan_rows_delivered, expected.len() as u64);
+            let effects = &result.execution.native_io_certificate.side_effects;
+            assert_eq!(effects.data_read, !expected.is_empty());
+            assert_eq!(effects.data_decoded, !expected.is_empty());
+            assert!(result.execution.native_io_certificate.is_certified());
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
+}
+
+#[test]
 fn native_relational_execution_bound_input_seeks_exact_nested_range() {
     let uri = DatasetUri::new("memory://resolved_range").unwrap();
     for compact in [false, true] {

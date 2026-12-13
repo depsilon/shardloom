@@ -88,7 +88,14 @@ impl Binder<'_> {
         // A pivot may have consumed and compiled earlier definitions.
         let retained = &self.retained.values[self.demanded_retained..];
         self.demanded_retained = self.retained.values.len();
-        if !local && !self.bound_limits {
+        if !local
+            && !self.bound_limits
+            && !self
+                .memory_sources
+                .values
+                .iter()
+                .any(|(_, input)| input.is_generated_range())
+        {
             return Ok(());
         }
         // Only local columnar descriptors combine references. A direct scan
@@ -241,6 +248,28 @@ fn definitions(
     Ok(complete)
 }
 
+// Only an exact interval makes a match offset a source offset. Preserve
+// the predicate so the ordinary scan still checks every delivered row.
+fn scan_rows(
+    rows: Option<Range<usize>>,
+    source: &ScanSource,
+    predicate: Option<&shardloom_core::PredicateExpr>,
+    plan: &super::super::LocalVortexScanPlan,
+) -> Result<Option<Range<usize>>> {
+    if predicate.is_none() && plan.filter.is_none() && plan.pushdown_predicate.is_none() {
+        return Ok(rows);
+    }
+    if let (ScanSource::Memory(projection), Some(bound)) = (source, predicate)
+        && plan.pushdown_predicate.as_ref() == Some(bound)
+        && plan.filter.is_some()
+        && plan.embedded_derived_column_rewrites.is_empty()
+        && let Some(matches) = projection.source().sequence_match_range(bound)
+    {
+        return source_rows(rows, matches.start, matches.len()).map(Some);
+    }
+    Ok(None)
+}
+
 fn scans(
     node: &mut Node,
     rows: Option<Range<usize>>,
@@ -258,12 +287,11 @@ fn scans(
             residual,
             ..
         } => {
-            let rows = rows.filter(|_| {
-                predicate.is_none()
-                    && plan.filter.is_none()
-                    && plan.pushdown_predicate.is_none()
-                    && residual.is_none()
-            });
+            let rows = if residual.is_none() {
+                scan_rows(rows, source, predicate.as_ref(), plan)?
+            } else {
+                None
+            };
             let positioned = visit(source, columns, predicate, plan, rows)?;
             Ok(Coverage {
                 complete: true,
