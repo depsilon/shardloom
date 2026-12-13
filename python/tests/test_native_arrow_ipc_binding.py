@@ -147,6 +147,86 @@ class NativeArrowIpcInputTests(unittest.TestCase):
         with self.assertRaises((ValueError, self.sl.ShardLoomCommandError)):
             ctx.from_arrow_ipc(self.encode(invalid, "stream"), schema=schema, check=True)
 
+    def temporal_inputs(self):
+        for transport in ("native", "subprocess"):
+            with self.sl.context(transport=transport, memory_bytes=64 << 20, max_parallelism=1,
+                                 binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY")) as ctx:
+                for kind in ("file", "stream"):
+                    yield transport, kind, lambda table, schema, kind=kind, ctx=ctx: ctx.from_arrow_ipc(
+                        self.encode(table, kind), schema=schema, check=True)
+                if transport == "subprocess":
+                    yield transport, "table", lambda table, schema, ctx=ctx: ctx.from_arrow_table(
+                        table, schema=schema, check=True)
+
+    def test_temporal_retyping_preserves_exact_ticks_and_rejects_changed_values(self):
+        pa = self.pa
+        for transport, kind, load in self.temporal_inputs():
+            invalid = (
+                (pa.time64("ns"), 1234, "time(us)"),
+                (pa.timestamp("ns"), 1234, "timestamp_micros"),
+                (pa.duration("ns"), -1, "duration(us)"),
+                (pa.timestamp("s"), (1 << 63) - 1, "timestamp(ns)"),
+                (pa.date64(), 1234, "date32"),
+                (pa.time32("s"), 90_000, "time(ms)"),
+                (pa.timestamp("us", tz="UTC"), -2, "timestamp_micros"),
+                (pa.timestamp("ns"), -1, "duration(ns)"),
+            )
+            for source, tick, target in invalid:
+                with self.subTest(transport=transport, kind=kind, source=source, target=target):
+                    data = pa.table({"t": pa.array([None, 0, tick], type=source)})
+                    with self.assertRaises((ValueError, self.sl.ShardLoomCommandError)):
+                        load(data, {"t": target})
+
+            with self.subTest(transport=transport, kind=kind, exact=True):
+                data = pa.table({
+                    "t": pa.array([-2, None, 3], type=pa.timestamp("us", tz="UTC")),
+                    "when": pa.array([2000, 0, None], type=pa.time64("ns")),
+                    "d": pa.array([-1000, None, 7000], type=pa.duration("ns")),
+                    "day": pa.array([0, -86_400_000, None], type=pa.date64()),
+                })
+                schema = {"day": "date32", "d": "duration(us)", "t": "timestamp(ns,UTC)", "when": "time(us)"}
+                actual = load(data, schema).collect(check=True).to_arrow()
+                expected = pa.table({
+                    "day": pa.array([0, -1, None], type=pa.date32()),
+                    "d": pa.array([-1, None, 7], type=pa.duration("us")),
+                    "t": pa.array([-2000, None, 3000], type=pa.timestamp("ns", tz="UTC")),
+                    "when": pa.array([2, 0, None], type=pa.time64("us")),
+                })
+                self.assertTrue(actual.equals(expected), actual)
+
+    def test_nested_temporal_retyping_preserves_source_units(self):
+        pa = self.pa
+        source = pa.struct([("items", pa.list_(pa.duration("ns")))])
+        target = {"x": {"type": "struct", "fields": {"items": {"type": "list", "item": "duration(us)"}}}}
+        for transport, kind, load in self.temporal_inputs():
+            with self.subTest(transport=transport, kind=kind):
+                invalid = pa.table({"x": pa.array([{"items": [0, -1]}], type=source)})
+                with self.assertRaises((ValueError, self.sl.ShardLoomCommandError)):
+                    load(invalid, target)
+                valid = pa.table({"x": pa.array([None, {"items": [None, -2000]}, {"items": []}], type=source)})
+                result = load(valid, target).collect(check=True).to_arrow()
+                ticks = result.column("x").combine_chunks().field("items").values.view(pa.int64())
+                self.assertEqual(ticks.to_pylist(), [None, -2])
+                inferred = pa.table({"x": [{"items": [None]}, {"items": []}]})
+                actual = load(inferred, target).collect(check=True).to_arrow()
+                self.assertEqual(actual.to_pylist(), inferred.to_pylist())
+
+    def test_temporal_dictionary_and_typed_null_columns_allow_exact_sibling_conversions(self):
+        pa = self.pa
+        # A nested null has no child buffers. Dictionary indices carry no time unit.
+        data = pa.table({
+            "empty": pa.nulls(3),
+            "key": pa.array([b"abc", None, b"xyz"], type=pa.binary(3)),
+            "t": pa.array([-2000, None, 1000], type=pa.timestamp("ns")).dictionary_encode(),
+        })
+        target = {"t": "timestamp_micros", "empty": {"type": "list", "item": "time(ns)"}, "key": "binary"}
+        for transport, kind, load in self.temporal_inputs():
+            with self.subTest(transport=transport, kind=kind):
+                actual = load(data, target).collect(check=True).to_arrow()
+                self.assertEqual(actual.column("t").combine_chunks().view(pa.int64()).to_pylist(), [-2, None, 1])
+                self.assertEqual(actual.column("empty").null_count, 3)
+                self.assertEqual(actual.column("key").to_pylist(), [b"abc", None, b"xyz"])
+
     def test_ipc_rejects_before_open_and_never_retries_corrupt_stream_as_a_file(self):
         pa, ctx = self.pa, self.context()
         data = self.encode(pa.table({"key": [1, 2, 3, 4]}), "stream")

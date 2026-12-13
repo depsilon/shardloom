@@ -6,6 +6,8 @@ from __future__ import annotations
 from contextlib import ExitStack
 import os
 
+from ._temporal import TemporalTicks
+
 
 def _open(source, pa, files):
     """Select the container before reading any batches."""
@@ -77,21 +79,23 @@ def read_rows(source, pa, *, ipc=True, schema=None):
         for batch in batches:
             if getattr(batch, "num_rows", 0) > MAX_PROCESS_ROWS - len(rows):
                 raise ValueError("native row input exceeds 65,536 rows")
-            rows.extend(arrow_table_python_rows(batch, fields, pa))
+            rows.extend(arrow_table_python_rows(batch, fields, pa, temporal_value=TemporalTicks))
     return rows, schema
 
 
-def _declared_batches(reader, schema, fields):
+def _declared_batches(reader, schema, fields, pa):
     # Preserve matching columns, including their backing buffers. Only changed
     # types enter the same checked conversion used by explicit batch input.
     from ._batches import MAX_INPUT_BATCH_ROWS, BatchInput
-    from ._input_schema import wire_schema
-    from pyarrow import RecordBatch
+    from ._input_schema import arrow_input_fields, wire_schema
+    from ._result_schema import arrow_table_python_rows
 
     names = schema.names
     changed = [i for i, field in enumerate(schema) if reader.schema.field(field.name).type != field.type]
     if changed:
         types = tuple(fields[i] for i in changed)
+        source = pa.schema([reader.schema.field(name) for name, _ in types])
+        source_fields = arrow_input_fields(source, pa, dict(types))
         converter = BatchInput((), wire_schema(types), types=types)
     for batch in reader:
         if batch.schema.names != names:
@@ -100,12 +104,13 @@ def _declared_batches(reader, schema, fields):
             part = batch.slice(start, MAX_INPUT_BATCH_ROWS)
             columns = part.columns
             if changed:
-                converted = converter.arrow_batch(part.select(changed).to_pylist())
+                rows = arrow_table_python_rows(part.select(changed), source_fields, pa, temporal_value=TemporalTicks)
+                converted = converter.arrow_batch(rows)
                 for index, column in zip(changed, converted.columns):
                     columns[index] = column
             if any(not field.nullable and column.null_count for field, column in zip(schema, columns)):
                 raise ValueError("Arrow IPC null in a nonnullable input field")
-            yield RecordBatch.from_arrays(columns, schema=schema)
+            yield pa.RecordBatch.from_arrays(columns, schema=schema)
 
 
 class IpcInput:
@@ -130,5 +135,5 @@ class IpcInput:
             schema = pa.schema([_arrow_field(name, dtype, pa) for name, dtype in fields])
             _check_fields(reader.schema, schema)
             if not reader.schema.equals(schema, check_metadata=True):
-                reader = pa.RecordBatchReader.from_batches(schema, _declared_batches(reader, schema, fields))
+                reader = pa.RecordBatchReader.from_batches(schema, _declared_batches(reader, schema, fields, pa))
         return reader.__arrow_c_stream__(requested_schema)

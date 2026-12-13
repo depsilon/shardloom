@@ -1,12 +1,12 @@
 """Provider-neutral temporal declarations shared with the native dtype owner.
 
-This module validates temporal syntax and wire metadata only. It deliberately
-does not consult the host timezone database; native provider admission owns
-zone membership checks.
+Temporal conversion uses integer ticks without consulting the host timezone
+database. Native provider admission owns zone membership checks.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 _UNITS = {"s": 0, "ms": 1, "us": 2, "ns": 3}
@@ -216,10 +216,13 @@ def encode_temporal_dtype(name: str, nullable: bool) -> dict[str, object] | None
 
 def validate_temporal_ticks(name: str, value: object) -> int:
     """Validate and return exact signed ticks for a declared temporal domain."""
-    canonical = canonical_temporal_name(name)
     parts = temporal_parts(name)
-    if canonical is None or parts is None:
+    if parts is None:
         raise ValueError(f"unsupported temporal dtype {name!r}")
+    return _checked_ticks(parts, value)
+
+
+def _checked_ticks(parts: tuple[str, str | None, str | None], value: object) -> int:
     if type(value) is not int:
         raise TypeError("temporal ticks require an exact int value")
     family, unit, _timezone = parts
@@ -234,6 +237,31 @@ def validate_temporal_ticks(name: str, value: object) -> int:
     if family == "time" and not 0 <= value < 86_400 * _TICKS_PER_SECOND[unit]:
         raise ValueError("time-of-day ticks must be in [midnight, next midnight)")
     return value
+
+
+@dataclass(frozen=True, slots=True)
+class TemporalTicks:
+    """Retain the Arrow unit until the input encoder knows the target type."""
+
+    value: int
+    parts: tuple[str, str | None, str | None]
+
+    def convert(self, target: tuple[str, str | None, str | None]) -> int:
+        value = _checked_ticks(self.parts, self.value)
+        if self.parts == target:
+            return value
+        family, unit, zone = self.parts
+        dest, dest_unit, dest_zone = target
+        if family in {"date32", "date64"} and dest in {"date32", "date64"}:
+            # Source date64 is already checked for whole days.
+            value = value * 86_400_000 if family == "date32" else value // 86_400_000
+        elif family == dest and (zone is None) == (dest_zone is None):
+            value, remainder = divmod(value * _TICKS_PER_SECOND[dest_unit], _TICKS_PER_SECOND[unit])
+            if remainder:
+                raise ValueError("temporal input conversion would discard fractional precision")
+        else:
+            raise ValueError("temporal conversion requires matching families and timestamp awareness")
+        return _checked_ticks(target, value)
 
 
 def arrow_temporal_name(dtype: Any, pa: Any) -> str | None:
