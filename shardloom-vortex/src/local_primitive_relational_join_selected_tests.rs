@@ -376,7 +376,7 @@ fn encoded_join_consumes_onpair_groups_and_hidden_decimal_parts() {
             ]
         );
         let work = &result.native_io_certificate.join_work.direct_aggregate;
-        assert_eq!(work.chains_declined_representation, 0, "{work:?}");
+        assert_eq!(work.chains_declined_representation, 0);
         assert_eq!(work.aggregate_rows, 4);
         assert_eq!(work.validated_cells, 12);
         #[cfg(debug_assertions)]
