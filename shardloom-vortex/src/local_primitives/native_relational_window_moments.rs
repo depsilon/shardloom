@@ -264,20 +264,14 @@ mod tests {
                 u64::MAX - 8192 + u64::try_from(position).unwrap(),
             ))
         }
-        fn key_is_null(
+        fn batch_at(
             &mut self,
             _position: usize,
-            _key: usize,
             _context: &NativeExecutionContext<'_>,
-        ) -> Result<bool> {
-            unreachable!()
-        }
-        fn hash_key(
-            &mut self,
-            _position: usize,
-            _key: usize,
-            _context: &NativeExecutionContext<'_>,
-        ) -> Result<Option<u64>> {
+        ) -> Result<(
+            &crate::local_primitives::native_relational_batch::Batch,
+            usize,
+        )> {
             unreachable!()
         }
         fn compare_key(

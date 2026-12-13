@@ -6,6 +6,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -335,6 +336,66 @@ class SummaryTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_source_checkout_keeps_source_and_archived_changes_visible_to_planning(self) -> None:
+        workflow = (execution.ROOT / ".github/workflows/ci.yml").read_text()
+        patterns = re.search(
+            r"(?m)^          sparse-checkout: &source-files \|\n((?:            [^\n]+\n)+)",
+            workflow,
+        )
+        self.assertIsNotNone(patterns)
+        rules = "\n".join(line.strip() for line in patterns[1].splitlines()) + "\n"
+        archive = "docs/benchmarks/evidence/shared/packet/chunk.tar.gz.part-001"
+        fixture = GitPlanFixture(archive)
+        self.addCleanup(fixture.temp.cleanup)
+        repo = fixture.root
+        present = [
+            "shardloom-vortex/src/lib.rs", "python/tests/fixtures/example.gz",
+            "docs/benchmarks/evidence/shared/verify.py", "docs/benchmarks/evidence/root.json",
+            "docs/release/evidence/shared/manifest.json", "docs/release/evidence/a.xz.part-001.py",
+            "docs/release/examples/sample.xz",
+        ]
+        omitted = [
+            "docs/release/evidence/receipt.json.xz", "docs/benchmarks/evidence/trace.log.gz",
+            "docs/release/evidence/subdir/packet.tar.xz.part-042",
+        ]
+        for path in present + omitted:
+            dest = repo / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text("sample")
+        fixture._commit("checkout examples")
+        subprocess.run(["git", "sparse-checkout", "set", "--no-cone", "--stdin"],
+                       input=rules, text=True, cwd=repo, check=True)
+        for path in present:
+            self.assertTrue((repo / path).is_file(), path)
+        for path in omitted + [archive]:
+            self.assertFalse((repo / path).exists(), path)
+        # Recreate the PR at its actual revision. Planning must still see the
+        # changed archive even when the runner did not materialize its bytes.
+        subprocess.run(["git", "checkout", "-q", "--detach", fixture.revision], cwd=repo, check=True)
+        changed = execution.git(repo, "diff", "--no-renames", "--name-only", fixture.base, fixture.revision)
+        self.assertEqual(changed.decode().splitlines(), [archive])
+        self.assertFalse((repo / archive).exists())
+        self.assertTrue(fixture.plan()["full_validation"])
+
+    def test_archive_consumers_keep_a_full_checkout(self) -> None:
+        workflow = (execution.ROOT / ".github/workflows/ci.yml").read_text()
+        jobs = dict(re.findall(r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)",
+                               workflow.split("\njobs:\n", 1)[1]))
+        self.assertIn("fetch-depth: 0", jobs["ci-work-shaping"])
+        self.assertIn("sparse-checkout: &source-files", jobs["ci-work-shaping"])
+        self.assertIn("with: &source-checkout", jobs["rust-baseline"])
+        self.assertIn("sparse-checkout: *source-files", jobs["rust-baseline"])
+        for job in ("ci-work-shaping", "rust-baseline"):
+            self.assertIn("sparse-checkout-cone-mode: false", jobs[job])
+        for job in ("native-test-build", "native-test-partitions", "python-native-wheel-linux",
+                    "python-native-wheel-macos", "release-readiness"):
+            self.assertIn("with: *source-checkout", jobs[job], job)
+        for job in ("python-test-shards", "python-tests", "dependency-security",
+                    "python-package", "release-package-governance", "website-docs"):
+            self.assertIn("uses: actions/checkout@", jobs[job], job)
+            self.assertNotIn("source-checkout", jobs[job], job)
+            self.assertNotIn("sparse-checkout", jobs[job], job)
+
     def test_real_ci_inventory_excludes_triggers_and_release_readiness_needs_every_other_job(self) -> None:
         root = Path(__file__).resolve().parents[1]
         workflow_path = root / ".github/workflows/ci.yml"
@@ -342,14 +403,13 @@ class WorkflowTests(unittest.TestCase):
         jobs = execution.job_inventory(root)
         for trigger in ("push", "pull_request", "workflow_dispatch", "schedule"):
             self.assertNotIn(trigger, jobs)
-        match = __import__("re").search(
+        match = re.search(
             r"(?ms)^  release-readiness:\n(?P<body>.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", text)
         self.assertIsNotNone(match)
-        needs_match = __import__("re").search(
+        needs_match = re.search(
             r"(?m)^    needs:\n(?P<items>(?:^      - [a-z][a-z0-9-]*\n)+)", match.group("body"))
         self.assertIsNotNone(needs_match)
-        needs = __import__("re").findall(r"^      - ([a-z][a-z0-9-]*)$", needs_match.group("items"),
-                                         __import__("re").MULTILINE)
+        needs = re.findall(r"^      - ([a-z][a-z0-9-]*)$", needs_match.group("items"), re.MULTILINE)
         self.assertEqual(len(needs), len(set(needs)))
         self.assertEqual(set(needs), set(jobs) - {execution.SUMMARY})
 

@@ -31,6 +31,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+          # Keep the full commit graph for comparison. Only the archived
+          # packet bytes can be left out of source and build jobs.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &source-files |
+            /*
+            !/docs/benchmarks/evidence/**/*.gz
+            !/docs/benchmarks/evidence/**/*.gz.part-[0-9][0-9][0-9]
+            !/docs/benchmarks/evidence/**/*.xz
+            !/docs/benchmarks/evidence/**/*.xz.part-[0-9][0-9][0-9]
+            !/docs/release/evidence/**/*.gz
+            !/docs/release/evidence/**/*.gz.part-[0-9][0-9][0-9]
+            !/docs/release/evidence/**/*.xz
+            !/docs/release/evidence/**/*.xz.part-[0-9][0-9][0-9]
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -83,6 +96,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: &source-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *source-files
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -134,6 +150,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -152,6 +169,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -182,6 +200,7 @@ jobs:
         partition: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -213,6 +232,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -238,6 +258,7 @@ jobs:
     needs: [ci-work-shaping, native-test-build, native-test-partitions, patched-provider-tests, rust-feature-matrix]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -270,6 +291,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -296,6 +318,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -320,6 +343,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - name: Derive workspace version env
         run: python scripts/write_ci_version_env.py --github-env "$GITHUB_ENV"
       - name: Install Rust MSRV
@@ -466,6 +490,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -515,6 +540,7 @@ jobs:
     needs: [ci-work-shaping, native-cli-build-release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -557,6 +583,7 @@ jobs:
     needs: [ci-work-shaping]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
@@ -603,6 +630,7 @@ jobs:
             python-version: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
         with:
           python-version: "${{ matrix.python-version }}"
@@ -643,6 +671,7 @@ jobs:
     needs: [ci-work-shaping, native-package-build-macos]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
@@ -682,6 +711,7 @@ jobs:
     needs: [ci-work-shaping, python-native-wheel-linux, python-native-wheel-macos]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - name: Require every platform and interpreter proof
         env:
           PACKAGE_NEEDS: ${{ toJSON(needs) }}
@@ -992,6 +1022,7 @@ jobs:
       - ci-gate-matrix
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - name: Load authoritative execution plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8
         with:
@@ -1249,6 +1280,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
         with:
           python-version: "3.11"

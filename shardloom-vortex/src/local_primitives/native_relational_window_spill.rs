@@ -153,12 +153,6 @@ fn build<'s>(
         let ordinal = report.input_rows;
         add(&mut report.input_rows, array.len() as u64)?;
         let input = super::input_batch(spec, array, context)?;
-        for row in 0..input.array.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            input.hash_prefix(row, spec.ordering_keys, true)?;
-        }
         for start in (0..input.array.len()).step_by(limit) {
             let end = start.saturating_add(limit).min(input.array.len());
             order.build(
@@ -188,9 +182,20 @@ fn evaluate_group<'s>(
     let order_spec = layout.group_order(group)?;
     let mut order = Ordering::new(&order_spec, spill, limit, context)?;
     let mut start = 0;
+    let mut comparisons_prevalidated = true;
+    let names = layout
+        .group_names
+        .get(..spec.ordering_keys)
+        .ok_or_else(|| failed("window ordering prefix exceeds its stored layout"))?;
     while let Some(block) = source.read_block_at(start, context)? {
         let record = layout.group_record(spec, block.array(), context)?;
-        let batch = Batch::new(record.clone(), &layout.group_names, context)?;
+        // group_record builds every block against the same typed layout.
+        // Only flat validated keys can skip otherwise fallible comparisons.
+        let batch = Batch::for_ordering(record.clone(), names, context)?;
+        for key in &group.order {
+            let column = batch.key(key.key)?;
+            comparisons_prevalidated &= column.same_flat_order_domain(column);
+        }
         for row in 0..record.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -216,18 +221,22 @@ fn evaluate_group<'s>(
     let mut results = Ordering::new(&result_spec, spill, limit, context)?;
     let rows =
         usize::try_from(ordered.rows()).map_err(|_| failed("window partition count overflow"))?;
+    let evaluation = group.evaluation(spec, comparisons_prevalidated)?;
     let mut start = 0;
     while start < rows {
-        let mut scan = Lookup::<2>::new(&ordered, &layout.group_names, context)?;
-        let mut end = start + 1;
-        while end < rows && same(&mut scan, &group.partition, start, end, context)? {
-            if end.is_multiple_of(1024) {
-                context.check_cancelled()?;
+        context.check_cancelled()?;
+        let mut end = rows;
+        if !group.partition.is_empty() {
+            let mut scan = Lookup::<2>::new(&ordered, &layout.group_names, context)?;
+            end = start + 1;
+            while end < rows && same(&mut scan, &group.partition, start, end, context)? {
+                if end.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                end += 1;
             }
-            end += 1;
+            add(&mut report.lookup_blocks, scan.blocks)?;
         }
-        add(&mut report.lookup_blocks, scan.blocks)?;
-        drop(scan);
         let mut input = lookup::Partition {
             lookup: Lookup::new(&ordered, &layout.group_names, context)?,
             range: start..end,
@@ -235,6 +244,7 @@ fn evaluate_group<'s>(
         partition::run(
             spec,
             group,
+            evaluation,
             layout,
             &mut input,
             spill,

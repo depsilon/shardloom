@@ -8,7 +8,7 @@ use crate::{
         native_collection_result, native_payload,
         native_relational_batch::{Batch, Table as Batches, take_batch},
         native_relational_expression::parent_validity,
-        native_relational_order, native_relational_sort,
+        native_relational_order,
     },
     resident_session::NativeExecutionContext,
 };
@@ -221,15 +221,9 @@ impl Table {
                     context,
                     comparisons_prevalidated,
                     |left, right| {
-                        let (a, arow) = state.batches.locate_batch(left)?;
-                        let (b, brow) = state.batches.locate_batch(right)?;
+                        let pair = state.batches.pair(left, right)?;
                         for (key, order) in spec.order.iter().enumerate() {
-                            let order = native_relational_sort::compare_key(
-                                order,
-                                a.key_is_null(arow, key)?,
-                                b.key_is_null(brow, key)?,
-                                || a.compare_key(arow, b, brow, key),
-                            )?;
+                            let order = pair.ordered(key, order.descending, order.nulls)?;
                             if order != Ordering::Equal {
                                 return Ok(order);
                             }

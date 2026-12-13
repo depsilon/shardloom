@@ -435,10 +435,14 @@ impl ComputePool {
         (previous, current)
     }
 
-    /// Apply a `PulseWeave` report's admitted WIP ceiling to this pool and
-    /// return the previous ceiling.
+    /// Set the persistent ceiling from an applied `PulseWeave` decision and
+    /// return the previous active limit. Advisory reports leave both persistent
+    /// and scoped limits untouched.
     #[allow(clippy::must_use_candidate)]
     pub fn apply_pulseweave_report(&self, report: &crate::pulseweave::PulseWeaveReport) -> usize {
+        if !report.runtime_decision_applied {
+            return self.active_worker_limit();
+        }
         self.set_active_worker_limit(report.batch_window_size(self.shared.worker_count))
     }
 
@@ -1048,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn active_worker_limit_throttles_and_wakes_on_pulseweave_increase() {
+    fn active_worker_limit_throttles_and_wakes_waiting_workers() {
         let memory = LiveMemoryPool::new(1024).unwrap();
         let pool = ComputePool::new(4, 8, 512, memory.clone()).unwrap();
         assert_eq!(pool.worker_count(), 4);
@@ -1096,6 +1100,13 @@ mod tests {
         }
         assert_eq!(pool.snapshot().peak_active_workers, 4);
 
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn advisory_pulseweave_preserves_persistent_and_overlapping_worker_limits() {
+        let memory = LiveMemoryPool::new(1024).unwrap();
+        let pool = ComputePool::new(4, 8, 512, memory.clone()).unwrap();
         let input = crate::pulseweave::PulseWeaveInput::new(
             "prepared_local_compute",
             "compute_pool_test",
@@ -1114,16 +1125,23 @@ mod tests {
             256,
         )
         .unwrap();
-        let report = crate::pulseweave::plan_pulseweave(input).unwrap();
-        let expected_limit = report.batch_window_size(pool.worker_count());
+        let mut report = crate::pulseweave::plan_pulseweave(input).unwrap();
+        assert!(!report.runtime_decision_applied);
+        assert_eq!(pool.set_active_worker_limit(2), 4);
         {
             let _guard = pool.scope_active_worker_limit(1);
-            assert_eq!(pool.active_worker_limit(), 1);
-            let prev = pool.apply_pulseweave_report(&report);
-            assert_eq!(prev, 1);
+            assert_eq!(pool.apply_pulseweave_report(&report), 1);
             assert_eq!(pool.active_worker_limit(), 1);
         }
-        assert_eq!(pool.active_worker_limit(), expected_limit.clamp(1, 4));
+        assert_eq!(pool.active_worker_limit(), 2);
+        assert_eq!(pool.apply_pulseweave_report(&report), 2);
+        assert_eq!(pool.active_worker_limit(), 2);
+        // A synthetic applied decision exercises the explicit owner API.
+        // The planner above never certifies its own proposal.
+        report.runtime_decision_applied = true;
+        report.endopulse.next_wip_limit = 1;
+        assert_eq!(pool.apply_pulseweave_report(&report), 2);
+        assert_eq!(pool.active_worker_limit(), 1);
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }

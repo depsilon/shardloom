@@ -169,6 +169,8 @@ fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once(
                     #[cfg(debug_assertions)]
                     {
                         let counts = observation.finish();
+                        assert_eq!(counts.window_peer_comparisons, 0, "{counts:?}");
+                        assert_eq!(counts.window_peer_records, 0, "{counts:?}");
                         assert_eq!(counts.order_domain_checks, 1, "{counts:?}");
                         assert_eq!(counts.order_checks, 5, "{counts:?}");
                         assert_eq!(counts.ordered_input_sorts, 3, "{counts:?}");
@@ -262,6 +264,37 @@ fn nullable_partitions_descending_nulls_last_and_duplicate_ties_match_reference(
         .unwrap();
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn window_comparison_resolves_each_row_once_even_across_tied_keys() {
+    let mut spec = window_spec(true, true, true, Some(NullOrder::Last));
+    spec.keys.push("source".into());
+    spec.ordering_keys += 1;
+    spec.groups[0].order.push(OrderKey {
+        key: 2,
+        descending: false,
+        nulls: None,
+    });
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut window = Window::new(&spec, context.memory())?;
+            window.build(nullable_input(&[17], &[Some(3)], &[Some(7)]), context)?;
+            window.build(
+                nullable_input(&[11, 15], &[Some(3), Some(3)], &[Some(7), None]),
+                context,
+            )?;
+            let observation = native_relational_observation::Session::start();
+            let group = &spec.groups[0];
+            assert!(window.compare_row(group, 0, 1)?.is_gt());
+            assert!(window.compare_row(group, 0, 2)?.is_lt());
+            assert!(window.compare_row(group, 2, 0)?.is_gt());
+            assert_eq!(observation.finish().row_location_searches, 6);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

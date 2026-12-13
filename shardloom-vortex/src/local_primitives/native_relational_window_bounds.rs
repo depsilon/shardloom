@@ -143,20 +143,15 @@ fn observe(
     row: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
-    if !frame::admitted(row, spec, input, context)? {
-        return Ok(());
-    }
     if matches!(spec.function, frame::Function::Aggregate(function) if function.is_selector()) {
         // A selector observes its comparison keys and parent validity. Its
         // value remains payload until the final selected row is gathered.
         frame::selection::eligible(row, spec, input, context)?;
-    } else {
+    } else if frame::admitted(row, spec, input, context)? {
         let key = spec
             .key
             .ok_or_else(|| failed("window interval function has no measure key"))?;
-        if !input.key_is_null(row, key, context)? {
-            input.hash_key(row, key, context)?;
-        }
+        input.validate_non_null(row, key, context)?;
     }
     Ok(())
 }

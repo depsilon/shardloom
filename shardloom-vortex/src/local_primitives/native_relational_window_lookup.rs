@@ -99,7 +99,9 @@ impl<'a, 's, const N: usize> Lookup<'a, 's, N> {
             .source
             .read_block_at(start as u64, context)?
             .ok_or_else(|| failed("stored window block is absent"))?;
-        let batch = Batch::new(block.array().clone(), self.names, context)?;
+        // Stored lookups compare values or return payload. The stored
+        // DISTINCT algorithm orders boundary events, without hashing keys.
+        let batch = Batch::for_ordering(block.array().clone(), self.names, context)?;
         self.held[slot] = Some(Held {
             batch,
             _block: block,
@@ -119,6 +121,16 @@ impl<'a, 's, const N: usize> Lookup<'a, 's, N> {
             .ok_or_else(|| failed("stored window held block is absent"))
     }
 
+    fn batch_at(
+        &mut self,
+        row: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(&Batch, usize)> {
+        let slot = self.load(row, None, context)?;
+        let held = self.held(slot)?;
+        Ok((&held.batch, row - held.start))
+    }
+
     /// Borrow one validated native lookup block only for the duration of a
     /// downstream comparison. The same owner serves as-of and window lookup.
     pub(in crate::local_primitives) fn with_batch<T>(
@@ -127,9 +139,8 @@ impl<'a, 's, const N: usize> Lookup<'a, 's, N> {
         context: &NativeExecutionContext<'_>,
         inspect: impl FnOnce(&Batch, usize) -> Result<T>,
     ) -> Result<T> {
-        let slot = self.load(row, None, context)?;
-        let held = self.held(slot)?;
-        inspect(&held.batch, row - held.start)
+        let (batch, local) = self.batch_at(row, context)?;
+        inspect(batch, local)
     }
 
     pub(super) fn raw(
@@ -138,9 +149,8 @@ impl<'a, 's, const N: usize> Lookup<'a, 's, N> {
         key: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Cell> {
-        let slot = self.load(row, None, context)?;
-        let held = self.held(slot)?;
-        held.batch.raw_cell(row - held.start, key)
+        let (batch, local) = self.batch_at(row, context)?;
+        batch.raw_cell(local, key)
     }
 
     pub(super) fn unsigned(
@@ -189,28 +199,6 @@ impl<'a, 's, const N: usize> Lookup<'a, 's, N> {
             right - right_held.start,
             key,
         )
-    }
-
-    pub(super) fn is_null(
-        &mut self,
-        row: usize,
-        key: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
-        let slot = self.load(row, None, context)?;
-        let held = self.held(slot)?;
-        held.batch.key_is_null(row - held.start, key)
-    }
-
-    pub(super) fn hash(
-        &mut self,
-        row: usize,
-        key: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<u64>> {
-        let slot = self.load(row, None, context)?;
-        let held = self.held(slot)?;
-        held.batch.hash_key(row - held.start, key)
     }
 
     /// Compact each touched block before loading another. Sorting this bounded
@@ -321,31 +309,12 @@ impl Partition<'_, '_> {
 }
 
 impl Input for Partition<'_, '_> {
-    fn key_is_null(
+    fn batch_at(
         &mut self,
         position: usize,
-        key: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
-        self.lookup.is_null(self.row(position)?, key, context)
-    }
-
-    fn raw_cell(
-        &mut self,
-        position: usize,
-        key: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Cell> {
-        self.lookup.raw(self.row(position)?, key, context)
-    }
-
-    fn hash_key(
-        &mut self,
-        position: usize,
-        key: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<u64>> {
-        self.lookup.hash(self.row(position)?, key, context)
+    ) -> Result<(&Batch, usize)> {
+        self.lookup.batch_at(self.row(position)?, context)
     }
 
     fn compare_key(
