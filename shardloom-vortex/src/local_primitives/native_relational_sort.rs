@@ -20,10 +20,9 @@ use super::{
     native_relational_batch::{Batch, Table, failed},
     native_relational_order, vortex_error,
 };
-use crate::{
-    relational_query::{VortexRelationalNullOrder as NullOrder, VortexRelationalOrderKey},
-    resident_session::NativeExecutionContext,
-};
+#[cfg(test)]
+use crate::relational_query::VortexRelationalNullOrder as NullOrder;
+use crate::{relational_query::VortexRelationalOrderKey, resident_session::NativeExecutionContext};
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
 use std::cmp::Ordering;
@@ -155,15 +154,9 @@ impl<'a> Sort<'a> {
     }
 
     fn compare_rows(&self, left: usize, right: usize) -> Result<Ordering> {
-        let (left_batch, left_row) = self.table.locate_batch(left)?;
-        let (right_batch, right_row) = self.table.locate_batch(right)?;
+        let pair = self.table.pair(left, right)?;
         for (index, key) in self.spec.keys.iter().enumerate() {
-            let order = compare_key(
-                key,
-                left_batch.key_is_null(left_row, index)?,
-                right_batch.key_is_null(right_row, index)?,
-                || left_batch.compare_key(left_row, right_batch, right_row, index),
-            )?;
+            let order = pair.ordered(index, key.descending, key.nulls)?;
             if order != Ordering::Equal {
                 return Ok(order);
             }
@@ -279,23 +272,6 @@ impl<'a> Sort<'a> {
         }
         Ok(())
     }
-}
-
-pub(super) fn compare_key(
-    key: &VortexRelationalOrderKey,
-    left_null: bool,
-    right_null: bool,
-    compare: impl FnOnce() -> Result<Ordering>,
-) -> Result<Ordering> {
-    let values = if left_null || right_null {
-        Ordering::Equal
-    } else {
-        compare()?
-    };
-    Ok(key
-        .nulls
-        .unwrap_or(NullOrder::Last)
-        .compare(key.descending, left_null, right_null, || values))
 }
 
 #[cfg(feature = "vortex-write")]

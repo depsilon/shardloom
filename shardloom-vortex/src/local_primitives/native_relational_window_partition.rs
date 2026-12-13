@@ -12,7 +12,7 @@ use crate::local_primitives::{
     native_relational_aggregate::Function as Aggregate,
     native_relational_records as private, native_relational_sort,
     native_relational_spill::Ordering,
-    native_relational_window::{PeerRow, ranking_value},
+    native_relational_window::{peers::Evaluation, ranking_value},
     native_relational_window_frame::Input as _,
     result_batch::{self, Value},
     vortex_error,
@@ -22,7 +22,7 @@ use vortex::array::{
 };
 
 pub(super) struct Peers<'a, 's> {
-    pub(super) lookup: Lookup<'a, 's>,
+    lookup: Option<Lookup<'a, 's>>,
     rows: usize,
     peer: usize,
     start: usize,
@@ -31,11 +31,21 @@ pub(super) struct Peers<'a, 's> {
 
 impl<'a, 's> Peers<'a, 's> {
     pub(super) fn new(
-        store: &'a StoredOrder<'s>,
+        store: Option<&'a StoredOrder<'s>>,
         names: &'a [String],
         rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
+        let Some(store) = store else {
+            // A positional frame has no peer store. Its only extent is the partition.
+            return Ok(Self {
+                lookup: None,
+                rows,
+                peer: 0,
+                start: 0,
+                end: rows,
+            });
+        };
         let mut lookup = Lookup::new(store, names, context)?;
         if lookup.rows()? < 2
             || lookup.unsigned(0, 0, context)? != 0
@@ -48,7 +58,7 @@ impl<'a, 's> Peers<'a, 's> {
             return Err(failed("window peer boundary exceeds its partition"));
         }
         Ok(Self {
-            lookup,
+            lookup: Some(lookup),
             rows,
             peer: 0,
             start: 0,
@@ -69,7 +79,11 @@ impl<'a, 's> Peers<'a, 's> {
         while row >= self.end {
             self.start = self.end;
             self.peer += 1;
-            self.end = self.lookup.unsigned(self.peer + 1, 0, context)?;
+            self.end = self
+                .lookup
+                .as_mut()
+                .ok_or_else(|| failed("positional window cannot advance peer boundaries"))?
+                .unsigned(self.peer + 1, 0, context)?;
             if self.end <= self.start || self.end > self.rows {
                 return Err(failed("window peer boundaries are not increasing"));
             }
@@ -88,10 +102,14 @@ impl<'a, 's> Peers<'a, 's> {
         index: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<usize> {
-        if index >= self.lookup.rows()? {
+        let lookup = self
+            .lookup
+            .as_mut()
+            .ok_or_else(|| failed("positional window cannot read a peer index"))?;
+        if index >= lookup.rows()? {
             return Ok(self.rows);
         }
-        self.lookup.unsigned(index, 0, context)
+        lookup.unsigned(index, 0, context)
     }
 }
 
@@ -100,6 +118,7 @@ impl<'a, 's> Peers<'a, 's> {
 pub(super) fn run<'s>(
     spec: &Spec,
     group: &Group,
+    evaluation: Evaluation,
     layout: &Layout,
     input: &mut Partition<'_, 's>,
     spill: &'s State,
@@ -116,6 +135,7 @@ pub(super) fn run<'s>(
     let peers = rank(
         spec,
         group,
+        evaluation,
         layout,
         input,
         spill,
@@ -138,7 +158,7 @@ pub(super) fn run<'s>(
         }
         if let Some(frame) = &spec.frames[function] {
             let mut output = Values::new(&layout.results[function], spill, limit, context)?;
-            let mut peer = Peers::new(&peers, &layout.peers.names, rows, context)?;
+            let mut peer = Peers::new(peers.as_ref(), &layout.peers.names, rows, context)?;
             match frame.function {
                 frame::Function::Aggregate(
                     Aggregate::CountDistinct
@@ -194,7 +214,9 @@ pub(super) fn run<'s>(
                 }
                 _ => fixed(frame, input, &mut peer, &mut output, context)?,
             }
-            add(&mut report.lookup_blocks, peer.lookup.blocks)?;
+            if let Some(lookup) = peer.lookup {
+                add(&mut report.lookup_blocks, lookup.blocks)?;
+            }
             stored.values[slot] = Some(output.finish(rows, context)?);
         }
     }
@@ -215,7 +237,10 @@ pub(super) fn run<'s>(
             .ok_or_else(|| failed("window partition result is absent"))?
             .finish(context)?;
     }
-    peers.finish(context)
+    if let Some(peers) = peers {
+        peers.finish(context)?;
+    }
+    Ok(())
 }
 
 fn fill_values<'s>(
@@ -242,6 +267,7 @@ fn fill_values<'s>(
 fn rank<'s>(
     spec: &Spec,
     group: &Group,
+    evaluation: Evaluation,
     layout: &Layout,
     input: &mut Partition<'_, 's>,
     spill: &'s State,
@@ -249,10 +275,12 @@ fn rank<'s>(
     limit: usize,
     stored: &mut [Option<StoredOrder<'s>>],
     report: &mut Report,
-) -> Result<StoredOrder<'s>> {
+) -> Result<Option<StoredOrder<'s>>> {
     let rows = input.range.len();
     let mut ranking = ReservedVec::new(context.memory())?;
-    ranking.reserve(group.functions.len())?;
+    if evaluation.ranking {
+        ranking.reserve(group.functions.len())?;
+    }
     for (slot, &function) in group.functions.iter().enumerate() {
         if spec.frames[function].is_none() && spec.fills[function].is_none() {
             ranking.values.push((
@@ -261,48 +289,32 @@ fn rank<'s>(
             ));
         }
     }
-    let mut peers = records::Ordinals::new(&layout.peers, spill, limit, context)?;
-    let mut start = 0;
-    let mut dense_rank = 0u64;
-    while start < rows {
-        context.check_cancelled()?;
-        let mut end = start + 1;
-        while end < rows && same_order(input, group, start, end, context)? {
-            if end.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            end += 1;
-        }
-        dense_rank = dense_rank
-            .checked_add(1)
-            .ok_or_else(|| failed("window dense rank overflow"))?;
-        peers.push(start, context)?;
-        add(&mut report.peer_records, 1)?;
-        for position in start..end {
-            if position.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
+    let mut peers = evaluation
+        .indexed()
+        .then(|| records::Ordinals::new(&layout.peers, spill, limit, context))
+        .transpose()?;
+    evaluation.visit(
+        rows,
+        context,
+        |start, end| same_order(input, group, start, end, context),
+        |position| {
+            peers
+                .as_mut()
+                .ok_or_else(|| failed("window peer store is absent"))?
+                .push(position, context)?;
+            add(&mut report.peer_records, 1)
+        },
+        |at| {
             for (slot, output) in &mut ranking.values {
                 output.push(
-                    ranking_value(
-                        &spec.functions[group.functions[*slot]],
-                        PeerRow {
-                            rows,
-                            position,
-                            peer_start: start,
-                            peer_end: end,
-                            dense_rank,
-                        },
-                    )?,
+                    ranking_value(&spec.functions[group.functions[*slot]], at)?,
                     context,
                 )?;
             }
-        }
-        start = end;
-    }
-    peers.push(rows, context)?;
-    add(&mut report.peer_records, 1)?;
-    let peers = peers.finish(context)?;
+            Ok(())
+        },
+    )?;
+    let peers = peers.map(|peers| peers.finish(context)).transpose()?;
     for (slot, output) in ranking.values {
         stored[slot] = Some(output.finish(rows, context)?);
     }

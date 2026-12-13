@@ -10,7 +10,8 @@ use super::{
     native_capacity::ReservedVec,
     native_collection_ordinals,
     native_relational_aggregate::Function as Aggregate,
-    native_relational_batch::{Batch, Table, failed},
+    native_relational_batch::{Batch, RowPair, Table, failed},
+    native_relational_keys::KeyColumn,
     native_relational_order, native_relational_window_frame as frame, result_batch, vortex_error,
 };
 use crate::{
@@ -32,6 +33,8 @@ use vortex::array::{
 
 #[path = "native_relational_window_group_order.rs"]
 mod partition_order;
+#[path = "native_relational_window_peers.rs"]
+mod peers;
 #[path = "native_relational_window_shared.rs"]
 mod shared;
 
@@ -46,6 +49,28 @@ pub(super) struct Group {
     pub(super) partition: Vec<usize>,
     pub(super) order: Vec<OrderKey>,
     pub(super) functions: Vec<usize>,
+}
+
+impl Group {
+    fn compare_partition(&self, pair: &RowPair<'_>) -> Result<Ordering> {
+        for &key in &self.partition {
+            let order = pair.compare(key)?;
+            if !order.is_eq() {
+                return Ok(order);
+            }
+        }
+        Ok(Ordering::Equal)
+    }
+
+    fn compare_order(&self, pair: &RowPair<'_>) -> Result<Ordering> {
+        for key in &self.order {
+            let order = pair.ordered(key.key, key.descending, key.nulls)?;
+            if !order.is_eq() {
+                return Ok(order);
+            }
+        }
+        Ok(Ordering::Equal)
+    }
 }
 
 pub(super) struct Spec {
@@ -89,6 +114,19 @@ pub(super) fn input_key(
     )
 }
 
+impl Spec {
+    // Partition membership and moving DISTINCT are the only window
+    // operations that request hash keys. A column can serve both roles
+    // and also be used for ORDER BY in another group.
+    fn hashes_key(&self, key: usize) -> bool {
+        self.groups.iter().any(|group| group.partition.contains(&key))
+            || self.frames.iter().flatten().any(|frame| {
+                frame.key == Some(key)
+                    && matches!(frame.function, frame::Function::Aggregate(function) if function.is_distinct())
+            })
+    }
+}
+
 pub(super) fn input_batch(
     spec: &Spec,
     array: ArrayRef,
@@ -100,17 +138,29 @@ pub(super) fn input_batch(
     for index in 0..spec.keys.len() {
         context.check_cancelled()?;
         let column = input_key(spec, &array, index, context)?;
-        keys.values.push(
-            super::native_relational_keys::KeyColumn::new_with_float_policy(
-                &column,
-                &mut execution,
-                context.memory(),
-                context.cancellation(),
-                context.float_policy(),
-            )?,
-        );
+        let prepare = if spec.hashes_key(index) {
+            KeyColumn::new_with_float_policy
+        } else {
+            KeyColumn::values_with_float_policy
+        };
+        keys.values.push(prepare(
+            &column,
+            &mut execution,
+            context.memory(),
+            context.cancellation(),
+            context.float_policy(),
+        )?);
     }
-    Ok(Batch::from_prepared_keys(array, keys))
+    let batch = Batch::from_prepared_keys(array, keys);
+    // Validate all ordering keys even in sorted or singleton partitions.
+    // A measure outside the prefix may be excluded by its frame or filter.
+    for row in 0..batch.array.len() {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        batch.validate_key_prefix(row, spec.ordering_keys)?;
+    }
+    Ok(batch)
 }
 
 pub(super) struct Window<'a> {
@@ -132,14 +182,6 @@ impl<'a> Window<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = input_batch(self.spec, array, context)?;
-        for row in 0..batch.array.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            // Validate every key even for singleton partitions or already sorted
-            // data, where a comparator might never inspect a nonfinite value.
-            batch.hash_prefix(row, self.spec.ordering_keys, true)?;
-        }
         self.table.push(batch)?;
         Ok(())
     }
@@ -189,18 +231,21 @@ impl<'a> Window<'a> {
     ) -> Result<()> {
         let mut ordinals = ReservedVec::new(context.memory())?;
         ordinals.reserve(self.table.rows())?;
-        for row in 0..self.table.rows() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            for key in &group.order {
-                if key.nulls.is_none() && self.table.key_is_null(row, key.key)? {
-                    return Err(failed(
-                        "window ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
-                    ));
+        for (start, batch) in self.table.batches() {
+            for row in 0..batch.array.len() {
+                let ordinal = start + row;
+                if ordinal.is_multiple_of(1024) {
+                    context.check_cancelled()?;
                 }
+                for key in &group.order {
+                    if key.nulls.is_none() && batch.key_is_null(row, key.key)? {
+                        return Err(failed(
+                            "window ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
+                        ));
+                    }
+                }
+                ordinals.values.push(ordinal);
             }
-            ordinals.values.push(row);
         }
         // build() validates the full ordering-key prefix. The original loop
         // above validates this group's NULL policy before any comparisons.
@@ -214,10 +259,15 @@ impl<'a> Window<'a> {
                 |left, right| self.compare_row(group, left, right),
             )?;
         }
+        let evaluation = group.evaluation(self.spec, comparison_domains_prevalidated)?;
         let mut start = 0;
         while start < ordinals.values.len() {
             context.check_cancelled()?;
-            let mut end = start + 1;
+            let mut end = if group.partition.is_empty() {
+                ordinals.values.len()
+            } else {
+                start + 1
+            };
             while end < ordinals.values.len()
                 && self.compare_partition(group, ordinals.values[start], ordinals.values[end])?
                     == Ordering::Equal
@@ -227,128 +277,81 @@ impl<'a> Window<'a> {
                 }
                 end += 1;
             }
-            self.evaluate_partition(group, &ordinals.values[start..end], values, context)?;
+            self.evaluate_partition(
+                group,
+                evaluation,
+                &ordinals.values[start..end],
+                values,
+                context,
+            )?;
             start = end;
         }
         Ok(())
     }
 
     fn compare_row(&self, group: &Group, left: usize, right: usize) -> Result<Ordering> {
-        let partition = self.compare_partition(group, left, right)?;
+        let pair = self.table.pair(left, right)?;
+        let partition = group.compare_partition(&pair)?;
         if partition != Ordering::Equal {
             return Ok(partition);
         }
-        Ok(self
-            .compare_order(group, left, right)?
-            .then(left.cmp(&right)))
+        Ok(group.compare_order(&pair)?.then(left.cmp(&right)))
     }
 
     fn compare_partition(&self, group: &Group, left: usize, right: usize) -> Result<Ordering> {
-        for &key in &group.partition {
-            let order = self.table.compare_key(left, right, key)?;
-            if order != Ordering::Equal {
-                return Ok(order);
-            }
+        if group.partition.is_empty() {
+            return Ok(Ordering::Equal);
         }
-        Ok(Ordering::Equal)
+        group.compare_partition(&self.table.pair(left, right)?)
     }
 
     fn compare_order(&self, group: &Group, left: usize, right: usize) -> Result<Ordering> {
-        for key in &group.order {
-            let nulls = (
-                self.table.key_is_null(left, key.key)?,
-                self.table.key_is_null(right, key.key)?,
-            );
-            let order = match nulls {
-                (true, true) => Ordering::Equal,
-                (true, false) => {
-                    if key.nulls == Some(NullOrder::First) {
-                        Ordering::Less
-                    } else {
-                        Ordering::Greater
-                    }
-                }
-                (false, true) => {
-                    if key.nulls == Some(NullOrder::First) {
-                        Ordering::Greater
-                    } else {
-                        Ordering::Less
-                    }
-                }
-                (false, false) => {
-                    let order = self.table.compare_key(left, right, key.key)?;
-                    if key.descending {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                }
-            };
-            if order != Ordering::Equal {
-                return Ok(order);
-            }
+        if group.order.is_empty() {
+            return Ok(Ordering::Equal);
         }
-        Ok(Ordering::Equal)
+        group.compare_order(&self.table.pair(left, right)?)
     }
 
     fn evaluate_partition(
         &self,
         group: &Group,
+        evaluation: peers::Evaluation,
         rows: &[usize],
         values: &mut [Values],
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let mut peer_start = 0;
-        let mut dense_rank = 0u64;
-        let has_frames = group
-            .functions
-            .iter()
-            .any(|&index| self.spec.frames[index].is_some());
         let mut peers = ReservedVec::new(context.memory())?;
-        while peer_start < rows.len() {
-            context.check_cancelled()?;
-            let mut peer_end = peer_start + 1;
-            while peer_end < rows.len()
-                && self.compare_order(group, rows[peer_start], rows[peer_end])? == Ordering::Equal
-            {
-                if peer_end.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                peer_end += 1;
-            }
-            dense_rank = dense_rank
-                .checked_add(1)
-                .ok_or_else(|| failed("window dense rank overflow"))?;
-            if has_frames {
-                peers.push(peer_start)?;
-            }
-            for position in peer_start..peer_end {
-                if position.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
+        evaluation.visit(
+            rows.len(),
+            context,
+            |start, end| Ok(self.compare_order(group, rows[start], rows[end])?.is_eq()),
+            |position| {
+                peers.push(position)?;
+                #[cfg(all(test, debug_assertions))]
+                super::native_relational_observation::record(|counts| {
+                    counts.window_peer_records += 1;
+                });
+                Ok(())
+            },
+            |at| {
                 for &function in &group.functions {
-                    if self.spec.frames[function].is_some() || self.spec.fills[function].is_some() {
-                        continue;
+                    if self.spec.frames[function].is_none() && self.spec.fills[function].is_none() {
+                        values[function].set(&self.spec.functions[function], at, rows, context)?;
                     }
-                    values[function].set(
-                        &self.spec.functions[function],
-                        PeerRow {
-                            rows: rows.len(),
-                            position,
-                            peer_start,
-                            peer_end,
-                            dense_rank,
-                        },
-                        rows,
-                        context,
-                    )?;
                 }
-            }
-            peer_start = peer_end;
-        }
-        if has_frames {
-            peers.push(rows.len())?;
-            self.evaluate_frames(&group.functions, rows, &peers.values, values, context)?;
+                Ok(())
+            },
+        )?;
+        if evaluation.frames {
+            // Positional frames never consult ties. These are the two
+            // partition sentinels required by the shared frame cursor.
+            let extent = [0, rows.len()];
+            let boundaries = if evaluation.indexed() {
+                &peers.values[..]
+            } else {
+                &extent
+            };
+            self.evaluate_frames(&group.functions, rows, boundaries, values, context)?;
         }
         for &function in &group.functions {
             if let Some(spec) = &self.spec.fills[function] {

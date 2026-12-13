@@ -108,9 +108,10 @@ fn collect(
         if row.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
+        let (batch, local) = window.table.locate_batch(row)?;
         let mut hash = rustc_hash::FxHasher::default();
         for &key in &group.partition {
-            if let Some(value) = window.table.hash_key(row, key)? {
+            if let Some(value) = batch.hash_key(local, key)? {
                 hash.write_u8(1);
                 hash.write_u64(value);
             } else {

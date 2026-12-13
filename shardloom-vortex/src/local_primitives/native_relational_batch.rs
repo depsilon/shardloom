@@ -21,6 +21,10 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[cfg(test)]
+#[path = "native_relational_position_tests.rs"]
+mod position_tests;
+
 #[path = "native_relational_numeric_gather.rs"]
 mod numeric_gather;
 
@@ -143,7 +147,16 @@ impl Batch {
     }
 
     pub(super) fn validate_keys(&self, row: usize) -> Result<()> {
-        for column in &self.keys.values {
+        self.validate_key_prefix(row, self.keys.values.len())
+    }
+
+    pub(super) fn validate_key_prefix(&self, row: usize, keys: usize) -> Result<()> {
+        let columns = self
+            .keys
+            .values
+            .get(..keys)
+            .ok_or_else(|| failed("key prefix exceeds bound arity"))?;
+        for column in columns {
             column.validate_at(row)?;
         }
         Ok(())
@@ -246,7 +259,6 @@ impl Batch {
             .raw_cell(row)
     }
 
-    #[cfg(feature = "vortex-write")]
     pub(super) fn hash_key(&self, row: usize, key: usize) -> Result<Option<u64>> {
         let column = self
             .keys
@@ -297,6 +309,40 @@ impl Batch {
     }
 }
 
+/// One borrow of two rows for the entire lexicographic comparison. Every
+/// compared field shares the same batch coordinates, including NULL checks.
+pub(super) struct RowPair<'a> {
+    left: &'a Batch,
+    a: usize,
+    right: &'a Batch,
+    b: usize,
+}
+
+impl<'a> RowPair<'a> {
+    pub(super) fn new(left: &'a Batch, a: usize, right: &'a Batch, b: usize) -> Self {
+        Self { left, a, right, b }
+    }
+
+    pub(super) fn compare(&self, key: usize) -> Result<std::cmp::Ordering> {
+        self.left.compare_key(self.a, self.right, self.b, key)
+    }
+
+    pub(super) fn ordered(
+        &self,
+        key: usize,
+        descending: bool,
+        nulls: Option<crate::relational_query::VortexRelationalNullOrder>,
+    ) -> Result<std::cmp::Ordering> {
+        super::native_relational_order::compare_key(
+            descending,
+            nulls,
+            self.left.key_is_null(self.a, key)?,
+            self.right.key_is_null(self.b, key)?,
+            || self.compare(key),
+        )
+    }
+}
+
 struct Segment {
     start: usize,
     batch: Batch,
@@ -305,6 +351,9 @@ struct Segment {
 pub(super) struct Table {
     segments: ReservedVec<Segment>,
     rows: usize,
+    // Nonzero only when every segment but the last has exactly this width
+    // and the last is at most this wide. No per-row location array.
+    stride: usize,
 }
 
 impl Table {
@@ -312,6 +361,7 @@ impl Table {
         Ok(Self {
             segments: ReservedVec::new(memory)?,
             rows: 0,
+            stride: 0,
         })
     }
 
@@ -370,7 +420,17 @@ impl Table {
             .checked_add(batch.array.len())
             .ok_or_else(|| failed("row count overflow"))?;
         if end != start {
+            let length = end - start;
             self.segments.push(Segment { start, batch })?;
+            // Update only after admission. Appending after a short tail makes
+            // it an interior segment, invalidating the arithmetic proof.
+            if start == 0 {
+                self.stride = length;
+            } else if self.stride != 0
+                && (length > self.stride || !start.is_multiple_of(self.stride))
+            {
+                self.stride = 0;
+            }
             self.rows = end;
         }
         Ok(start..end)
@@ -386,6 +446,7 @@ impl Table {
             return false;
         }
         self.rows = incoming.start;
+        self.stride = self.rows;
         self.segments.values.pop();
         true
     }
@@ -396,6 +457,16 @@ impl Table {
         if row >= self.rows {
             return Err(failed("row ordinal exceeds retained native input"));
         }
+        if row < self.stride {
+            return Ok((0, row));
+        }
+        if let Some(segment) = row.checked_div(self.stride) {
+            return Ok((segment, row % self.stride));
+        }
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.row_location_binary_searches += 1;
+        });
         let segment = self
             .segments
             .values
@@ -408,6 +479,12 @@ impl Table {
     pub(super) fn locate_batch(&self, row: usize) -> Result<(&Batch, usize)> {
         let (segment, local) = self.locate(row)?;
         Ok((&self.segments.values[segment].batch, local))
+    }
+
+    pub(super) fn pair(&self, left: usize, right: usize) -> Result<RowPair<'_>> {
+        let (a, arow) = self.locate_batch(left)?;
+        let (b, brow) = self.locate_batch(right)?;
+        Ok(RowPair::new(a, arow, b, brow))
     }
 
     pub(super) fn hash(&self, row: usize, nulls_equal: bool) -> Result<Option<u64>> {
@@ -512,21 +589,7 @@ impl Table {
         right: usize,
         key: usize,
     ) -> Result<std::cmp::Ordering> {
-        let (left_segment, left_row) = self.locate(left)?;
-        let (right_segment, right_row) = self.locate(right)?;
-        let left = self.segments.values[left_segment]
-            .batch
-            .keys
-            .values
-            .get(key)
-            .ok_or_else(|| failed("bound order key is absent"))?;
-        let right = self.segments.values[right_segment]
-            .batch
-            .keys
-            .values
-            .get(key)
-            .ok_or_else(|| failed("bound order key is absent"))?;
-        left.compare_at(left_row, right, right_row)
+        self.pair(left, right)?.compare(key)
     }
 
     pub(super) fn key_is_null(&self, row: usize, key: usize) -> Result<bool> {
@@ -552,15 +615,9 @@ impl Table {
         Ok((column, row))
     }
 
-    pub(super) fn raw_cell(&self, row: usize, key: usize) -> Result<Cell> {
-        let (column, row) = self.key(row, key)?;
-        column.raw_cell(row)
-    }
-
     pub(super) fn hash_key(&self, row: usize, key: usize) -> Result<Option<u64>> {
-        let (column, row) = self.key(row, key)?;
-        let mut hash = rustc_hash::FxHasher::default();
-        Ok(column.hash_into(row, &mut hash)?.then(|| hash.finish()))
+        let (batch, row) = self.locate_batch(row)?;
+        batch.hash_key(row, key)
     }
 
     pub(super) fn gather<'a>(

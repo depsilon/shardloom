@@ -56,6 +56,80 @@ fn rows(fixture: &Fixture, plan: &VortexRelationalPlan, expected: &[Value]) {
     }
 }
 
+#[test]
+fn text_order_and_extrema_need_no_hashes_but_shared_distinct_still_does() {
+    use vortex::array::arrays::VarBinViewArray;
+    for chunk in [1, 3] {
+        let fixture = Fixture::new(
+            single(
+                "value",
+                VarBinViewArray::from_iter_nullable_str([Some("東京"), None, Some("a"), Some("a")])
+                    .into_array(),
+            ),
+            chunk,
+        );
+        for distinct in [false, true] {
+            let mut expressions = vec![
+                expression("lo", Function::Min(column("value"))),
+                expression("hi", Function::Max(column("value"))),
+            ];
+            if distinct {
+                expressions.push(expression("n", Function::CountDistinct(column("value"))));
+            }
+            expressions.push(WindowExpression {
+                output_column: "rn".into(),
+                function: VortexRelationalWindowFunction::RowNumber,
+                partition_by: vec![],
+                order_by: vec![],
+                frame: None,
+            });
+            for expr in &mut expressions {
+                expr.order_by.push(OrderKey {
+                    column: column("value"),
+                    descending: false,
+                    nulls: Some(NullOrder::Last),
+                });
+            }
+            let plan = VortexRelationalPlan::Window(Box::new(Window {
+                input: fixture.scan(),
+                columns: vec![column("value")],
+                expressions,
+            }));
+            let expected = [Some("東京"), None, Some("a"), Some("a")]
+                .into_iter()
+                .zip([3, 4, 1, 2])
+                .map(|(value, rn)| {
+                    let mut row = json!({"value":value,"lo":"a","hi":"東京","rn":rn});
+                    if distinct {
+                        row["n"] = json!(2);
+                    }
+                    row
+                })
+                .collect::<Vec<_>>();
+            let resident = prepare_relational(&plan, policy()).unwrap();
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let result = resident
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            #[cfg(debug_assertions)]
+            {
+                let counts = observation.finish();
+                assert_eq!(counts.window_peer_comparisons, 0);
+                assert_eq!(counts.window_peer_records, 0);
+                assert_eq!(counts.variable_hash_slot_bytes > 0, distinct, "{counts:?}");
+                assert_eq!(counts.variable_hash_values > 0, distinct, "{counts:?}");
+            }
+            assert_eq!(json_rows(&result), expected);
+            let stored = ordered(&fixture, &plan);
+            let (actual, report) = complete(&stored, 2);
+            assert_eq!(actual, expected);
+            assert_eq!(report.ordered_window_peer_records, 0);
+        }
+    }
+}
+
 fn lists() -> ArrayRef {
     ListViewArray::try_new(
         PrimitiveArray::from_option_iter([Some(9i64), None, Some(-4)]).into_array(),

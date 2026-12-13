@@ -7,9 +7,9 @@ use crate::{
         logical_field_from_native_array,
         native_capacity::ReservedVec,
         native_payload,
-        native_relational_batch::{Batch, take_batch_with_policy},
+        native_relational_batch::{Batch, RowPair, take_batch_with_policy},
         native_relational_expression::parent_validity,
-        native_relational_order, native_relational_sort,
+        native_relational_order,
     },
     relational_query::VortexRelationalOrderKey,
     resident_session::NativeExecutionContext,
@@ -287,14 +287,10 @@ fn compare(
             });
         }
     }
+    let pair = RowPair::new(left, left_row, right, right_row);
     for (offset, key) in spec.order.iter().enumerate() {
         let index = offset + usize::from(paired);
-        let order = native_relational_sort::compare_key(
-            key,
-            left.key_is_null(left_row, index)?,
-            right.key_is_null(right_row, index)?,
-            || left.compare_key(left_row, right, right_row, index),
-        )?;
+        let order = pair.ordered(index, key.descending, key.nulls)?;
         if order != Ordering::Equal {
             return Ok(order);
         }
