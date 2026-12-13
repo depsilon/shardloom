@@ -172,6 +172,48 @@ def check_star(test):
                         _star_result(test, ctx, path, order, mode, amounts, keys)
 
 
+def _grouped_frame(probe, build):
+    return (probe.join(build, on="k", how="inner")
+            .select("bucket", "amount").group_by("bucket")
+            .agg("COUNT(*) AS hits", "SUM(amount) AS total").sort("bucket", nulls="last"))
+
+
+def check_wrapped_probe(test):
+    import shardloom as sl
+
+    for build in ("parquet", "arrow"):
+        with tempfile.TemporaryDirectory() as root, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            left, right = Path(root) / "f.vortex", Path(root) / f"d.{build}"
+            expected = _population(test, left, right, "rich")
+            fact, dimension = ctx.read(left), ctx.read(right)
+            renamed = fact.rename({"pad0": "renamed"})
+            # All stages preserve the fixture's rows. The scanner still needs
+            # the operands of expressions that can fail and unproved payloads.
+            for stage, probe, operands in (
+                ("rename", renamed, set()),
+                ("limit", fact.limit(8197), set()),
+                ("filter", fact.filter((sl.col("pad1") % 23) >= 0), {"pad1"}),
+                ("computed", fact.with_columns({"calculated": sl.col("pad1") + sl.col("pad2")}),
+                 {"pad1", "pad2"}),
+                ("pipeline", renamed.filter(sl.col("pad1") >= 0).limit(8197), set()),
+            ):
+                with test.subTest(build=build, stage=stage):
+                    result = _grouped_frame(probe, dimension).collect(check=True)
+                    test.assertFalse(result.fallback_attempted)
+                    test.assertEqual(result.to_arrow().to_pylist(), expected)
+                    get = result.envelope.field
+                    test.assertEqual(get("external_engine_invoked"), "false")
+                    scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                    test.assertEqual(len(scans), 1)
+                    test.assertCountEqual(scans[0]["projected_columns"],
+                                          {"k", "bucket", "amount", "label", "some_list"} | operands)
+                    test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
+                    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+                    test.assertEqual(work["chains_declined_representation"], 0)
+                    test.assertEqual(work["aggregate_rows"], sum(row["hits"] for row in expected))
+
+
 def check_surfaces(test):
     import shardloom as sl
     relation = test.native.Relation
@@ -184,9 +226,7 @@ def check_surfaces(test):
                 right = Path(root) / f"d.{build}"
                 expected = _population(test, left, right, shape)
                 hits = sum(row["hits"] for row in expected)
-                frame = (ctx.read(left).join(ctx.read(right), on="k", how="inner")
-                         .select("bucket", "amount").group_by("bucket")
-                         .agg("COUNT(*) AS hits", "SUM(amount) AS total").sort("bucket", nulls="last"))
+                frame = _grouped_frame(ctx.read(left), ctx.read(right))
                 typed = (relation.scan(str(left)).join(
                     relation.scan(str(right)), [("k", "k")],
                     [("left", "bucket", "bucket"), ("left", "amount", "amount")], kind="inner",

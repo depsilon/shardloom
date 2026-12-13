@@ -12,14 +12,14 @@ use std::collections::BTreeSet;
 use vortex::array::dtype::PType;
 
 // The streamed build is detached and validated in full when any batch input
-// participates. The probe never crosses that boundary. Its held file can use
-// the same selected-value proofs as a pair of prepared files.
+// participates. A single held probe keeps its proofs across the same unary
+// stages as a prepared pair. Neither a file reachable through some other
+// operator nor a subtree with another join qualifies for the mixed case.
 fn file_projection(left: &Node, right: &Node, right_owned: bool) -> (bool, bool) {
-    let prepared = prepared_path(left) && prepared_path(right);
-    (
-        prepared || (right_owned && direct_file(left).is_some()),
-        prepared,
-    )
+    let probe = prepared_path(left);
+    let pair = probe && prepared_path(right);
+    let mixed = right_owned && probe && provider::single_file(left).is_some();
+    (pair || mixed, pair)
 }
 
 impl Binder<'_> {

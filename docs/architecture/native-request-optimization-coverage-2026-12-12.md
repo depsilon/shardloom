@@ -65,7 +65,7 @@ put a Vortex probe opposite a private Parquet or Arrow IPC build. They add
 These checks compare complete results and executed scan fields.
 
 The [mixed join checks](../../shardloom-vortex/src/local_primitive_relational_source_demand_join_lifecycle_tests.rs)
-cover inner, left, right, full, semi and anti joins. A directly bound Vortex
+cover inner, left, right, full, semi and anti joins. A single held Vortex
 probe can drop a hidden integer after checking the source descriptor. The
 streamed build still validates its complete retained payload before matching.
 A hidden invalid float on a matched probe still fails. In the
@@ -73,6 +73,16 @@ A hidden invalid float on a matched probe still fails. In the
 the scan applies the customer filter on `active` and emits only `k` and
 `region`. The check inspects both the filter and the output fields on all
 five interfaces.
+
+The [wrapped probe cases](../../python/tests/native_join_selection_cases.py)
+exercise both mixed pairings. Previously a rename before the join made the
+same reader request all 14 fact fields again. A rename, a limit and a
+rename followed by a simple filter and limit now request five fields each.
+They keep the key, bucket, amount, text and list. A computed filter adds
+one operand and a computed projection adds two. The tests check the actual
+scan, aggregate updates and every output row. The Rust checks swap the
+names of an integer and a float, reject a selected nonfinite value and
+preserve the first expression error even on a probe with no matches.
 
 The second fixture has 4,351 rows. It covers two join orders, a simple
 predicate, a computed predicate and an unfiltered control. The two simple

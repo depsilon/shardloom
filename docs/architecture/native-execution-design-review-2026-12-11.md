@@ -135,8 +135,11 @@ retains all its selected and build-side validation obligations.
 
 The original correction removed the private child's unused output slots
 opposite a single prepared Vortex file. The [December 13 checks](native-request-optimization-coverage-2026-12-12.md#a-query-that-used-to-miss-the-optimization)
-also allow a directly bound Vortex probe to drop unused fields with an
-applicable source proof when the build accepts private demand. Keep the
+also allow a single held Vortex probe to drop unused fields with an
+applicable source proof when the build accepts private demand. Follow
+the same projection, filter and limit stages as for two prepared files.
+Stop at another join or an unsupported operation and keep each computed
+expression at its original stage. Keep the
 complete streamed build validation and all unproved selected-value checks.
 Reuse the binder's key, condition, computed-expression and row-carrier rules.
 No pushdown through caller-owned inputs, effect boundaries or unknown ownership.

@@ -146,31 +146,45 @@ fn parquet_join_demand_keeps_computed_projection_first_error_order() {
             .map(|name| (name.into(), column(name)))
             .to_vec();
         expressions.extend(failures);
-        join.right = VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
-            input: right.scan(&[], None),
-            expressions,
-        }));
-        let prepared = prepare(
-            &[&left, &right],
-            &aggregate(VortexRelationalPlan::Join(join), false),
-        );
-        let initial = prepared.snapshot().reserved_without_source_segment_cache();
-        let error = prepared
-            .collect_jsonl(&CancellationToken::default())
-            .err()
-            .unwrap()
-            .to_string();
+        let projected = |input| {
+            VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
+                input,
+                expressions: expressions.clone(),
+            }))
+        };
         let expected = if overflow_first {
             "overflow"
         } else {
             "division by zero"
         };
-        assert!(error.contains(expected), "{error}");
-        assert_eq!(prepared.snapshot().completed_executions, 0);
-        assert_eq!(
-            prepared.snapshot().reserved_without_source_segment_cache(),
-            initial
-        );
+        let check = |prepared: PreparedVortexRelational| {
+            let initial = prepared.snapshot().reserved_without_source_segment_cache();
+            let error = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .err()
+                .expect("unselected computations must still execute")
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(prepared.snapshot().completed_executions, 0);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
+        };
+        join.right = projected(right.scan(&[], None));
+        check(prepare(
+            &[&left, &right],
+            &aggregate(VortexRelationalPlan::Join(join.clone()), false),
+        ));
+
+        // Even a probe with no matches must run its expressions in order.
+        let fact = prepared_join_payload_fixture(&[99], &[1.]);
+        join.left = projected(fact.scan());
+        join.right = right.scan(&[], None);
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        for declaration in [plan.clone(), plan.compact_streaming()] {
+            check(prepare(&[&right], &declaration));
+        }
     }
 }
 
@@ -636,6 +650,65 @@ fn mixed_vortex_probe_narrows_only_proved_fields_and_keeps_validation() {
             assert_eq!(operation.snapshot().completed_executions, 0);
         } else {
             assert_eq!(json_rows(&result.unwrap()), [json!({"rows": 1})]);
+        }
+    }
+}
+
+#[test]
+fn mixed_vortex_probe_preserves_demand_and_validation_through_unary_stages() {
+    use crate::relational_query::VortexRelationalLimit;
+
+    let build = ParquetFixture::new();
+    // No consumer needs the private build's text page.
+    build.corrupt_chunk(0, 2);
+    for hidden in [1.5, f64::NAN] {
+        let fact = prepared_join_payload_fixture(&[1, 2, 99, 3], &[0., hidden, 2., 3.]);
+        let VortexRelationalPlan::Join(mut join) = joined(&build, &build, JoinKind::Inner) else {
+            unreachable!()
+        };
+        // Swapping the two payload names must not transfer the integer proof
+        // to the float. Keep the limit on the input side of the join.
+        let renamed = project(
+            fact.scan(),
+            &[("n", "n"), ("text", "other"), ("other", "text")],
+        );
+        join.left = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+            input: renamed,
+            offset: 0,
+            count: 3,
+        }));
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        for declaration in [plan.clone(), plan.compact_streaming()] {
+            let operation = prepare(&[&build], &declaration);
+            let initial = operation.snapshot().reserved_without_source_segment_cache();
+            let result = operation.collect_jsonl(&CancellationToken::default());
+            if hidden.is_nan() {
+                let error = result.err().expect("the selected hidden float must fail");
+                assert!(error.to_string().contains("finite"), "{error}");
+                assert_eq!(operation.snapshot().completed_executions, 0);
+            } else {
+                let result = result.unwrap();
+                assert_eq!(json_rows(&result), [json!({"rows":2})]);
+                let scans = &result.execution.native_io_certificate.file_scans.contracts;
+                assert_eq!(scans.len(), 1);
+                assert_eq!(
+                    scans[0].projected_columns.as_deref().unwrap(),
+                    ["n", "text"]
+                );
+                assert_eq!(
+                    result
+                        .execution
+                        .input
+                        .as_ref()
+                        .unwrap()
+                        .columnar_projected_columns,
+                    1
+                );
+            }
+            assert_eq!(
+                operation.snapshot().reserved_without_source_segment_cache(),
+                initial
+            );
         }
     }
 }

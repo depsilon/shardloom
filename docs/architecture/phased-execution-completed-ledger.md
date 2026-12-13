@@ -20,7 +20,7 @@ phase plan first.
 - [x] **Public request optimization and cleanup, December 13**
   — The [item 20 review](native-request-optimization-coverage-2026-12-12.md)
   covers the [#1737 changes](https://github.com/depsilon/shardloom/pull/1737)
-  through `abb9fb0f1` on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
+  on the [#1734 merge](https://github.com/depsilon/shardloom/pull/1734).
   It traces a request from binding to the scan, matched rows and result.
   For 8,197 fact rows, SQL changed from zero to 622 direct aggregate
   updates. A DataFrame projecting after the same join requested four
@@ -53,7 +53,7 @@ phase plan first.
     independently checks the recorded module path and digest. The 23
     Python harness groups completed with six opt-in DuckDB fixture skips.
     Production limits are unchanged.
-  - Local verification passed 3,414 workspace tests, 4,679 native Vortex
+  - At `abb9fb0f1`, local verification passed 3,414 workspace tests, 4,679 native Vortex
     tests with the same 42 manual exclusions and 1,670 CLI tests with
     three Windows-only exclusions. All seven CLI feature combinations,
     299 Python checks with plan observation, 13 output-window tests and
@@ -62,6 +62,11 @@ phase plan first.
     schema and delivery cases. Binary and wheel identities, all eight
     step logs and uninstall were verified. The local package dry run passed
     without the optional Conda or benchmark steps.
+  - The follow-up [mixed probe checks](../../python/tests/native_join_selection_cases.py)
+    reproduce ten cases where a rename, filter, projection or limit widened
+    the Vortex read. All ten now retain the required fields and return the
+    expected results with Parquet and Arrow IPC. All 16 Rust join lifecycle
+    tests pass, including hidden validation and error order.
   - The [next comparison](native-request-optimization-coverage-2026-12-12.md#when-to-compare-again)
     remains paused. Both original failed cases are preserved. No package
     was published. The broader item 20 and CG-1 through CG-23 remain open.

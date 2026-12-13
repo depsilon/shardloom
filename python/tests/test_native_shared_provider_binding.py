@@ -2724,6 +2724,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_surfaces
         check_surfaces(self)
 
+    def test_wrapped_mixed_join_preserves_source_demand_and_validation(self):
+        if __package__:
+            from .native_join_selection_cases import check_wrapped_probe
+        else:
+            from native_join_selection_cases import check_wrapped_probe
+        check_wrapped_probe(self)
+
     def test_hidden_join_columns_preserve_selected_and_complete_build_validation(self):
         import pyarrow.parquet as parquet
         import shardloom as sl
