@@ -360,7 +360,7 @@ impl ColumnarReader {
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(ResidentMemorySource, u64)>> {
-        self.last_batch_filter_satisfaction = super::BatchFilterSatisfaction::default();
+        self.last_batch_filter_satisfaction = super::SourceFilterSatisfaction::default();
         self.last_batch_selection = super::BatchRowSelection::Contiguous {
             first_row: 0,
             rows: 0,

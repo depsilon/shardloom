@@ -77,7 +77,7 @@ use super::{
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 use vortex::{
     array::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
@@ -103,8 +103,7 @@ pub(super) struct Measure {
     pub(super) input_ptype: Option<PType>,
     pub(super) decimal_source: Option<DecimalDType>,
     pub(super) decimal_output: Option<shardloom_core::decimal_output::DecimalOutput>,
-    pub(super) distinct_fields: Vec<(String, DType)>,
-    pub(super) distinct_names: Vec<String>,
+    pub(super) distinct_fields: Arc<[(String, DType)]>,
 }
 
 impl Measure {
@@ -123,8 +122,8 @@ impl Measure {
 }
 pub(super) struct Spec {
     pub(super) fields: Vec<(String, DType)>,
-    pub(super) groups: Vec<(String, DType)>,
-    pub(super) group_names: Vec<String>,
+    pub(super) groups: Arc<[(String, DType)]>,
+    pub(super) group_names: Arc<[String]>,
     pub(super) measures: Vec<Measure>,
 }
 
@@ -173,37 +172,6 @@ impl Spec {
                     _ => false,
                 }
         })
-    }
-
-    pub(super) fn try_clone_for_parallel_merge(&self) -> Option<std::sync::Arc<Self>> {
-        if !self.admits_parallel_range_merge() {
-            return None;
-        }
-        let measures = self
-            .measures
-            .iter()
-            .map(|measure| Measure {
-                function: measure.function,
-                column: measure.column.clone(),
-                secondary_column: measure.secondary_column.clone(),
-                quantile_level: None,
-                separator: measure.separator.clone(),
-                filter_column: measure.filter_column.clone(),
-                selection: None,
-                dtype: measure.dtype.clone(),
-                input_ptype: measure.input_ptype,
-                decimal_source: measure.decimal_source,
-                decimal_output: measure.decimal_output,
-                distinct_fields: measure.distinct_fields.clone(),
-                distinct_names: measure.distinct_names.clone(),
-            })
-            .collect();
-        Some(std::sync::Arc::new(Self {
-            fields: self.fields.clone(),
-            groups: self.groups.clone(),
-            group_names: self.group_names.clone(),
-            measures,
-        }))
     }
 
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -270,9 +238,57 @@ impl PreparedColumn<'_> {
     }
 }
 
-fn compute_canonical_slots(measures: &[Measure]) -> Option<Vec<usize>> {
-    let mut slots: Vec<usize> = (0..measures.len()).collect();
-    let mut shared = false;
+/// One frozen declaration for caller and range states. Only the measure state
+/// and owned input vary between ranges. A merge requires this exact binding.
+#[derive(Clone)]
+pub(super) struct Program {
+    spec: Arc<Spec>,
+    slots: Option<Arc<[usize]>>,
+    pub(super) mergeable: bool,
+}
+
+impl std::ops::Deref for Program {
+    type Target = Spec;
+
+    fn deref(&self) -> &Spec {
+        &self.spec
+    }
+}
+
+impl Program {
+    pub(super) fn new(spec: Spec) -> Self {
+        let slots = compute_canonical_slots(&spec.measures);
+        let mergeable = spec.admits_parallel_range_merge();
+        Self {
+            spec: Arc::new(spec),
+            slots,
+            mergeable,
+        }
+    }
+
+    /// Binding may fold aliases while this program still has a single owner.
+    /// Neither measure identity nor the merge proof depends on output names.
+    pub(super) fn unique_output_fields(&mut self) -> Option<&mut [(String, DType)]> {
+        Some(Arc::get_mut(&mut self.spec)?.fields.as_mut_slice())
+    }
+
+    pub(super) fn start(&self, memory: &LiveMemoryPool) -> Result<Aggregate<'static>> {
+        Aggregate::with_distinct_sets(
+            SharedRef::Shared(Arc::clone(&self.spec)),
+            memory,
+            true,
+            Some(self),
+        )
+    }
+}
+
+// The retained pair is always keyed by the internal group ordinal and value.
+// Ordinary measures do not need to allocate or carry these two strings.
+static DISTINCT_NAMES: std::sync::LazyLock<Arc<[String]>> =
+    std::sync::LazyLock::new(|| Arc::from([String::from("group"), String::from("value")]));
+
+fn compute_canonical_slots(measures: &[Measure]) -> Option<Arc<[usize]>> {
+    let mut slots: Option<Vec<usize>> = None;
     let is_shared_additive = |measure: &Measure| {
         matches!(measure.function, Function::Sum | Function::Avg)
             && measure.column.is_some()
@@ -298,30 +314,27 @@ fn compute_canonical_slots(measures: &[Measure]) -> Option<Vec<usize>> {
         let current = &measures[idx];
         if is_shared_additive(current) {
             if let Some(canonical) = (0..idx).find(|&prev| {
-                slots[prev] == prev
+                slots.as_ref().is_none_or(|slots| slots[prev] == prev)
                     && is_shared_additive(&measures[prev])
                     && measures[prev].column == current.column
                     && measures[prev].filter_column == current.filter_column
                     && measures[prev].input_ptype == current.input_ptype
             }) {
-                slots[idx] = canonical;
-                shared = true;
+                slots.get_or_insert_with(|| (0..measures.len()).collect())[idx] = canonical;
             }
         } else if is_shared_count_distinct(current)
             && let Some(canonical) = (0..idx).find(|&prev| {
-                slots[prev] == prev
+                slots.as_ref().is_none_or(|slots| slots[prev] == prev)
                     && is_shared_count_distinct(&measures[prev])
                     && measures[prev].column == current.column
                     && measures[prev].filter_column == current.filter_column
                     && measures[prev].distinct_fields == current.distinct_fields
-                    && measures[prev].distinct_names == current.distinct_names
             })
         {
-            slots[idx] = canonical;
-            shared = true;
+            slots.get_or_insert_with(|| (0..measures.len()).collect())[idx] = canonical;
         }
     }
-    shared.then_some(slots)
+    slots.map(Arc::from)
 }
 
 pub(super) struct Aggregate<'a> {
@@ -331,7 +344,8 @@ pub(super) struct Aggregate<'a> {
     compact: Option<compact::Table>,
     specialize: bool,
     distinct: ReservedVec<Option<RowSet<'a>>>,
-    canonical_slots: Option<Vec<usize>>,
+    canonical_slots: Option<Arc<[usize]>>,
+    mergeable: bool,
     nested_extrema: Option<ReservedVec<Option<NativeExtreme>>>,
     decimal_totals: Option<ReservedVec<native_decimal_reduce::Total>>,
     decimal_width: usize,
@@ -343,18 +357,7 @@ pub(super) struct Aggregate<'a> {
 
 impl<'a> Aggregate<'a> {
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
-        Self::with_distinct_sets(SharedRef::Borrowed(spec), memory, true, false)
-    }
-
-    pub(super) fn new_for_execution(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
-        Self::with_distinct_sets(SharedRef::Borrowed(spec), memory, true, true)
-    }
-
-    pub(super) fn new_shared(
-        spec: std::sync::Arc<Spec>,
-        memory: &LiveMemoryPool,
-    ) -> Result<Aggregate<'static>> {
-        Aggregate::with_distinct_sets(SharedRef::Shared(spec), memory, true, true)
+        Self::with_distinct_sets(SharedRef::Borrowed(spec), memory, true, None)
     }
 
     /// The source lifecycle proves exact cardinality before this scalar update.
@@ -383,7 +386,7 @@ impl<'a> Aggregate<'a> {
         if !spec.group_names.is_empty() || !spec.groups.is_empty() {
             return Err(failed("ordered reducer requires one scalar group"));
         }
-        Self::with_distinct_sets(SharedRef::Borrowed(spec), memory, false, false)
+        Self::with_distinct_sets(SharedRef::Borrowed(spec), memory, false, None)
     }
 
     fn canonical_slot(&self, index: usize) -> usize {
@@ -400,13 +403,9 @@ impl<'a> Aggregate<'a> {
         spec: SharedRef<'a, Spec>,
         memory: &LiveMemoryPool,
         track_distinct: bool,
-        enable_canonical: bool,
+        program: Option<&Program>,
     ) -> Result<Self> {
-        let canonical_slots = if enable_canonical {
-            compute_canonical_slots(&spec.measures)
-        } else {
-            None
-        };
+        let canonical_slots = program.and_then(|binding| binding.slots.clone());
         let mut states = ReservedVec::new(memory)?;
         let groups = if spec.group_names.is_empty() {
             states.reserve(spec.measures.len())?;
@@ -415,15 +414,11 @@ impl<'a> Aggregate<'a> {
             }
             None
         } else {
-            let group_fields = std::sync::Arc::<[(String, DType)]>::from(spec.groups.as_slice());
-            let group_names = std::sync::Arc::<[String]>::from(spec.group_names.as_slice());
-            Some(match &spec {
-                SharedRef::Borrowed(borrowed) => {
-                    let _ = (group_fields, group_names);
-                    RowSet::new(&borrowed.groups, &borrowed.group_names, memory)?
-                }
-                SharedRef::Shared(_) => RowSet::new_shared(group_fields, group_names, memory)?,
-            })
+            Some(RowSet::new_shared(
+                Arc::clone(&spec.groups),
+                Arc::clone(&spec.group_names),
+                memory,
+            )?)
         };
         let mut distinct = ReservedVec::new(memory)?;
         distinct.reserve(spec.measures.len())?;
@@ -433,18 +428,11 @@ impl<'a> Aggregate<'a> {
                 .is_none_or(|slots| slots[measure_index] == measure_index);
             distinct.values.push(
                 if track_distinct && measure.function.is_distinct() && is_leader {
-                    Some(match &spec {
-                        SharedRef::Borrowed(borrowed) => RowSet::new(
-                            &borrowed.measures[measure_index].distinct_fields,
-                            &borrowed.measures[measure_index].distinct_names,
-                            memory,
-                        )?,
-                        SharedRef::Shared(_) => RowSet::new_shared(
-                            std::sync::Arc::from(measure.distinct_fields.as_slice()),
-                            std::sync::Arc::from(measure.distinct_names.as_slice()),
-                            memory,
-                        )?,
-                    })
+                    Some(RowSet::new_shared(
+                        Arc::clone(&measure.distinct_fields),
+                        Arc::clone(&DISTINCT_NAMES),
+                        memory,
+                    )?)
                 } else {
                     None
                 },
@@ -490,6 +478,7 @@ impl<'a> Aggregate<'a> {
             specialize: true,
             distinct,
             canonical_slots,
+            mergeable: program.is_some_and(|binding| binding.mergeable),
             nested_extrema,
             decimal_totals,
             decimal_width,
@@ -515,7 +504,12 @@ impl<'a> Aggregate<'a> {
         batch_rows: usize,
     ) -> Result<u64> {
         context.check_cancelled()?;
-        if !self.spec.admits_parallel_range_merge() {
+        if !matches!((&self.spec, &other.spec),
+            (SharedRef::Shared(target), SharedRef::Shared(source)) if Arc::ptr_eq(target, source)
+        ) {
+            return Err(failed("partial states must use the same bound aggregate"));
+        }
+        if !self.mergeable || !other.mergeable {
             return Err(failed(
                 "aggregate specification does not admit contiguous-range state merge",
             ));
@@ -589,36 +583,33 @@ impl<'a> Aggregate<'a> {
         }
         // Distinct state keys embed worker-local group ordinals. Retain one
         // charged map until their exact sets have been unioned in global order.
-        let mut distinct_group_mapping = spec
+        let keep_mapping = spec
             .measures
             .iter()
-            .any(|measure| measure.function == Function::CountDistinct)
-            .then(|| ReservedVec::new(context.memory()))
-            .transpose()?;
+            .any(|measure| measure.function == Function::CountDistinct);
         let mut mapped = ReservedVec::new(context.memory())?;
-        for (batch_start, batch) in other_groups.table().batches() {
+        for batch in other_groups.indexed_batches()? {
+            let batch_start = batch.start();
             context.check_cancelled()?;
+            if !keep_mapping {
+                mapped.values.clear();
+            }
+            let prior = mapped.values.len();
             self.groups
                 .as_mut()
                 .ok_or_else(|| failed("grouped target rows absent during merge"))?
                 .intern_merged_batch(
                     batch,
-                    other_groups.index(),
-                    batch_start,
                     context,
                     batch_rows,
-                    &mut mapped,
+                    (!spec.measures.is_empty()).then_some(&mut mapped),
                 )?;
-            if let Some(mapping) = &mut distinct_group_mapping {
-                mapping.reserve(mapped.values.len())?;
-                mapping.values.extend_from_slice(&mapped.values);
-            }
             if spec.measures.is_empty() {
                 continue;
             }
             let total_groups = self.groups.as_ref().map_or(0, RowSet::rows);
             self.reserve_states_for_merged(total_groups, context)?;
-            for (local_row, &target_group) in mapped.values.iter().enumerate() {
+            for (local_row, &target_group) in mapped.values[prior..].iter().enumerate() {
                 if local_row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
@@ -664,8 +655,8 @@ impl<'a> Aggregate<'a> {
                 }
             }
         }
-        if let Some(mapping) = &distinct_group_mapping {
-            distinct_merge::merge_grouped(self, &other, &mapping.values, context, batch_rows)?;
+        if keep_mapping {
+            distinct_merge::merge_grouped(self, &other, &mapped.values, context, batch_rows)?;
         }
         context.check_cancelled().map(|()| other_count)
     }
@@ -821,6 +812,21 @@ impl<'a> Aggregate<'a> {
         batch_rows: usize,
     ) -> Result<()> {
         self.consume_inner(array, context, batch_rows, true)
+    }
+
+    /// Ordinary and range-local producers honor the same bound ordering proof.
+    pub(super) fn consume_batch(
+        &mut self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        count_partial: bool,
+    ) -> Result<()> {
+        if count_partial {
+            self.consume_reordered_count(array, context, batch_rows)
+        } else {
+            self.consume(array, context, batch_rows)
+        }
     }
 
     /// Only an immediate total sort consumer may change first-seen group order.
@@ -1463,7 +1469,7 @@ impl<'a> Aggregate<'a> {
             columns.reserve(self.spec.fields.len())?;
             if let Some(groups) = &self.groups {
                 let gather = groups.gather(&rows.values, context)?;
-                for (name, dtype) in &self.spec.groups {
+                for (name, dtype) in self.spec.groups.iter() {
                     columns.values.push(gather.column(name, dtype, context)?);
                 }
             }
@@ -1771,57 +1777,51 @@ fn accumulate_distinct(
     batch_rows: usize,
     consume: &mut dyn FnMut(usize, Option<Cell>) -> Result<()>,
 ) -> Result<()> {
-    let mut rows = ReservedVec::new(context.memory())?;
-    rows.reserve(groups.len())?;
-    for row in 0..groups.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if !values.is_null(row)? {
-            rows.values.push(row);
-        }
+    if groups.len() != values.len() || column.len() != values.len() {
+        return Err(failed("distinct measure and group lengths differ"));
     }
-    if rows.values.is_empty() {
-        return Ok(());
-    }
-    let group_slice = match groups {
-        GroupOrdinals::Scalar(_) => None,
-        GroupOrdinals::Grouped(ordinals) => Some(ordinals.values.as_slice()),
+    let distinct_rows = super::native_relational_rows::DistinctMeasureRows {
+        measure_column: column,
+        measure_values: values,
+        group_at: |row| Ok((groups.at(row), None)),
     };
-    let distinct_rows = super::native_relational_rows::DistinctMeasureRows::new(
-        group_slice,
-        column,
-        values,
-        &rows.values,
-    );
-    distinct.insert_rows(
+    insert_distinct_rows(
+        distinct,
         &distinct_rows,
+        observe_values,
         context,
         batch_rows,
-        Some(&mut |array| {
-            let groups = keys(&logical_field_from_native_array(&array, "group")?, context)?;
-            let values = observe_values
-                .then(|| keys(&logical_field_from_native_array(&array, "value")?, context))
-                .transpose()?;
-            for row in 0..array.len() {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                let Cell::NonnegativeInteger(group) = groups.cell(row)? else {
-                    return Err(failed("distinct group ordinal is invalid"));
-                };
-                consume(
-                    usize::try_from(group).map_err(vortex_error)?,
-                    values
-                        .as_ref()
-                        .map(|values| values.raw_cell(row))
-                        .transpose()?,
-                )?;
+        consume,
+    )
+}
+
+/// Apply only newly retained pairs to the accumulator. Both input and
+/// remapped partials borrow the keys prepared during publication.
+fn insert_distinct_rows(
+    distinct: &mut RowSet<'_>,
+    rows: &impl super::native_relational_rows::Rows,
+    observe_values: bool,
+    context: &NativeExecutionContext<'_>,
+    batch_rows: usize,
+    consume: &mut dyn FnMut(usize, Option<Cell>) -> Result<()>,
+) -> Result<()> {
+    distinct.insert_rows(rows, context, batch_rows, &mut |batch| {
+        let groups = batch.key(0)?;
+        let values = observe_values.then(|| batch.key(1)).transpose()?;
+        for row in 0..batch.array.len() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
             }
-            Ok(())
-        }),
-    )?;
-    Ok(())
+            let Cell::NonnegativeInteger(group) = groups.cell(row)? else {
+                return Err(failed("distinct group ordinal is invalid"));
+            };
+            consume(
+                usize::try_from(group).map_err(vortex_error)?,
+                values.map(|values| values.raw_cell(row)).transpose()?,
+            )?;
+        }
+        Ok(())
+    })
 }
 
 fn update_distinct(
@@ -2157,8 +2157,7 @@ mod ownership_tests {
             decimal_source: None,
             input_ptype: None,
             decimal_output: None,
-            distinct_fields: vec![],
-            distinct_names: vec![],
+            distinct_fields: Arc::default(),
         };
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
@@ -2283,13 +2282,12 @@ mod track_a_merge_tests {
                     input_ptype: Some(PType::F64),
                     decimal_source: None,
                     decimal_output: None,
-                    distinct_fields: vec![],
-                    distinct_names: vec![],
+                    distinct_fields: Arc::default(),
                 };
-                let scalar_spec = std::sync::Arc::new(Spec {
+                let scalar_spec = Program::new(Spec {
                     fields: vec![("ext".into(), float_dtype.clone())],
-                    groups: vec![],
-                    group_names: vec![],
+                    groups: Arc::default(),
+                    group_names: Arc::default(),
                     measures: vec![mk_measure()],
                 });
                 let batch_from = |value: f64| {
@@ -2309,8 +2307,8 @@ mod track_a_merge_tests {
                     .with_native_execution_context(&CancellationToken::default(), |context| {
                         let b0 = batch_from(f64::from_bits(first_bits));
                         let b1 = batch_from(f64::from_bits(second_bits));
-                        let mut a0 = Aggregate::new_shared(scalar_spec.clone(), context.memory())?;
-                        let mut a1 = Aggregate::new_shared(scalar_spec.clone(), context.memory())?;
+                        let mut a0 = scalar_spec.start(context.memory())?;
+                        let mut a1 = scalar_spec.start(context.memory())?;
                         a0.consume(&b0, context, 1024)?;
                         a1.consume(&b1, context, 1024)?;
                         a0.merge_from(a1, context, 1024)?;
@@ -2320,7 +2318,7 @@ mod track_a_merge_tests {
                             .unwrap();
                         assert_eq!(actual.to_bits(), first_bits);
 
-                        let grouped_spec = std::sync::Arc::new(Spec {
+                        let grouped_spec = Program::new(Spec {
                             fields: vec![
                                 (
                                     "g".into(),
@@ -2331,12 +2329,13 @@ mod track_a_merge_tests {
                             groups: vec![(
                                 "g".into(),
                                 DType::Primitive(PType::I64, Nullability::NonNullable),
-                            )],
-                            group_names: vec!["g".into()],
+                            )]
+                            .into(),
+                            group_names: vec!["g".into()].into(),
                             measures: vec![mk_measure()],
                         });
-                        let mut g0 = Aggregate::new_shared(grouped_spec.clone(), context.memory())?;
-                        let mut g1 = Aggregate::new_shared(grouped_spec, context.memory())?;
+                        let mut g0 = grouped_spec.start(context.memory())?;
+                        let mut g1 = grouped_spec.start(context.memory())?;
                         g0.consume(&b0, context, 1024)?;
                         g1.consume(&b1, context, 1024)?;
                         g0.merge_from(g1, context, 1024)?;
@@ -2371,10 +2370,9 @@ mod track_a_merge_tests {
             input_ptype: None,
             decimal_source: Some(src),
             decimal_output: None,
-            distinct_fields: vec![],
-            distinct_names: vec![],
+            distinct_fields: Arc::default(),
         };
-        let grouped_spec = std::sync::Arc::new(Spec {
+        let grouped_spec = Program::new(Spec {
             fields: vec![
                 (
                     "g".into(),
@@ -2386,17 +2384,18 @@ mod track_a_merge_tests {
             groups: vec![(
                 "g".into(),
                 DType::Primitive(PType::I64, Nullability::NonNullable),
-            )],
-            group_names: vec!["g".into()],
+            )]
+            .into(),
+            group_names: vec!["g".into()].into(),
             measures: vec![
                 mk_measure(Function::Sum, sum_out.clone()),
                 mk_measure(Function::Avg, avg_out.clone()),
             ],
         });
-        let scalar_spec = std::sync::Arc::new(Spec {
+        let scalar_spec = Program::new(Spec {
             fields: vec![("s".into(), sum_out.clone()), ("a".into(), avg_out.clone())],
-            groups: vec![],
-            group_names: vec![],
+            groups: Arc::default(),
+            group_names: Arc::default(),
             measures: vec![
                 mk_measure(Function::Sum, sum_out),
                 mk_measure(Function::Avg, avg_out),
@@ -2426,15 +2425,15 @@ mod track_a_merge_tests {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 // Grouped: empty <- b0 <- empty <- b1 vs serial(b0, b1).
-                let mut serial = Aggregate::new_shared(grouped_spec.clone(), context.memory())?;
+                let mut serial = grouped_spec.start(context.memory())?;
                 serial.consume(&b0, context, 1024)?;
                 serial.consume(&b1, context, 1024)?;
 
-                let mut par = Aggregate::new_shared(grouped_spec.clone(), context.memory())?;
-                let mut w0 = Aggregate::new_shared(grouped_spec.clone(), context.memory())?;
+                let mut par = grouped_spec.start(context.memory())?;
+                let mut w0 = grouped_spec.start(context.memory())?;
                 w0.consume(&b0, context, 1024)?;
-                let w_empty = Aggregate::new_shared(grouped_spec.clone(), context.memory())?;
-                let mut w1 = Aggregate::new_shared(grouped_spec, context.memory())?;
+                let w_empty = grouped_spec.start(context.memory())?;
+                let mut w1 = grouped_spec.start(context.memory())?;
                 w1.consume(&b1, context, 1024)?;
                 par.merge_from(w0, context, 1024)?;
                 par.merge_from(w_empty, context, 1024)?;
@@ -2448,15 +2447,14 @@ mod track_a_merge_tests {
                 }
 
                 // Scalar: b0 <- b1 vs serial(b0, b1).
-                let mut scalar_serial =
-                    Aggregate::new_shared(scalar_spec.clone(), context.memory())?;
+                let mut scalar_serial = scalar_spec.start(context.memory())?;
                 scalar_serial.consume(&b0, context, 1024)?;
                 scalar_serial.consume(&b1, context, 1024)?;
-                let mut s0 = Aggregate::new_shared(scalar_spec.clone(), context.memory())?;
+                let mut s0 = scalar_spec.start(context.memory())?;
                 s0.consume(&b0, context, 1024)?;
-                let mut s1 = Aggregate::new_shared(scalar_spec.clone(), context.memory())?;
+                let mut s1 = scalar_spec.start(context.memory())?;
                 s1.consume(&b1, context, 1024)?;
-                let s_empty = Aggregate::new_shared(scalar_spec, context.memory())?;
+                let s_empty = scalar_spec.start(context.memory())?;
                 s0.merge_from(s1, context, 1024)?;
                 s0.merge_from(s_empty, context, 1024)?;
                 for col in 0..2 {
@@ -2475,7 +2473,7 @@ mod track_a_merge_tests {
     #[allow(clippy::cast_precision_loss)]
     fn merge_from_falls_back_to_restore_on_typed_compact_i128_overflow() {
         let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
-        let spec = std::sync::Arc::new(Spec {
+        let spec = Program::new(Spec {
             fields: vec![
                 (
                     "g".into(),
@@ -2489,8 +2487,9 @@ mod track_a_merge_tests {
             groups: vec![(
                 "g".into(),
                 DType::Primitive(PType::I64, Nullability::NonNullable),
-            )],
-            group_names: vec!["g".into()],
+            )]
+            .into(),
+            group_names: vec!["g".into()].into(),
             measures: vec![Measure {
                 function: Function::Sum,
                 column: Some("n".into()),
@@ -2503,8 +2502,7 @@ mod track_a_merge_tests {
                 input_ptype: Some(PType::I64),
                 decimal_source: None,
                 decimal_output: None,
-                distinct_fields: vec![],
-                distinct_names: vec![],
+                distinct_fields: Arc::default(),
             }],
         });
         let batch = StructArray::try_new(
@@ -2520,8 +2518,8 @@ mod track_a_merge_tests {
         .into_array();
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
-                let mut left = Aggregate::new_shared(spec.clone(), context.memory())?;
-                let mut right = Aggregate::new_shared(spec, context.memory())?;
+                let mut left = spec.start(context.memory())?;
+                let mut right = spec.start(context.memory())?;
                 left.consume(&batch, context, 1024)?;
                 right.consume(&batch, context, 1024)?;
                 assert!(left.compact.is_some());

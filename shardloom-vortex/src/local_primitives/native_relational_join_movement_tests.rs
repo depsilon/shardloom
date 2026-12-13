@@ -196,14 +196,13 @@ fn aggregate_spec(case: Case) -> aggregate::Spec {
                 input_ptype: (!count).then_some(PType::I64),
                 decimal_source: None,
                 decimal_output: None,
-                distinct_fields: vec![],
-                distinct_names: vec![],
+                distinct_fields: std::sync::Arc::default(),
             }
         })
         .collect();
     aggregate::Spec {
         group_names: groups.iter().map(|(name, _)| name.clone()).collect(),
-        groups,
+        groups: groups.into(),
         fields,
         measures,
     }

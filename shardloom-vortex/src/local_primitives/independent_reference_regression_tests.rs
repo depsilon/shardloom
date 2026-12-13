@@ -215,8 +215,12 @@ fn independent_relational_integer_totals_preserve_cross_batch_residues_and_float
             ]);
             let spec = Spec {
                 fields,
-                group_names: if grouped { vec!["key".into()] } else { vec![] },
-                groups,
+                group_names: if grouped {
+                    vec!["key".into()].into()
+                } else {
+                    std::sync::Arc::default()
+                },
+                groups: groups.into(),
                 measures: [SimpleAggregateFunction::Sum, SimpleAggregateFunction::Avg]
                     .into_iter()
                     .map(|function| Measure {
@@ -231,8 +235,7 @@ fn independent_relational_integer_totals_preserve_cross_batch_residues_and_float
                         decimal_source: None,
                         input_ptype: None,
                         decimal_output: None,
-                        distinct_fields: vec![],
-                        distinct_names: vec![],
+                        distinct_fields: std::sync::Arc::default(),
                     })
                     .collect(),
             };

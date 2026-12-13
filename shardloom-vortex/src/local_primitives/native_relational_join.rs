@@ -6,7 +6,7 @@ use super::{
     native_relational_batch::{Batch, Table, failed, index_array, take_column},
     native_relational_expression::Expression,
     native_relational_index::RowIndex,
-    native_relational_set::RowSet,
+    native_relational_set::{RowSet, SharedRef},
     result_batch, vortex_error,
 };
 use crate::{
@@ -23,6 +23,7 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[derive(Clone)]
 pub(super) struct Spec {
     pub(super) kind: Kind,
     /// When present, the last key is ordered and preceding keys partition it.
@@ -35,31 +36,7 @@ pub(super) struct Spec {
     /// Prepared inputs preserve checks for every declared selected column.
     /// This mask controls only which checked payloads reach the consumer.
     pub(super) retained: Option<Vec<bool>>,
-    pub(super) condition: Option<Condition>,
-}
-
-impl Spec {
-    pub(super) fn try_clone_for_parallel(&self) -> Option<Self> {
-        let condition = match &self.condition {
-            Some(condition) => Some(Condition {
-                expression: condition.expression.try_clone_for_parallel()?,
-                fields: condition.fields.clone(),
-                columns: condition.columns.clone(),
-            }),
-            None => None,
-        };
-        Some(Self {
-            kind: self.kind,
-            asof: self.asof,
-            left_keys: self.left_keys.clone(),
-            right_keys: self.right_keys.clone(),
-            right_key_fields: self.right_key_fields.clone(),
-            fields: self.fields.clone(),
-            columns: self.columns.clone(),
-            retained: self.retained.clone(),
-            condition,
-        })
-    }
+    pub(super) condition: Option<std::sync::Arc<Condition>>,
 }
 
 pub(super) struct Condition {
@@ -74,6 +51,9 @@ pub(super) mod asof;
 mod condition;
 #[path = "native_relational_join_integer.rs"]
 mod integer;
+#[path = "native_relational_join_matched_rows.rs"]
+mod matched_rows;
+use matched_rows::MatchedRows;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
 #[cfg(feature = "vortex-write")]
@@ -81,165 +61,24 @@ mod matches;
 pub(super) mod spill;
 
 pub(super) struct Join<'a> {
-    spec: &'a Spec,
+    spec: SharedRef<'a, Spec>,
     right: Table,
     index: RowIndex,
-    matched: ReservedVec<bool>,
+    matched: Option<MatchedRows>,
     membership: Option<RowSet<'a>>,
     build_finished: bool,
     integer: integer::State,
 }
 
-pub(in crate::local_primitives) struct SealedJoin {
-    spec: Spec,
-    right: Table,
-    index: RowIndex,
-    matched: ReservedVec<bool>,
-    membership: Option<RowSet<'static>>,
-    integer: integer::State,
-}
-
-impl SealedJoin {
-    pub(in crate::local_primitives) fn new_worker_matched(
-        &self,
-        memory: &LiveMemoryPool,
-    ) -> Result<Option<ReservedVec<bool>>> {
-        let len = self.matched.values.len();
-        if len == 0 {
-            return Ok(None);
-        }
-        let mut matched = ReservedVec::new(memory)?;
-        matched.reserve(len)?;
-        matched.values.resize(len, false);
-        Ok(Some(matched))
-    }
-
-    pub(in crate::local_primitives) fn merge_matched(&mut self, worker: &[bool]) -> Result<()> {
-        if worker.len() != self.matched.values.len() {
-            return Err(failed("parallel join worker matched length mismatch"));
-        }
-        for (dst, &src) in self.matched.values.iter_mut().zip(worker) {
-            *dst |= src;
-        }
-        Ok(())
-    }
-
-    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    pub(in crate::local_primitives) fn consume_serial(
-        &mut self,
-        array: ArrayRef,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<u64> {
-        if batch_rows == 0 {
-            return Err(failed("output batch rows must be positive"));
-        }
-        let left = Batch::new(array, &self.spec.left_keys, context)?;
-        let matched_out =
-            (!self.matched.values.is_empty()).then_some(self.matched.values.as_mut_slice());
-        if self.spec.condition.is_some() {
-            return condition::consume_condition_with(
-                &self.spec,
-                &self.right,
-                &self.index,
-                matched_out,
-                &left,
-                context,
-                batch_rows,
-                consume,
-            );
-        }
-        consume_equijoin_with(
-            &self.spec,
-            &self.right,
-            &self.index,
-            self.membership.as_ref(),
-            &self.integer,
-            matched_out,
-            &left,
-            context,
-            batch_rows,
-            consume,
-        )
-    }
-
-    pub(in crate::local_primitives) fn consume_sealed(
-        &self,
-        array: ArrayRef,
-        matched_out: Option<&mut [bool]>,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<u64> {
-        if batch_rows == 0 {
-            return Err(failed("output batch rows must be positive"));
-        }
-        if let Some(matched) = matched_out.as_deref()
-            && matched.len() != self.matched.values.len()
-        {
-            return Err(failed("parallel join worker matched length mismatch"));
-        }
-        let left = Batch::new(array, &self.spec.left_keys, context)?;
-        if self.spec.condition.is_some() {
-            return condition::consume_condition_with(
-                &self.spec,
-                &self.right,
-                &self.index,
-                matched_out,
-                &left,
-                context,
-                batch_rows,
-                consume,
-            );
-        }
-        consume_equijoin_with(
-            &self.spec,
-            &self.right,
-            &self.index,
-            self.membership.as_ref(),
-            &self.integer,
-            matched_out,
-            &left,
-            context,
-            batch_rows,
-            consume,
-        )
-    }
-
-    pub(in crate::local_primitives) fn finish(
-        &self,
-        context: &NativeExecutionContext<'_>,
-        batch_rows: usize,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<u64> {
-        finish_outer(
-            &self.spec,
-            &self.right,
-            &self.matched.values,
-            context,
-            batch_rows,
-            consume,
-        )
-    }
-
-    pub(in crate::local_primitives) fn join_work(
-        &self,
-    ) -> Result<shardloom_core::native_join_work::NativeJoinWork> {
-        match &self.membership {
-            Some(membership) => membership.join_work(),
-            None => self.index.join_work(),
-        }
-    }
-}
-
 impl<'a> Join<'a> {
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
-            spec,
+            spec: SharedRef::Borrowed(spec),
             right: Table::new(memory)?,
             index: RowIndex::new(memory)?,
-            matched: ReservedVec::new(memory)?,
+            matched: matches!(spec.kind, Kind::Right | Kind::Full)
+                .then(|| MatchedRows::new(memory))
+                .transpose()?,
             build_finished: false,
             integer: integer::State::default(),
             membership: (spec.short_circuit()
@@ -274,18 +113,19 @@ impl<'a> Join<'a> {
             return context.check_cancelled();
         }
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
-        let keep_matches = matches!(self.spec.kind, Kind::Right | Kind::Full);
-        if keep_matches {
-            self.matched.reserve(batch.array.len())?;
+        if let Some(matched) = &mut self.matched {
+            let rows = self
+                .right
+                .rows()
+                .checked_add(batch.array.len())
+                .ok_or_else(|| failed("join build cardinality overflow"))?;
+            matched.grow(rows)?;
         }
         let rows = self.right.push(batch)?;
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
             counts.join_retained_right_rows += (rows.end - rows.start) as u64;
         });
-        if keep_matches {
-            self.matched.values.resize(rows.end, false);
-        }
         if !self.spec.right_keys.is_empty() && !rows.is_empty() {
             let (batch, _) = self.right.locate_batch(rows.start)?;
             for row in rows.clone() {
@@ -309,33 +149,36 @@ impl<'a> Join<'a> {
         context.check_cancelled()
     }
 
-    pub(super) fn try_into_sealed_parallel(
+    /// Only ownership changes at a range boundary. The completed index,
+    /// payload, match state and admitted condition remain the same objects.
+    pub(super) fn into_shared(
         mut self,
         left_fields: &[(String, DType)],
         context: &NativeExecutionContext<'_>,
-    ) -> Result<std::result::Result<SealedJoin, Self>> {
+    ) -> Result<Join<'static>> {
         self.finish_build(context)?;
-        let Some(spec) = self.spec.try_clone_for_parallel() else {
-            return Ok(Err(self));
-        };
         if self.spec.condition.is_none() {
             self.integer.prepare_from_fields(
-                &spec,
+                &self.spec,
                 &self.right,
                 &self.index,
                 left_fields,
                 context,
             )?;
         }
-        let membership = self.membership.map(RowSet::into_shared);
-        Ok(Ok(SealedJoin {
-            spec,
+        let spec = match self.spec {
+            SharedRef::Borrowed(spec) => std::sync::Arc::new(spec.clone()),
+            SharedRef::Shared(spec) => spec,
+        };
+        Ok(Join {
+            spec: SharedRef::Shared(spec),
             right: self.right,
             index: self.index,
             matched: self.matched,
-            membership,
+            membership: self.membership.map(RowSet::into_shared),
             integer: self.integer,
-        }))
+            build_finished: true,
+        })
     }
 
     pub(super) fn finish_build(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
@@ -356,6 +199,18 @@ impl<'a> Join<'a> {
         &self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Vec<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+        self.probe_filters_for(self.spec.left_keys.iter(), true, context)
+    }
+
+    /// Use the consumer's bound input names in key order. An output alias
+    /// or an unused membership representation cannot change the probe.
+    pub(super) fn probe_filters_for<'k>(
+        &self,
+        keys: impl ExactSizeIterator<Item = &'k String>,
+        need_bloom: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Vec<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
+        debug_assert_eq!(keys.len(), self.spec.left_keys.len());
         let (table, index) = match &self.membership {
             Some(membership) => (membership.table(), membership.index()),
             None => (&self.right, &self.index),
@@ -363,7 +218,8 @@ impl<'a> Join<'a> {
         super::native_relational_probe_filter::build_probe_filters(
             self.spec.kind,
             self.spec.asof.is_some(),
-            &self.spec.left_keys,
+            keys,
+            need_bloom,
             table,
             index,
             context,
@@ -389,24 +245,145 @@ impl<'a> Join<'a> {
         }
         self.finish_build(context)?;
         let left = Batch::new(array, &self.spec.left_keys, context)?;
-        if self.spec.condition.is_some() {
-            return self.consume_condition(&left, context, batch_rows, consume);
+        // Serial execution can use the actual first probe representation.
+        if self.spec.condition.is_none() {
+            self.integer
+                .prepare_once(&self.spec, &self.right, &self.index, &left, context)?;
         }
-        // Required probe keys and pair buffers precede optional lookup state.
-        self.integer
-            .prepare_once(self.spec, &self.right, &self.index, &left, context)?;
-        consume_equijoin_with(
-            self.spec,
+        self.probe(&left, context, batch_rows, consume)
+    }
+
+    pub(super) fn consume_shared(
+        &self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<u64> {
+        if !self.build_finished || batch_rows == 0 {
+            return Err(failed(
+                "shared join requires a sealed build and positive batch rows",
+            ));
+        }
+        let left = Batch::new(array, &self.spec.left_keys, context)?;
+        self.probe(&left, context, batch_rows, consume)
+    }
+
+    fn lookup(
+        &self,
+        left: &Batch,
+        row: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<usize>> {
+        let Some(hash) = left.hash(row, false)? else {
+            return Ok(None);
+        };
+        self.index.find(hash, context.cancellation(), |right| {
+            self.right.equal_batch(right, left, row, false)
+        })
+    }
+
+    fn probe(
+        &self,
+        left: &Batch,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<u64> {
+        let integer = self.integer.probe(left)?;
+        // Skip build ordinals only with an exact, unique directory and no
+        // requested or validation-only build columns.
+        let probe_only = integer.is_some()
+            && self.spec.unique_inner(&self.index)
+            && !self.spec.needs_build_columns();
+        let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
+        let mut written = 0;
+        let mut emit = |row, right| {
+            // Only accepted pairs mark the build side, including residual ON.
+            if let (Some(matched), Some(right)) = (&self.matched, right) {
+                matched.mark(right);
+            }
+            pairs.push(Some(row), right, context)?;
+            if pairs.len() == pairs.limit {
+                self.spec.flush(
+                    &self.right,
+                    Some(&left.array),
+                    &mut pairs,
+                    &mut written,
+                    context,
+                    consume,
+                )?;
+            }
+            Ok(())
+        };
+        if self.spec.condition.is_some() {
+            self.consume_condition(left, context, batch_rows, &mut emit)?;
+        } else {
+            self.consume_equijoin(left, context, integer.as_ref(), probe_only, &mut emit)?;
+        }
+        self.spec.flush(
             &self.right,
-            &self.index,
-            self.membership.as_ref(),
-            &self.integer,
-            (!self.matched.values.is_empty()).then_some(self.matched.values.as_mut_slice()),
-            &left,
+            Some(&left.array),
+            &mut pairs,
+            &mut written,
             context,
-            batch_rows,
             consume,
-        )
+        )?;
+        context.check_cancelled()?;
+        Ok(written)
+    }
+
+    fn consume_equijoin(
+        &self,
+        left: &Batch,
+        context: &NativeExecutionContext<'_>,
+        integer: Option<&integer::Probe<'_>>,
+        probe_only: bool,
+        emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
+        for row in 0..left.array.len() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if let Some(membership) = &self.membership {
+                if self
+                    .spec
+                    .keep_unpaired_left(membership.contains(left, row, context)?)
+                {
+                    emit(row, None)?;
+                }
+                continue;
+            }
+            if self.spec.kind == Kind::Cross {
+                for right in 0..self.right.rows() {
+                    emit(row, Some(right))?;
+                }
+                continue;
+            }
+            let entry = if let Some(probe) = integer {
+                #[cfg(all(test, debug_assertions))]
+                if probe_only {
+                    super::native_relational_observation::record(|counts| {
+                        counts.join_exact_membership_rows += 1;
+                    });
+                }
+                probe.entry(row)
+            } else {
+                self.lookup(left, row, context)?
+            };
+            if probe_only || self.spec.short_circuit() {
+                if entry.is_some() != (self.spec.kind == Kind::LeftAnti) {
+                    emit(row, None)?;
+                }
+            } else if let Some(entry) = entry {
+                for right in self.index.rows(entry)? {
+                    emit(row, Some(right))?;
+                }
+            } else if matches!(self.spec.kind, Kind::Left | Kind::Full) {
+                emit(row, None)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn finish(
@@ -415,75 +392,16 @@ impl<'a> Join<'a> {
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<u64> {
-        finish_outer(
-            self.spec,
-            &self.right,
-            &self.matched.values,
-            context,
-            batch_rows,
-            consume,
-        )
-    }
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn consume_equijoin_with(
-    spec: &Spec,
-    right_table: &Table,
-    index: &RowIndex,
-    membership: Option<&RowSet<'_>>,
-    integer: &integer::State,
-    mut matched_out: Option<&mut [bool]>,
-    left: &Batch,
-    context: &NativeExecutionContext<'_>,
-    batch_rows: usize,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<u64> {
-    let integer_probe = integer.probe(left)?;
-    // The directory is exact and the build is sealed. Even a validation-only
-    // build column needs its ordinal, and duplicate matches need expansion.
-    let probe_only =
-        integer_probe.is_some() && spec.unique_inner(index) && !spec.needs_build_columns();
-    let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
-    let mut written = 0u64;
-    for row in 0..left.array.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let entry = if let Some(probe) = &integer_probe {
-            #[cfg(all(test, debug_assertions))]
-            if probe_only {
-                super::native_relational_observation::record(|counts| {
-                    counts.join_exact_membership_rows += 1;
-                });
-            }
-            probe.entry(row)
-        } else if membership.is_none() {
-            left.hash(row, false)?
-                .map(|hash| {
-                    index.find(hash, context.cancellation(), |right| {
-                        right_table.equal_batch(right, left, row, false)
-                    })
-                })
-                .transpose()?
-                .flatten()
-        } else {
-            None
+        let Some(matched) = &self.matched else {
+            return Ok(0);
         };
-        let has_match = if let Some(membership) = membership {
-            membership.contains(left, row, context)?
-        } else if spec.kind == Kind::Cross {
-            right_table.rows() > 0
-        } else {
-            entry.is_some()
-        };
-        if probe_only || spec.short_circuit() {
-            if has_match != (spec.kind == Kind::LeftAnti) {
-                push_pair_with(
-                    spec,
-                    right_table,
-                    Some(&left.array),
-                    Some(row),
+        let mut pairs = Pairs::new(batch_rows, context.memory())?;
+        let mut written = 0;
+        matched.for_each_unmatched(self.right.rows(), context, |row| {
+            pairs.push(None, Some(row), context)?;
+            if pairs.len() == pairs.limit {
+                self.spec.flush(
+                    &self.right,
                     None,
                     &mut pairs,
                     &mut written,
@@ -491,126 +409,18 @@ fn consume_equijoin_with(
                     consume,
                 )?;
             }
-            continue;
-        }
-        if spec.kind == Kind::Cross {
-            for right in 0..right_table.rows() {
-                push_pair_with(
-                    spec,
-                    right_table,
-                    Some(&left.array),
-                    Some(row),
-                    Some(right),
-                    &mut pairs,
-                    &mut written,
-                    context,
-                    consume,
-                )?;
-            }
-        } else if let Some(entry) = entry {
-            for right in index.rows(entry)? {
-                if let Some(matched_slice) = matched_out.as_deref_mut()
-                    && !matched_slice.is_empty()
-                {
-                    matched_slice[right] = true;
-                }
-                push_pair_with(
-                    spec,
-                    right_table,
-                    Some(&left.array),
-                    Some(row),
-                    Some(right),
-                    &mut pairs,
-                    &mut written,
-                    context,
-                    consume,
-                )?;
-            }
-        } else if matches!(spec.kind, Kind::Left | Kind::Full) {
-            push_pair_with(
-                spec,
-                right_table,
-                Some(&left.array),
-                Some(row),
-                None,
-                &mut pairs,
-                &mut written,
-                context,
-                consume,
-            )?;
-        }
+            Ok(())
+        })?;
+        self.spec.flush(
+            &self.right,
+            None,
+            &mut pairs,
+            &mut written,
+            context,
+            consume,
+        )?;
+        Ok(written)
     }
-    spec.flush(
-        right_table,
-        Some(&left.array),
-        &mut pairs,
-        &mut written,
-        context,
-        consume,
-    )?;
-    context.check_cancelled()?;
-    Ok(written)
-}
-
-fn finish_outer(
-    spec: &Spec,
-    right_table: &Table,
-    matched_values: &[bool],
-    context: &NativeExecutionContext<'_>,
-    batch_rows: usize,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<u64> {
-    if !matches!(spec.kind, Kind::Right | Kind::Full) {
-        return Ok(0);
-    }
-    let mut pairs = Pairs::new(batch_rows, context.memory())?;
-    let mut written = 0;
-    for (row, &matched) in matched_values.iter().enumerate() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if !matched {
-            push_pair_with(
-                spec,
-                right_table,
-                None,
-                None,
-                Some(row),
-                &mut pairs,
-                &mut written,
-                context,
-                consume,
-            )?;
-        }
-    }
-    spec.flush(
-        right_table,
-        None,
-        &mut pairs,
-        &mut written,
-        context,
-        consume,
-    )?;
-    Ok(written)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_pair_with(
-    spec: &Spec,
-    right_table: &Table,
-    left: Option<&ArrayRef>,
-    left_row: Option<usize>,
-    right_row: Option<usize>,
-    pairs: &mut Pairs,
-    written: &mut u64,
-    context: &NativeExecutionContext<'_>,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<()> {
-    pairs.push(left_row, right_row, context)?;
-    if pairs.len() == pairs.limit {
-        spec.flush(right_table, left, pairs, written, context, consume)?;
-    }
-    Ok(())
 }
 
 impl Spec {

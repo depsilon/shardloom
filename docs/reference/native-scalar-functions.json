@@ -1,7 +1,7 @@
 {
   "schema_version": "shardloom.native_scalar_functions.v1",
   "source": "shardloom-core/src/expression_builtins.rs",
-  "source_sha256": "2b5ba97764bd0ef9a40e90ff8abc56af637f841fff99683c65c5e9bc65b5b623",
+  "source_sha256": "3e9e526c435c5274b7109d0724b00b44198d2967ed0d47fc64faa680be4474bb",
   "functions": [
     {
       "name": "st_point",

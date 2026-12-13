@@ -388,7 +388,7 @@ fn lower_aggregate(
     let mut used = Vec::new();
     let mut groups = Vec::new();
     let mut expressions = Vec::new();
-    for (key, _) in &aggregate.groups {
+    for (key, _) in aggregate.groups.iter() {
         let value = input.columns.get(key)?;
         used.push(value);
         if value.column() == Some(key.as_str()) {

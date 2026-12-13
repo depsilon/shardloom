@@ -1,0 +1,219 @@
+//! Ordered range execution for independently readable source units. The
+//! reader supplies its unit count and workspace estimate. The same controller
+//! owns credits, admission, cancellation and ordered publication for scans,
+//! aggregate partials and join output.
+
+use super::{NativeExecutionContext, Result, failed};
+use crate::resident_session::{ResidentVortexSession, WorkerExecutionDelta};
+use shardloom_exec::{
+    compute_pool::{CancellationToken, ComputePool, ComputeTask, WorkerContext},
+    live_memory::{Budgeted, MemoryLease},
+};
+use std::{
+    collections::VecDeque,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::AtomicBool,
+        mpsc::{self, Receiver},
+    },
+};
+
+const TASK_RESERVATION_BYTES: u64 = 4096;
+const BOUNDED_CHANNEL_DEPTH: usize = 2;
+const MIN_PARALLEL_ROWS: u64 = 16_384;
+
+pub(super) struct Admission {
+    pool: Arc<ComputePool>,
+    pub(super) workers: usize,
+    ranges: Vec<Range<usize>>,
+}
+
+pub(super) fn admit(
+    session: &ResidentVortexSession,
+    rows: u64,
+    units: usize,
+    workspace: u64,
+    ranges_per_worker: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<Admission>> {
+    if units < 2 || rows < MIN_PARALLEL_ROWS || context.cpu_lanes() <= 1 {
+        return Ok(None);
+    }
+    let budget = context.memory().snapshot();
+    let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
+    let by_memory = usize::try_from(available / workspace.max(1)).unwrap_or(usize::MAX);
+    let workers = context.cpu_lanes().min(units).min(by_memory);
+    if workers < 2 {
+        return Ok(None);
+    }
+    let Some(pool) = session.shared_compute_pool(workers)? else {
+        return Ok(None);
+    };
+    // The calling lane drains and merges while the shared pool reads.
+    let workers = workers.min(pool.active_worker_limit().saturating_add(1));
+    if workers < 2 {
+        return Ok(None);
+    }
+    let count = workers.saturating_mul(ranges_per_worker.max(1)).min(units);
+    let mut start = 0;
+    let ranges = (0..count)
+        .map(|i| {
+            let end = start + units / count + usize::from(i < units % count);
+            let range = start..end;
+            start = end;
+            range
+        })
+        .collect();
+    Ok(Some(Admission {
+        pool,
+        workers,
+        ranges,
+    }))
+}
+
+struct Task<B, T> {
+    output: Option<Receiver<B>>,
+    work: ComputeTask<(T, WorkerExecutionDelta)>,
+}
+
+struct Pending<B, T> {
+    tasks: VecDeque<Task<B, T>>,
+    cancel: CancellationToken,
+}
+
+impl<B, T> Drop for Pending<B, T> {
+    fn drop(&mut self) {
+        if self.tasks.is_empty() {
+            return;
+        }
+        self.cancel.cancel();
+        // Every sender has to be unblocked before joining even the first
+        // worker. A throttled pool may be serving a later range.
+        for task in &mut self.tasks {
+            task.output.take();
+        }
+        while let Some(task) = self.tasks.pop_front() {
+            let _ = task.work.join();
+        }
+    }
+}
+
+impl<B, T> Pending<B, T> {
+    fn finish_next(
+        &mut self,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut Option<&mut dyn FnMut(B) -> Result<()>>,
+        merge: &mut dyn FnMut(T) -> Result<()>,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        // Keep the current task under the cancellation guard while emitting.
+        let current = self
+            .tasks
+            .front()
+            .ok_or_else(|| failed("native range task is absent"))?;
+        if let Some(rx) = &current.output {
+            let consume = consume
+                .as_mut()
+                .ok_or_else(|| failed("native range has no consumer"))?;
+            while let Ok(batch) = rx.recv() {
+                context.check_cancelled()?;
+                consume(batch)?;
+            }
+        }
+        let task = self.tasks.pop_front().expect("front range checked above");
+        let ((summary, delta), lease) = task.work.join()?.into_parts();
+        drop(lease);
+        context.check_cancelled()?;
+        context.merge_worker_delta(delta)?;
+        merge(summary)
+    }
+}
+
+impl Admission {
+    #[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
+    pub(super) fn task_count(&self) -> usize {
+        self.ranges.len()
+    }
+
+    /// No output channel is allocated for a worker returning only a partial.
+    /// Worker failures travel through the task result, in source order.
+    pub(super) fn run<B, T, W>(
+        self,
+        session: &ResidentVortexSession,
+        context: &NativeExecutionContext<'_>,
+        worker: W,
+        mut consume: Option<&mut dyn FnMut(B) -> Result<()>>,
+        mut merge: impl FnMut(T) -> Result<()>,
+    ) -> Result<()>
+    where
+        B: Send + 'static,
+        T: Send + 'static,
+        W: Fn(
+                Range<usize>,
+                &NativeExecutionContext<'_>,
+                &mut dyn FnMut(B) -> Result<()>,
+            ) -> Result<T>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let cancel = CancellationToken::from_shared_flag_with_parent(
+            Arc::new(AtomicBool::new(false)),
+            context.cancellation(),
+        );
+        let scope = session.worker_execution_scope(context, cancel.clone())?;
+        let mut active = Pending {
+            tasks: VecDeque::with_capacity(self.workers),
+            cancel,
+        };
+        let worker = Arc::new(worker);
+        for range in self.ranges {
+            if active.tasks.len() == self.workers {
+                active.finish_next(context, &mut consume, &mut merge)?;
+            }
+            context.check_cancelled()?;
+            let lease = context.memory().reserve(TASK_RESERVATION_BYTES)?;
+            let (sender, output) = if consume.is_some() {
+                let (tx, rx) = mpsc::sync_channel(BOUNDED_CHANNEL_DEPTH);
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let scope = scope.clone();
+            let worker = Arc::clone(&worker);
+            let work = self.pool.submit(
+                Budgeted::new(
+                    move |_worker: &WorkerContext, _lease: &mut MemoryLease| {
+                        scope.with_context(|ctx| {
+                            worker(range, ctx, &mut |batch| {
+                                sender
+                                    .as_ref()
+                                    .ok_or_else(|| failed("summary range produced a batch"))?
+                                    .send(batch)
+                                    .map_err(|_| failed("native range consumer stopped early"))
+                            })
+                        })
+                    },
+                    lease,
+                ),
+                // ComputePool cancels a task's token on error. A later
+                // range must not turn the first error into a cancellation
+                // while an earlier range is draining or being submitted.
+                CancellationToken::from_shared_flag_with_parent(
+                    Arc::new(AtomicBool::new(false)),
+                    &active.cancel,
+                ),
+            )?;
+            active.tasks.push_back(Task { output, work });
+        }
+        while !active.tasks.is_empty() {
+            active.finish_next(context, &mut consume, &mut merge)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "local_primitive_relational_ranges_tests.rs"]
+mod tests;

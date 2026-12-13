@@ -16,8 +16,8 @@ use vortex::{
         ArrayRef,
         dtype::{DType, PType},
     },
-    buffer::BitBufferMut,
-    mask::Mask,
+    buffer::{BitBuffer, BitBufferMutView, BitBufferView},
+    mask::{AllOr, Mask},
 };
 
 pub(crate) fn is_infallible_key_dtype(dtype: &DType) -> bool {
@@ -71,6 +71,8 @@ impl ProbeBloomFilter {
         else {
             return Ok(None);
         };
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| counts.source_bloom_builds += 1);
         words.values.resize(words_len, 0);
         for (index, hash) in hashes.into_iter().enumerate() {
             if index.is_multiple_of(1024) {
@@ -103,40 +105,65 @@ pub(crate) struct ProbeRuntimeFilter {
 }
 
 impl ProbeRuntimeFilter {
+    pub(crate) fn admitted_bloom(&self, dtype: &DType) -> Option<&ProbeBloomFilter> {
+        let bloom = self.bloom.as_deref()?;
+        let fields = dtype.as_struct_fields_opt()?;
+        (!self.probe_columns.is_empty()
+            && self.probe_columns.iter().all(|key| {
+                fields
+                    .field(key.as_str())
+                    .is_some_and(|column| is_infallible_key_dtype(&column))
+            }))
+        .then_some(bloom)
+    }
+
     pub(crate) fn remap(&self, mut map: impl FnMut(&str) -> Option<String>) -> Option<Self> {
-        let mut probe_columns = Vec::with_capacity(self.probe_columns.len());
-        for column in &self.probe_columns {
-            probe_columns.push(map(column)?);
-        }
-        let key_predicate = self
-            .key_predicate
-            .as_ref()
-            .and_then(|predicate| remap_predicate(predicate, &mut map));
-        Some(Self {
+        let columns = self
+            .probe_columns
+            .iter()
+            .map(|column| map(column))
+            .collect::<Option<_>>()?;
+        Some(self.with_columns(columns))
+    }
+
+    /// The predicate and the Bloom filter refer to the same ordered keys.
+    /// Reuse the resolved names, including repeated bounds on a single key.
+    pub(crate) fn with_columns(&self, probe_columns: Vec<String>) -> Self {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| counts.source_probe_remaps += 1);
+        debug_assert_eq!(self.probe_columns.len(), probe_columns.len());
+        let key_predicate = self.key_predicate.as_ref().and_then(|predicate| {
+            remap_predicate(predicate, &mut |name| {
+                self.probe_columns
+                    .iter()
+                    .position(|key| key == name)
+                    .map(|index| probe_columns[index].clone())
+            })
+        });
+        Self {
             probe_columns,
             empty_build: self.empty_build,
             key_predicate,
             bloom: self.bloom.clone(),
-        })
+        }
     }
 }
 
-pub(super) fn build_probe_filters(
+pub(super) fn build_probe_filters<'a>(
     kind: Kind,
     has_asof: bool,
-    left_keys: &[String],
+    keys: impl ExactSizeIterator<Item = &'a String>,
+    need_bloom: bool,
     table: &Table,
     index: &RowIndex,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Vec<ProbeRuntimeFilter>> {
-    if !matches!(kind, Kind::Inner | Kind::LeftSemi | Kind::Right)
-        || has_asof
-        || left_keys.is_empty()
-    {
+    let width = keys.len();
+    if !matches!(kind, Kind::Inner | Kind::LeftSemi | Kind::Right) || has_asof || width == 0 {
         return Ok(Vec::new());
     }
     let mut non_null_keys = 0usize;
-    let mut summary = if left_keys.len() == 1 {
+    let mut summary = if width == 1 {
         SingleKeySummary::Empty
     } else {
         SingleKeySummary::Incompatible
@@ -145,11 +172,15 @@ pub(super) fn build_probe_filters(
         if step.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        if has_null_key(table, first_row, left_keys.len())? {
+        if has_null_key(table, first_row, width)? {
             continue;
         }
+        if !need_bloom && matches!(summary, SingleKeySummary::Incompatible) {
+            // This consumer can exploit only an empty build or a key predicate.
+            return Ok(Vec::new());
+        }
         non_null_keys += 1;
-        if left_keys.len() == 1 && !matches!(summary, SingleKeySummary::Incompatible) {
+        if width == 1 && !matches!(summary, SingleKeySummary::Incompatible) {
             let (column, local_row) = table.key(first_row, 0)?;
             if column.is_nested() {
                 summary = SingleKeySummary::Incompatible;
@@ -159,112 +190,164 @@ pub(super) fn build_probe_filters(
             }
         }
     }
+    let probe_columns: Vec<_> = keys.cloned().collect();
     if non_null_keys == 0 {
         return Ok(vec![ProbeRuntimeFilter {
-            probe_columns: left_keys.to_vec(),
+            probe_columns,
             empty_build: true,
             key_predicate: None,
             bloom: None,
         }]);
     }
-    let key_predicate = summary.into_predicate(&left_keys[0])?;
-    let bloom = ProbeBloomFilter::new(
-        non_null_keys,
-        index
-            .representative_rows_with_hashes()
-            .map(|(_, first_row, hash)| {
-                if has_null_key(table, first_row, left_keys.len())? {
-                    Ok(None)
-                } else {
-                    Ok(Some(hash))
-                }
-            }),
-        context,
-    )?
-    .map(Arc::new);
+    let key_predicate = summary.into_predicate(&probe_columns[0])?;
+    let bloom = if need_bloom {
+        ProbeBloomFilter::new(
+            non_null_keys,
+            index
+                .representative_rows_with_hashes()
+                .map(|(_, first_row, hash)| {
+                    if has_null_key(table, first_row, width)? {
+                        Ok(None)
+                    } else {
+                        Ok(Some(hash))
+                    }
+                }),
+            context,
+        )?
+        .map(Arc::new)
+    } else {
+        None
+    };
+    if key_predicate.is_none() && bloom.is_none() {
+        return Ok(Vec::new());
+    }
     Ok(vec![ProbeRuntimeFilter {
-        probe_columns: left_keys.to_vec(),
+        probe_columns,
         empty_build: false,
         key_predicate,
         bloom,
     }])
 }
 
+/// A batch carries the work its producer performed. The reader and the
+/// delivery boundary share this evidence across every input format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceFilterSatisfaction {
+    pub(crate) mandatory_predicate_satisfied: bool,
+    pub(crate) probe_filters_satisfied: bool,
+}
+
+pub(crate) enum ProbeSelection {
+    Complete(Mask),
+    Pending(Mask),
+}
+
+impl ProbeSelection {
+    pub(crate) fn into_mask(self) -> Mask {
+        match self {
+            Self::Complete(mask) | Self::Pending(mask) => mask,
+        }
+    }
+}
+
+/// Keep the previous predicate intact on a decline. Charge a packed bitmap
+/// only on the first rejected row and transfer that lease to the native mask.
+fn copy_selection(
+    prior: &Mask,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<ReservedVec<u8>>> {
+    let bytes = prior.len().div_ceil(8);
+    let Some(mut selected) = ReservedVec::try_with_capacity(context.memory(), bytes)? else {
+        return Ok(None);
+    };
+    selected
+        .values
+        .resize(bytes, if prior.all_true() { u8::MAX } else { 0 });
+    if let AllOr::Some(bits) = prior.bit_buffer() {
+        let mut selection = BitBufferMutView::new(&mut selected.values, prior.len());
+        for row in bits.set_indices() {
+            selection.set(row);
+        }
+    }
+    Ok(Some(selected))
+}
+
 pub(crate) fn apply_bloom_mask(
     array: &ArrayRef,
     filters: &[ProbeRuntimeFilter],
+    prior: Option<Mask>,
     context: &NativeExecutionContext<'_>,
-) -> Result<Option<Mask>> {
-    apply_bloom_mask_selected(array, filters, None, context)
-}
-
-/// Evaluates runtime Bloom membership only on rows that are `true` in `prior_mask`
-/// (or all rows when `prior_mask` is `None`), avoiding hashing rows already rejected
-/// by Stage-1 range/equality predicates.
-pub(crate) fn apply_bloom_mask_selected(
-    array: &ArrayRef,
-    filters: &[ProbeRuntimeFilter],
-    prior_mask: Option<&Mask>,
-    context: &NativeExecutionContext<'_>,
-) -> Result<Option<Mask>> {
+) -> Result<ProbeSelection> {
     let len = array.len();
-    if len == 0 || prior_mask.is_some_and(Mask::all_false) {
-        return Ok(None);
+    let prior = prior.unwrap_or_else(|| Mask::new_true(len));
+    if prior.len() != len {
+        return Err(super::native_relational_batch::failed(
+            "probe selection changed its input extent",
+        ));
     }
-    let DType::Struct(fields, _) = array.dtype() else {
-        return Ok(None);
-    };
-    let mut keep: Option<Vec<bool>> = None;
-    let mut any_dropped = false;
+    if filters.is_empty() || len == 0 || prior.all_false() {
+        return Ok(ProbeSelection::Complete(prior));
+    }
     let capacity = context.memory().snapshot();
     let available = capacity.limit_bytes.saturating_sub(capacity.reserved_bytes);
     if (len as u64).saturating_mul(64) > available / 4 {
-        return Ok(None);
+        return Ok(ProbeSelection::Pending(prior));
     }
+    let mut selected: Option<ReservedVec<u8>> = None;
+    let mut complete = true;
+    let mut live = prior.true_count();
     for filter in filters {
-        let Some(bloom) = &filter.bloom else {
+        let Some(bloom) = filter.admitted_bloom(array.dtype()) else {
+            complete = false;
             continue;
         };
-        if !filter.probe_columns.iter().all(|name| {
-            fields
-                .field(name.as_str())
-                .is_some_and(|dtype| is_infallible_key_dtype(&dtype))
-        }) {
-            continue;
-        }
-        let batch = Batch::new(array.clone(), &filter.probe_columns, context)?;
-        let selected = keep.get_or_insert_with(|| match prior_mask {
-            Some(mask) => (0..len).map(|row| mask.value(row)).collect(),
-            None => vec![true; len],
-        });
-        for (row, keep_row) in selected.iter_mut().enumerate() {
+        // Validate the full domain as before, but a preceding selection
+        // makes hashes of rejected text and binary keys unnecessary.
+        let batch = if live == len {
+            Batch::new(array.clone(), &filter.probe_columns, context)?
+        } else {
+            Batch::for_membership(array.clone(), &filter.probe_columns, context)?
+        };
+        for row in 0..len {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if !*keep_row {
+            let active = selected.as_ref().map_or_else(
+                || prior.value(row),
+                |bits| BitBufferView::new(&bits.values, len).value(row),
+            );
+            if !active
+                || batch
+                    .hash(row, false)?
+                    .is_some_and(|hash| bloom.contains(hash))
+            {
                 continue;
             }
-            let pass = match batch.hash(row, false)? {
-                Some(hash) => bloom.contains(hash),
-                None => false,
-            };
-            if !pass {
-                *keep_row = false;
-                any_dropped = true;
+            live -= 1;
+            if live == 0 {
+                return Ok(ProbeSelection::Complete(Mask::new_false(len)));
             }
+            if selected.is_none() {
+                selected = copy_selection(&prior, context)?;
+            }
+            let Some(bits) = selected.as_mut() else {
+                return Ok(ProbeSelection::Pending(prior));
+            };
+            BitBufferMutView::new(&mut bits.values, len).unset(row);
         }
     }
-    let Some(selected) = keep.filter(|_| any_dropped) else {
-        return Ok(None);
+    let mask = if let Some(bits) = selected {
+        let (bytes, lease) = bits.into_parts();
+        let owner = crate::owned_buffers::retain_credit(bytes.into(), lease);
+        Mask::from(BitBuffer::new(owner, len))
+    } else {
+        prior
     };
-    let mut builder = BitBufferMut::with_capacity(len);
-    for (row, value) in selected.into_iter().enumerate() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        builder.append(value);
-    }
-    Ok(Some(Mask::from(builder.freeze())))
+    Ok(if complete {
+        ProbeSelection::Complete(mask)
+    } else {
+        ProbeSelection::Pending(mask)
+    })
 }
 
 fn has_null_key(table: &Table, row: usize, keys: usize) -> Result<bool> {
@@ -726,15 +809,144 @@ mod tests {
             .unwrap();
     }
 
+    fn text_keys(values: Vec<Option<&str>>) -> ArrayRef {
+        let len = values.len();
+        StructArray::new(
+            FieldNames::from(["k"]),
+            vec![VarBinArray::from(values).into_array()],
+            len,
+            Validity::NonNullable,
+        )
+        .into_array()
+    }
+
+    fn text_filters(context: &NativeExecutionContext<'_>) -> Vec<ProbeRuntimeFilter> {
+        let mut table = Table::new(context.memory()).unwrap();
+        let mut index = RowIndex::new(context.memory()).unwrap();
+        let names = vec!["k".to_owned()];
+        insert_batch(
+            text_keys(vec![Some("kept")]),
+            &names,
+            &mut table,
+            &mut index,
+            context,
+        );
+        build_probe_filters(
+            Kind::Inner,
+            false,
+            names.iter(),
+            true,
+            &table,
+            &index,
+            context,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn probe_selection_charges_only_the_packed_mask_and_retains_credit_through_clones() {
+        with_context(|context| {
+            let filters = text_filters(context);
+            for rows in [2, 7, 8, 9, 63, 64, 65, 1025] {
+                let mut values = vec![Some("kept"); rows];
+                values[rows - 1] = None;
+                let array = text_keys(values);
+                let before = context.memory().snapshot().reserved_bytes;
+                let mask = apply_bloom_mask(&array, &filters, None, context)
+                    .unwrap()
+                    .into_mask();
+                assert_eq!(mask.true_count(), rows - 1);
+                assert!(!mask.value(rows - 1));
+                let retained = mask.clone();
+                drop(mask);
+                assert_eq!(
+                    context.memory().snapshot().reserved_bytes,
+                    before + rows.div_ceil(8) as u64
+                );
+                drop(retained);
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            }
+        });
+    }
+
+    #[test]
+    fn probe_selection_hashes_only_surviving_text_and_preserves_shifted_masks() {
+        with_context(|context| {
+            let filters = text_filters(context);
+            let mut values = vec![Some("masked text is validated but not hashed"); 65];
+            values[0] = Some("kept");
+            values[2] = None;
+            values[64] = Some("kept");
+            let array = text_keys(values);
+            let prior = Mask::from_indices(70, [3, 5, 67]).slice(3..68);
+            #[cfg(debug_assertions)]
+            let observation = super::super::native_relational_observation::Session::start();
+            let mask = apply_bloom_mask(&array, &filters, Some(prior), context)
+                .unwrap()
+                .into_mask();
+            assert_eq!(mask.len(), 65);
+            assert_eq!(mask.true_count(), 2);
+            assert!(mask.value(0) && mask.value(64));
+            #[cfg(debug_assertions)]
+            {
+                let work = observation.finish();
+                assert_eq!(work.variable_hash_values, 2);
+                assert_eq!(work.variable_hash_slot_bytes, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn probe_selection_distinguishes_no_change_partial_credit_denial_and_no_survivors() {
+        with_context(|context| {
+            let mut filters = text_filters(context);
+            let array = text_keys(vec![Some("kept"), None, Some("kept")]);
+            let prior = Mask::from_indices(3, [0, 2]);
+            let memory = context.memory();
+            let before = memory.snapshot();
+
+            let same = apply_bloom_mask(&array, &filters, Some(prior.clone()), context).unwrap();
+            assert!(matches!(&same, ProbeSelection::Complete(mask) if mask == &prior));
+            drop(same);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+
+            let held = memory
+                .reserve(before.limit_bytes - before.reserved_bytes - 32)
+                .unwrap();
+            let denied = apply_bloom_mask(&array, &filters, Some(prior.clone()), context).unwrap();
+            assert!(matches!(&denied, ProbeSelection::Pending(mask) if mask == &prior));
+            let none =
+                apply_bloom_mask(&array, &filters, Some(Mask::new_false(3)), context).unwrap();
+            assert!(matches!(none, ProbeSelection::Complete(mask) if mask.all_false()));
+            drop(held);
+
+            let mut missing = filters[0].clone();
+            missing.probe_columns[0] = "missing".into();
+            filters.push(missing);
+            let partial = apply_bloom_mask(&array, &filters, None, context).unwrap();
+            assert!(matches!(&partial, ProbeSelection::Pending(mask) if mask == &prior));
+            drop(partial);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert!(apply_bloom_mask(&array, &filters, Some(Mask::new_true(2)), context).is_err());
+        });
+    }
+
     #[test]
     fn empty_build_handles_zero_rows_and_all_null_keys() {
         with_context(|context| {
             let key_names = vec!["k".to_string()];
             let table = Table::new(context.memory()).unwrap();
             let index = RowIndex::new(context.memory()).unwrap();
-            let filters =
-                build_probe_filters(Kind::Inner, false, &key_names, &table, &index, context)
-                    .unwrap();
+            let filters = build_probe_filters(
+                Kind::Inner,
+                false,
+                key_names.iter(),
+                true,
+                &table,
+                &index,
+                context,
+            )
+            .unwrap();
             assert_eq!(filters.len(), 1);
             assert!(filters[0].empty_build);
             assert!(filters[0].key_predicate.is_none());
@@ -752,7 +964,8 @@ mod tests {
             let null_filters = build_probe_filters(
                 Kind::LeftSemi,
                 false,
-                &key_names,
+                key_names.iter(),
+                true,
                 &null_table,
                 &null_index,
                 context,
@@ -776,8 +989,16 @@ mod tests {
                 &mut i1,
                 context,
             );
-            let f1 =
-                build_probe_filters(Kind::Inner, false, &key_names, &t1, &i1, context).unwrap();
+            let f1 = build_probe_filters(
+                Kind::Inner,
+                false,
+                key_names.iter(),
+                true,
+                &t1,
+                &i1,
+                context,
+            )
+            .unwrap();
             assert!(!f1[0].empty_build);
             assert_eq!(
                 f1[0].key_predicate,
@@ -799,8 +1020,16 @@ mod tests {
             .unwrap()
             .into_array();
             insert_batch(strings, &key_names, &mut ts, &mut is, context);
-            let fs =
-                build_probe_filters(Kind::Right, false, &key_names, &ts, &is, context).unwrap();
+            let fs = build_probe_filters(
+                Kind::Right,
+                false,
+                key_names.iter(),
+                true,
+                &ts,
+                &is,
+                context,
+            )
+            .unwrap();
             assert!(matches!(
                 fs[0].key_predicate,
                 Some(PredicateExpr::And(ref terms)) if terms.len() == 3
@@ -817,8 +1046,16 @@ mod tests {
             .unwrap()
             .into_array();
             insert_batch(bools, &key_names, &mut tb, &mut ib, context);
-            let fb =
-                build_probe_filters(Kind::Inner, false, &key_names, &tb, &ib, context).unwrap();
+            let fb = build_probe_filters(
+                Kind::Inner,
+                false,
+                key_names.iter(),
+                true,
+                &tb,
+                &ib,
+                context,
+            )
+            .unwrap();
             assert_eq!(
                 fb[0].key_predicate,
                 Some(PredicateExpr::Compare {
@@ -844,9 +1081,16 @@ mod tests {
                 &mut index,
                 context,
             );
-            let filters =
-                build_probe_filters(Kind::Inner, false, &key_names, &table, &index, context)
-                    .unwrap();
+            let filters = build_probe_filters(
+                Kind::Inner,
+                false,
+                key_names.iter(),
+                true,
+                &table,
+                &index,
+                context,
+            )
+            .unwrap();
             assert_eq!(
                 filters[0].key_predicate,
                 Some(PredicateExpr::And(vec![
@@ -865,14 +1109,15 @@ mod tests {
             assert!(filters[0].bloom.is_some());
             let probe_matches = i64_struct("k", &keys);
             assert!(
-                apply_bloom_mask(&probe_matches, &filters, context)
+                apply_bloom_mask(&probe_matches, &filters, None, context)
                     .unwrap()
-                    .is_none()
+                    .into_mask()
+                    .all_true()
             );
             let probe_misses = i64_struct("k", &(1000..1128).map(Some).collect::<Vec<_>>());
-            let mask = apply_bloom_mask(&probe_misses, &filters, context)
+            let mask = apply_bloom_mask(&probe_misses, &filters, None, context)
                 .unwrap()
-                .expect("bloom drops non-matching probe keys");
+                .into_mask();
             assert!(mask.true_count() < 16);
         });
     }
@@ -897,9 +1142,16 @@ mod tests {
                 &mut index,
                 context,
             );
-            let filters =
-                build_probe_filters(Kind::Inner, false, &key_names, &table, &index, context)
-                    .unwrap();
+            let filters = build_probe_filters(
+                Kind::Inner,
+                false,
+                key_names.iter(),
+                true,
+                &table,
+                &index,
+                context,
+            )
+            .unwrap();
             assert!(filters[0].key_predicate.is_none());
             assert!(filters[0].bloom.is_some());
 

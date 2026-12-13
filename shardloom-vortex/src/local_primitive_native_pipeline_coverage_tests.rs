@@ -219,6 +219,88 @@ fn native_pipeline_flat_projection_filter_and_limit_admit_one_file_kernel() {
 }
 
 #[test]
+fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases() {
+    use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
+    use shardloom_core::{PredicateExpr, StatValue};
+    use vortex::array::expr::stats::Stat;
+
+    let fixture = Fixture::with_strategy_statistics(
+        keyed(&[Some(1), Some(2), Some(1000)], &[1, 2, 3]),
+        3,
+        vec![],
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        vec![Stat::Min, Stat::Max, Stat::NullCount],
+    );
+    // The key is "entity" even when its final name collides with a different
+    // physical column. The broad range on the unseen alias is immaterial too.
+    for flat in [false, true] {
+        for (alias, high, selective) in
+            [("entity", 3, true), ("amount", 3, true), ("k", 1000, false)]
+        {
+            let plan = transforms(
+                fixture.scan(),
+                vec![
+                    Stage::Project(vec![("middle".into(), column("entity"))]),
+                    Stage::Project(vec![(alias.into(), column("middle"))]),
+                ],
+                flat,
+            );
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let PreparedRoot::Bound(root) = &prepared.root else {
+                panic!("bound plan")
+            };
+            assert!(root.is_file_projection());
+            let range = ProbeRuntimeFilter {
+                probe_columns: vec![alias.into()],
+                empty_build: false,
+                key_predicate: Some(PredicateExpr::Compare {
+                    column: ColumnRef::new(alias).unwrap(),
+                    op: ComparisonOp::LtEq,
+                    value: StatValue::UInt64(high),
+                }),
+                bloom: None,
+            };
+            let filters = [range];
+            let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
+            assert_eq!(path.probes[0].probe_columns, ["entity"]);
+            assert_eq!(
+                std::ptr::eq(path.probes.as_ptr(), filters.as_ptr()),
+                alias == "entity"
+            );
+            assert_eq!(
+                path.use_probe_scan(),
+                selective,
+                "flat={flat} alias={alias}"
+            );
+            assert_eq!(
+                matches!(path.file_probe, scan::FileProbe::Narrow(_)),
+                selective
+            );
+            let empty = ProbeRuntimeFilter {
+                probe_columns: vec![alias.into()],
+                empty_build: true,
+                key_predicate: None,
+                bloom: None,
+            };
+            let filters = [empty];
+            let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
+            assert!(path.use_probe_scan());
+            assert!(matches!(path.file_probe, scan::FileProbe::Exclude));
+
+            // Failure to map one component drops that entire composite probe
+            // without suppressing the next independently proven filter.
+            let mut missing = filters[0].clone();
+            missing.probe_columns.push("absent".into());
+            let both = [missing, filters[0].clone()];
+            let path = source_path::ScanPath::build(&prepared, root, &both).unwrap();
+            assert_eq!(path.probes.len(), 1);
+            assert_eq!(path.probes[0].probe_columns, ["entity"]);
+            assert!(matches!(path.file_probe, scan::FileProbe::Exclude));
+        }
+    }
+}
+
+#[test]
 fn native_pipeline_long_flat_alias_chain_is_lowered_without_rebuilding_a_tree() {
     let fixture = Fixture::new(keyed(&[Some(2), None, Some(1)], &[10, 20, 30]), 1);
     let mut name = "entity";
@@ -233,6 +315,20 @@ fn native_pipeline_long_flat_alias_chain_is_lowered_without_rebuilding_a_tree() 
     let plan = transforms(fixture.scan(), stages, true);
     let prepared = prepare_relational(&plan, policy()).unwrap();
     assert!(prepared.root_has_file_kernel());
+    let PreparedRoot::Bound(root) = &prepared.root else {
+        panic!("bound projection")
+    };
+    let filters = [
+        crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter {
+            probe_columns: vec![name.into()],
+            empty_build: true,
+            key_predicate: None,
+            bloom: None,
+        },
+    ];
+    let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
+    assert!(std::ptr::eq(path.probes.as_ptr(), filters.as_ptr()));
+    assert!(matches!(path.file_probe, scan::FileProbe::Exclude));
     let initial = prepared.snapshot().reserved_without_source_segment_cache();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())

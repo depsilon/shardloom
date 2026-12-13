@@ -21,16 +21,15 @@ fn measure(function: Function, column: Option<&str>, dtype: DType) -> Measure {
         decimal_source: None,
         input_ptype: None,
         decimal_output: None,
-        distinct_fields: vec![],
-        distinct_names: vec![],
+        distinct_fields: Arc::default(),
     }
 }
 
 fn spec(measures: Vec<Measure>) -> Spec {
     Spec {
         fields: vec![],
-        groups: vec![],
-        group_names: vec![],
+        groups: Arc::default(),
+        group_names: Arc::default(),
         measures,
     }
 }
@@ -127,6 +126,7 @@ fn scalar_column_count_uses_native_validity_cardinality_across_encodings() {
         Some("n"),
         DType::Primitive(PType::U64, Nullability::NonNullable),
     )]);
+    let binding = Program::new(binding);
     let nullable =
         PrimitiveArray::from_option_iter([Some(7i64), None, Some(-2), None, Some(9)]).into_array();
     let dictionary = DictArray::try_new(
@@ -170,7 +170,7 @@ fn scalar_column_count_uses_native_validity_cardinality_across_encodings() {
                 )
                 .unwrap()
                 .into_array();
-                let mut aggregate = Aggregate::new_for_execution(&binding, context.memory())?;
+                let mut aggregate = binding.start(context.memory())?;
                 #[cfg(debug_assertions)]
                 let observation = super::super::native_relational_observation::Session::start();
                 aggregate.consume(&input, context, 1024)?;
@@ -225,7 +225,7 @@ fn scalar_column_count_composes_parent_validity_and_measure_filters() {
     .into_array();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            let mut aggregate = Aggregate::new_for_execution(&binding, context.memory())?;
+            let mut aggregate = Program::new(binding).start(context.memory())?;
             aggregate.consume(&input, context, 2)?;
             assert_eq!(aggregate.states.values[0].count, 2);
             assert_eq!(aggregate.states.values[1].count, 2);
@@ -256,7 +256,7 @@ fn scalar_column_count_keeps_checked_overflow_and_cancellation() {
     )
     .unwrap()
     .into_array();
-    let mut aggregate = Aggregate::new_for_execution(&binding, &memory).unwrap();
+    let mut aggregate = Program::new(binding).start(&memory).unwrap();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             aggregate.states.values[0].count = u64::MAX - 1;

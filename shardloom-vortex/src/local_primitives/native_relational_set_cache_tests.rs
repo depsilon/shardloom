@@ -410,8 +410,8 @@ fn zero_measure_grouping_keeps_first_occurrence_without_row_ordinals() {
             )];
             let spec = Spec {
                 fields: fields.clone(),
-                groups: fields.clone(),
-                group_names: vec!["key".into()],
+                groups: fields.clone().into(),
+                group_names: vec!["key".into()].into(),
                 measures: vec![],
             };
             let mut aggregate = Aggregate::new(&spec, context.memory())?;

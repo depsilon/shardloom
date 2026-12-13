@@ -21,22 +21,21 @@ fn numeric_measure(function: Function, column: &str) -> Measure {
         decimal_source: None,
         input_ptype: None,
         decimal_output: None,
-        distinct_fields: vec![],
-        distinct_names: vec![],
+        distinct_fields: Arc::default(),
     }
 }
 
 fn spec(measures: Vec<Measure>, grouped: bool) -> Spec {
     let mut result = Spec {
         fields: vec![],
-        groups: vec![],
-        group_names: vec![],
+        groups: Arc::default(),
+        group_names: Arc::default(),
         measures,
     };
     if grouped {
         let dtype = DType::Primitive(PType::I64, Nullability::NonNullable);
-        result.groups.push(("g".into(), dtype.clone()));
-        result.group_names.push("g".into());
+        result.groups = vec![("g".into(), dtype.clone())].into();
+        result.group_names = vec!["g".into()].into();
         result.fields.push(("g".into(), dtype));
     }
     result

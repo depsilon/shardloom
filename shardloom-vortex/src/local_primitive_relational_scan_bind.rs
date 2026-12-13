@@ -63,7 +63,7 @@ impl Binder<'_> {
                     &mut input.fields,
                     expressions,
                     needed.into_iter().map(str::to_owned).collect(),
-                );
+                )?;
                 self.narrow_scan_projection(child, expressions)?;
             }
             NodeKind::Pipeline {
@@ -196,9 +196,9 @@ impl Binder<'_> {
             self.charge_named_fields(&stage.fields)?;
             match &mut stage.kind {
                 PipelineKind::Project(expressions) => {
-                    retain_projection(&mut stage.fields, expressions, needed);
+                    retain_projection(&mut stage.fields, expressions, needed)?;
                     needed = BTreeSet::new();
-                    for expression in expressions {
+                    for expression in expressions.iter() {
                         expression.visit_columns(&mut |name| {
                             needed.insert(name.to_owned());
                             Ok(())
@@ -536,7 +536,7 @@ impl Binder<'_> {
             fields,
             kind: NodeKind::Filter {
                 input: Box::new(inner),
-                predicate,
+                predicate: predicate.into(),
             },
         };
         Ok(())
@@ -801,9 +801,11 @@ fn first_predicate_column(predicate: &PredicateExpr) -> Option<&str> {
 
 fn retain_projection(
     fields: &mut Vec<(String, DType)>,
-    expressions: &mut Vec<BoundExpression>,
+    expressions: &mut super::super::BoundExpressions,
     mut retained: BTreeSet<String>,
-) {
+) -> Result<()> {
+    let expressions = std::sync::Arc::get_mut(expressions)
+        .ok_or_else(|| failed("projection was shared before source demand was bound"))?;
     // Every computed expression retains its original execution and error
     // order, even when its output is not requested by the consumer.
     for ((name, _), expression) in fields.iter().zip(expressions.iter()) {
@@ -819,6 +821,7 @@ fn retain_projection(
     });
     fields.retain(|(name, _)| retained.contains(name));
     BoundExpression::bind_projection_reuse(expressions);
+    Ok(())
 }
 
 fn remap_aliases(

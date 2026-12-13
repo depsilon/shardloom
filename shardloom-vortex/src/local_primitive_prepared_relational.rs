@@ -82,6 +82,8 @@ mod native_pipeline;
 mod plan_observation;
 #[path = "local_primitive_relational_provider.rs"]
 mod provider;
+#[path = "local_primitive_relational_ranges.rs"]
+mod ranges;
 #[path = "local_primitive_relational_report.rs"]
 mod report;
 #[path = "local_primitive_relational_sample_preparation.rs"]
@@ -92,6 +94,8 @@ mod scan;
 mod scan_parallel;
 #[path = "local_primitive_relational_selection.rs"]
 mod selection;
+#[path = "local_primitive_relational_source_path.rs"]
+mod source_path;
 use selection::LocalSelection;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_metadata_count.rs"]
@@ -644,18 +648,18 @@ enum NodeKind {
     },
     Aggregate {
         input: Box<Node>,
-        spec: native_relational_aggregate::Spec,
+        spec: native_relational_aggregate::Program,
         expansion: Option<Box<grouping::Spec>>,
         // An immediate total sort makes group insertion order unobservable.
         count_partial: bool,
     },
     Project {
         input: Box<Node>,
-        expressions: Vec<native_relational_expression::Expression>,
+        expressions: BoundExpressions,
     },
     Filter {
         input: Box<Node>,
-        predicate: native_relational_expression::Expression,
+        predicate: BoundPredicate,
     },
     Sort {
         input: Box<Node>,
@@ -707,14 +711,19 @@ enum NodeKind {
     },
 }
 
+// Binding owns each program exclusively while narrowing demand. Once
+// prepared, the caller and range workers share its exact compiled kernels.
+type BoundExpressions = std::sync::Arc<Vec<native_relational_expression::Expression>>;
+type BoundPredicate = std::sync::Arc<native_relational_expression::Expression>;
+
 struct PipelineStage {
     fields: Vec<(String, DType)>,
     kind: PipelineKind,
 }
 
 enum PipelineKind {
-    Project(Vec<native_relational_expression::Expression>),
-    Filter(native_relational_expression::Expression),
+    Project(BoundExpressions),
+    Filter(BoundPredicate),
     Limit { offset: usize, count: usize },
     Observe(Box<BoundObservation>),
     ApplicationBatch(Box<application::Spec>),
@@ -726,10 +735,7 @@ impl PipelineKind {
     }
 }
 
-type BoundProjection = (
-    Vec<(String, DType)>,
-    Vec<native_relational_expression::Expression>,
-);
+type BoundProjection = (Vec<(String, DType)>, BoundExpressions);
 
 struct BoundObservation {
     name: String,
@@ -1994,44 +2000,33 @@ impl PreparedVortexRelational {
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
         context.check_cancelled()?;
-        native_pipeline::record_operator(metrics)?;
-        self.run_node_kind(
-            Some(node),
-            &node.kind,
-            &node.fields,
-            context,
-            metrics,
-            batch_rows,
-            parameter,
-            probe_filters,
-            consume,
-        )
+        let input = source_path::Input::resolve(self, node, probe_filters, false);
+        self.run_input(&input, context, metrics, batch_rows, parameter, consume)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn run_node_kind(
+    fn run_input(
         &self,
-        node: Option<&Node>,
-        kind: &NodeKind,
-        fields: &[(String, DType)],
+        input: &source_path::Input<'_, '_>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
         parameter: Option<&ArrayRef>,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        native_pipeline::record_operator(metrics)?;
+        if let Some(path) = &input.scan
+            && (path.steps.is_empty() || path.use_probe_scan())
+        {
+            return scan::run(path, self, context, metrics, batch_rows, consume);
+        }
+        let node = input.node;
+        let kind = &node.kind;
+        let fields = &node.fields;
+        let probe_filters = input.filters;
         match kind {
-            NodeKind::FileKernel(kernel) => self.run_file_kernel_node(
-                kernel,
-                fields,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                probe_filters,
-                consume,
-            ),
+            NodeKind::FileKernel(kernel) => {
+                Self::run_file_kernel_node(kernel, context, metrics, batch_rows, consume)
+            }
             NodeKind::Unary { input, operation } => self.run_unary_node(
                 input, operation, context, metrics, batch_rows, parameter, consume,
             ),
@@ -2074,15 +2069,7 @@ impl PreparedVortexRelational {
                 probe_filters,
                 consume,
             ),
-            NodeKind::Scan { .. } => self.run_scan_node(
-                kind,
-                fields,
-                context,
-                metrics,
-                batch_rows,
-                probe_filters,
-                consume,
-            ),
+            NodeKind::Scan { .. } => unreachable!("direct scans resolve at the input boundary"),
             NodeKind::Join { left, right, spec } => self.run_join_node(
                 left,
                 right,
@@ -2114,69 +2101,22 @@ impl PreparedVortexRelational {
                 probe_filters,
                 consume,
             ),
-            _ => self.run_aux_node_kind(
-                node, kind, fields, context, metrics, batch_rows, parameter, consume,
-            ),
+            _ => self.run_aux_node_kind(node, context, metrics, batch_rows, parameter, consume),
         }
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn run_scan_node(
-        &self,
-        kind: &NodeKind,
-        fields: &[(String, DType)],
-        context: &NativeExecutionContext<'_>,
-        metrics: &Metrics<'_>,
-        batch_rows: usize,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<()> {
-        let NodeKind::Scan {
-            source,
-            plan,
-            columns,
-            residual,
-            finite_float_predicate,
-            ..
-        } = kind
-        else {
-            unreachable!("run_scan_node requires NodeKind::Scan")
-        };
-        scan::run(
-            source,
-            &self.sources,
-            #[cfg(feature = "vortex-write")]
-            &self.owned_array_sources,
-            plan,
-            columns,
-            residual.as_ref(),
-            probe_filters,
-            fields,
-            context,
-            metrics,
-            batch_rows,
-            consume,
-        )?;
-        if *finite_float_predicate {
-            add(&metrics.pipeline.finite_float_scans, 1)?;
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn run_aux_node_kind(
         &self,
-        node: Option<&Node>,
-        kind: &NodeKind,
-        fields: &[(String, DType)],
+        node: &Node,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
         parameter: Option<&ArrayRef>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
+        let kind = &node.kind;
+        let fields = &node.fields;
         match kind {
             NodeKind::Unadmitted => Err(failed(
                 "native_pipeline_missing_operator: no native implementation was admitted",
@@ -2211,67 +2151,33 @@ impl PreparedVortexRelational {
             NodeKind::Outer => {
                 let array = parameter.ok_or_else(|| failed("outer row binding is absent"))?;
                 if array.len() != 1
-                    || array.dtype() != &DType::struct_(fields.to_vec(), Nullability::NonNullable)
+                    || array.dtype() != &DType::struct_(fields.clone(), Nullability::NonNullable)
                 {
                     return Err(failed("outer row binding changed its prepared schema"));
                 }
                 consume(array.clone())
             }
-            NodeKind::Subquery { .. } => self.run_subquery(
-                node.ok_or_else(|| failed("subquery node is absent"))?,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                consume,
-            ),
+            NodeKind::Subquery { .. } => {
+                self.run_subquery(node, context, metrics, batch_rows, parameter, consume)
+            }
             NodeKind::GapFill { input, spec } => self.run_gap_fill_node(
                 input, spec, context, metrics, batch_rows, parameter, consume,
             ),
             NodeKind::Window { input, spec } => self.run_window_node(
                 input, spec, context, metrics, batch_rows, parameter, consume,
             ),
-            _ => unreachable!("all other NodeKind variants dispatch directly in run_node_kind"),
+            _ => unreachable!("all other NodeKind variants dispatch directly in run_input"),
         }
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn run_file_kernel_node(
-        &self,
         kernel: &native_pipeline::FileKernel,
-        fields: &[(String, DType)],
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
-        parameter: Option<&ArrayRef>,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        if !probe_filters.is_empty()
-            && kernel.operation.is_projection()
-            && self.file_kernel_should_unwrap_for_probe_filters(&kernel.declaration, probe_filters)
-        {
-            self.run_node_kind(
-                None,
-                &kernel.declaration,
-                fields,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                probe_filters,
-                consume,
-            )?;
-            return metrics.pipeline.record(
-                provider::Executed {
-                    report: None,
-                    certificate: None,
-                },
-                kernel.admission_reason,
-                context,
-            );
-        }
         let executed = kernel
             .operation
             .consume(context, metrics, batch_rows, consume)?;
@@ -2360,7 +2266,7 @@ impl PreparedVortexRelational {
     fn run_aggregate_node(
         &self,
         input: &Node,
-        spec: &native_relational_aggregate::Spec,
+        spec: &native_relational_aggregate::Program,
         expansion: Option<&grouping::Spec>,
         count_partial: bool,
         context: &NativeExecutionContext<'_>,
@@ -2417,49 +2323,33 @@ impl PreparedVortexRelational {
             )?;
             return Ok(());
         }
-        let mut aggregate =
-            native_relational_aggregate::Aggregate::new_for_execution(spec, context.memory())?;
-        if expansion.is_none()
-            && parameter.is_none()
-            && let Some(plan) = join_aggregate::Plan::admit(input, spec, context)?
-        {
-            plan.run(
-                self,
-                &mut aggregate,
-                context,
-                metrics,
-                batch_rows,
-                count_partial,
-            )?;
-            return aggregate.finish(context, batch_rows, consume);
-        }
         if expansion.is_none() && parameter.is_none() {
-            match scan_parallel::run_parallel_aggregate(
+            if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
+                let mut aggregate = spec.start(context.memory())?;
+                plan.run(
+                    self,
+                    &mut aggregate,
+                    context,
+                    metrics,
+                    batch_rows,
+                    count_partial,
+                )?;
+                return aggregate.finish(context, batch_rows, consume);
+            }
+            if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
                 self,
                 input,
                 spec,
-                &mut aggregate,
                 count_partial,
                 context,
                 metrics,
                 batch_rows,
             )? {
-                scan_parallel::ParallelAggregateOutcome::Completed(completed) => {
-                    return completed.finish(context, batch_rows, consume);
-                }
-                scan_parallel::ParallelAggregateOutcome::ConsumedIntoCaller => {
-                    return aggregate.finish(context, batch_rows, consume);
-                }
-                scan_parallel::ParallelAggregateOutcome::NotAdmitted => {}
+                return aggregate.finish(context, batch_rows, consume);
             }
         }
-        produce(&mut |array| {
-            if count_partial {
-                aggregate.consume_reordered_count(&array, context, batch_rows)
-            } else {
-                aggregate.consume(&array, context, batch_rows)
-            }
-        })?;
+        let mut aggregate = spec.start(context.memory())?;
+        produce(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial))?;
         aggregate.finish(context, batch_rows, consume)
     }
 
@@ -2725,16 +2615,12 @@ impl PreparedVortexRelational {
         let join_cost_active = join_cost::is_active();
         #[cfg(not(test))]
         let join_cost_active = false;
-        let mut join = if parameter.is_none() && !join_cost_active {
+        context.check_cancelled()?;
+        let try_workers = context.cpu_lanes() > 1 && parameter.is_none() && !join_cost_active;
+        let input = source_path::Input::resolve(self, left, &left_filters, try_workers);
+        let mut join = if try_workers {
             match scan_parallel::try_run_parallel_join(
-                self,
-                left,
-                join,
-                context,
-                metrics,
-                batch_rows,
-                &left_filters,
-                consume,
+                self, &input, join, context, metrics, batch_rows, consume,
             )? {
                 Some(returned) => returned,
                 None => return Ok(()),
@@ -2744,13 +2630,12 @@ impl PreparedVortexRelational {
         };
         #[cfg(test)]
         let probe_input_cost = cost.scope(JoinPhase::ProbeInput);
-        self.run_with_probe_filters(
-            left,
+        self.run_input(
+            &input,
             context,
             metrics,
             batch_rows,
             parameter,
-            &left_filters,
             &mut |array| {
                 #[cfg(test)]
                 cost.input(false, array.len());
@@ -3255,129 +3140,6 @@ fn cast_batch(
     )
     .map_err(vortex_error)
     .map(vortex::array::IntoArray::into_array)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FactProbeFilterTarget {
-    ColumnarBatch,
-    FileOrRetained,
-    UnsupportedOrMemory,
-}
-
-fn fact_probe_filter_target(kind: &NodeKind) -> FactProbeFilterTarget {
-    match kind {
-        NodeKind::Scan {
-            source: ScanSource::Memory(_),
-            ..
-        } => FactProbeFilterTarget::UnsupportedOrMemory,
-        NodeKind::Scan {
-            source: ScanSource::Batch { .. },
-            ..
-        } => FactProbeFilterTarget::ColumnarBatch,
-        NodeKind::Scan { .. } => FactProbeFilterTarget::FileOrRetained,
-        NodeKind::FileKernel(kernel) => {
-            if kernel.operation.is_projection() {
-                fact_probe_filter_target(&kernel.declaration)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Project { input, expressions } => {
-            if transform::column_projection(expressions) {
-                fact_probe_filter_target(&input.kind)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Filter { input, predicate } => {
-            if predicate.is_infallible_for_join_pushdown(true) {
-                fact_probe_filter_target(&input.kind)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Pipeline { input, stages } => {
-            if stages.iter().all(|stage| match &stage.kind {
-                PipelineKind::Project(expressions) => transform::column_projection(expressions),
-                PipelineKind::Filter(predicate) => predicate.is_infallible_for_join_pushdown(true),
-                _ => false,
-            }) {
-                fact_probe_filter_target(&input.kind)
-            } else {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            }
-        }
-        NodeKind::Retained(binding) => {
-            if binding.definition.recursive() {
-                FactProbeFilterTarget::UnsupportedOrMemory
-            } else {
-                FactProbeFilterTarget::FileOrRetained
-            }
-        }
-        _ => FactProbeFilterTarget::UnsupportedOrMemory,
-    }
-}
-
-impl PreparedVortexRelational {
-    fn file_kernel_should_unwrap_for_probe_filters(
-        &self,
-        declaration: &NodeKind,
-        probe_filters: &[native_relational_probe_filter::ProbeRuntimeFilter],
-    ) -> bool {
-        if !declaration_accepts_probe_filters(declaration) {
-            return false;
-        }
-        let mut kind = declaration;
-        loop {
-            match kind {
-                NodeKind::Scan {
-                    source: ScanSource::File(index),
-                    residual,
-                    ..
-                } => {
-                    return self.sources.get(*index).is_some_and(|file| {
-                        scan::file_probe_filters_can_prune_or_narrow(
-                            file,
-                            residual.is_some(),
-                            probe_filters,
-                        )
-                    });
-                }
-                NodeKind::FileKernel(inner) => kind = &inner.declaration,
-                NodeKind::Project { input, .. }
-                | NodeKind::Filter { input, .. }
-                | NodeKind::Pipeline { input, .. } => kind = &input.kind,
-                _ => return true,
-            }
-        }
-    }
-}
-
-fn declaration_accepts_probe_filters(kind: &NodeKind) -> bool {
-    match kind {
-        NodeKind::Scan { .. } => true,
-        NodeKind::FileKernel(kernel) => {
-            kernel.operation.is_projection()
-                && declaration_accepts_probe_filters(&kernel.declaration)
-        }
-        NodeKind::Project { input, expressions } => {
-            transform::column_projection(expressions)
-                && declaration_accepts_probe_filters(&input.kind)
-        }
-        NodeKind::Filter { input, predicate } => {
-            predicate.is_infallible_for_join_pushdown(true)
-                && declaration_accepts_probe_filters(&input.kind)
-        }
-        NodeKind::Pipeline { input, stages } => {
-            stages.iter().all(|stage| match &stage.kind {
-                PipelineKind::Project(expressions) => transform::column_projection(expressions),
-                PipelineKind::Filter(predicate) => predicate.is_infallible_for_join_pushdown(true),
-                _ => false,
-            }) && declaration_accepts_probe_filters(&input.kind)
-        }
-        NodeKind::Retained(binding) => !binding.definition.recursive(),
-        _ => false,
-    }
 }
 
 fn remap_set_probe_filters(

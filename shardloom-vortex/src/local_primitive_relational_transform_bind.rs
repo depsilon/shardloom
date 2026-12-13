@@ -86,7 +86,10 @@ impl Binder<'_> {
         );
         Ok(Node {
             fields,
-            kind: NodeKind::Project { input, expressions },
+            kind: NodeKind::Project {
+                input,
+                expressions: expressions.into(),
+            },
         })
     }
 
@@ -118,7 +121,7 @@ impl Binder<'_> {
                 fields: input.fields.clone(),
                 kind: NodeKind::Filter {
                     input,
-                    predicate: remaining,
+                    predicate: remaining.into(),
                 },
             });
         }
@@ -127,7 +130,10 @@ impl Binder<'_> {
         }
         Ok(Node {
             fields: input.fields.clone(),
-            kind: NodeKind::Filter { input, predicate },
+            kind: NodeKind::Filter {
+                input,
+                predicate: predicate.into(),
+            },
         })
     }
 

@@ -308,11 +308,8 @@ impl Parser {
         };
         let definition = shardloom_core::expression::builtins::scalar(&name)
             .ok_or_else(|| unsupported_sql_error("function has no admitted scalar declaration"))?;
-        if !definition.accepts_arity(arguments.len()) {
-            return Err(unsupported_sql_error(&format!(
-                "function '{}' requires {} through {} arguments",
-                definition.name, definition.min_args, definition.max_args,
-            )));
+        if let Some(message) = definition.arity_error(arguments.len()) {
+            return Err(unsupported_sql_error(&message));
         }
         let args = arguments
                 .iter()
@@ -869,6 +866,27 @@ mod tests {
                 scale: 2
             })
         );
+    }
+
+    #[test]
+    fn scalar_declarations_report_the_catalog_arity_for_invalid_calls() {
+        for (raw, required) in [
+            (
+                "DATE_DIFF_DAYS(start_date)",
+                "function 'date_diff_days' requires 2 arguments, got 1",
+            ),
+            (
+                "LOWER(label, label)",
+                "function 'lower' requires 1 argument, got 2",
+            ),
+            (
+                "CONCAT(label)",
+                "function 'concat' requires 2 through 128 arguments, got 1",
+            ),
+        ] {
+            let error = parse(raw, "invalid.arity").unwrap_err();
+            assert!(error.to_string().contains(required), "{raw}: {error}");
+        }
     }
 
     #[test]

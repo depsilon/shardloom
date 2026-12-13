@@ -100,24 +100,7 @@ impl Usage {
     }
 }
 
-/// Per-batch filter evaluation provenance returned by a batch input source.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SourceFilterSatisfaction {
-    pub(crate) mandatory_predicate_satisfied: bool,
-    pub(crate) probe_filters_satisfied: bool,
-}
-
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-impl From<crate::universal_format_io::demanded::BatchFilterSatisfaction>
-    for SourceFilterSatisfaction
-{
-    fn from(value: crate::universal_format_io::demanded::BatchFilterSatisfaction) -> Self {
-        Self {
-            mandatory_predicate_satisfied: value.mandatory_predicate_satisfied,
-            probe_filters_satisfied: value.probe_filters_satisfied,
-        }
-    }
-}
+pub(super) use super::super::native_relational_probe_filter::SourceFilterSatisfaction;
 
 /// Owned native batch emitted by a local or worker source producer together
 /// with its coordinate identity and early filter/selection witnesses.
@@ -841,7 +824,7 @@ impl<'p, 'i> Execution<'p, 'i> {
             if let Some((batch, _selection, satisfaction)) =
                 reader.next_native_with_selection(&self.prepared.session, context)?
             {
-                return Ok((Some((batch, satisfaction.into())), false));
+                return Ok((Some((batch, satisfaction)), false));
             }
             let observed = reader.report()?;
             // A visible table batch crosses the Arrow boundary even if every
@@ -1139,21 +1122,19 @@ impl Execution<'_, '_> {
                     state.usage.get(),
                     consumption,
                     &self.prepared.session,
+                    2,
                     context,
                 )?
             {
-                let probe_filters_arc = std::sync::Arc::from(probe_filters);
                 return parallel::run_streaming_ranges(
                     self,
-                    index,
                     declaration,
                     state,
                     prepared_parquet,
                     admission,
-                    mandatory_predicate.as_ref(),
-                    runtime_predicate.as_ref(),
-                    empty_short_circuit,
-                    &probe_filters_arc,
+                    mandatory_predicate,
+                    runtime_predicate,
+                    probe_filters,
                     residual_present,
                     context,
                     consume,
@@ -1375,27 +1356,16 @@ impl Input for Execution<'_, '_> {
             && let Some(source) = &declaration.local
         {
             let dtype = declaration.schema.dtype();
-            let empty = !residual_present
-                && super::scan::has_infallible_empty_build(probe_filters, &mut |name| {
-                    dtype.as_struct_fields_opt()?.field(name)
-                });
+            let empty = super::scan::empty_probe(dtype, residual_present, probe_filters);
             let runtime_pred = (!empty)
                 .then(|| super::scan::admitted_runtime_predicate(probe_filters, dtype))
                 .flatten();
             let has_bloom = !empty
                 && source.is_parquet()
                 && source.max_rows().is_none()
-                && probe_filters.iter().any(|filter| {
-                    filter.bloom.is_some()
-                        && !filter.probe_columns.is_empty()
-                        && filter.probe_columns.iter().all(|name| {
-                            dtype.as_struct_fields_opt().is_some_and(|fields| {
-                                fields.field(name.as_str()).is_some_and(|d| {
-                                    super::super::native_relational_probe_filter::is_infallible_key_dtype(&d)
-                                })
-                            })
-                        })
-                });
+                && probe_filters
+                    .iter()
+                    .any(|filter| filter.admitted_bloom(dtype).is_some());
             let has_mandatory = !empty
                 && source.is_parquet()
                 && source.max_rows().is_none()

@@ -4,6 +4,9 @@ use std::cell::RefCell;
 
 #[derive(Default, Debug, serde::Serialize)]
 pub(crate) struct Counts {
+    pub(crate) source_bloom_builds: u64,
+    pub(crate) source_probe_remaps: u64,
+    pub(crate) source_probe_assessments: u64,
     pub(crate) local_selection_capacity_bytes: u64,
     pub(crate) take_index_bytes: u64,
     pub(crate) row_index_lookups: u64,
@@ -27,6 +30,8 @@ pub(crate) struct Counts {
     pub(crate) key_inline_cache_batches: u64,
     pub(crate) key_inline_cache_hits: u64,
     pub(crate) key_exact_lookups: u64,
+    pub(crate) key_merged_hash_reuses: u64,
+    pub(crate) key_transient_domain_slots: u64,
     pub(crate) group_ordinal_rows: u64,
     pub(crate) group_input_batches: u64,
     pub(crate) membership_key_preparations: Vec<MembershipKeyPreparation>,

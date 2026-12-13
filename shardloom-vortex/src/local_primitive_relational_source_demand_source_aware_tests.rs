@@ -1,7 +1,7 @@
 //! Source-aware engine foundation integration tests for Orders 1-5:
 //! wrapped Parquet Stage-1 selection + filter-masked Bloom, shared parallel
 //! aggregate controller (`.vortex` File + `OwnedArraySource` + float serial
-//! operator determinism), parallel `SealedJoin`, and multi-measure `join_aggregate`.
+//! operator determinism), shared join probes, and multi-measure `join_aggregate`.
 
 #![allow(
     clippy::cast_possible_wrap,
@@ -945,7 +945,7 @@ fn parallel_sealed_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
     .unwrap();
     let dim_pq = ParquetFixture::with_batch_rows(dim_batch, EnabledStatistics::Chunk, 64);
 
-    // 1. Parallel SealedJoin parity vs single-worker oracle across all 6 keyed join kinds on Parquet & .vortex.
+    // 1. Shared join probe parity vs single-worker oracle across all 6 keyed join kinds on Parquet & .vortex.
     for kind in [
         JoinKind::Inner,
         JoinKind::Left,

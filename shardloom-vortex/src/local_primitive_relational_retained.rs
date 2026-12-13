@@ -309,14 +309,13 @@ impl PreparedVortexRelational {
             return Ok(());
         }
         relation.run(context, metrics, batch_rows, &mut |array| {
-            let Some(mask) = super::super::native_relational_probe_filter::apply_bloom_mask(
+            let mask = super::super::native_relational_probe_filter::apply_bloom_mask(
                 &array,
                 probe_filters,
+                None,
                 context,
             )?
-            else {
-                return emit_retained_batch(array, filter, fields, false, context, consume);
-            };
+            .into_mask();
             if mask.all_false() {
                 return Ok(());
             }

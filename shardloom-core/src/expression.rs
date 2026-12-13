@@ -1007,14 +1007,8 @@ fn eval_function_call(
                 ),
             )
         })?;
-    if !definition.accepts_arity(args.len()) {
-        return Err(EvalFailure::invalid(
-            definition.family,
-            format!(
-                "function {name:?} requires {} through {} arguments",
-                definition.min_args, definition.max_args
-            ),
-        ));
+    if let Some(message) = definition.arity_error(args.len()) {
+        return Err(EvalFailure::invalid(definition.family, message));
     }
     match definition.name {
         "decimal_rescale" | "decimal_add" | "decimal_subtract" | "decimal_multiply"
@@ -1095,12 +1089,6 @@ fn eval_coalesce(
     row: &ExpressionInputRow,
     float_policy: crate::FloatPolicy,
 ) -> EvalResult<EvalValue> {
-    if !(1..=128).contains(&args.len()) {
-        return Err(EvalFailure::invalid(
-            "null_coalesce",
-            format!("function {name:?} requires 1 through 128 arguments"),
-        ));
-    }
     let dtype = reference_types::conditional(name, args, row, float_policy)?;
     let mut data_materialized = false;
     for arg in args {

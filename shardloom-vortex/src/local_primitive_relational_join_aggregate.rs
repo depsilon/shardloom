@@ -1,6 +1,7 @@
 //! A pure inner dimension chain can feed exact matches to its existing
 //! aggregate. Physical or uniqueness declines reuse every completed build.
 
+use super::source_path::{FactProbeFilterTarget, fact_probe_filter_target};
 use super::{Metrics, Node, NodeKind, PipelineKind, PreparedVortexRelational, transform};
 use crate::{
     local_primitives::{
@@ -61,7 +62,7 @@ impl<'a> Plan<'a> {
         }
         let mut groups = ReservedVec::new(context.memory())?;
         groups.reserve(aggregate.group_names.len())?;
-        for name in &aggregate.group_names {
+        for name in aggregate.group_names.iter() {
             let Some(index) = position(input, name) else {
                 return Ok(None);
             };
@@ -202,8 +203,8 @@ impl<'a> Plan<'a> {
             dimensions.values.clear();
         }
         let mut fact_probe_filters = Vec::new();
-        let target = super::fact_probe_filter_target(&self.fact.kind);
-        if target != super::FactProbeFilterTarget::UnsupportedOrMemory {
+        let target = fact_probe_filter_target(self.fact);
+        if target != FactProbeFilterTarget::UnsupportedOrMemory {
             let mut used_footer = false;
             for (stage_idx, (join, stage)) in
                 joins.values.iter().zip(&self.stages.values).enumerate()
@@ -218,36 +219,17 @@ impl<'a> Plan<'a> {
                 {
                     break;
                 }
-                for filter in join.probe_runtime_filters(context)? {
-                    let remapped = filter.remap(|left_name| {
-                        let key_pos = stage
-                            .spec
-                            .left_keys
-                            .iter()
-                            .position(|key| key == left_name)?;
-                        let origin = stage.probe.values.get(key_pos)?;
-                        if origin.source != 0 {
-                            return None;
-                        }
-                        let (fact_name, fact_dtype) = self.fact.fields.get(origin.column)?;
-                        let stage_dtype = stage
-                            .node
-                            .fields
-                            .iter()
-                            .find_map(|(name, dtype)| (name == left_name).then_some(dtype))
-                            .or(Some(fact_dtype))?;
-                        (fact_dtype == stage_dtype).then(|| fact_name.clone())
-                    });
-                    if let Some(mut mapped) = remapped {
-                        if used_footer {
-                            metrics.pipeline.finite_join_filter.set(true);
-                        }
-                        if direct && target == super::FactProbeFilterTarget::FileOrRetained {
-                            mapped.bloom = None;
-                        }
-                        fact_probe_filters.push(mapped);
-                    }
+                let keys = stage
+                    .probe
+                    .values
+                    .iter()
+                    .map(|origin| &self.fact.fields[origin.column].0);
+                let need_bloom = !direct || target != FactProbeFilterTarget::FileOrRetained;
+                let filters = join.probe_filters_for(keys, need_bloom, context)?;
+                if used_footer && !filters.is_empty() {
+                    metrics.pipeline.finite_join_filter.set(true);
                 }
+                fact_probe_filters.extend(filters);
             }
         }
         work.probe_filters_pushed = u64::try_from(fact_probe_filters.len()).unwrap_or(u64::MAX);
@@ -305,11 +287,7 @@ impl<'a> Plan<'a> {
                         context,
                         batch_rows,
                         &mut |array| {
-                            if count_partial {
-                                aggregate.consume_reordered_count(&array, context, batch_rows)
-                            } else {
-                                aggregate.consume(&array, context, batch_rows)
-                            }
+                            aggregate.consume_batch(&array, context, batch_rows, count_partial)
                         },
                     )
                 }
@@ -573,7 +551,9 @@ fn bind_join<'a>(
             return Ok(None);
         };
         let origin = origins.values[index];
-        if origin.source != 0 {
+        // The key belongs to the left input. A joined output with the same
+        // name may be an unrelated column on the right.
+        if origin.source != 0 || left.fields[index].1 != fact.fields[origin.column].1 {
             return Ok(None);
         }
         probe.values.push(origin);

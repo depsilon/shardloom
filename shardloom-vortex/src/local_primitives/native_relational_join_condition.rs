@@ -7,9 +7,9 @@ use super::super::{
     native_relational_keys::{Cell, KeyColumn},
 };
 use super::{
-    ArrayRef, Batch, Condition, FieldNames, Join, NativeExecutionContext, Pairs, ReservedVec,
-    Result, RowIndex, Side, Spec, StructArray, Validity, index_array,
-    logical_field_from_native_array, take_column, vortex_error,
+    ArrayRef, Batch, Condition, FieldNames, Join, NativeExecutionContext, ReservedVec, Result,
+    Side, Spec, StructArray, Validity, index_array, logical_field_from_native_array, take_column,
+    vortex_error,
 };
 use vortex::array::IntoArray as _;
 
@@ -31,119 +31,53 @@ impl Iterator for Candidates<'_> {
 
 impl Join<'_> {
     pub(super) fn consume_condition(
-        &mut self,
+        &self,
         left: &Batch,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<u64> {
-        consume_condition_with(
-            self.spec,
-            &self.right,
-            &self.index,
-            (!self.matched.values.is_empty()).then_some(self.matched.values.as_mut_slice()),
-            left,
-            context,
-            batch_rows,
-            consume,
-        )
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn consume_condition_with(
-    spec: &Spec,
-    right_table: &Table,
-    index: &RowIndex,
-    mut matched_out: Option<&mut [bool]>,
-    left: &Batch,
-    context: &NativeExecutionContext<'_>,
-    batch_rows: usize,
-    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-) -> Result<u64> {
-    let mut pairs = Pairs::new(batch_rows, context.memory())?;
-    let mut rights = ReservedVec::new(context.memory())?;
-    rights.reserve(batch_rows.min(right_table.rows()))?;
-    let mut written = 0u64;
-    for row in 0..left.array.len() {
-        context.check_cancelled()?;
-        let mut candidates = if spec.left_keys.is_empty() {
-            Candidates::All(0..right_table.rows())
-        } else {
-            let entry = left
-                .hash(row, false)?
-                .map(|hash| {
-                    index.find(hash, context.cancellation(), |right| {
-                        right_table.equal_batch(right, left, row, false)
-                    })
-                })
-                .transpose()?
-                .flatten();
-            match entry {
-                Some(entry) => Candidates::Key(index.rows(entry)?),
-                None => Candidates::Empty,
-            }
-        };
-        let mut matched = false;
-        loop {
+        emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
+    ) -> Result<()> {
+        let spec = &self.spec;
+        let right_table = &self.right;
+        let mut rights = ReservedVec::new(context.memory())?;
+        rights.reserve(batch_rows.min(right_table.rows()))?;
+        for row in 0..left.array.len() {
             context.check_cancelled()?;
-            rights.values.clear();
-            rights.values.extend(candidates.by_ref().take(batch_rows));
-            if rights.values.is_empty() {
-                break;
-            }
-            let selected =
-                spec.select_candidates(&left.array, right_table, row, &rights.values, context)?;
-            for &right in &selected.values {
-                matched = true;
-                if spec.short_circuit() {
+            let mut candidates = if spec.left_keys.is_empty() {
+                Candidates::All(0..right_table.rows())
+            } else {
+                match self.lookup(left, row, context)? {
+                    Some(entry) => Candidates::Key(self.index.rows(entry)?),
+                    None => Candidates::Empty,
+                }
+            };
+            let mut matched = false;
+            loop {
+                context.check_cancelled()?;
+                rights.values.clear();
+                rights.values.extend(candidates.by_ref().take(batch_rows));
+                if rights.values.is_empty() {
                     break;
                 }
-                if let Some(matched_slice) = matched_out.as_deref_mut()
-                    && !matched_slice.is_empty()
-                {
-                    matched_slice[right] = true;
+                let selected =
+                    spec.select_candidates(&left.array, right_table, row, &rights.values, context)?;
+                for &right in &selected.values {
+                    matched = true;
+                    if spec.short_circuit() {
+                        break;
+                    }
+                    emit(row, Some(right))?;
                 }
-                super::push_pair_with(
-                    spec,
-                    right_table,
-                    Some(&left.array),
-                    Some(row),
-                    Some(right),
-                    &mut pairs,
-                    &mut written,
-                    context,
-                    consume,
-                )?;
+                if matched && spec.short_circuit() {
+                    break;
+                }
             }
-            if matched && spec.short_circuit() {
-                break;
+            if spec.keep_unpaired_left(matched) {
+                emit(row, None)?;
             }
         }
-        if spec.keep_unpaired_left(matched) {
-            super::push_pair_with(
-                spec,
-                right_table,
-                Some(&left.array),
-                Some(row),
-                None,
-                &mut pairs,
-                &mut written,
-                context,
-                consume,
-            )?;
-        }
+        Ok(())
     }
-    spec.flush(
-        right_table,
-        Some(&left.array),
-        &mut pairs,
-        &mut written,
-        context,
-        consume,
-    )?;
-    context.check_cancelled()?;
-    Ok(written)
 }
 
 impl Spec {

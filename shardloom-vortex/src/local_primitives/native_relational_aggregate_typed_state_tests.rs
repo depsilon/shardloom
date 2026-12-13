@@ -41,8 +41,7 @@ fn binding(column: &ArrayRef, functions: &[Function]) -> Spec {
             },
             decimal_source: None,
             decimal_output: None,
-            distinct_fields: vec![],
-            distinct_names: vec!["group".into(), "value".into()],
+            distinct_fields: std::sync::Arc::default(),
         })
         .collect();
     let groups = vec![(
@@ -58,8 +57,8 @@ fn binding(column: &ArrayRef, functions: &[Function]) -> Spec {
     );
     Spec {
         fields,
-        groups,
-        group_names: vec!["g".into()],
+        groups: groups.into(),
+        group_names: vec!["g".into()].into(),
         measures,
     }
 }

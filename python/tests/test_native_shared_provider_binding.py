@@ -663,7 +663,7 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             rejected_relation = source.project([("invalid", col("wide") / col("divisor"))])
             arguments = ["sql", "--sql", rejected_sql, "--request", "collect", "--bounded", "true",
                          "--memory-bytes", str(128 << 20), "--max-parallelism", "2"]
-            message = "set integer domains have no lossless native common dtype"
+            message = "arithmetic integer domains have no lossless native common dtype"
             actions = [
                 ("dataframe", ShardLoomCommandError,
                  lambda: frame.select("wide/divisor AS invalid").collect(check=True)),

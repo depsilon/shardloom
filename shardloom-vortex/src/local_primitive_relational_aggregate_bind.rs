@@ -138,8 +138,8 @@ impl Binder<'_> {
         {
             kernel::Spec {
                 fields: vec![],
-                groups: vec![],
-                group_names: vec![],
+                groups: std::sync::Arc::default(),
+                group_names: std::sync::Arc::default(),
                 measures: vec![],
             }
         } else {
@@ -162,7 +162,7 @@ impl Binder<'_> {
             fields: spec.fields.clone(),
             kind: NodeKind::Aggregate {
                 input,
-                spec,
+                spec: kernel::Program::new(spec),
                 expansion: None,
                 count_partial: false,
             },
@@ -205,7 +205,7 @@ impl Binder<'_> {
         Ok(kernel::Spec {
             fields,
             group_names: groups.iter().map(|(name, _)| name.clone()).collect(),
-            groups,
+            groups: groups.into(),
             measures,
         })
     }
@@ -298,8 +298,9 @@ impl Binder<'_> {
                     source.expect("distinct has a column").clone(),
                 ),
             ]
+            .into()
         } else {
-            vec![]
+            std::sync::Arc::default()
         };
         Ok(kernel::Measure {
             function,
@@ -317,7 +318,6 @@ impl Binder<'_> {
             },
             decimal_source,
             distinct_fields,
-            distinct_names: vec!["group".into(), "value".into()],
         })
     }
 

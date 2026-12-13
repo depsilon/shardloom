@@ -92,11 +92,8 @@ fn exact_dense_membership_forwards_the_whole_credited_column_until_last_use() {
                         "key".to_owned(),
                         DType::Primitive(PType::I64, Nullability::Nullable),
                     )];
-                    let sealed = join
-                        .try_into_sealed_parallel(&fields, context)?
-                        .ok()
-                        .unwrap();
-                    sealed.consume_sealed(input, None, context, 4, &mut consume)?
+                    let sealed = join.into_shared(&fields, context)?;
+                    sealed.consume_shared(input, context, 4, &mut consume)?
                 } else {
                     join.consume(input, context, 4, &mut consume)?
                 };
@@ -384,8 +381,10 @@ fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
                 Validity::NonNullable,
             )
             .into_array();
-            let mask = apply_bloom_mask(&input, &[remapped], context)?.unwrap();
+            let mask = apply_bloom_mask(&input, &[remapped], None, context)?.into_mask();
             assert!(mask.value(0) && mask.value(1) && !mask.value(2));
+            assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes + 1);
+            drop(mask);
             assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes);
             Ok((last, bytes))
         })

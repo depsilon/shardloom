@@ -1,0 +1,350 @@
+//! One walk from a consumer to its source. Probe facts flow towards the
+//! source, and the same steps run in reverse order on the selected batches.
+
+use std::borrow::Cow;
+
+use super::{
+    ArrayRef, BoundExpressions, BoundPredicate, DType, LocalVortexScanPlan,
+    MaterializedPredicateEvaluator, Metrics, NativeExecutionContext, Node, NodeKind, PipelineKind,
+    PipelineStage, PreparedVortexRelational, Result, ScanSource, add,
+    native_relational_expression::Kind, native_relational_probe_filter::ProbeRuntimeFilter, scan,
+    transform,
+};
+
+type Fields<'a> = &'a [(String, DType)];
+type Probes<'a> = Cow<'a, [ProbeRuntimeFilter]>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Step<'a> {
+    ProjectionKernel,
+    Project(Fields<'a>, &'a BoundExpressions),
+    Filter(Fields<'a>, &'a BoundPredicate),
+}
+
+impl<'a> Step<'a> {
+    pub(super) fn pipeline(stage: &'a PipelineStage) -> Option<Self> {
+        match &stage.kind {
+            PipelineKind::Project(exprs) => Some(Self::Project(&stage.fields, exprs)),
+            PipelineKind::Filter(predicate) => Some(Self::Filter(&stage.fields, predicate)),
+            PipelineKind::Limit { .. }
+            | PipelineKind::Observe(_)
+            | PipelineKind::ApplicationBatch(_) => None,
+        }
+    }
+
+    fn permits_probes(self) -> bool {
+        match self {
+            Self::ProjectionKernel => true,
+            Self::Project(_, exprs) => transform::column_projection(exprs),
+            Self::Filter(_, predicate) => predicate.is_infallible_for_join_pushdown(true),
+        }
+    }
+
+    pub(super) fn apply(
+        self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<ArrayRef>> {
+        match self {
+            Self::ProjectionKernel => Ok(Some(array.clone())),
+            Self::Project(fields, exprs) => {
+                transform::project_array(fields, exprs, array, context).map(Some)
+            }
+            Self::Filter(fields, predicate) => {
+                transform::filter_array(predicate, fields, array, context)
+            }
+        }
+    }
+
+    fn source_column<'s>(self, name: &'s str) -> Option<&'s str>
+    where
+        'a: 's,
+    {
+        let Self::Project(fields, expressions) = self else {
+            return Some(name);
+        };
+        fields
+            .iter()
+            .zip(expressions.iter())
+            .find_map(|((output, _), expr)| {
+                if output == name
+                    && let Kind::Column(input) = &expr.kind
+                {
+                    Some(input.as_str())
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub(super) fn probes(self, filters: &[ProbeRuntimeFilter]) -> Probes<'_> {
+        mapped_probes(&std::iter::once(Some(self)), filters)
+    }
+}
+
+/// Compose aliases before rebuilding any predicate. Identity paths keep the
+/// caller's filters, including a rename followed by its inverse. A computed
+/// expression, effect or fallible predicate must see its original rows.
+fn mapped_probes<'a, 'p>(
+    steps: &(impl Iterator<Item = Option<Step<'a>>> + Clone),
+    filters: &'p [ProbeRuntimeFilter],
+) -> Probes<'p> {
+    if filters.is_empty() {
+        return Cow::Borrowed(filters);
+    }
+    if !steps
+        .clone()
+        .all(|step| step.is_some_and(Step::permits_probes))
+    {
+        return Cow::Borrowed(&[]);
+    }
+    let mut mapped: Option<Vec<ProbeRuntimeFilter>> = None;
+    for (index, filter) in filters.iter().enumerate() {
+        let mut renamed: Option<Vec<String>> = None;
+        let complete = filter.probe_columns.iter().enumerate().all(|(slot, name)| {
+            let Some(physical) = steps
+                .clone()
+                .try_fold(name.as_str(), |name, step| step?.source_column(name))
+            else {
+                return false;
+            };
+            if physical != name || renamed.is_some() {
+                renamed
+                    .get_or_insert_with(|| filter.probe_columns[..slot].to_vec())
+                    .push(physical.to_owned());
+            }
+            true
+        });
+        if !complete || renamed.is_some() || mapped.is_some() {
+            let output = mapped.get_or_insert_with(|| filters[..index].to_vec());
+            if complete {
+                output.push(match renamed {
+                    Some(columns) => filter.with_columns(columns),
+                    None => filter.clone(),
+                });
+            }
+        }
+    }
+    mapped.map_or(Cow::Borrowed(filters), Cow::Owned)
+}
+
+pub(super) fn pipeline_probes<'p>(
+    stages: &[PipelineStage],
+    filters: &'p [ProbeRuntimeFilter],
+) -> Probes<'p> {
+    mapped_probes(&stages.iter().rev().map(Step::pipeline), filters)
+}
+
+struct Source<'a> {
+    kind: &'a NodeKind,
+    fields: Fields<'a>,
+}
+
+/// Visit logical steps outside-in without rebuilding a tree or cloning a plan.
+/// A physical projection is transparent. Other executable kernels, limits,
+/// observations, effects and recursive definitions remain boundaries.
+fn walk<'a>(
+    mut kind: &'a NodeKind,
+    mut fields: Fields<'a>,
+    mut visit: impl FnMut(Step<'a>) -> Option<()>,
+) -> Option<Source<'a>> {
+    loop {
+        let input = match kind {
+            NodeKind::FileKernel(kernel) if kernel.operation.is_projection() => {
+                visit(Step::ProjectionKernel)?;
+                kind = &kernel.declaration;
+                continue;
+            }
+            NodeKind::Project { input, expressions } => {
+                visit(Step::Project(fields, expressions))?;
+                input
+            }
+            NodeKind::Filter { input, predicate } => {
+                visit(Step::Filter(fields, predicate))?;
+                input
+            }
+            NodeKind::Pipeline { input, stages } => {
+                for stage in stages.iter().rev() {
+                    visit(Step::pipeline(stage)?)?;
+                }
+                input
+            }
+            NodeKind::Scan { plan, .. } if plan.source_order_limit.is_none() => {
+                return Some(Source { kind, fields });
+            }
+            NodeKind::Retained(binding) if !binding.definition.recursive() => {
+                return Some(Source { kind, fields });
+            }
+            _ => return None,
+        };
+        kind = &input.kind;
+        fields = &input.fields;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FactProbeFilterTarget {
+    ColumnarBatch,
+    FileOrRetained,
+    UnsupportedOrMemory,
+}
+
+pub(super) fn fact_probe_filter_target(input: &Node) -> FactProbeFilterTarget {
+    let target = walk(&input.kind, &input.fields, |step| {
+        step.permits_probes().then_some(())
+    });
+    match target.map(|source| source.kind) {
+        Some(NodeKind::Scan {
+            source: ScanSource::Memory(_),
+            ..
+        })
+        | None => FactProbeFilterTarget::UnsupportedOrMemory,
+        Some(NodeKind::Scan {
+            source: ScanSource::Batch { .. },
+            ..
+        }) => FactProbeFilterTarget::ColumnarBatch,
+        Some(_) => FactProbeFilterTarget::FileOrRetained,
+    }
+}
+
+pub(super) fn apply<'n>(
+    steps: impl Iterator<Item = Step<'n>>,
+    mut array: ArrayRef,
+    context: &NativeExecutionContext<'_>,
+    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+) -> Result<()> {
+    for step in steps {
+        if matches!(step, Step::ProjectionKernel) {
+            continue;
+        }
+        context.check_cancelled()?;
+        let Some(selected) = step.apply(&array, context)? else {
+            return Ok(());
+        };
+        array = selected;
+    }
+    consume(array)
+}
+
+/// The caller and range workers share the same bound scan, physical filter
+/// names, and file decision. A declined range grant leaves them intact.
+pub(super) struct ScanPath<'n, 'p> {
+    pub(super) source: &'n ScanSource,
+    pub(super) plan: &'n LocalVortexScanPlan,
+    pub(super) columns: &'n [String],
+    pub(super) fields: Fields<'n>,
+    pub(super) residual: Option<&'n MaterializedPredicateEvaluator>,
+    pub(super) finite_float_predicate: bool,
+    pub(super) steps: Vec<Step<'n>>,
+    pub(super) probes: Probes<'p>,
+    pub(super) file_probe: scan::FileProbe,
+}
+
+impl<'n, 'p> ScanPath<'n, 'p> {
+    pub(super) fn build(
+        prepared: &PreparedVortexRelational,
+        input: &'n Node,
+        filters: &'p [ProbeRuntimeFilter],
+    ) -> Option<Self> {
+        let mut steps = Vec::new();
+        let source = if matches!(&input.kind, NodeKind::Scan { .. }) {
+            Source {
+                kind: &input.kind,
+                fields: &input.fields,
+            }
+        } else {
+            walk(&input.kind, &input.fields, |step| {
+                steps.push(step);
+                Some(())
+            })?
+        };
+        let NodeKind::Scan {
+            source: target,
+            plan,
+            columns,
+            residual,
+            finite_float_predicate,
+            ..
+        } = source.kind
+        else {
+            return None;
+        };
+        let probes = if plan.source_order_limit.is_some() {
+            // A runtime filter cannot change which rows belong to an ordered prefix.
+            Probes::Borrowed(&[])
+        } else {
+            mapped_probes(&steps.iter().copied().map(Some), filters)
+        };
+        let file_probe = match target {
+            ScanSource::File(index) => scan::FileProbe::assess(
+                &prepared.sources[*index],
+                plan,
+                residual.is_some(),
+                &probes,
+            ),
+            _ => scan::FileProbe::Unchanged,
+        };
+        Some(Self {
+            source: target,
+            plan,
+            columns,
+            fields: source.fields,
+            residual: residual.as_ref(),
+            finite_float_predicate: *finite_float_predicate,
+            steps,
+            probes,
+            file_probe,
+        })
+    }
+
+    pub(super) fn finish(&self, metrics: &Metrics<'_>) -> Result<()> {
+        if self.finite_float_predicate {
+            add(&metrics.pipeline.finite_float_scans, 1)?;
+        }
+        for step in &self.steps {
+            if let Step::ProjectionKernel = step {
+                metrics.pipeline.record_projection_scan()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn use_probe_scan(&self) -> bool {
+        !self.probes.is_empty()
+            && (!self
+                .steps
+                .iter()
+                .any(|step| matches!(step, Step::ProjectionKernel))
+                || !matches!(self.file_probe, scan::FileProbe::Unchanged))
+    }
+}
+
+/// Resolve at the operator boundary, before asking for workers. When a
+/// projection would gain nothing, retain the already admitted file kernel.
+pub(super) struct Input<'n, 'p> {
+    pub(super) node: &'n Node,
+    pub(super) filters: &'p [ProbeRuntimeFilter],
+    pub(super) scan: Option<ScanPath<'n, 'p>>,
+}
+
+impl<'n, 'p> Input<'n, 'p> {
+    pub(super) fn resolve(
+        prepared: &PreparedVortexRelational,
+        node: &'n Node,
+        filters: &'p [ProbeRuntimeFilter],
+        try_workers: bool,
+    ) -> Self {
+        let scan =
+            if try_workers || !filters.is_empty() || matches!(&node.kind, NodeKind::Scan { .. }) {
+                ScanPath::build(prepared, node, filters)
+            } else {
+                None
+            };
+        let filters = if scan.is_some() { &[] } else { filters };
+        Self {
+            node,
+            filters,
+            scan,
+        }
+    }
+}

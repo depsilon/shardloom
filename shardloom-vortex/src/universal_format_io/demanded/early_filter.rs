@@ -7,17 +7,15 @@
 //! filtered native keys with surviving payload batches under ordinary credit.
 
 use super::{
-    ArrowReaderMetadata, BatchFilterSatisfaction, ColumnarReader, NativeExecutionContext,
-    PreparedColumnarSource, ResidentMemorySource, ResidentVortexSession, Result, SourceGroup,
+    ArrowReaderMetadata, ColumnarReader, NativeExecutionContext, PreparedColumnarSource,
+    ResidentMemorySource, ResidentVortexSession, Result, SourceFilterSatisfaction, SourceGroup,
     batch_work, chunks, failed, predicate_columns, source::PhysicalParquetFile,
 };
 use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
         native_relational_batch::{index_array, take_column},
-        native_relational_probe_filter::{
-            ProbeRuntimeFilter, apply_bloom_mask_selected, is_infallible_key_dtype,
-        },
+        native_relational_probe_filter::{ProbeRuntimeFilter, ProbeSelection, apply_bloom_mask},
         predicate_to_vortex_expr,
     },
     query_primitive::VortexQueryPrimitiveKind,
@@ -61,7 +59,6 @@ pub(super) struct EarlyFilterPlan {
     slots: Vec<ColumnSlot>,
     projected_names: Vec<String>,
     mandatory_predicate_evaluated: bool,
-    all_probe_filters_evaluated: bool,
 }
 
 pub(super) struct StagedKeyStream {
@@ -70,7 +67,7 @@ pub(super) struct StagedKeyStream {
     key_count: usize,
     slots: Vec<ColumnSlot>,
     projected_names: Vec<String>,
-    pub(super) filter_satisfaction: BatchFilterSatisfaction,
+    pub(super) filter_satisfaction: SourceFilterSatisfaction,
 }
 
 pub(super) struct Stage1Result {
@@ -106,10 +103,6 @@ fn is_infallible_arrow_key(field: &arrow_schema::Field) -> bool {
                     if matches!(key.as_ref(), DataType::Int32)
                         && matches!(val.as_ref(), DataType::Utf8 | DataType::LargeUtf8)
             ))
-}
-
-fn arrow_key_matches_infallible_vortex(dtype: &DType) -> bool {
-    is_infallible_key_dtype(dtype)
 }
 
 fn is_infallible_payload_field(field: &arrow_schema::Field, float_policy: FloatPolicy) -> bool {
@@ -314,7 +307,6 @@ pub(super) fn plan(
         predicate_columns(pred, &mut referenced);
         complete && referenced.iter().all(|col| key_name_set.contains(col))
     });
-    let mut all_probe_filters_evaluated = true;
     for filter in probe_filters {
         if !filter
             .probe_columns
@@ -322,9 +314,6 @@ pub(super) fn plan(
             .all(|col| key_name_set.contains(col.as_str()))
         {
             return None;
-        }
-        if (!filter.empty_build || residual_present) && filter.bloom.is_none() {
-            all_probe_filters_evaluated = false;
         }
     }
     Some(EarlyFilterPlan {
@@ -334,7 +323,6 @@ pub(super) fn plan(
         slots,
         projected_names,
         mandatory_predicate_evaluated,
-        all_probe_filters_evaluated,
     })
 }
 
@@ -378,7 +366,7 @@ pub(super) fn run_stage1(
     let mut batch_first: usize = 0;
     let mut surviving_ranges = ReservedVec::<Range<usize>>::new(context.memory())?;
     let mut key_chunks_deque: VecDeque<(usize, Vec<ArrayRef>)> = VecDeque::new();
-    let mut all_filters_satisfied = plan.all_probe_filters_evaluated;
+    let mut all_filters_satisfied = true;
 
     for maybe_batch in key_reader {
         context.check_cancelled()?;
@@ -426,17 +414,6 @@ pub(super) fn run_stage1(
                 .map_err(failed)?;
             bound_runtime = Some(bound);
         }
-        if let DType::Struct(fields, _) = key_array.dtype() {
-            for filter in reader.probe_filters.iter() {
-                if !filter.probe_columns.iter().all(|name| {
-                    fields
-                        .field(name.as_str())
-                        .is_some_and(|d| arrow_key_matches_infallible_vortex(&d))
-                }) {
-                    all_filters_satisfied = false;
-                }
-            }
-        }
         let mandatory_mask: Option<Mask> = if let Some(bound) = &bound_mandatory {
             let evaluated = key_array
                 .clone()
@@ -467,23 +444,9 @@ pub(super) fn run_stage1(
             (None, None) => None,
         };
 
-        let snap = context.memory().snapshot();
-        let avail = snap.limit_bytes.saturating_sub(snap.reserved_bytes);
-        if (n as u64).saturating_mul(64) > avail / 4 {
-            all_filters_satisfied = false;
-        }
-        let bloom_mask = apply_bloom_mask_selected(
-            key_array,
-            &reader.probe_filters,
-            pred_mask.as_ref(),
-            context,
-        )?;
-
-        // A returned Bloom mask is already restricted to the predicate's
-        // live rows. Keep the earlier selection on a decline or no change.
-        let selected = bloom_mask
-            .or(pred_mask)
-            .unwrap_or_else(|| Mask::new_true(n));
+        let selection = apply_bloom_mask(key_array, &reader.probe_filters, pred_mask, context)?;
+        all_filters_satisfied &= matches!(selection, ProbeSelection::Complete(_));
+        let selected = selection.into_mask();
         let end = batch_first
             .checked_add(n)
             .ok_or_else(|| failed("Stage 1 batch row offset overflow"))?;
@@ -568,7 +531,7 @@ pub(super) fn run_stage1(
         key_count: plan.key_count,
         slots: plan.slots.clone(),
         projected_names: plan.projected_names.clone(),
-        filter_satisfaction: BatchFilterSatisfaction {
+        filter_satisfaction: SourceFilterSatisfaction {
             mandatory_predicate_satisfied: plan.mandatory_predicate_evaluated,
             probe_filters_satisfied: all_filters_satisfied,
         },

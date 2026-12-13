@@ -18,8 +18,8 @@ fn binding(dtype: &DType, argument: bool) -> Spec {
                 DType::Primitive(PType::U64, Nullability::NonNullable),
             ),
         ],
-        groups,
-        group_names: vec!["g".into()],
+        groups: groups.into(),
+        group_names: vec!["g".into()].into(),
         measures: vec![compact_tests::measure(
             Function::Count,
             argument.then_some("v"),

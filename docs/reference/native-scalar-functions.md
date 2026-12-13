@@ -9,7 +9,7 @@ This is a source reference. Aggregates, windows, casts and nested constructors h
 All listed functions execute within ShardLoom. The decoded reference-support flag in the
 [JSON catalog](native-scalar-functions.json) describes a test oracle, not an execution fallback.
 
-Definition source SHA-256: `2b5ba97764bd0ef9a40e90ff8abc56af637f841fff99683c65c5e9bc65b5b623`.
+Definition source SHA-256: `3e9e526c435c5274b7109d0724b00b44198d2967ed0d47fc64faa680be4474bb`.
 
 | Function | Aliases | Arguments | Values and types | Null behavior |
 | --- | --- | --- | --- | --- |

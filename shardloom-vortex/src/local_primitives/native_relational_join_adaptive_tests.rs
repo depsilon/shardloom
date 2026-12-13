@@ -24,7 +24,7 @@ fn adaptive_join_all_keyed_kinds_keep_complete_values_nulls_and_hot_duplicate_or
         ] {
             let mut binding = spec(kind);
             if condition {
-                binding.condition = Some(Condition {
+                binding.condition = Some(std::sync::Arc::new(Condition {
                     expression: Expression::new(
                         DType::Bool(Nullability::NonNullable),
                         super::super::super::native_relational_expression::Kind::Literal(
@@ -33,7 +33,7 @@ fn adaptive_join_all_keyed_kinds_keep_complete_values_nulls_and_hot_duplicate_or
                     ),
                     fields: vec![],
                     columns: vec![],
-                });
+                }));
             }
             let mut expected = Vec::new();
             let mut right_matched = vec![false; right_keys.len()];

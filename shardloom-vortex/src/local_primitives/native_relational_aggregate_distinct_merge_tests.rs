@@ -28,13 +28,9 @@ fn measure(function: Function, column: Option<&str>, dtype: DType) -> Measure {
                 ),
                 ("value".into(), DType::Utf8(Nullability::Nullable)),
             ]
+            .into()
         } else {
-            vec![]
-        },
-        distinct_names: if distinct {
-            vec!["group".into(), "value".into()]
-        } else {
-            vec![]
+            Arc::default()
         },
     }
 }
@@ -61,11 +57,15 @@ fn specification(grouped: bool) -> Spec {
     Spec {
         fields,
         groups: if grouped {
-            vec![("g".into(), group_type)]
+            vec![("g".into(), group_type)].into()
         } else {
-            vec![]
+            Arc::default()
         },
-        group_names: if grouped { vec!["g".into()] } else { vec![] },
+        group_names: if grouped {
+            vec!["g".into()].into()
+        } else {
+            Arc::default()
+        },
         measures: vec![
             measure(Function::CountDistinct, Some("v"), count_type.clone()),
             measure(Function::CountDistinct, Some("v"), count_type.clone()),
@@ -200,17 +200,15 @@ fn output(
 }
 
 fn merged(
-    spec: &Spec,
+    spec: &Program,
     array: &ArrayRef,
     ranges: &[Range<usize>],
     context: &NativeExecutionContext<'_>,
 ) -> Result<Vec<Vec<Cell>>> {
-    let shared = spec
-        .try_clone_for_parallel_merge()
-        .expect("exact sets admit merge");
-    let mut aggregate = Aggregate::new_for_execution(spec, context.memory())?;
+    assert!(spec.mergeable);
+    let mut aggregate = spec.start(context.memory())?;
     for range in ranges {
-        let mut partial = Aggregate::new_shared(shared.clone(), context.memory())?;
+        let mut partial = spec.start(context.memory())?;
         if range.is_empty() {
             partial.consume(
                 &array.slice(range.clone()).map_err(vortex_error)?,
@@ -254,9 +252,9 @@ fn count_distinct_range_merge_unions_overlaps_filters_and_canonical_measures() {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             for grouped in [false, true] {
                 for dictionary in [false, true] {
-                    let spec = specification(grouped);
+                    let spec = Program::new(specification(grouped));
                     let array = fixture(dictionary);
-                    let mut serial = Aggregate::new_for_execution(&spec, context.memory())?;
+                    let mut serial = spec.start(context.memory())?;
                     serial.consume(&array, context, 2)?;
                     let actual = merged(&spec, &array, &[0..0, 0..4, 4..4, 4..7, 7..12], context)?;
                     assert_eq!(actual, output(&serial, context)?);
@@ -292,6 +290,81 @@ fn count_distinct_range_merge_unions_overlaps_filters_and_canonical_measures() {
 }
 
 #[test]
+fn one_bound_aggregate_shares_key_layouts_and_slots_without_sharing_live_state() {
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut program = Program::new(specification(true));
+            assert!(program.mergeable);
+            let fields = program.unique_output_fields().unwrap();
+            fields[1].0 = "renamed".into();
+            let peer = program.clone();
+            assert!(program.unique_output_fields().is_none());
+            let mut first = program.start(context.memory())?;
+            let mut second = peer.start(context.memory())?;
+            assert_eq!(Arc::strong_count(&program.spec), 4);
+            assert_eq!(first.spec.fields[1].0, "renamed");
+            assert_eq!(
+                &**first.canonical_slots.as_ref().unwrap(),
+                &[0, 0, 2, 3, 4, 4]
+            );
+            assert!(Arc::ptr_eq(
+                first.canonical_slots.as_ref().unwrap(),
+                second.canonical_slots.as_ref().unwrap()
+            ));
+            // One layout on the declaration, and one handle per active set. The
+            // duplicate DISTINCT measure has no set of its own.
+            assert_eq!(Arc::strong_count(&program.groups), 3);
+            assert_eq!(Arc::strong_count(&program.group_names), 3);
+            for (measure, expected) in program.measures[..3].iter().zip([3, 1, 3]) {
+                assert_eq!(Arc::strong_count(&measure.distinct_fields), expected);
+            }
+            let input = fixture(true);
+            first.consume(&input.slice(0..4).map_err(vortex_error)?, context, 2)?;
+            assert_eq!(output(&second, context)?.len(), 0);
+            second.consume(&input.slice(4..12).map_err(vortex_error)?, context, 2)?;
+            first.merge_from(second, context, 2)?;
+            let mut whole = program.start(context.memory())?;
+            whole.consume(&input, context, 2)?;
+            assert_eq!(output(&first, context)?, output(&whole, context)?);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn partials_bound_to_different_filters_are_rejected_before_mutation() {
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let target_spec = Program::new(specification(false));
+            let mut source_spec = specification(false);
+            source_spec.measures[0].filter_column = Some("keep".into());
+            source_spec.measures[1].filter_column = Some("keep".into());
+            source_spec.measures[2].filter_column = None;
+            let source_spec = Program::new(source_spec);
+            let mut target = target_spec.start(context.memory())?;
+            let mut source = source_spec.start(context.memory())?;
+            source.consume(&fixture(false), context, 3)?;
+            let before = output(&target, context)?;
+            let failure = target.merge_from(source, context, 3).unwrap_err();
+            assert!(
+                failure.to_string().contains("same bound aggregate"),
+                "{failure}"
+            );
+            assert_eq!(output(&target, context)?, before);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn count_distinct_range_merge_preserves_empty_and_all_null_results() {
     let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
     let memory = session.memory().clone();
@@ -303,12 +376,12 @@ fn count_distinct_range_merge_preserves_empty_and_all_null_results() {
                 &[Some(true); 6],
             );
             for grouped in [false, true] {
-                let spec = specification(grouped);
+                let spec = Program::new(specification(grouped));
                 for (input, ranges) in [
                     (array.clone(), vec![0..2, 2..2, 2..6]),
                     (array.slice(0..0).map_err(vortex_error)?, vec![0..0, 0..0]),
                 ] {
-                    let mut serial = Aggregate::new_for_execution(&spec, context.memory())?;
+                    let mut serial = spec.start(context.memory())?;
                     serial.consume(&input, context, 2)?;
                     let actual = merged(&spec, &input, &ranges, context)?;
                     assert_eq!(actual, output(&serial, context)?);
@@ -339,11 +412,10 @@ fn count_distinct_range_merge_releases_memory_on_budget_and_cancellation_errors(
         let memory = session.memory().clone();
         let cancellation = CancellationToken::default();
         let completion = session.with_native_execution_context(&cancellation, |context| {
-            let spec = specification(true);
-            let shared = spec.try_clone_for_parallel_merge().unwrap();
+            let spec = Program::new(specification(true));
             let array = fixture(false);
-            let mut target = Aggregate::new_for_execution(&spec, context.memory())?;
-            let mut source = Aggregate::new_shared(shared, context.memory())?;
+            let mut target = spec.start(context.memory())?;
+            let mut source = spec.start(context.memory())?;
             target.consume(&array.slice(0..4).map_err(vortex_error)?, context, 2)?;
             source.consume(&array.slice(4..12).map_err(vortex_error)?, context, 2)?;
             let pressure = if cancel {
@@ -379,7 +451,7 @@ fn count_distinct_range_merge_preserves_floating_key_identity() {
             let mut spec = specification(false);
             spec.measures.truncate(1);
             spec.fields.truncate(1);
-            spec.measures[0].distinct_fields[1].1 =
+            Arc::make_mut(&mut spec.measures[0].distinct_fields)[1].1 =
                 DType::Primitive(PType::F64, Nullability::Nullable);
             spec.measures[0].input_ptype = Some(PType::F64);
             let array = input(
@@ -395,7 +467,8 @@ fn count_distinct_range_merge_preserves_floating_key_identity() {
                 .into_array(),
                 &[Some(true); 6],
             );
-            let mut serial = Aggregate::new_for_execution(&spec, context.memory())?;
+            let spec = Program::new(spec);
+            let mut serial = spec.start(context.memory())?;
             serial.consume(&array, context, 2)?;
             let actual = merged(&spec, &array, &[0..3, 3..6], context)?;
             assert_eq!(actual, output(&serial, context)?);
@@ -422,12 +495,71 @@ fn count_distinct_range_merge_declines_order_sensitive_distinct_and_float_sums()
         assert!(!spec.admits_parallel_range_merge());
     }
     spec.measures[0].function = Function::CountDistinct;
-    spec.measures[0].distinct_fields.swap(0, 1);
+    Arc::make_mut(&mut spec.measures[0].distinct_fields).swap(0, 1);
     assert!(!spec.admits_parallel_range_merge());
-    spec.measures[0].distinct_fields.swap(0, 1);
-    spec.measures[0].distinct_fields[1].1 = DType::List(
+    Arc::make_mut(&mut spec.measures[0].distinct_fields).swap(0, 1);
+    Arc::make_mut(&mut spec.measures[0].distinct_fields)[1].1 = DType::List(
         std::sync::Arc::new(DType::Utf8(Nullability::Nullable)),
         Nullability::Nullable,
     );
     assert!(!spec.admits_parallel_range_merge());
+}
+
+#[test]
+fn count_distinct_range_merge_reuses_hashes_only_for_unchanged_ordinals() {
+    let session = ResidentVortexSession::new(16 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut spec = specification(true);
+            spec.measures.truncate(1);
+            spec.fields.truncate(2);
+            let spec = Program::new(spec);
+            assert!(spec.mergeable);
+            let mut aggregate = spec.start(context.memory())?;
+            let make = |groups: [i64; 4], names: [Option<&str>; 4]| {
+                input(
+                    &groups.map(Some),
+                    VarBinViewArray::from_iter_nullable_str(names).into_array(),
+                    &[Some(true); 4],
+                )
+            };
+            // Adopt, repeat an identical partial, then preserve
+            // two ordinals and swap two, with both overlap and fresh payload.
+            let first = make([1, 2, 3, 2], [Some("a"), Some("b"), Some("c"), None]);
+            let second = make([1, 3, 2, 4], [Some("a"), Some("d"), Some("b"), Some("e")]);
+            for (array, reused, rehashes) in [(first.clone(), 0, 0), (first, 6, 0), (second, 6, 2)]
+            {
+                #[cfg(not(debug_assertions))]
+                let _ = (reused, rehashes);
+                let mut partial = spec.start(context.memory())?;
+                partial.consume(&array, context, 2)?;
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                aggregate.merge_from(partial, context, 2)?;
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observation.finish();
+                    assert_eq!(counts.key_merged_hash_reuses, reused);
+                    assert_eq!(counts.variable_hash_on_demand_values, rehashes);
+                    assert_eq!(counts.variable_hash_values, rehashes);
+                    assert_eq!(counts.variable_hash_slot_bytes, 0);
+                }
+            }
+            let value = Cell::NonnegativeInteger;
+            assert_eq!(
+                output(&aggregate, context)?,
+                vec![
+                    vec![value(1), value(1)],
+                    vec![value(2), value(1)],
+                    vec![value(3), value(2)],
+                    vec![value(4), value(1)],
+                ]
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

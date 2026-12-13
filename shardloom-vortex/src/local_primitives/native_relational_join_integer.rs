@@ -40,7 +40,6 @@ impl State {
         if self.considered || right.rows() == 0 {
             return Ok(());
         }
-        self.considered = true;
         let left_is_i64 = spec.left_keys.len() == 1
             && left_fields.iter().any(|(name, dtype)| {
                 name == &spec.left_keys[0]
@@ -49,11 +48,7 @@ impl State {
                         vortex::array::dtype::DType::Primitive(vortex::array::dtype::PType::I64, _)
                     )
             });
-        let admission = Directory::prepare(spec, right, index, left_is_i64, context)?;
-        if let Admission::Admitted(directory) = admission {
-            self.directory = Some(directory);
-        }
-        Ok(())
+        self.prepare(spec, right, index, left_is_i64, context)
     }
 
     pub(super) fn prepare_once(
@@ -67,8 +62,19 @@ impl State {
         if self.considered || left.len() == 0 {
             return Ok(());
         }
-        self.considered = true;
         let left_is_i64 = spec.left_keys.len() == 1 && i64_values(left)?.is_some();
+        self.prepare(spec, right, index, left_is_i64, context)
+    }
+
+    fn prepare(
+        &mut self,
+        spec: &Spec,
+        right: &Table,
+        index: &RowIndex,
+        left_is_i64: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        self.considered = true;
         let admission = Directory::prepare(spec, right, index, left_is_i64, context)?;
         #[cfg(test)]
         super::super::native_relational_join_cost::integer_lookup_record(|work| {
