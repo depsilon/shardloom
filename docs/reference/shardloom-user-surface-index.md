@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `451069f423454b0dac6ef449f8baba6da0515654b11a282c185a82a194ef7553` (SHA-256 of the listed source inputs).
+Source identity: `384edb8c2d680bd0b3898492a8bc3dffcdb7059787f78206724469703030d4aa` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports

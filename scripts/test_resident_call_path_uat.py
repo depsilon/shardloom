@@ -82,6 +82,11 @@ class ResidentCallPathTests(unittest.TestCase):
             root = Path(directory)
             binary = root / "fake-binary"
             binary.write_bytes(b"immutable")
+            # Keep the real package import and source checks in this simulated
+            # run. Only the client implementation uses the controlled clock.
+            module = root / "shardloom" / "__init__.py"
+            module.parent.mkdir()
+            module.write_text("from _resident_test_client import ShardLoomClient\n", encoding="utf-8")
             args = SimpleNamespace(uat_root=root, baseline_binary=binary, candidate_binary=binary,
                                    python_source=root, samples=1, timeout=10)
             with mock.patch.object(resident, "check_budgets", side_effect=guard), \
@@ -92,10 +97,14 @@ class ResidentCallPathTests(unittest.TestCase):
                     mock.patch.object(resident, "archive_stdout", side_effect=archive), \
                     mock.patch.object(resident.time, "perf_counter", side_effect=lambda: clock[0]), \
                     mock.patch.object(sys, "path", list(sys.path)), \
-                    mock.patch.dict(sys.modules, {"shardloom": SimpleNamespace(ShardLoomClient=Transport)}):
+                    mock.patch.dict(sys.modules, {"_resident_test_client": SimpleNamespace(ShardLoomClient=Transport)}):
+                sys.modules.pop("shardloom", None)
                 summary_path = resident.execute(args)
+                self.assertEqual(Path(sys.modules["shardloom"].__file__).resolve(), module.resolve())
             summary = json.loads(summary_path.read_text())
             self.assertEqual(summary["status"], "passed")
+            expected = hashlib.sha256(b"__init__.py" + hashlib.sha256(module.read_bytes()).digest())
+            self.assertEqual(summary["python_source_sha256"], expected.hexdigest())
             self.assertEqual(len(summary["records"]), 12)
             self.assertLessEqual(summary_path.stat().st_size, summary["summary_reserved_bytes"])
             self.assertTrue(summary["fixture_prepare_output"]["envelope"].endswith(".json.gz"))
