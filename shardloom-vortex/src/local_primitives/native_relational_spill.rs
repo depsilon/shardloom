@@ -2,7 +2,7 @@
 
 use super::{
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, Table, failed, take_batch_with_unobserved_fields},
+    native_relational_batch::{Batch, RowPair, Table, failed, take_batch_with_unobserved_fields},
     native_relational_sort::{self, Sort, Spec},
     query_run_store::{
         self, NativeQueryRun, QueryRunBlock, QueryRunReader, QueryRunSpec, QueryRunStore,
@@ -711,13 +711,9 @@ impl<'a> Merge<'a> {
                 usize::MAX
             });
         };
+        let pair = RowPair::new(&a.batch, left.row, &b.batch, right.row);
         for (index, key) in self.spec.keys.iter().enumerate() {
-            let order = native_relational_sort::compare_key(
-                key,
-                a.batch.key_is_null(left.row, index)?,
-                b.batch.key_is_null(right.row, index)?,
-                || a.batch.compare_key(left.row, &b.batch, right.row, index),
-            )?;
+            let order = pair.ordered(index, key.descending, key.nulls)?;
             if order != KeyOrdering::Equal {
                 return Ok(if order.is_gt() { second } else { first });
             }

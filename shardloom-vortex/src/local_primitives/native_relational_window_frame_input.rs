@@ -2,7 +2,7 @@
 
 use crate::{
     local_primitives::{
-        native_relational_batch::{Table, failed},
+        native_relational_batch::{Batch, Table, failed},
         native_relational_keys::Cell,
     },
     resident_session::NativeExecutionContext,
@@ -11,26 +11,52 @@ use shardloom_core::Result;
 use std::cmp::Ordering;
 
 pub(in super::super) trait Input {
+    // A stored row must stay borrowed only until the next block lookup.
+    fn batch_at(
+        &mut self,
+        position: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(&Batch, usize)>;
+
     fn key_is_null(
         &mut self,
         position: usize,
         key: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<bool>;
+    ) -> Result<bool> {
+        let (batch, row) = self.batch_at(position, context)?;
+        batch.key_is_null(row, key)
+    }
+
+    fn validate_non_null(
+        &mut self,
+        position: usize,
+        key: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        let (batch, row) = self.batch_at(position, context)?;
+        batch.key(key)?.validate_non_null_at(row)
+    }
 
     fn raw_cell(
         &mut self,
         position: usize,
         key: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Cell>;
+    ) -> Result<Cell> {
+        let (batch, row) = self.batch_at(position, context)?;
+        batch.raw_cell(row, key)
+    }
 
     fn hash_key(
         &mut self,
         position: usize,
         key: usize,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<u64>>;
+    ) -> Result<Option<u64>> {
+        let (batch, row) = self.batch_at(position, context)?;
+        batch.hash_key(row, key)
+    }
 
     fn compare_key(
         &mut self,
@@ -56,31 +82,16 @@ impl Resident<'_> {
 }
 
 impl Input for Resident<'_> {
-    fn key_is_null(
+    fn batch_at(
         &mut self,
         position: usize,
-        key: usize,
         _context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
-        self.table.key_is_null(self.row(position)?, key)
-    }
-
-    fn raw_cell(
-        &mut self,
-        position: usize,
-        key: usize,
-        _context: &NativeExecutionContext<'_>,
-    ) -> Result<Cell> {
-        self.table.raw_cell(self.row(position)?, key)
-    }
-
-    fn hash_key(
-        &mut self,
-        position: usize,
-        key: usize,
-        _context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<u64>> {
-        self.table.hash_key(self.row(position)?, key)
+    ) -> Result<(&Batch, usize)> {
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.window_frame_row_borrows += 1;
+        });
+        self.table.locate_batch(self.row(position)?)
     }
 
     fn compare_key(

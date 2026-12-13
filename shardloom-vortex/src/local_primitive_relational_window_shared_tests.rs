@@ -1,5 +1,4 @@
-//! Draft baseline regressions for compatible resident window state sharing.
-//! Mount below the existing `window_spill_tests` module after index acceptance.
+//! Compatible resident frame sharing, stored reference and lifetime checks.
 
 use super::*;
 use crate::query_primitive::VortexSimpleAggregateMeasure as Measure;
@@ -324,7 +323,24 @@ fn compatible_window_arithmetic_first_matches_independent_exclusion_membership()
                     let expected =
                         window_frame_tests::reference(unit, exclusion, descending, nulls);
                     let resident = prepare_relational(&plan, policy()).unwrap();
+                    #[cfg(debug_assertions)]
+                    let observation =
+                        crate::local_primitives::native_relational_observation::Session::start();
                     assert_resident(&resident, &expected);
+                    #[cfg(debug_assertions)]
+                    {
+                        let counts = observation.finish();
+                        let peer_sensitive = unit != Unit::Rows
+                            || matches!(exclusion, Exclusion::Group | Exclusion::Ties);
+                        assert_eq!(
+                            counts.window_peer_comparisons,
+                            if peer_sensitive { 8 } else { 0 }
+                        );
+                        assert_eq!(
+                            counts.window_peer_records,
+                            if peer_sensitive { 10 } else { 0 }
+                        );
+                    }
                     let stored = ordered(&fixture, &plan);
                     let baseline = stored.snapshot().reserved_without_source_segment_cache();
                     let (rows, report) = complete(&stored, 3);
@@ -509,6 +525,42 @@ fn ordered_window_integer_totals_round_only_after_frame_membership() {
 }
 
 #[test]
+fn compatible_moving_sum_avg_count_read_each_admitted_position_once() {
+    let fixture = fixture(
+        PrimitiveArray::from_option_iter([Some(2i32), None, Some(4), Some(-8)]).into_array(),
+    );
+    let plan = VortexRelationalPlan::Window(Box::new(Window {
+        input: fixture.scan(),
+        columns: vec![ColumnRef::new("id").unwrap()],
+        expressions: ["sum", "avg", "count"]
+            .into_iter()
+            .map(|function| moving(measure(function, Some("value"), function)))
+            .collect(),
+    }));
+    let expected = [
+        json!({"id":0,"sum":2.0,"avg":2.0,"count":1}),
+        json!({"id":1,"sum":2.0,"avg":2.0,"count":1}),
+        json!({"id":2,"sum":4.0,"avg":4.0,"count":1}),
+        json!({"id":3,"sum":-4.0,"avg":-2.0,"count":2}),
+    ];
+    let resident = prepare_relational(&plan, policy()).unwrap();
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
+    assert_resident(&resident, &expected);
+    #[cfg(debug_assertions)]
+    {
+        let counts = observation.finish();
+        assert_eq!(counts.window_add_observation_attempts, 4);
+        assert_eq!(counts.window_remove_observation_attempts, 2);
+        assert_eq!(counts.window_frame_row_borrows, 6);
+        assert_eq!(counts.window_additive_value_observations, 4);
+    }
+    let (actual, report) = complete(&ordered(&fixture, &plan), 1);
+    assert_eq!(actual, expected);
+    assert_eq!(report.ordered_window_peer_records, 0);
+}
+
+#[test]
 fn compatible_window_families_refund_denial_cancellation_and_retry() {
     let fixture = fixture(PrimitiveArray::from_iter(0_i32..4097).into_array());
     for functions in [
@@ -539,11 +591,16 @@ fn compatible_window_families_refund_denial_cancellation_and_retry() {
             } else {
                 prepare_relational(&plan, policy()).unwrap()
             };
+            let memory = prepared.session.memory().clone();
             let baseline = prepared.snapshot().reserved_without_source_segment_cache();
-            let pressure = prepared
-                .session
-                .memory()
-                .reserve(prepared.snapshot().memory.limit_bytes - baseline - 1024)
+            let check_baseline = || {
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    baseline
+                );
+            };
+            let pressure = memory
+                .reserve(memory.snapshot().limit_bytes - baseline - 1024)
                 .unwrap();
             let mut emitted = 0;
             assert!(
@@ -556,10 +613,7 @@ fn compatible_window_families_refund_denial_cancellation_and_retry() {
             );
             assert_eq!(emitted, 0);
             drop(pressure);
-            assert_eq!(
-                prepared.snapshot().reserved_without_source_segment_cache(),
-                baseline
-            );
+            check_baseline();
             let cancel = CancellationToken::default();
             cancel.cancel();
             assert!(
@@ -571,10 +625,7 @@ fn compatible_window_families_refund_denial_cancellation_and_retry() {
                     .is_err()
             );
             assert_eq!(emitted, 0);
-            assert_eq!(
-                prepared.snapshot().reserved_without_source_segment_cache(),
-                baseline
-            );
+            check_baseline();
             let cancel = CancellationToken::default();
             assert!(
                 prepared
@@ -587,10 +638,11 @@ fn compatible_window_families_refund_denial_cancellation_and_retry() {
             );
             assert_eq!(emitted, 1);
             assert_eq!(prepared.snapshot().completed_executions, 0);
-            assert_eq!(
-                prepared.snapshot().reserved_without_source_segment_cache(),
-                baseline
-            );
+            check_baseline();
+            // The cancelled attempt opened the source. Reclaim optional
+            // payload and compare the entire live pool across a full retry.
+            memory.reclaim_optional_memory();
+            let post_cancel = memory.snapshot().reserved_bytes;
             if spill {
                 let (rows, report) = complete(&prepared, 257);
                 assert_eq!(rows, expected);
@@ -600,10 +652,11 @@ fn compatible_window_families_refund_denial_cancellation_and_retry() {
                 assert_resident(&prepared, &expected);
                 assert_eq!(prepared.snapshot().completed_executions, 1);
             }
-            assert_eq!(
-                prepared.snapshot().reserved_without_source_segment_cache(),
-                baseline
-            );
+            check_baseline();
+            memory.reclaim_optional_memory();
+            assert_eq!(memory.snapshot().reserved_bytes, post_cancel);
+            drop(prepared);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
     }
 }

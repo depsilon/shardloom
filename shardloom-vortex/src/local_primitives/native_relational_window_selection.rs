@@ -39,7 +39,7 @@ pub(in crate::local_primitives) fn eligible(
         let key = spec
             .key
             .ok_or_else(|| failed("window extremum value key is absent"))?;
-        return Ok(input.hash_key(position, key, context)?.is_some());
+        return input.validate_non_null(position, key, context);
     }
     if function.requires_secondary() {
         let value = spec
@@ -53,10 +53,10 @@ pub(in crate::local_primitives) fn eligible(
         {
             return Ok(false);
         }
-        input.hash_key(position, key, context)?;
+        input.validate_non_null(position, key, context)?;
     }
     for key in &spec.selection_order {
-        if input.hash_key(position, key.key, context)?.is_none() && key.nulls.is_none() {
+        if !input.validate_non_null(position, key.key, context)? && key.nulls.is_none() {
             return Err(failed(
                 "aggregate ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
             ));

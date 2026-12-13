@@ -75,12 +75,19 @@ fn ordered_window_ranking_navigation_groups_and_original_order_match_complete_re
     let prepared = ordered(&fixture, &window_tests::plan(fixture.scan()));
     let baseline = prepared.snapshot().reserved_without_source_segment_cache();
     for batch_rows in [1, 3, 2048] {
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
         let (rows, report) = complete(&prepared, batch_rows);
+        // Nine rows in three partitions require six comparisons for ranks.
+        // The independent reverse ROW_NUMBER group needs no tie traversal.
+        #[cfg(debug_assertions)]
+        assert_eq!(observation.finish().window_peer_comparisons, 6);
         assert_eq!(rows, window_tests::expected(), "batch_rows={batch_rows}");
         assert_eq!(report.ordered_window_groups, 2);
         assert_eq!(report.ordered_window_partitions, 6);
         assert_eq!(report.ordered_window_bounds_rows, 0);
-        assert!(report.ordered_window_peer_records > 0);
+        // The ranking group needs ties but neither group reads frame boundaries.
+        assert_eq!(report.ordered_window_peer_records, 0);
         assert!(report.ordered_window_lookup_blocks > 0);
         drop(report);
         assert_eq!(
@@ -123,6 +130,15 @@ fn ordered_window_all_frame_units_exclusions_directions_and_nulls_match_membersh
                             assert_eq!(report.ordered_window_groups, 1);
                             assert_eq!(report.ordered_window_partitions, 2);
                             assert_eq!(report.ordered_window_bounds_rows, 30);
+                            // Five and three distinct ordering peers, plus a
+                            // final sentinel per partition, only when observed.
+                            let observes_peers = unit != Unit::Rows
+                                || matches!(exclusion, Exclusion::Group | Exclusion::Ties);
+                            assert_eq!(
+                                report.ordered_window_peer_records,
+                                if observes_peers { 10 } else { 0 },
+                                "{unit:?} {exclusion:?}"
+                            );
                             drop(report);
                             assert_eq!(
                                 prepared.snapshot().reserved_without_source_segment_cache(),

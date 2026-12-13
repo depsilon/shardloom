@@ -583,18 +583,28 @@ impl KeyColumn {
     /// Unlike comparison with itself, nested validation visits all non-null
     /// children, including children after an earlier unequal sort component.
     pub(super) fn validate_at(&self, row: usize) -> Result<()> {
+        self.validate_non_null_at(row).map(|_| ())
+    }
+
+    /// Validate the complete observed key and return whether it is non-null.
+    /// Selectors need admission and validity, never the discarded hash.
+    pub(super) fn validate_non_null_at(&self, row: usize) -> Result<bool> {
         if row >= self.len() {
             return Err(failed("hash row index exceeds key owner"));
         }
         match self {
-            Self::Nested(values) => values.validate_at(row),
-            Self::Variable(values) => {
-                if let Some(index) = values.index(row)? {
-                    values.values.validate_at(index, values.binary)?;
-                }
-                Ok(())
+            Self::Nested(values) => {
+                values.validate_at(row)?;
+                Ok(!values.is_null(row)?)
             }
-            _ => self.cell(row).map(|_| ()),
+            Self::Variable(values) => {
+                let Some(index) = values.index(row)? else {
+                    return Ok(false);
+                };
+                values.values.validate_at(index, values.binary)?;
+                Ok(true)
+            }
+            _ => Ok(!matches!(self.cell(row)?, Cell::Null)),
         }
     }
 

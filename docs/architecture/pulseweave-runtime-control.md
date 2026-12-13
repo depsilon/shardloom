@@ -43,9 +43,18 @@ must operate inside those caps rather than requiring the user to understand the 
 
 The earlier `GAR-RUNTIME-IMPL-5R` / `GAR-IOREUSE-1K` entries describe the
 historical introduction of this policy/evidence surface. Current source has one
-production `plan_pulseweave` caller: the capillary preparation report in
-`vortex_ingest`. No current production caller uses `batch_window_size` to run
-work. The pure functions cannot observe execution or certify their own application.
+production `plan_pulseweave` caller in the capillary preparation report in
+`vortex_ingest`. The pure functions cannot observe execution or certify their own
+application.
+
+The [morsel scheduler](../../shardloom-vortex/src/scheduler_bridge.rs) accepts
+an optional report. [`ComputePool::scope_work`](../../shardloom-exec/src/compute_pool.rs)
+caps the request through `batch_window_size` and every live worker grant.
+`apply_pulseweave_report` leaves the persistent ceiling unchanged for an
+advisory report, including while a narrower scope is active. The pool and
+scheduler tests exercise the v2 plan and a separate synthetic applied decision.
+The latter proves that an explicit caller can narrow the grant and release it.
+No automatic SQL feedback controller is active.
 
 The v2 contract records a `policy_plan`, proposal admission, estimated task
 counts and prerequisite evidence. It leaves task lifecycle observations

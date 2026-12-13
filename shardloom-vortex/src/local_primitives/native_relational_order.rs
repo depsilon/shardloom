@@ -4,6 +4,23 @@ use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::cmp::Ordering;
 
+pub(super) fn compare_key(
+    descending: bool,
+    nulls: Option<crate::relational_query::VortexRelationalNullOrder>,
+    left_null: bool,
+    right_null: bool,
+    compare: impl FnOnce() -> Result<Ordering>,
+) -> Result<Ordering> {
+    let values = if left_null || right_null {
+        Ordering::Equal
+    } else {
+        compare()?
+    };
+    Ok(nulls
+        .unwrap_or(crate::relational_query::VortexRelationalNullOrder::Last)
+        .compare(descending, left_null, right_null, || values))
+}
+
 #[cfg(test)]
 #[path = "native_relational_order_check_tests.rs"]
 mod order_check_tests;

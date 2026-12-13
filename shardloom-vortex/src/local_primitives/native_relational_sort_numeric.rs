@@ -1,7 +1,7 @@
 //! Borrow numeric keys and K row locations after complete ordinary validation.
 //! Payload ownership, gathering and the shared stable heap remain unchanged.
 
-use super::{NativeExecutionContext, Ordering, Result, Sort, compare_key, failed};
+use super::{NativeExecutionContext, Ordering, Result, Sort, failed};
 use crate::local_primitives::{
     aggregate_dense_pages::allocate, native_capacity::bytes,
     native_numeric_owner::NativeNumericOwner, native_relational_keys::KeyColumn,
@@ -172,8 +172,9 @@ pub(super) fn try_prefix(
             for (index, key) in sort.spec.keys.iter().enumerate() {
                 let left_key = &keys.0[left.key_base + index];
                 let right_key = &keys.0[right.key_base + index];
-                let order = compare_key(
-                    key,
+                let order = native_relational_order::compare_key(
+                    key.descending,
+                    key.nulls,
                     left_key.is_null(left.local),
                     right_key.is_null(right.local),
                     || left_key.compare(left.local, right_key, right.local),

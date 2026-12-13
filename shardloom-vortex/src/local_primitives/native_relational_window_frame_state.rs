@@ -397,18 +397,6 @@ impl State {
             counts.window_add_observation_attempts += u64::from(add);
             counts.window_remove_observation_attempts += u64::from(!add);
         });
-        if !super::admitted(row, spec, input, context)? {
-            return Ok(());
-        }
-        if spec.function == Function::Aggregate(Aggregate::Count) && spec.key.is_none() {
-            self.counts[interval] = if add {
-                self.counts[interval].checked_add(1)
-            } else {
-                self.counts[interval].checked_sub(1)
-            }
-            .ok_or_else(|| failed("window observation count overflow or underflow"))?;
-            return Ok(());
-        }
         if let Some((arena, root)) = &mut self.collections {
             if !super::selection::eligible(row, spec, input, context)? {
                 return Ok(());
@@ -422,14 +410,33 @@ impl State {
             };
             return Ok(());
         }
+        if !super::admitted(row, spec, input, context)? {
+            return Ok(());
+        }
+        if spec.function == Function::Aggregate(Aggregate::Count) {
+            // COUNT only observes parent validity. Reading payload here
+            // would incorrectly reject an otherwise unobserved value.
+            if let Some(key) = spec.key
+                && input.key_is_null(row, key, context)?
+            {
+                return Ok(());
+            }
+            self.counts[interval] = if add {
+                self.counts[interval].checked_add(1)
+            } else {
+                self.counts[interval].checked_sub(1)
+            }
+            .ok_or_else(|| failed("window observation count overflow or underflow"))?;
+            return Ok(());
+        }
         let key = spec
             .key
             .ok_or_else(|| failed("window observation has no bound key"))?;
-        if input.key_is_null(row, key, context)? {
-            return Ok(());
-        }
         if let Some((arena, root)) = &mut self.quantiles {
             let value = input.raw_cell(row, key, context)?;
+            if matches!(value, Cell::Null) {
+                return Ok(());
+            }
             *root = if add {
                 arena.insert_with_policy(
                     *root,
@@ -444,14 +451,6 @@ impl State {
             return Ok(());
         }
         match spec.function {
-            Function::Aggregate(Aggregate::Count) => {
-                self.counts[interval] = if add {
-                    self.counts[interval].checked_add(1)
-                } else {
-                    self.counts[interval].checked_sub(1)
-                }
-                .ok_or_else(|| failed("window observation count overflow or underflow"))?;
-            }
             Function::Aggregate(
                 Aggregate::CountDistinct | Aggregate::SumDistinct | Aggregate::AvgDistinct,
             ) => {
@@ -486,6 +485,9 @@ impl State {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let value = input.raw_cell(row, key, context)?;
+        if matches!(value, Cell::Null) {
+            return Ok(());
+        }
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.window_additive_value_observations += 1;
@@ -557,9 +559,9 @@ impl Distinct {
         input: &mut impl Input,
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
-        let hash = input
-            .hash_key(row, key, context)?
-            .ok_or_else(|| failed("nonnull distinct key has no hash"))?;
+        let Some(hash) = input.hash_key(row, key, context)? else {
+            return Ok(false);
+        };
         let mut equal = |other| Ok(input.compare_key(row, other, key, context)? == Ordering::Equal);
         let index =
             if let Some(index) = self.index.find(hash, context.cancellation(), &mut equal)? {
