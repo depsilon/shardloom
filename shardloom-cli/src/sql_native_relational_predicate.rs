@@ -226,13 +226,14 @@ impl Inner<'_> {
         }
         let mut sources = std::collections::BTreeMap::new();
         for leaf in leaves {
-            for uri in declaration.sources.uris.get(&leaf).ok_or_else(|| {
+            let source = declaration.sources.get(&leaf).ok_or_else(|| {
                 unsupported_sql_error("dynamic subquery referenced an undeclared source")
-            })? {
-                sources.insert(uri.as_str().to_owned(), uri.clone());
+            })?;
+            for uri in source.uris.iter() {
+                sources.insert(uri.as_str(), uri);
             }
         }
-        Ok(sources.into_values().collect())
+        Ok(sources.into_values().cloned().collect())
     }
 }
 
@@ -476,23 +477,17 @@ impl Lowerer<'_, '_> {
             let kind = kind.clone();
             let bound_inputs = self.bound_inputs.clone();
             let parameters = self.parameters.clone();
-            self.schemas
-                .defer_subquery_with_sources(&sources, declaration.bytes, move |schemas| {
+            self.schemas.defer_subquery_with_sources(
+                &sources,
+                declaration.bytes,
+                move |schemas| {
                     let cancellation = schemas.cancellation_token();
-                    let mut resolver = |leaf: &super::ParsedRelationLeaf, _: Option<&shardloom_exec::live_memory::LiveMemoryPool>| {
-                        declaration.sources.uris.get(leaf).cloned().ok_or_else(|| {
-                            unsupported_sql_error(
-                                "dynamic subquery referenced an undeclared source",
-                            )
-                        })
-                    };
                     let mut memo = super::LoweringMemo::new(schemas)?;
                     let mut lowerer = Lowerer {
                         schemas,
                         memo: &mut memo,
                         frontier: None,
                         serial: 0,
-                        resolve_source: &mut resolver,
                         declaration: Some(declaration.clone()),
                         outer: Some(columns.clone()),
                         bound_inputs: bound_inputs.clone(),
@@ -507,7 +502,8 @@ impl Lowerer<'_, '_> {
                         &mut std::collections::BTreeSet::new(),
                     )?;
                     Ok(relation.plan)
-                })?
+                },
+            )?
         } else {
             let previous = self.outer.clone();
             if parameterized {

@@ -60,7 +60,7 @@ impl Fixture {
         request.resources.max_parallelism = Some("1".into());
         request.input_uri = Some(path.display().to_string());
         request.input_format = Some(format.into());
-        request.sql_statement = Some(sql.into());
+        request.sql_statement = Some(sql.into().into());
         request.bounded = true;
         request
     }
@@ -760,7 +760,7 @@ fn public_parquet_parallel_aggregate_and_early_join_filter_evidence() {
     let mut join_req = Fixture::request(&fact_path, "parquet", &join_sql);
     join_req.resources.memory_bytes = Some((128_u64 << 20).to_string());
     join_req.resources.max_parallelism = Some("4".into());
-    join_req.source_bindings = BTreeMap::from([
+    *join_req.source_bindings_mut() = BTreeMap::from([
         (
             fact_path.display().to_string(),
             super::super::super::PublicSourceBinding {
@@ -1015,7 +1015,7 @@ fn public_cli_reports_source_and_operator_workers_across_integer_float_and_join(
     );
     join_req.resources.memory_bytes = Some((128_u64 << 20).to_string());
     join_req.resources.max_parallelism = Some("4".into());
-    join_req.source_bindings = BTreeMap::from([
+    *join_req.source_bindings_mut() = BTreeMap::from([
         (
             pq_path.display().to_string(),
             super::super::super::PublicSourceBinding {

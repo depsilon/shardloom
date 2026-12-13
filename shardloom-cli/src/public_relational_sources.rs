@@ -9,6 +9,7 @@ use super::{
     PreparedVortexRelational, PublicWorkflowRouteRequest, ShardLoomError, native_relational,
     native_vortex_materializing_policy,
 };
+use crate::native::NativeRelationDeclaration;
 use shardloom_core::DatasetUri;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::{
@@ -22,48 +23,61 @@ pub(super) use typed::SourceCacheFn;
 pub(in crate::public_workflow_route) use typed::prepare_declared_primitive;
 pub(crate) use typed::prepare_native_in_session;
 
-pub(super) fn evict_statement_sources(
+/// Visit local names from the declaration, without opening anything. Execution
+/// separately checks physical identities, collection members and hard links.
+pub(in crate::public_workflow_route) fn visit_declared_files(
     request: &PublicWorkflowRouteRequest,
-    session: &mut super::super::PublicExecutionSession,
-) {
-    session.evict_prepared_request_inputs(request);
-    let Ok(statement) = source_statement(request) else {
-        return;
-    };
-    let Ok(leaves) = native_relational::source_leaves(statement.as_ref()) else {
-        return;
-    };
-    for leaf in leaves {
-        if leaf.memory_input.is_some() {
-            continue;
+    mut visit: impl FnMut(&Path),
+) -> Result<(), ShardLoomError> {
+    let mut local = |uri: &str| {
+        if let Some(path) = uri.strip_prefix("file://") {
+            visit(Path::new(path));
+        } else if !uri.contains("://") {
+            visit(Path::new(uri));
         }
-        if let Ok(path) = declared_path(&leaf, request) {
-            session.evict_prepared_path(&path);
+    };
+    if let Some(input) = request.input_uri.as_deref() {
+        local(input);
+    }
+    for key in request.source_bindings.keys() {
+        local(key);
+    }
+    if let Some(statement) = &request.sql_statement {
+        for leaf in statement.declaration()?.sources.keys() {
+            if leaf.memory_input.is_none() {
+                let path = declared_path(leaf, request)?;
+                let raw = path
+                    .to_str()
+                    .ok_or_else(|| failed("source paths must be UTF8"))?;
+                if Some(raw) != request.input_uri.as_deref()
+                    && !request.source_bindings.contains_key(raw)
+                {
+                    local(raw);
+                }
+            }
         }
     }
+    Ok(())
 }
 
-/// Only the source spelling is used for declaration and collection validation;
-/// primitive operators retain their payload and never execute this scan text.
-pub(super) fn source_statement(
+/// SQL declarations keep their source identities through admission. An
+/// explicit primitive carries a typed scan and never needs synthetic SQL.
+fn source_declaration(
     request: &PublicWorkflowRouteRequest,
-) -> Result<std::borrow::Cow<'_, str>, ShardLoomError> {
+) -> Result<std::borrow::Cow<'_, NativeRelationDeclaration>, ShardLoomError> {
     if super::super::uses_primitive_source_demand(request) {
         let source = request
             .input_uri
             .as_deref()
             .ok_or_else(|| failed("primitive source is absent"))?;
-        Ok(std::borrow::Cow::Owned(format!(
-            "SELECT * FROM {}",
-            super::super::sql_string_literal(source)
-        )))
-    } else {
-        request
-            .sql_statement
-            .as_deref()
-            .map(std::borrow::Cow::Borrowed)
-            .ok_or_else(|| failed("native relational SQL is absent"))
+        return NativeRelationDeclaration::scan(source).map(std::borrow::Cow::Owned);
     }
+    request
+        .sql_statement
+        .as_ref()
+        .ok_or_else(|| failed("native relational SQL is absent"))?
+        .declaration()
+        .map(std::borrow::Cow::Borrowed)
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -99,7 +113,6 @@ fn prepare_workflow(
 /// Embedded callers use the same source resolver and SQL lowerer while retaining
 /// their existing session. Native input handles never pass through JSON cells.
 pub(crate) fn prepare_in_session(
-    statement: &str,
     request: &PublicWorkflowRouteRequest,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
     inputs: impl FnOnce(
@@ -109,14 +122,13 @@ pub(crate) fn prepare_in_session(
     ) -> Result<(), ShardLoomError>,
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexRelational, ShardLoomError> {
-    prepare_in_session_with_reuse(statement, request, session, inputs, cancellation)
+    prepare_in_session_with_reuse(request, session, inputs, cancellation)
         .map(|(operation, _)| operation)
 }
 
 /// Resolve reuse from the source admission that prepared the operation. A second
 /// frontend parse must not decide which already-admitted provider can execute.
 pub(crate) fn prepare_in_session_with_reuse(
-    statement: &str,
     request: &PublicWorkflowRouteRequest,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
     inputs: impl FnOnce(
@@ -126,76 +138,88 @@ pub(crate) fn prepare_in_session_with_reuse(
     ) -> Result<(), ShardLoomError>,
     cancellation: &CancellationToken,
 ) -> Result<(PreparedVortexRelational, bool), ShardLoomError> {
-    cancellation.check()?;
     prepare_sql_in_session(
-        statement,
         request,
         session,
+        |_| Ok(()),
         inputs,
         cancellation,
-        PublicSourcePreparations::default(),
+        typed::BindingOptions::default(),
     )
     .map(|(operation, reusable, _)| (operation, reusable))
 }
 
-fn prepare_sql_in_session(
-    statement: &str,
-    request: &PublicWorkflowRouteRequest,
+/// SQL fixtures may replace the source URI provider, never the declaration,
+/// budgeting, dynamic binding, pruning, or preparation code under test.
+#[cfg(test)]
+pub(crate) fn prepare_sql_fixture(
+    raw: &str,
+    policy: shardloom_vortex::VortexLocalPrimitiveExecutionPolicy,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
     inputs: impl FnOnce(
         &mut shardloom_vortex::local_primitives::prepared_relational::VortexRelationalPreparation<
             '_,
         >,
     ) -> Result<(), ShardLoomError>,
+    mut resolve_source: impl FnMut(
+        &native_relational::ParsedRelationLeaf,
+        Option<&shardloom_exec::live_memory::LiveMemoryPool>,
+    ) -> Result<Vec<DatasetUri>, ShardLoomError>,
     cancellation: &CancellationToken,
-    preparations: PublicSourcePreparations,
-) -> Result<(PreparedVortexRelational, bool, usize), ShardLoomError> {
-    prepare_sql_in_session_with_cache(
-        statement,
-        request,
+) -> Result<PreparedVortexRelational, ShardLoomError> {
+    let mut request = PublicWorkflowRouteRequest::new("sql".into());
+    request.sql_statement = Some(raw.into());
+    request.resources.memory_bytes = Some(policy.resource_envelope.memory_budget_bytes.to_string());
+    request.resources.max_parallelism = Some(policy.max_parallelism.to_string());
+    prepare_sql_in_session(
+        &request,
         session,
+        |_| Ok(()),
         inputs,
         cancellation,
-        preparations,
-        None,
+        typed::BindingOptions {
+            fixture: Some(&mut resolve_source),
+            ..typed::BindingOptions::default()
+        },
     )
+    .map(|(operation, _, _)| operation)
 }
 
-fn prepare_sql_in_session_with_cache(
-    statement: &str,
+fn prepare_sql_in_session(
     request: &PublicWorkflowRouteRequest,
     session: &shardloom_vortex::resident_session::ResidentVortexSession,
+    initialize: impl FnOnce(
+        &shardloom_vortex::resident_session::ResidentVortexSession,
+    ) -> Result<(), ShardLoomError>,
     inputs: impl FnOnce(
         &mut shardloom_vortex::local_primitives::prepared_relational::VortexRelationalPreparation<
             '_,
         >,
     ) -> Result<(), ShardLoomError>,
     cancellation: &CancellationToken,
-    preparations: PublicSourcePreparations,
-    cache: Option<SourceCacheFn<'_>>,
+    options: typed::BindingOptions<'_, '_>,
 ) -> Result<(PreparedVortexRelational, bool, usize), ShardLoomError> {
     cancellation.check()?;
+    let statement = request
+        .sql_statement
+        .as_ref()
+        .ok_or_else(|| failed("complete SQL declaration is absent"))?;
     let bytes = statement
         .len()
         .checked_mul(1024)
         .and_then(|n| n.checked_add(65_536))
         .ok_or_else(|| failed("SQL parser metadata size overflow"))?;
     let mut metadata = session.reserve_input_scratch(bytes as u64)?;
-    let declaration = crate::native::NativeRelationDeclaration::sql(statement, Vec::new())?;
+    let declaration = statement.declaration()?;
     metadata.resize((bytes.max(declaration.metadata_bytes)) as u64)?;
-    validate_bound_sources(declaration.sources.keys(), request)?;
     typed::prepare_native_with_sources_and_cache(
-        &declaration,
+        declaration,
         request,
         session,
-        inputs,
+        (initialize, inputs),
         cancellation,
         metadata,
-        typed::BindingOptions {
-            preparations,
-            cache,
-            ..typed::BindingOptions::default()
-        },
+        options,
     )
 }
 
@@ -218,14 +242,10 @@ pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
             cache,
         );
     }
-    let statement = request
-        .sql_statement
-        .as_deref()
-        .ok_or_else(|| failed("complete SQL declaration is absent"))?;
-    prepare_sql_in_session_with_cache(
-        statement,
+    prepare_sql_in_session(
         request,
         session,
+        |_| Ok(()),
         |schemas| {
             register_memory_inputs(schemas, request, &mut |_, input, owner| {
                 cancellation.check()?;
@@ -235,8 +255,11 @@ pub(in crate::public_workflow_route) fn prepare_workflow_in_session(
             })
         },
         cancellation,
-        preparations,
-        cache,
+        typed::BindingOptions {
+            preparations,
+            cache,
+            ..typed::BindingOptions::default()
+        },
     )
 }
 
@@ -260,9 +283,10 @@ fn prepare_with_input_adapter(
     >,
     cancellation: &CancellationToken,
 ) -> Result<(PreparedVortexRelational, usize), ShardLoomError> {
+    let mut request = request.clone();
+    request.sql_statement = Some(statement.into());
     prepare_with_input_adapter_and_policies(
-        statement,
-        request,
+        &request,
         initialize,
         build,
         cancellation,
@@ -272,7 +296,6 @@ fn prepare_with_input_adapter(
 }
 
 pub(super) fn prepare_with_input_adapter_and_policies(
-    statement: &str,
     request: &PublicWorkflowRouteRequest,
     initialize: impl FnOnce(
         &shardloom_vortex::resident_session::ResidentVortexSession,
@@ -290,7 +313,6 @@ pub(super) fn prepare_with_input_adapter_and_policies(
     recursion_limit: shardloom_core::RecursionLimit,
 ) -> Result<(PreparedVortexRelational, usize), ShardLoomError> {
     cancellation.check()?;
-    validate_bindings(statement, request)?;
     let policy = native_vortex_materializing_policy(request)?;
     let session = shardloom_vortex::resident_session::ResidentVortexSession::new_with_policies(
         policy.resource_envelope.memory_budget_bytes,
@@ -298,13 +320,10 @@ pub(super) fn prepare_with_input_adapter_and_policies(
         float_policy,
         recursion_limit,
     )?;
-    cancellation.check()?;
-    initialize(&session)?;
-    cancellation.check()?;
     let (operation, _, normalized) = prepare_sql_in_session(
-        statement,
         request,
         &session,
+        initialize,
         |schemas| {
             register_memory_inputs(schemas, request, &mut |uri, input, owner| {
                 cancellation.check()?;
@@ -314,7 +333,7 @@ pub(super) fn prepare_with_input_adapter_and_policies(
             })
         },
         cancellation,
-        PublicSourcePreparations::default(),
+        typed::BindingOptions::default(),
     )?;
     Ok((operation, normalized))
 }
@@ -331,7 +350,7 @@ fn register_memory_inputs(
         ShardLoomError,
     >,
 ) -> Result<(), ShardLoomError> {
-    for (uri, binding) in &request.source_bindings {
+    for (uri, binding) in request.source_bindings.iter() {
         if let Some(input) = &binding.memory_input {
             if matches!(
                 input,
@@ -353,31 +372,25 @@ fn register_memory_inputs(
     Ok(())
 }
 
-pub(super) fn validate_bindings(
-    statement: &str,
+fn validate_bound_sources(
+    declaration: &NativeRelationDeclaration,
     request: &PublicWorkflowRouteRequest,
 ) -> Result<(), ShardLoomError> {
     if request.source_bindings.is_empty() {
         return Ok(());
     }
-    validate_bound_sources(native_relational::source_leaves(statement)?.iter(), request)
-}
-
-fn validate_bound_sources<'a>(
-    leaves: impl Iterator<Item = &'a native_relational::ParsedRelationLeaf>,
-    request: &PublicWorkflowRouteRequest,
-) -> Result<(), ShardLoomError> {
-    if request.source_bindings.is_empty() {
-        return Ok(());
-    }
-    let paths = leaves
+    let paths = declaration
+        .sources
+        .keys()
         .map(|leaf| declared_path(leaf, request))
         .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-    for (uri, binding) in &request.source_bindings {
+    for (uri, binding) in request.source_bindings.iter() {
         if !paths.contains(Path::new(uri)) {
-            return Err(failed(
-                "source declaration is not referenced by the SQL statement",
-            ));
+            return Err(failed(if declaration.standalone_sql {
+                "source declaration is not referenced by the SQL statement"
+            } else {
+                "source declaration is not referenced by the native plan"
+            }));
         }
         if request.input_uri.as_deref() == Some(uri.as_str())
             && (request
@@ -397,13 +410,12 @@ fn validate_bound_sources<'a>(
     Ok(())
 }
 
-pub(super) fn normalization_required(
-    statement: &str,
+pub(super) fn declared_source_kinds(
     request: &PublicWorkflowRouteRequest,
-) -> Result<bool, ShardLoomError> {
-    let leaves = native_relational::source_leaves(statement)?;
-    validate_bound_sources(leaves.iter(), request)?;
-    Ok(source_kinds(leaves.iter(), request)?.compatibility)
+) -> Result<crate::native::BoundSourceKinds, ShardLoomError> {
+    let declaration = source_declaration(request)?;
+    validate_bound_sources(&declaration, request)?;
+    source_kinds(declaration.sources.keys(), request)
 }
 
 pub(in crate::public_workflow_route) fn source_kinds<'a>(
@@ -434,32 +446,33 @@ pub(in crate::public_workflow_route) fn source_kinds<'a>(
 
 /// Resolve only parsed, unquoted identifiers against explicit input contracts.
 /// Quoted source paths and SQL values are never rewritten or rebound.
-fn declared_path(
-    leaf: &native_relational::ParsedRelationLeaf,
-    request: &PublicWorkflowRouteRequest,
-) -> Result<PathBuf, ShardLoomError> {
+fn declared_path<'a>(
+    leaf: &'a native_relational::ParsedRelationLeaf,
+    request: &'a PublicWorkflowRouteRequest,
+) -> Result<&'a Path, ShardLoomError> {
     if !leaf.declared_identifier {
-        return Ok(leaf.path.clone());
+        return Ok(&leaf.path);
     }
     let name = leaf
         .path
         .to_str()
         .ok_or_else(|| failed("source paths must be UTF8"))?;
-    let candidates = request
+    let mut candidates = request
         .input_uri
         .as_deref()
         .into_iter()
         .chain(request.source_bindings.keys().map(String::as_str))
-        .filter(|uri| *uri == name || declared_sql_source_identifier_matches(name, uri))
-        .collect::<std::collections::BTreeSet<_>>();
-    if candidates.len() > 1 {
+        .filter(|uri| *uri == name || declared_sql_source_identifier_matches(name, uri));
+    let Some(first) = candidates.next() else {
+        return Ok(&leaf.path);
+    };
+    // The primary URI may also appear in the explicit binding map.
+    if candidates.any(|other| other != first) {
         return Err(failed(
             "declared SQL source identifier is ambiguous; use an exact quoted source path",
         ));
     }
-    Ok(candidates
-        .first()
-        .map_or_else(|| leaf.path.clone(), PathBuf::from))
+    Ok(Path::new(first))
 }
 
 fn declared_format<'a>(source: &str, request: &'a PublicWorkflowRouteRequest) -> Option<&'a str> {
@@ -478,17 +491,17 @@ fn declared_format<'a>(source: &str, request: &'a PublicWorkflowRouteRequest) ->
 /// File collections are rebound on each execution so adding, removing or
 /// reordering a manifest entry cannot silently reuse an earlier declaration.
 pub(crate) fn has_file_collection(
-    statement: &str,
     request: &PublicWorkflowRouteRequest,
     memory: &shardloom_exec::live_memory::LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<bool, ShardLoomError> {
     cancellation.check()?;
-    for leaf in native_relational::source_leaves(statement)? {
+    let declaration = source_declaration(request)?;
+    for leaf in declaration.sources.keys() {
         if leaf.memory_input.is_some() {
             continue;
         }
-        let path = declared_path(&leaf, request)?;
+        let path = declared_path(leaf, request)?;
         let raw = path
             .to_str()
             .ok_or_else(|| failed("source paths must be UTF8"))?;
@@ -503,8 +516,7 @@ pub(crate) fn has_file_collection(
 
 #[derive(Default)]
 struct Sources {
-    bound: BTreeMap<PathBuf, Vec<DatasetUri>>,
-    single_file_vortex_uris: Vec<DatasetUri>,
+    bound: BTreeMap<PathBuf, native_relational::ResolvedSource>,
     metadata: Option<shardloom_exec::live_memory::MemoryLease>,
     normalized: usize,
     has_collections: bool,
@@ -528,14 +540,11 @@ impl Sources {
         request: &PublicWorkflowRouteRequest,
         memory: &shardloom_exec::live_memory::LiveMemoryPool,
         binding: Option<&NativeVortexInputBinding>,
-    ) -> Result<Vec<DatasetUri>, ShardLoomError> {
+    ) -> Result<native_relational::ResolvedSource, ShardLoomError> {
         self.cancellation.check()?;
         let path = declared_path(leaf, request)?;
-        if let Some(uri) = self.bound.get(&path) {
-            let bytes = source_metadata_bytes(&path, uri.iter().map(DatasetUri::as_str))?;
-            self.reserve_metadata(memory, bytes)?;
-            let uri = self.bound.get(&path).expect("source remains cached");
-            return Ok(uri.clone());
+        if let Some(source) = self.bound.get(path) {
+            return Ok(source.clone());
         }
         if self.bound.len() >= 128 {
             return Err(failed("SQL exceeds 128 source leaves"));
@@ -546,7 +555,7 @@ impl Sources {
         let format = declared_format(raw, request)
             .ok_or_else(|| failed("source format is not declared or recognized"))?;
         super::super::validate_source_materialization(request, format)?;
-        let uris = if format == "vortex" {
+        let source = if format == "vortex" {
             // A facade may already own the listing used for its evidence.
             // Consume that same snapshot exactly once, under the same grant.
             let listing;
@@ -562,7 +571,7 @@ impl Sources {
             self.has_collections |= binding.mode != "single_file";
             self.reserve_metadata(
                 memory,
-                source_metadata_bytes(&path, binding.sources.iter().map(String::as_str))?,
+                source_metadata_bytes(path, binding.sources.iter().map(String::as_str))?,
             )?;
             let parsed = binding
                 .sources
@@ -570,26 +579,23 @@ impl Sources {
                 .cloned()
                 .map(DatasetUri::new)
                 .collect::<Result<Vec<_>, _>>()?;
-            if binding.mode == "single_file" {
-                self.single_file_vortex_uris.extend(parsed.iter().cloned());
-            }
-            parsed
+            native_relational::ResolvedSource::new(parsed, binding.mode == "single_file")
         } else if format == "memory" {
-            self.reserve_metadata(memory, source_metadata_bytes(&path, std::iter::once(raw))?)?;
-            vec![DatasetUri::new(raw)?]
+            self.reserve_metadata(memory, source_metadata_bytes(path, std::iter::once(raw))?)?;
+            native_relational::ResolvedSource::new(vec![DatasetUri::new(raw)?], false)
         } else {
             let uri = self.prepare_compatibility(raw, format, request, Some(memory))?;
             self.reserve_metadata(
                 memory,
-                source_metadata_bytes(&path, std::iter::once(uri.as_str()))?,
+                source_metadata_bytes(path, std::iter::once(uri.as_str()))?,
             )?;
-            vec![uri]
+            native_relational::ResolvedSource::new(vec![uri], false)
         };
         self.cancellation.check()?;
         // The declaration limit above counts logical leaves. One native
         // collection can own more files, each admitted under the same pool.
-        self.bound.insert(path, uris.clone());
-        Ok(uris)
+        self.bound.insert(path.to_owned(), source.clone());
+        Ok(source)
     }
 
     fn reserve_metadata(
@@ -639,10 +645,7 @@ impl Sources {
                 "columnar sources use their embedded schema evidence; source schema hints apply only to local text adapters",
             ));
         }
-        if matches!(
-            format,
-            "parquet" | "arrow-ipc" | "avro" | "orc" | "csv" | "tsv" | "json" | "jsonl" | "ndjson"
-        ) && request.execution_policy != "prepare_once"
+        if super::super::is_local_file_format(format) && request.execution_policy != "prepare_once"
         {
             let memory =
                 memory.ok_or_else(|| failed("source metadata requires the native owner"))?;
@@ -802,6 +805,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_binding_survives_route_evidence_and_fresh_execution_owners() {
+        use super::super::super::{
+            CommandStatus, native_vortex_plan_source_count, plan_public_workflow_route,
+            route_fields,
+        };
+        use native_relational::SQL_BIND_COUNT;
+        let before = SQL_BIND_COUNT.get();
+        let sql = "SELECT n + 1 AS value FROM 'memory://rows' ORDER BY n LIMIT 2";
+        let mut request = PublicWorkflowRouteRequest::parse(
+            ["sql", "--sql", sql, "--request", "collect", "--source-bindings",
+            r#"{"memory://rows":{"input_format":"memory","memory_input":{"kind":"range","start":1,"end":5,"step":1,"column":"n"}}}"#]
+                .into_iter().map(str::to_owned)
+        ).unwrap();
+        request.resources.memory_bytes = Some((64_u64 << 20).to_string());
+        request.resources.max_parallelism = Some("1".into());
+        let statement = request.sql_statement.as_ref().unwrap();
+        let bound = statement.declaration().unwrap();
+        let calls = SQL_BIND_COUNT.get();
+        assert_eq!(calls, before + 1);
+        for start in [1, 10] {
+            let mut effective = request.clone();
+            effective.source_bindings = super::super::super::parse_public_source_bindings(
+                &serde_json::json!({"memory://rows":{"input_format":"memory","memory_input":{
+                    "kind":"range","start":start,"end":start+4,"step":1,"column":"n"}}})
+                .to_string(),
+            )
+            .unwrap();
+            let copy = effective.sql_statement.as_ref().unwrap();
+            assert!(std::ptr::eq(bound, copy.declaration().unwrap()));
+            let plan = plan_public_workflow_route(&effective);
+            assert_eq!(plan.status, CommandStatus::Success);
+            assert_eq!(plan.route_id(), "native_vortex_relational_collect");
+            assert_eq!(native_vortex_plan_source_count(&effective, &plan), 1);
+            let _ = route_fields(&effective, &plan);
+            let session =
+                shardloom_vortex::resident_session::ResidentVortexSession::new(64 << 20, 1)
+                    .unwrap();
+            let (operation, _, _) = prepare_workflow_in_session(
+                &effective,
+                PublicSourcePreparations::default(),
+                &session,
+                &CancellationToken::default(),
+                None,
+            )
+            .unwrap();
+            let result = operation
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                result.result_jsonl.value(),
+                &format!("{{\"value\":{}}}\n{{\"value\":{}}}\n", start + 1, start + 2)
+            );
+            assert_eq!(SQL_BIND_COUNT.get(), calls);
+        }
+        let identity = statement.identity();
+        assert_eq!(&identity, statement);
+        assert!(!std::ptr::eq(bound, identity.declaration().unwrap()));
+        assert_eq!(SQL_BIND_COUNT.get(), calls + 1);
+        assert_eq!(request.sql_statement.as_deref(), Some(sql));
+    }
+
+    #[test]
+    fn a_new_statement_cannot_reuse_stale_bindings_or_advance_a_stream() {
+        let mut request = PublicWorkflowRouteRequest::new("sql".into());
+        request.resources.memory_bytes = Some((8_u64 << 20).to_string());
+        request.resources.max_parallelism = Some("1".into());
+        request.bounded = true;
+        request.input_uri = Some("first.vortex".into());
+        request.input_format = Some("vortex".into());
+        request.source_bindings_mut().insert(
+            "first.vortex".into(),
+            PublicSourceBinding {
+                input_format: "vortex".into(),
+                source_schema: None,
+                table_snapshot: None,
+                memory_input: None,
+            },
+        );
+        request.sql_statement = Some("SELECT v FROM 'first.vortex'".into());
+        assert!(declared_source_kinds(&request).unwrap().vortex);
+        request.sql_statement = Some("SELECT v FROM 'second.vortex'".into());
+        let error = prepare_with_input_adapter_and_policies(
+            &request,
+            |_| panic!("a stale source contract must fail before stream initialization"),
+            |_, _, _| panic!("rejected declaration cannot demand a row"),
+            &CancellationToken::default(),
+            shardloom_core::FloatPolicy::Strict,
+            shardloom_core::RecursionLimit::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("not referenced"), "{error}");
+    }
+
+    #[test]
     fn batch_preparation_cancellation_precedes_static_and_dynamic_source_resolution() {
         let mut request = PublicWorkflowRouteRequest::new("sql".into());
         request.resources.memory_bytes = Some((8_u64 << 20).to_string());
@@ -893,8 +991,9 @@ mod tests {
             shardloom_vortex::resident_session::ResidentVortexSession::new(8 << 20, 1).unwrap();
         let retained = session.shared_memory_pool().reserve(17).unwrap();
         let token = CancellationToken::default();
+        request.sql_statement =
+            Some("SELECT value FROM '/missing/native-source-cancel.csv'".into());
         let error = prepare_in_session(
-            "SELECT value FROM '/missing/native-source-cancel.csv'",
             &request,
             &session,
             |_| {
@@ -947,7 +1046,7 @@ mod tests {
         let sql = format!(
             "SELECT r.n AS n,c.value AS value FROM 'memory://held' AS r JOIN '{source_uri}' AS c ON r.n = c.value"
         );
-        request.sql_statement = Some(sql.clone());
+        request.sql_statement = Some(sql.clone().into());
         let mut retained = None;
         let mut shared_memory = None;
         let error = prepare_with_input_adapter(
@@ -1066,7 +1165,7 @@ mod tests {
             let sql = format!(
                 "SELECT a.n AS left_n, b.n AS right_n FROM '{left}' AS a FULL JOIN '{right}' AS b ON a.n = b.n"
             );
-            request.sql_statement = Some(sql.clone());
+            request.sql_statement = Some(sql.clone().into());
             let (operation, normalized) = prepare_with_input_adapter(
                 &sql,
                 &request,
@@ -1209,8 +1308,7 @@ mod tests {
             ).unwrap();
             let sql = "SELECT n * 2 AS doubled FROM 'memory://rows' WHERE n > 1 ORDER BY doubled DESC LIMIT 2";
             request.sql_statement = Some(sql.into());
-            validate_bindings(sql, &request).unwrap();
-            assert!(!normalization_required(sql, &request).unwrap());
+            assert!(!declared_source_kinds(&request).unwrap().compatibility);
             let (operation, normalized) =
                 prepare_workflow(sql, &request, PublicSourcePreparations::default()).unwrap();
             assert_eq!(normalized, 1);
@@ -1232,7 +1330,7 @@ mod tests {
         let mut request = PublicWorkflowRouteRequest::new("sql".into());
         request.input_uri = Some("missing/cargo.vortex".into());
         request.input_format = Some("vortex".into());
-        request.source_bindings.insert(
+        request.source_bindings_mut().insert(
             "missing/cargo.vortex".into(),
             PublicSourceBinding {
                 input_format: "vortex".into(),
@@ -1242,8 +1340,8 @@ mod tests {
             },
         );
         let sql = "SELECT cargo_id FROM (SELECT cargo_id FROM cargo LIMIT 2) AS q WHERE cargo_id IN (SELECT cargo_id FROM cargo)";
-        validate_bindings(sql, &request).unwrap();
-        assert!(!normalization_required(sql, &request).unwrap());
+        request.sql_statement = Some(sql.into());
+        assert!(!declared_source_kinds(&request).unwrap().compatibility);
         let leaves = native_relational::source_leaves(sql).unwrap();
         assert_eq!(leaves.len(), 1);
         assert_eq!(
@@ -1252,8 +1350,9 @@ mod tests {
         );
 
         let quoted = "SELECT * FROM (SELECT cargo_id FROM 'cargo') AS q";
+        request.sql_statement = Some(quoted.into());
         assert!(
-            validate_bindings(quoted, &request)
+            declared_source_kinds(&request)
                 .unwrap_err()
                 .to_string()
                 .contains("not referenced")
@@ -1265,7 +1364,7 @@ mod tests {
             Path::new("cargo")
         );
 
-        request.source_bindings.insert(
+        request.source_bindings_mut().insert(
             "another/cargo.csv".into(),
             PublicSourceBinding {
                 input_format: "csv".into(),
@@ -1274,14 +1373,15 @@ mod tests {
                 memory_input: None,
             },
         );
+        request.sql_statement = Some(sql.into());
         assert!(
-            validate_bindings(sql, &request)
+            declared_source_kinds(&request)
                 .unwrap_err()
                 .to_string()
                 .contains("ambiguous")
         );
         let exact = "SELECT * FROM (SELECT cargo_id FROM 'missing/cargo.vortex' UNION ALL SELECT cargo_id FROM 'another/cargo.csv') AS q";
-        validate_bindings(exact, &request).unwrap();
-        assert!(normalization_required(exact, &request).unwrap());
+        request.sql_statement = Some(exact.into());
+        assert!(declared_source_kinds(&request).unwrap().compatibility);
     }
 }

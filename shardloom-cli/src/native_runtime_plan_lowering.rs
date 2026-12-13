@@ -33,22 +33,21 @@ pub(super) fn rebind(
         match plan {
             Plan::Input(_) => return Err(failed("native declaration input is not bound")),
             Plan::Scan(scan) => {
-                let Some(uris) = sources.uris.get(&leaf(&scan.source_uri)) else {
+                let Some(source) = sources.get(&leaf(&scan.source_uri)) else {
                     // A SQL child already resolved its physical source through
                     // this same map. It must remain inside that admitted set.
                     if sources
-                        .uris
                         .values()
-                        .any(|uris| uris.contains(&scan.source_uri))
+                        .any(|source| source.uris.contains(&scan.source_uri))
                     {
                         continue;
                     }
                     return Err(failed("native source was not declared"));
                 };
-                if let [uri] = uris.as_slice() {
+                if let [uri] = source.uris.as_ref() {
                     scan.source_uri = uri.clone();
                 } else {
-                    *plan = native_source_plan(scan, uris, schemas)?.plan;
+                    *plan = native_source_plan(scan, &source.uris, schemas)?.plan;
                 }
             }
             Plan::Project(node) => {

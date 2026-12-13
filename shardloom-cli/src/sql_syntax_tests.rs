@@ -3,6 +3,27 @@
 use super::*;
 
 #[test]
+fn predicate_and_scalar_parsers_consume_signed_between_bounds_once() {
+    for predicate in [
+        "value BETWEEN -1 AND 4",
+        "value NOT BETWEEN -10 AND -2",
+        "value BETWEEN -1 AND 4 AND metric > 0",
+        "(value BETWEEN -1 AND 4) OR value = 0",
+    ] {
+        parse_predicate(predicate).unwrap_or_else(|err| panic!("{predicate}: {err}"));
+        let sql = format!("SELECT value FROM 'missing.vortex' WHERE {predicate} LIMIT 10");
+        parse_sql_local_source_statement(&sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    for predicate in [
+        "value BETWEEN -1 AND",
+        "value BETWEEN -1 + 2",
+        "value NOT LIKE 1 + 3",
+    ] {
+        assert!(parse_predicate(predicate).is_err(), "{predicate}");
+    }
+}
+
+#[test]
 fn unaliased_parameter_expressions_have_positional_names() {
     let parsed = parse_projection_list("id,value+:extra,LENGTH(label)").unwrap();
     assert_eq!(parsed.projection_order.len(), 3);
@@ -6107,11 +6128,10 @@ fn parses_scoped_join_scalar_expression_on_statement() {
 
     let join = parsed.join.as_ref().expect("join parsed");
     assert_eq!(join.key_pairs, [] as [ParsedJoinKeyPair; 0]);
-    assert_eq!(
-        join.on_predicate_family,
-        ParsedJoinOnPredicateFamily::GenericExpression
-    );
-    assert!(join.on_predicate.is_some());
+    assert!(matches!(
+        join.on_predicate,
+        Some(ParsedPredicate::GenericExpressionCompare { .. })
+    ));
 }
 
 #[test]

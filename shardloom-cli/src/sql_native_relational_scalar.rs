@@ -8,6 +8,27 @@ use super::{
 };
 use scalar_expression::{ParsedScalarExpression, RelationalBinding};
 
+/// Computed inputs must remain lazy for rows excluded by FILTER.
+pub(super) fn guard_aggregate_argument(
+    value: Expression,
+    guard: Option<&Expression>,
+) -> NativeResult<Expression> {
+    let Some(guard) = guard else {
+        return Ok(value);
+    };
+    Ok(Expression::new(
+        ExprId::new("native.aggregate.filtered_argument")?,
+        ExpressionKind::FunctionCall {
+            name: "case_when".into(),
+            args: vec![
+                guard.clone(),
+                value,
+                Expression::literal(ExprId::new("native.aggregate.excluded")?, ScalarValue::Null),
+            ],
+        },
+    ))
+}
+
 pub(super) fn surfaces(parsed: &ParsedSqlLocalSource) -> Vec<&ParsedScalarExpression> {
     let mut values = parsed
         .generic_expression_projections
@@ -127,25 +148,7 @@ impl Lowerer<'_, '_> {
             if let ParsedAggregateArgument::Computed { expression, .. } = argument {
                 let (next, value) = self.scalar(input, expression, guard.as_ref())?;
                 input = next;
-                let value = if let Some(guard) = &guard {
-                    Expression::new(
-                        ExprId::new("native.aggregate.filtered_argument")?,
-                        ExpressionKind::FunctionCall {
-                            name: "case_when".into(),
-                            args: vec![
-                                guard.clone(),
-                                value,
-                                Expression::literal(
-                                    ExprId::new("native.aggregate.excluded")?,
-                                    ScalarValue::Null,
-                                ),
-                            ],
-                        },
-                    )
-                } else {
-                    value
-                };
-                **expression = value.into();
+                **expression = guard_aggregate_argument(value, guard.as_ref())?.into();
             }
         }
         Ok(input)

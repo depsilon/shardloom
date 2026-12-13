@@ -15,8 +15,8 @@ use sqlparser::ast::{
 };
 
 use crate::sql_binder::{
-    LogicalRelation, LogicalSortKey, LogicalWindowFrame, LogicalWindowSpec, LogicalWindowUnits,
-    WindowExclusions, bind_ast_query, decode_object_name_value, decode_wildcard_qualifier,
+    BindContext, LogicalRelation, LogicalSortKey, LogicalWindowFrame, LogicalWindowSpec,
+    LogicalWindowUnits, bind_ast_query, decode_object_name_value, decode_wildcard_qualifier,
     unsupported_sql_error,
 };
 
@@ -106,6 +106,125 @@ pub enum LogicalExpr {
 }
 
 impl LogicalExpr {
+    /// A directly projected reduction with an argument-dependent default
+    /// name must retain its source spelling until the naming policy is known.
+    #[must_use]
+    pub fn needs_aggregate_spelling(&self) -> bool {
+        matches!(self, Self::Function { name, args, filter, order_by, over: None, .. }
+            if super::is_sql_agg_name(name) && (filter.is_some() || !order_by.is_empty()
+                || !matches!(args.as_slice(), [Self::Wildcard { .. } | Self::Column { .. }])))
+    }
+
+    /// Visit immediate scalar children in binding order. A subquery owns its
+    /// own name scope. Its relation is deliberately left to the caller, while
+    /// the left operand of IN still belongs to this scope.
+    pub fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Self)) {
+        let Ok(()) = self.try_for_each_child(|expr| {
+            visit(expr);
+            Ok::<_, std::convert::Infallible>(())
+        });
+    }
+
+    /// Short-circuit over the same children as [`Self::for_each_child`].
+    pub fn any_child<'a>(&'a self, mut matches: impl FnMut(&'a Self) -> bool) -> bool {
+        self.try_for_each_child(|expr| if matches(expr) { Err(()) } else { Ok(()) })
+            .is_err()
+    }
+
+    /// The nested relation, when this expression introduces a new scope.
+    #[must_use]
+    pub fn subquery(&self) -> Option<&LogicalRelation> {
+        match self {
+            Self::InSubquery { subquery, .. }
+            | Self::Exists { subquery, .. }
+            | Self::ScalarSubquery(subquery) => Some(subquery),
+            _ => None,
+        }
+    }
+
+    /// Fallible traversal in the same order as [`Self::for_each_child`].
+    ///
+    /// # Errors
+    /// Returns the first visitor error and leaves subsequent children unvisited.
+    pub fn try_for_each_child<'a, E>(
+        &'a self,
+        mut visit: impl FnMut(&'a Self) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        match self {
+            Self::Literal(_)
+            | Self::Column { .. }
+            | Self::Parameter(_)
+            | Self::Interval { .. }
+            | Self::Wildcard { .. }
+            | Self::ScalarSubquery(_)
+            | Self::Exists { .. } => {}
+            Self::Unary { expr, .. } | Self::Cast { expr, .. } | Self::InSubquery { expr, .. } => {
+                visit(expr)?;
+            }
+            Self::Binary { left, right, .. }
+            | Self::Compare { left, right, .. }
+            | Self::IsDistinctFrom { left, right, .. }
+            | Self::Like {
+                expr: left,
+                pattern: right,
+                ..
+            } => {
+                visit(left)?;
+                visit(right)?;
+            }
+            Self::Between {
+                expr, low, high, ..
+            } => {
+                visit(expr)?;
+                visit(low)?;
+                visit(high)?;
+            }
+            Self::InList { expr, list, .. } => {
+                visit(expr)?;
+                list.iter().try_for_each(visit)?;
+            }
+            Self::Case {
+                operand,
+                when_then,
+                else_expr,
+            } => {
+                if let Some(expr) = operand {
+                    visit(expr)?;
+                }
+                for (when, then) in when_then {
+                    visit(when)?;
+                    visit(then)?;
+                }
+                if let Some(expr) = else_expr {
+                    visit(expr)?;
+                }
+            }
+            Self::Function {
+                args,
+                filter,
+                order_by,
+                over,
+                ..
+            } => {
+                args.iter().try_for_each(&mut visit)?;
+                if let Some(expr) = filter {
+                    visit(expr)?;
+                }
+                for key in order_by {
+                    visit(&key.expr)?;
+                }
+                if let Some(spec) = over {
+                    spec.partition_by.iter().try_for_each(&mut visit)?;
+                    for key in &spec.order_by {
+                        visit(&key.expr)?;
+                    }
+                }
+            }
+            Self::Array(items) | Self::Tuple(items) => items.iter().try_for_each(visit)?,
+        }
+        Ok(())
+    }
+
     /// Converts pure scalar expressions into `shardloom_core::Expression`.
     ///
     /// # Errors
@@ -209,7 +328,7 @@ impl LogicalExpr {
 pub(crate) fn bind_ast_expr(
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     match expr {
         SqlExpr::Identifier(ident) => Ok(LogicalExpr::Column {
@@ -217,13 +336,11 @@ pub(crate) fn bind_ast_expr(
             name: ident.value.clone(),
         }),
         SqlExpr::CompoundIdentifier(parts) => bind_compound_identifier(parts),
-        SqlExpr::Nested(inner) => bind_ast_expr(inner, diagnostics, exclusions),
+        SqlExpr::Nested(inner) => bind_ast_expr(inner, diagnostics, context),
         SqlExpr::Value(v) => bind_value(&v.value, diagnostics),
         SqlExpr::TypedString(ts) => bind_typed_string(ts, diagnostics),
-        SqlExpr::UnaryOp { op, expr } => bind_unary(*op, expr, diagnostics, exclusions),
-        SqlExpr::BinaryOp { left, op, right } => {
-            bind_binary(left, op, right, diagnostics, exclusions)
-        }
+        SqlExpr::UnaryOp { op, expr } => bind_unary(*op, expr, diagnostics, context),
+        SqlExpr::BinaryOp { left, op, right } => bind_binary(left, op, right, diagnostics, context),
         SqlExpr::Case {
             operand,
             conditions,
@@ -234,9 +351,9 @@ pub(crate) fn bind_ast_expr(
             conditions,
             else_result.as_deref(),
             diagnostics,
-            exclusions,
+            context,
         ),
-        SqlExpr::Function(func) => bind_function(func, diagnostics, exclusions),
+        SqlExpr::Function(func) => bind_function(func, diagnostics, context),
         SqlExpr::IsNull(_)
         | SqlExpr::IsNotNull(_)
         | SqlExpr::IsTrue(_)
@@ -248,53 +365,53 @@ pub(crate) fn bind_ast_expr(
         | SqlExpr::Between { .. }
         | SqlExpr::In { .. }
         | SqlExpr::Like { .. }
-        | SqlExpr::ILike { .. } => bind_predicate_expr(expr, diagnostics, exclusions),
-        _ => bind_extended_expr(expr, diagnostics, exclusions),
+        | SqlExpr::ILike { .. } => bind_predicate_expr(expr, diagnostics, context),
+        _ => bind_extended_expr(expr, diagnostics, context),
     }
 }
 
 fn bind_predicate_expr(
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     match expr {
         SqlExpr::IsNull(inner) => Ok(LogicalExpr::Unary {
             op: UnaryOp::IsNull,
-            expr: Box::new(bind_ast_expr(inner, diagnostics, exclusions)?),
+            expr: Box::new(bind_ast_expr(inner, diagnostics, context)?),
         }),
         SqlExpr::IsNotNull(inner) => Ok(LogicalExpr::Unary {
             op: UnaryOp::IsNotNull,
-            expr: Box::new(bind_ast_expr(inner, diagnostics, exclusions)?),
+            expr: Box::new(bind_ast_expr(inner, diagnostics, context)?),
         }),
         SqlExpr::IsTrue(inner) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(inner, diagnostics, exclusions)?),
+            left: Box::new(bind_ast_expr(inner, diagnostics, context)?),
             right: Box::new(LogicalExpr::Literal(ScalarValue::Boolean(true))),
             negated: true,
         }),
         SqlExpr::IsNotTrue(inner) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(inner, diagnostics, exclusions)?),
+            left: Box::new(bind_ast_expr(inner, diagnostics, context)?),
             right: Box::new(LogicalExpr::Literal(ScalarValue::Boolean(true))),
             negated: false,
         }),
         SqlExpr::IsFalse(inner) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(inner, diagnostics, exclusions)?),
+            left: Box::new(bind_ast_expr(inner, diagnostics, context)?),
             right: Box::new(LogicalExpr::Literal(ScalarValue::Boolean(false))),
             negated: true,
         }),
         SqlExpr::IsNotFalse(inner) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(inner, diagnostics, exclusions)?),
+            left: Box::new(bind_ast_expr(inner, diagnostics, context)?),
             right: Box::new(LogicalExpr::Literal(ScalarValue::Boolean(false))),
             negated: false,
         }),
         SqlExpr::IsDistinctFrom(left, right) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(left, diagnostics, exclusions)?),
-            right: Box::new(bind_ast_expr(right, diagnostics, exclusions)?),
+            left: Box::new(bind_ast_expr(left, diagnostics, context)?),
+            right: Box::new(bind_ast_expr(right, diagnostics, context)?),
             negated: false,
         }),
         SqlExpr::IsNotDistinctFrom(left, right) => Ok(LogicalExpr::IsDistinctFrom {
-            left: Box::new(bind_ast_expr(left, diagnostics, exclusions)?),
-            right: Box::new(bind_ast_expr(right, diagnostics, exclusions)?),
+            left: Box::new(bind_ast_expr(left, diagnostics, context)?),
+            right: Box::new(bind_ast_expr(right, diagnostics, context)?),
             negated: true,
         }),
         SqlExpr::Between {
@@ -303,9 +420,9 @@ fn bind_predicate_expr(
             low,
             high,
         } => Ok(LogicalExpr::Between {
-            expr: Box::new(bind_ast_expr(expr, diagnostics, exclusions)?),
-            low: Box::new(bind_ast_expr(low, diagnostics, exclusions)?),
-            high: Box::new(bind_ast_expr(high, diagnostics, exclusions)?),
+            expr: Box::new(bind_ast_expr(expr, diagnostics, context)?),
+            low: Box::new(bind_ast_expr(low, diagnostics, context)?),
+            high: Box::new(bind_ast_expr(high, diagnostics, context)?),
             negated: *negated,
         }),
         SqlExpr::In {
@@ -313,7 +430,7 @@ fn bind_predicate_expr(
             target,
             negated,
             global,
-        } => bind_in_expr(expr, target, *negated, *global, diagnostics, exclusions),
+        } => bind_in_expr(expr, target, *negated, *global, diagnostics, context),
         SqlExpr::Like {
             negated,
             any: false,
@@ -327,7 +444,7 @@ fn bind_predicate_expr(
             *negated,
             false,
             diagnostics,
-            exclusions,
+            context,
         ),
         SqlExpr::ILike {
             negated,
@@ -342,7 +459,7 @@ fn bind_predicate_expr(
             *negated,
             true,
             diagnostics,
-            exclusions,
+            context,
         ),
         other => {
             let msg = format!("unsupported SQL predicate expression syntax `{other}`");
@@ -355,7 +472,7 @@ fn bind_predicate_expr(
 fn bind_extended_expr(
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     match expr {
         SqlExpr::Cast {
@@ -371,7 +488,7 @@ fn bind_extended_expr(
             }
             let try_cast = matches!(kind, CastKind::TryCast | CastKind::SafeCast);
             Ok(LogicalExpr::Cast {
-                expr: Box::new(bind_ast_expr(expr, diagnostics, exclusions)?),
+                expr: Box::new(bind_ast_expr(expr, diagnostics, context)?),
                 target_dtype: normalize_sql_dtype(data_type, diagnostics)?,
                 try_cast,
             })
@@ -379,15 +496,15 @@ fn bind_extended_expr(
         SqlExpr::Extract { .. }
         | SqlExpr::Trim { .. }
         | SqlExpr::Substring { .. }
-        | SqlExpr::Position { .. } => bind_text_special_expr(expr, diagnostics, exclusions),
+        | SqlExpr::Position { .. } => bind_text_special_expr(expr, diagnostics, context),
         SqlExpr::Exists { subquery, negated } => Ok(LogicalExpr::Exists {
-            subquery: Box::new(bind_ast_query(subquery, diagnostics, exclusions)?),
+            subquery: Box::new(bind_ast_query(subquery, diagnostics, context)?),
             negated: *negated,
         }),
         SqlExpr::Subquery(query) => Ok(LogicalExpr::ScalarSubquery(Box::new(bind_ast_query(
             query,
             diagnostics,
-            exclusions,
+            context,
         )?))),
         SqlExpr::Interval(interval) => {
             let value = match interval.value.as_ref() {
@@ -405,13 +522,13 @@ fn bind_extended_expr(
         SqlExpr::Array(arr) => Ok(LogicalExpr::Array(
             arr.elem
                 .iter()
-                .map(|e| bind_ast_expr(e, diagnostics, exclusions))
+                .map(|e| bind_ast_expr(e, diagnostics, context))
                 .collect::<Result<Vec<_>>>()?,
         )),
         SqlExpr::Tuple(items) => Ok(LogicalExpr::Tuple(
             items
                 .iter()
-                .map(|e| bind_ast_expr(e, diagnostics, exclusions))
+                .map(|e| bind_ast_expr(e, diagnostics, context))
                 .collect::<Result<Vec<_>>>()?,
         )),
         SqlExpr::Wildcard(_) => Ok(LogicalExpr::Wildcard { qualifier: None }),
@@ -445,14 +562,14 @@ fn bind_extended_expr(
 fn bind_text_special_expr(
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     match expr {
         SqlExpr::Extract { field, expr, .. } => Ok(LogicalExpr::Function {
             name: "extract".to_string(),
             args: vec![
                 LogicalExpr::Literal(ScalarValue::Utf8(field.to_string().to_ascii_lowercase())),
-                bind_ast_expr(expr, diagnostics, exclusions)?,
+                bind_ast_expr(expr, diagnostics, context)?,
             ],
             distinct: false,
             filter: None,
@@ -470,7 +587,7 @@ fn bind_text_special_expr(
             trim_what.as_deref(),
             trim_characters.as_deref(),
             diagnostics,
-            exclusions,
+            context,
         ),
         SqlExpr::Substring {
             expr,
@@ -482,13 +599,13 @@ fn bind_text_special_expr(
             substring_from.as_deref(),
             substring_for.as_deref(),
             diagnostics,
-            exclusions,
+            context,
         ),
         SqlExpr::Position { expr, r#in } => Ok(LogicalExpr::Function {
             name: "position".to_string(),
             args: vec![
-                bind_ast_expr(expr, diagnostics, exclusions)?,
-                bind_ast_expr(r#in, diagnostics, exclusions)?,
+                bind_ast_expr(expr, diagnostics, context)?,
+                bind_ast_expr(r#in, diagnostics, context)?,
             ],
             distinct: false,
             filter: None,
@@ -596,7 +713,7 @@ fn bind_unary(
     op: SqlUnaryOp,
     expr: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     if matches!(op, SqlUnaryOp::Minus)
         && let SqlExpr::Value(v) = expr
@@ -612,7 +729,7 @@ fn bind_unary(
             return Ok(LogicalExpr::Literal(ScalarValue::Float64(f)));
         }
     }
-    let inner = bind_ast_expr(expr, diagnostics, exclusions)?;
+    let inner = bind_ast_expr(expr, diagnostics, context)?;
     match op {
         SqlUnaryOp::Plus => Ok(inner),
         SqlUnaryOp::Minus => Ok(LogicalExpr::Unary {
@@ -636,10 +753,10 @@ fn bind_binary(
     op: &SqlBinaryOp,
     right: &SqlExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
-    let lhs = Box::new(bind_ast_expr(left, diagnostics, exclusions)?);
-    let rhs = Box::new(bind_ast_expr(right, diagnostics, exclusions)?);
+    let lhs = Box::new(bind_ast_expr(left, diagnostics, context)?);
+    let rhs = Box::new(bind_ast_expr(right, diagnostics, context)?);
     match op {
         SqlBinaryOp::Plus => Ok(LogicalExpr::Binary {
             left: lhs,
@@ -728,26 +845,26 @@ fn bind_in_expr(
     negated: bool,
     global: bool,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     if global {
         return Err(unsupported_sql_error(
             "GLOBAL IN modifier is not admitted; use ordinary IN",
         ));
     }
-    let lhs = Box::new(bind_ast_expr(expr, diagnostics, exclusions)?);
+    let lhs = Box::new(bind_ast_expr(expr, diagnostics, context)?);
     match target {
         InTarget::List(items) => Ok(LogicalExpr::InList {
             expr: lhs,
             list: items
                 .iter()
-                .map(|item| bind_ast_expr(item, diagnostics, exclusions))
+                .map(|item| bind_ast_expr(item, diagnostics, context))
                 .collect::<Result<Vec<_>>>()?,
             negated,
         }),
         InTarget::Subquery(query) => Ok(LogicalExpr::InSubquery {
             expr: lhs,
-            subquery: Box::new(bind_ast_query(query, diagnostics, exclusions)?),
+            subquery: Box::new(bind_ast_query(query, diagnostics, context)?),
             negated,
         }),
         other => Err(unsupported_sql_error(&format!(
@@ -763,7 +880,7 @@ fn bind_like_expr(
     negated: bool,
     case_insensitive: bool,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     let escape = match escape_char {
         Some(SqlExpr::Value(v)) => match &v.value {
@@ -774,8 +891,8 @@ fn bind_like_expr(
         None => None,
     };
     Ok(LogicalExpr::Like {
-        expr: Box::new(bind_ast_expr(expr, diagnostics, exclusions)?),
-        pattern: Box::new(bind_ast_expr(pattern, diagnostics, exclusions)?),
+        expr: Box::new(bind_ast_expr(expr, diagnostics, context)?),
+        pattern: Box::new(bind_ast_expr(pattern, diagnostics, context)?),
         escape,
         negated,
         case_insensitive,
@@ -787,22 +904,22 @@ fn bind_case(
     conditions: &[ast::CaseWhen],
     else_result: Option<&SqlExpr>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     let operand = operand
-        .map(|expr| bind_ast_expr(expr, diagnostics, exclusions).map(Box::new))
+        .map(|expr| bind_ast_expr(expr, diagnostics, context).map(Box::new))
         .transpose()?;
     let when_then = conditions
         .iter()
         .map(|branch| {
             Ok((
-                bind_ast_expr(&branch.condition, diagnostics, exclusions)?,
-                bind_ast_expr(&branch.result, diagnostics, exclusions)?,
+                bind_ast_expr(&branch.condition, diagnostics, context)?,
+                bind_ast_expr(&branch.result, diagnostics, context)?,
             ))
         })
         .collect::<Result<Vec<_>>>()?;
     let else_expr = else_result
-        .map(|expr| bind_ast_expr(expr, diagnostics, exclusions).map(Box::new))
+        .map(|expr| bind_ast_expr(expr, diagnostics, context).map(Box::new))
         .transpose()?;
     Ok(LogicalExpr::Case {
         operand,
@@ -845,7 +962,7 @@ fn bind_function_arg_list(
     fn_lower: &str,
     has_over: bool,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<(Vec<LogicalExpr>, bool, Vec<LogicalSortKey>)> {
     let distinct = matches!(
         list.duplicate_treatment,
@@ -853,14 +970,14 @@ fn bind_function_arg_list(
     );
     let mut args = Vec::with_capacity(list.args.len());
     for arg in &list.args {
-        args.push(bind_function_arg(arg, diagnostics, exclusions)?);
+        args.push(bind_function_arg(arg, diagnostics, context)?);
     }
     let mut order_by = Vec::new();
     for clause in &list.clauses {
         match clause {
             FunctionArgumentClause::OrderBy(keys) => {
                 for key in keys {
-                    order_by.push(bind_sort_key(key, diagnostics, exclusions)?);
+                    order_by.push(bind_sort_key(key, diagnostics, context)?);
                 }
             }
             FunctionArgumentClause::Separator(sep) => {
@@ -884,10 +1001,17 @@ fn bind_function_arg_list(
     Ok((args, distinct, order_by))
 }
 
+pub(super) fn function_location(func: &ast::Function) -> Option<sqlparser::tokenizer::Location> {
+    func.name.0.first().map(|part| match part {
+        ast::ObjectNamePart::Identifier(ident) => ident.span.start,
+        ast::ObjectNamePart::Function(fn_part) => fn_part.name.span.start,
+    })
+}
+
 fn bind_function(
     func: &ast::Function,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     if func.uses_odbc_syntax {
         return Err(unsupported_sql_error(
@@ -915,32 +1039,29 @@ fn bind_function(
             args.push(LogicalExpr::ScalarSubquery(Box::new(bind_ast_query(
                 query,
                 diagnostics,
-                exclusions,
+                context,
             )?)));
         }
         FunctionArguments::List(list) => {
             (args, distinct, order_by) =
-                bind_function_arg_list(list, &fn_lower, has_over, diagnostics, exclusions)?;
+                bind_function_arg_list(list, &fn_lower, has_over, diagnostics, context)?;
         }
     }
     let filter = func
         .filter
         .as_deref()
-        .map(|expr| bind_ast_expr(expr, diagnostics, exclusions).map(Box::new))
+        .map(|expr| bind_ast_expr(expr, diagnostics, context).map(Box::new))
         .transpose()?;
     for key in &func.within_group {
-        order_by.push(bind_sort_key(key, diagnostics, exclusions)?);
+        order_by.push(bind_sort_key(key, diagnostics, context)?);
     }
-    let fn_start_loc = func.name.0.first().map(|part| match part {
-        ast::ObjectNamePart::Identifier(ident) => ident.span.start,
-        ast::ObjectNamePart::Function(fn_part) => fn_part.name.span.start,
-    });
+    let fn_start_loc = function_location(func);
     let mut over = func
         .over
         .as_ref()
-        .map(|window| bind_window_type(window, diagnostics, exclusions))
+        .map(|window| bind_window_type(window, diagnostics, context))
         .transpose()?;
-    if let Some(label) = fn_start_loc.and_then(|loc| exclusions.consume_inline(loc)) {
+    if let Some(label) = fn_start_loc.and_then(|loc| context.windows.consume_inline(loc)) {
         let has_local_frame = matches!(
             &func.over,
             Some(WindowType::WindowSpec(raw_spec)) if raw_spec.window_frame.is_some()
@@ -972,11 +1093,11 @@ fn bind_function(
 pub(crate) fn bind_function_arg(
     arg: &FunctionArg,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     match arg {
         FunctionArg::Unnamed(expr) => match expr {
-            FunctionArgExpr::Expr(e) => bind_ast_expr(e, diagnostics, exclusions),
+            FunctionArgExpr::Expr(e) => bind_ast_expr(e, diagnostics, context),
             FunctionArgExpr::Wildcard => Ok(LogicalExpr::Wildcard { qualifier: None }),
             FunctionArgExpr::WildcardWithOptions(opts) => {
                 crate::sql_binder::validate_wildcard_options(opts, diagnostics)?;
@@ -1000,19 +1121,19 @@ fn bind_trim(
     trim_what: Option<&SqlExpr>,
     trim_characters: Option<&[SqlExpr]>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
     let fn_name = match trim_where {
         Some(TrimWhereField::Leading) => "ltrim",
         Some(TrimWhereField::Trailing) => "rtrim",
         Some(TrimWhereField::Both) | None => "trim",
     };
-    let mut args = vec![bind_ast_expr(expr, diagnostics, exclusions)?];
+    let mut args = vec![bind_ast_expr(expr, diagnostics, context)?];
     if let Some(what) = trim_what {
-        args.push(bind_ast_expr(what, diagnostics, exclusions)?);
+        args.push(bind_ast_expr(what, diagnostics, context)?);
     } else if let Some(chars) = trim_characters {
         for ch in chars {
-            args.push(bind_ast_expr(ch, diagnostics, exclusions)?);
+            args.push(bind_ast_expr(ch, diagnostics, context)?);
         }
     }
     Ok(LogicalExpr::Function {
@@ -1030,21 +1151,21 @@ fn bind_substring(
     from: Option<&SqlExpr>,
     len: Option<&SqlExpr>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalExpr> {
-    let mut args = vec![bind_ast_expr(expr, diagnostics, exclusions)?];
+    let mut args = vec![bind_ast_expr(expr, diagnostics, context)?];
     match (from, len) {
         (Some(from), Some(len)) => {
-            args.push(bind_ast_expr(from, diagnostics, exclusions)?);
-            args.push(bind_ast_expr(len, diagnostics, exclusions)?);
+            args.push(bind_ast_expr(from, diagnostics, context)?);
+            args.push(bind_ast_expr(len, diagnostics, context)?);
         }
         (Some(from), None) => {
-            args.push(bind_ast_expr(from, diagnostics, exclusions)?);
+            args.push(bind_ast_expr(from, diagnostics, context)?);
         }
         (None, Some(len)) => {
             // SQL `SUBSTRING(str FOR len)` omits `FROM`, so default start is 1-based offset 1.
             args.push(LogicalExpr::Literal(ScalarValue::Int64(1)));
-            args.push(bind_ast_expr(len, diagnostics, exclusions)?);
+            args.push(bind_ast_expr(len, diagnostics, context)?);
         }
         (None, None) => {
             return Err(unsupported_sql_error(
@@ -1065,7 +1186,7 @@ fn bind_substring(
 pub(crate) fn bind_sort_key(
     key: &ast::OrderByExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalSortKey> {
     if key.with_fill.is_some() {
         let msg = "ORDER BY WITH FILL is not admitted";
@@ -1082,7 +1203,7 @@ pub(crate) fn bind_sort_key(
         }
     };
     Ok(LogicalSortKey {
-        expr: bind_ast_expr(&key.expr, diagnostics, exclusions)?,
+        expr: bind_ast_expr(&key.expr, diagnostics, context)?,
         descending,
         nulls_first: key.options.nulls_first,
     })
@@ -1091,17 +1212,17 @@ pub(crate) fn bind_sort_key(
 pub(crate) fn bind_window_spec_ast(
     spec: &ast::WindowSpec,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalWindowSpec> {
     let partition_by = spec
         .partition_by
         .iter()
-        .map(|e| bind_ast_expr(e, diagnostics, exclusions))
+        .map(|e| bind_ast_expr(e, diagnostics, context))
         .collect::<Result<Vec<_>>>()?;
     let order_by = spec
         .order_by
         .iter()
-        .map(|k| bind_sort_key(k, diagnostics, exclusions))
+        .map(|k| bind_sort_key(k, diagnostics, context))
         .collect::<Result<Vec<_>>>()?;
     let frame = spec
         .window_frame
@@ -1131,10 +1252,10 @@ pub(crate) fn bind_window_spec_ast(
 fn bind_window_type(
     window: &WindowType,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalWindowSpec> {
     match window {
-        WindowType::WindowSpec(spec) => bind_window_spec_ast(spec, diagnostics, exclusions),
+        WindowType::WindowSpec(spec) => bind_window_spec_ast(spec, diagnostics, context),
         WindowType::NamedWindow(ident) => Ok(LogicalWindowSpec {
             name: Some(ident.value.clone()),
             partition_by: Vec::new(),

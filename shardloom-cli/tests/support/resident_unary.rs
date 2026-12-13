@@ -1,5 +1,28 @@
 use super::*;
 
+struct UnaryWorkspace(PathBuf);
+
+impl UnaryWorkspace {
+    fn new() -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "shardloom-worker-unary-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for UnaryWorkspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 impl Worker {
     fn unary(&mut self, path: &Path, primitive: &str, extra: &[&str]) -> Value {
         let mut args = vec![
@@ -248,6 +271,79 @@ fn worker_unary_computations_apply_source_filters_before_values_and_schema() {
 }
 
 #[test]
+fn filtered_sort_keeps_its_declared_projection_and_rejects_conflicts() {
+    let mut worker = Worker::new();
+    for name in ["columns", "projection"] {
+        let payload = json!({
+            name: ["metric"],
+            "order_by": [{"column":"value","descending":true}],
+        })
+        .to_string();
+        for filtered in [false, true] {
+            let mut flags = vec![
+                "--vortex-sort-rows",
+                payload.as_str(),
+                "--vortex-source-order-limit",
+                "2",
+            ];
+            if filtered {
+                flags.extend(["--vortex-predicate", "lt:value:4"]);
+            }
+            let expected = if filtered {
+                json!([{"metric":30},{"metric":20}])
+            } else {
+                json!([{"metric":50},{"metric":40}])
+            };
+            for extra in [&[][..], &["--vortex-columns", "metric"][..]] {
+                let result = worker.unary(&fixture(), "sort_rows", &[&flags[..], extra].concat());
+                assert_eq!(result["status"], "success", "{result}");
+                let actual = field(&result, "result_jsonl")
+                    .lines()
+                    .map(|row| serde_json::from_str::<Value>(row).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(Value::Array(actual), expected, "{flags:?}");
+            }
+            flags.extend(["--vortex-columns", "value"]);
+            let rejected = worker.unary(&fixture(), "sort_rows", &flags);
+            assert_eq!(rejected["status"], "error", "{rejected}");
+            assert!(
+                rejected.to_string().contains("conflicting projection"),
+                "{rejected}"
+            );
+            assert_eq!(rejected["fallback"]["attempted"], false);
+        }
+    }
+}
+
+#[test]
+fn computed_projection_owns_its_source_columns_across_reuse() {
+    let mut worker = Worker::new();
+    let mut flags = vec![
+        "--vortex-expression-projection",
+        r#"{"structured_columns":[{"name":"label","source":"metric"}]}"#,
+        "--vortex-predicate",
+        "gt:value:3",
+    ];
+    for i in 0..2 {
+        completed(
+            &worker.unary(&fixture(), "expression_project", &flags),
+            &json!([{"label":40},{"label":50}]),
+            1,
+            i + 1,
+            i != 0,
+        );
+    }
+    flags.extend(["--vortex-columns", "value"]);
+    let rejected = worker.unary(&fixture(), "expression_project", &flags);
+    assert_eq!(rejected["status"], "error", "{rejected}");
+    assert!(
+        rejected.to_string().contains("conflicting projection"),
+        "{rejected}"
+    );
+    assert_eq!(rejected["fallback"]["attempted"], false);
+}
+
+#[test]
 fn worker_unary_rejects_unsupported_predicates_before_opening() {
     let mut worker = Worker::new();
     for primitive in ["tail", "duplicate_mask"] {
@@ -275,15 +371,8 @@ fn worker_unary_rejects_unsupported_predicates_before_opening() {
 
 #[test]
 fn worker_unary_rebinds_changed_columns_and_resources_and_rejects_source_replacement() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-unary-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let workspace = UnaryWorkspace::new();
+    let root = &workspace.0;
     let path = root.join("source.vortex");
     std::fs::copy(fixture(), &path).unwrap();
     let mut worker = Worker::new();
@@ -368,7 +457,6 @@ fn worker_unary_rebinds_changed_columns_and_resources_and_rejects_source_replace
         false,
     );
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -384,34 +472,29 @@ fn worker_unary_rejects_zero_decode_before_opening_the_source() {
             "zero_decode",
         ],
     );
-    assert_eq!(result["status"], "error", "{result}");
-    assert!(
-        result
-            .to_string()
-            .contains("require admitted materialization"),
-        "{result}"
+    assert_eq!(result["status"], "unsupported", "{result}");
+    assert_eq!(
+        result["diagnostics"][0]["code"],
+        "SL_MATERIALIZATION_REQUIRED"
     );
+    assert_eq!(
+        super::field(&result, "public_workflow_blocker_id"),
+        "cg21.route.source_materialization_required"
+    );
+    for key in [
+        "source_io_performed",
+        "output_io_performed",
+        "fallback_attempted",
+    ] {
+        assert_eq!(super::field(&result, key), "false");
+    }
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_unary_binary_writes_reopen_complete_values_without_structured_payloads() {
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-unary-writer-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let workspace = UnaryWorkspace::new();
+    let root = &workspace.0;
     let mut worker = Worker::new();
     for (case, (format, request)) in [
         ("vortex", "write_vortex"),
@@ -439,6 +522,20 @@ fn worker_unary_binary_writes_reopen_complete_values_without_structured_payloads
             ],
         );
         assert_eq!(result["status"], "success", "{format}: {result}");
+        // Each write reads the same immutable input. Reopening the previous
+        // output adds one distinct reader without evicting that input.
+        assert_eq!(
+            field(&result, "resident_source_opens"),
+            (case + 1).to_string()
+        );
+        assert_eq!(
+            field(&result, "resident_footer_open_performed_this_call"),
+            (case == 0).to_string()
+        );
+        assert_eq!(
+            field(&result, "resident_completed_executions"),
+            (case * 2 + 1).to_string()
+        );
         let reopened = if format == "vortex" {
             path
         } else {
@@ -463,7 +560,7 @@ fn worker_unary_binary_writes_reopen_complete_values_without_structured_payloads
         completed(
             &worker.unary(&reopened, "distinct", &["--vortex-columns", "value"]),
             &json!([{"value":1}, {"value":2}]),
-            case * 2 + 2,
+            case + 2,
             case * 2 + 2,
             false,
         );
@@ -473,22 +570,8 @@ fn worker_unary_binary_writes_reopen_complete_values_without_structured_payloads
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_unary_explode_preserves_nullable_list_elements_and_reuses_preparation() {
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-explode-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
-    let _cleanup = Cleanup(root.clone());
+    let workspace = UnaryWorkspace::new();
+    let root = &workspace.0;
     let source = root.join("source.vortex");
     let mut worker = Worker::new();
     let prepared = worker.request(&[
@@ -543,5 +626,87 @@ fn worker_unary_explode_preserves_nullable_list_elements_and_reuses_preparation(
             false,
             execution > 1,
         );
+    }
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[test]
+fn separate_options_preserve_delimiters_in_native_predicates() {
+    let workspace = UnaryWorkspace::new();
+    let source = workspace.0.join("literal.vortex");
+    let mut worker = Worker::new();
+    let binding = json!({"memory://inline":{"input_format":"memory","memory_input":{
+        "kind":"rows","schema":[["id","int64"],["label","utf8"]],
+        "rows":[["1","ab"],["2","a|b"],["3","a|bc"],["4","b"]]
+    }}})
+    .to_string();
+    let prepared = worker.request(&[
+        "run",
+        "dataframe",
+        "--source-bindings",
+        &binding,
+        "--sql",
+        "SELECT id,label FROM 'memory://inline'",
+        "--request",
+        "write_vortex",
+        "--output",
+        source.to_str().unwrap(),
+        "--memory-gb",
+        "1",
+        "--max-parallelism",
+        "2",
+    ]);
+    assert_eq!(prepared["status"], "success", "{prepared}");
+    for (kind, extra, expected) in [
+        (
+            "filter_project",
+            &["--vortex-columns", "id"][..],
+            json!([{"id":2},{"id":3}]),
+        ),
+        (
+            "distinct",
+            &["--vortex-columns", "id"][..],
+            json!([{"id":2},{"id":3}]),
+        ),
+        (
+            "sort_rows",
+            &[
+                "--vortex-columns",
+                "id",
+                "--vortex-sort-rows",
+                r#"{"order_by":[{"column":"id","descending":true}]}"#,
+                "--vortex-source-order-limit",
+                "2",
+            ][..],
+            json!([{"id":3},{"id":2}]),
+        ),
+        (
+            "aggregate",
+            &[
+                "--vortex-aggregate",
+                r#"{"measures":[{"function":"count","alias":"n"}]}"#,
+            ][..],
+            json!([{"n":2}]),
+        ),
+    ] {
+        let mut args = vec!["--vortex-predicate", "contains:label:a|b"];
+        args.extend_from_slice(extra);
+        for _ in 0..2 {
+            let result = worker.unary(&source, kind, &args);
+            assert_eq!(result["status"], "success", "{kind}: {result}");
+            assert_eq!(field(&result, "result_payload_complete"), "true");
+            assert_eq!(field(&result, "fallback_attempted"), "false");
+            let actual = if kind == "filter_project" {
+                serde_json::from_str::<Value>(field(&result, "result_values_json")).unwrap()
+            } else {
+                Value::Array(
+                    field(&result, "result_jsonl")
+                        .lines()
+                        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                        .collect(),
+                )
+            };
+            assert_eq!(actual, expected, "{kind}");
+        }
     }
 }

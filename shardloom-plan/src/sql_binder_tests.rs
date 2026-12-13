@@ -4,6 +4,151 @@ use super::*;
 use crate::plan_ir::{PlanId, PlanLayer, PlanValidationStatus};
 
 #[test]
+fn route_syntax_reuses_ast_offsets_and_never_survives_rejection() {
+    let mut route = SqlRoutingSyntax::default();
+    for (sql, sources, limit) in [
+        (
+            "  SELECT 'é' AS note, COUNT(*) FROM 't''é.vortex' /* LIMIT 3 */ ;  ",
+            1,
+            false,
+        ),
+        (
+            "\n SELECT id FROM (SELECT id FROM t LIMIT 1) AS inner_t",
+            1,
+            false,
+        ),
+        (
+            " SELECT k FROM t WHERE label IS DISTINCT FROM 'n' LIMIT 0",
+            1,
+            true,
+        ),
+        (
+            "WITH u AS (SELECT id FROM x) SELECT id FROM u UNION ALL SELECT id FROM y LIMIT 2",
+            3,
+            true,
+        ),
+        (
+            "SELECT 'FROM fake' AS label,EXTRACT(YEAR FROM ts) AS year FROM \"real\"",
+            1,
+            false,
+        ),
+    ] {
+        let _ = bind_sql_for_route(sql, Some(&mut route));
+        assert_eq!(route, SqlRoutingSyntax::inspect(sql), "{sql}");
+        assert_eq!(route.sources.len(), sources, "{sql}");
+        assert_eq!(route.has_top_level_limit, limit, "{sql}");
+        assert_eq!(route.sources, extract_source_ref_spans(sql), "{sql}");
+        assert_eq!(
+            route.has_top_level_limit,
+            inspect_sql(sql).unwrap().has_top_level_limit
+        );
+        assert_eq!(route.relational, is_relational_sql_candidate(sql));
+    }
+    let sql = " \n  SELECT n IS NOT DISTINCT FROM 42 AS ok FROM 't''é.vortex' LIMIT 1";
+    bind_sql_for_route(sql, Some(&mut route)).unwrap();
+    let span = &route.sources[0];
+    assert_eq!(&sql[span.start..span.end], "'t''é.vortex'");
+    assert_eq!(
+        route.single_source.as_ref().unwrap().projection,
+        "n IS NOT DISTINCT FROM 42 AS ok"
+    );
+    for raw in ["SELECT ? FROM t", " ", "SELECT :2 FROM t"] {
+        assert!(bind_sql_for_route(raw, Some(&mut route)).is_err());
+        assert_eq!(route, SqlRoutingSyntax::default());
+    }
+}
+
+#[test]
+fn unaliased_measures_keep_utf8_offsets_in_binding_order() {
+    let sql = "  WITH q AS (SELECT 'é' AS label,SUM( value + 1 ) AS n,MAX(2) FROM t) \
+                SELECT '日' AS tag,SUM(n + 2),COUNT(*) FILTER (WHERE n > 1) FROM q AS a; ";
+    let (bound, syntax) = bind_sql_with_syntax(sql).unwrap();
+    assert!(!syntax.positional_names);
+    let starts = syntax
+        .reduction_offsets
+        .iter()
+        .map(|start| {
+            let suffix = &bound.normalized_sql[*start..];
+            suffix.split_once('(').unwrap().0
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(starts, ["SUM", "COUNT", "MAX"]);
+    assert_eq!(bind_sql(sql).unwrap(), bound);
+    for sql in [
+        "SELECT SUM(x) / COUNT(*) FROM t",
+        "SELECT SUM(x), CAST(1 AS INT) FROM t",
+        "SELECT SUM(x) FROM t f",
+        "SELECT SUM(x), COUNT(*) n FROM t",
+        r#"SELECT SUM(x), COUNT(*) AS "n" FROM t"#,
+    ] {
+        let (_, syntax) = bind_sql_with_syntax(sql).unwrap();
+        assert!(syntax.positional_names, "{sql}");
+        assert!(syntax.reduction_offsets.is_empty(), "{sql}");
+    }
+}
+
+#[test]
+fn expression_walks_stop_at_query_scopes_and_short_circuit() {
+    let bound = bind_sql(
+        "SELECT SUM(DISTINCT x ORDER BY y) FILTER (WHERE ok), k IN (SELECT z FROM nested) FROM t",
+    )
+    .unwrap();
+    let LogicalRelation::Project { items, .. } = &bound.root else {
+        panic!()
+    };
+    let item = |idx: usize| match &items[idx] {
+        LogicalProjectionItem::Expr { expr, .. } => expr.as_ref(),
+        _ => panic!(),
+    };
+    let mut names = Vec::new();
+    for expr in [item(0), item(1)] {
+        expr.for_each_child(|child| {
+            if let LogicalExpr::Column { name, .. } = child {
+                names.push(name.as_str());
+            }
+        });
+    }
+    assert_eq!(names, ["x", "ok", "y", "k"]);
+    assert!(item(1).subquery().is_some());
+    let mut visited = 0;
+    let result = item(0).try_for_each_child(|_| {
+        visited += 1;
+        if visited == 2 { Err("stop") } else { Ok(()) }
+    });
+    assert_eq!((result, visited), (Err("stop"), 2));
+    let mut remaining = 1;
+    assert!(item(0).any_child(|_| {
+        remaining -= 1;
+        true
+    }));
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn predicate_shape_checks_top_level_tokens_only() {
+    for raw in [
+        "v BETWEEN -1 AND +4",
+        "v+1 >= 2",
+        "v IS NOT NULL",
+        "x>0 AND y<3",
+        "x IN (1,2)",
+    ] {
+        assert!(has_top_level_predicate(raw).unwrap(), "{raw}");
+    }
+    for raw in [
+        "'x>2'",
+        "-- note\nSELECT x FROM t WHERE v>0",
+        "CASE\nWHEN v>0 THEN x END",
+        "func(x>0)",
+        "\"and\" + 1",
+        "arr[1>0]",
+    ] {
+        assert!(!has_top_level_predicate(raw).unwrap(), "{raw}");
+    }
+    assert!(has_top_level_predicate("a<b<c").is_err());
+}
+
+#[test]
 fn binds_single_source_filter_aggregate_sort_limit_and_native_document() {
     let sql = "SELECT customer_id, COUNT(*) AS orders, SUM(amount) FILTER (WHERE amount > 0) AS total \
                FROM 'data/orders.vortex' \
@@ -160,6 +305,47 @@ fn extracts_utf8_multiline_spans_and_retires_comment_and_quote_bugs() {
         split_top_level_conjunctions(after_where),
         vec!["a = '1'", "b BETWEEN 2 AND 5"]
     );
+}
+
+#[test]
+fn keyword_discovery_rejects_short_streams_and_keeps_unicode_byte_offsets() {
+    for raw in [
+        "",
+        " ",
+        "-- empty",
+        "/* keyword */",
+        "ORDER",
+        "ORDER /* run out */",
+    ] {
+        assert_eq!(find_keyword_anywhere_outside_quotes(raw, "ORDER BY"), None);
+    }
+    let text = "SELECT '東💡', 'ORDER BY', amount FROM 'é.vortex' ORDER/*résumé*/ BY amount";
+    assert_eq!(
+        find_keyword_anywhere_outside_quotes(text, "order by"),
+        text.rfind("ORDER")
+    );
+    let spans = extract_source_ref_spans(text);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(&text[spans[0].start..spans[0].end], "'é.vortex'");
+}
+
+#[test]
+fn binder_reuses_the_lexical_parameter_contract_for_unicode_and_unused_ctes() {
+    let text = "WITH unused AS (SELECT :min AS v FROM 'é.vortex')\n\
+                SELECT '中:literal', :n AS n FROM '😃.vortex' WHERE k >= :n /* :comment */";
+    let names = BTreeSet::from(["min".to_owned(), "n".to_owned()]);
+    assert_eq!(extract_named_parameters(text).unwrap(), names);
+    assert_eq!(bind_sql(text).unwrap().named_parameters, names);
+    for raw in [
+        "SELECT : FROM t",
+        "SELECT ? FROM t",
+        "SELECT :2 FROM t",
+        "SELECT :é FROM t",
+    ] {
+        let error = extract_named_parameters(raw).unwrap_err();
+        assert!(matches!(bind_sql_authoritative(raw),
+            Err(SqlBindErrorKind::AuthoritativeRejection(bound)) if bound == error));
+    }
 }
 
 #[test]
@@ -386,7 +572,43 @@ fn handles_qualify_fetch_quantified_candidate_and_null_safe_is_truth() {
 }
 
 #[test]
-fn rejects_wildcard_modifiers_and_expr_qualified_wildcards() {
+fn wildcard_edits_share_admission_and_resolve_names_only_after_binding() {
+    for (raw, expected) in [
+        ("* EXCLUDE (id)", vec![("value".to_owned(), 2)]),
+        (
+            "* rename (id AS value, value AS id)",
+            vec![("value".to_owned(), 1), ("id".to_owned(), 2)],
+        ),
+    ] {
+        let bound = bind_sql(&format!("SELECT {raw} FROM 'in.parquet'")).unwrap();
+        let LogicalRelation::Project { items, .. } = bound.root else {
+            panic!("expected project")
+        };
+        let [LogicalProjectionItem::EditedWildcard(edit)] = items.as_slice() else {
+            panic!("wildcard edit was lost");
+        };
+        assert_eq!(edit, &parse_wildcard_edit(raw).unwrap());
+        let slots = vec![("id".to_owned(), 1), ("value".to_owned(), 2)];
+        assert_eq!(edit.apply(slots).unwrap(), expected);
+        assert!(edit.apply(vec![("other".to_owned(), 3)]).is_err());
+        assert!(
+            edit.apply(vec![("id".to_owned(), 1), ("id".to_owned(), 2)])
+                .is_err()
+        );
+    }
+    for raw in [
+        "* RENAME (v AS k, k AS k)",
+        "* EXCLUDE (v,v)",
+        "* EXCLUDE (v) RENAME (k AS n)",
+        "* EXCLUDE (v) LIMIT 1",
+        "* RENAME (id AS x),v",
+    ] {
+        assert!(parse_wildcard_edit(raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn rejects_mixed_wildcard_modifiers_and_expr_qualified_wildcards() {
     for sql in [
         "SELECT * EXCLUDE (secret), ROW_NUMBER() OVER (ORDER BY id) AS rn FROM 'in.parquet'",
         "SELECT * REPLACE (id + 1 AS id), ROW_NUMBER() OVER (ORDER BY id) AS rn FROM 'in.parquet'",
@@ -398,7 +620,11 @@ fn rejects_wildcard_modifiers_and_expr_qualified_wildcards() {
     }
     for sql in [
         "SELECT t.* EXCEPT (secret) FROM 'in.parquet' AS t",
-        "SELECT * RENAME (id AS ident) FROM 'in.parquet'",
+        "SELECT * RENAME (id AS ident) FROM 'in.parquet' GROUP BY id",
+        "SELECT * RENAME (id AS ident), id FROM 'in.parquet'",
+        "SELECT * EXCLUDE (id) RENAME (k AS x) FROM 'in.parquet'",
+        "SELECT * EXCLUDE (t.id) FROM 'in.parquet' AS t",
+        "SELECT * EXCLUDE (id,id) FROM 'in.parquet'",
     ] {
         assert!(bind_sql(sql).is_err(), "{sql}");
     }
@@ -708,7 +934,9 @@ fn binds_aggregate_only_order_by_and_classifies_authoritative_rejections() {
         "SELECT a FROM 'x.parquet' UNION ALL BY NAME SELECT a FROM 'y.parquet'",
         "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM 'x.parquet' QUALIFY rn = 1",
         "SELECT FIRST_VALUE(v) IGNORE NULLS OVER (ORDER BY id) FROM 'x.parquet'",
-        "SELECT * EXCLUDE (v) FROM 'x.parquet'",
+        "SELECT * EXCLUDE (v,v) FROM 'x.parquet'",
+        "SELECT * EXCLUDE (v),k FROM 'x.parquet'",
+        "SELECT * RENAME (v AS x, k AS x) FROM 'x.parquet'",
         "SELECT * FROM 'x.parquet', LATERAL (SELECT 1) AS sub",
         "SELECT * FROM 'x.parquet' TABLESAMPLE BERNOULLI (5)",
         "SELECT CAST(v AS DECIMAL(40, 2)) FROM 'x.parquet'",

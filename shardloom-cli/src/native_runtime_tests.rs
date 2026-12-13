@@ -127,6 +127,128 @@ fn embedded_workflow_binds_portable_memory_before_lowering() {
 }
 
 #[test]
+fn native_declaration_keeps_route_reason_and_remedy_without_opening_a_source() {
+    let error = NativeWorkflowDeclaration::new(
+        [
+            "cli",
+            "--input",
+            "not-created.vortex",
+            "--input-format",
+            "vortex",
+            "--request",
+            "collect",
+            "--bounded",
+            "true",
+            "--execution-policy",
+            "native_vortex",
+            "--vortex-primitive",
+            "sort_rows",
+            "--vortex-sort-rows",
+            r#"{"order_by":[{"column":"shipment_id"}]}"#,
+            "--vortex-source-order-limit",
+            "1",
+            "--materialization-policy",
+            "zero_decode",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    )
+    .err()
+    .expect("zero-decode cannot sort a materialized result")
+    .to_string();
+    assert!(
+        error.contains("requires admitted materialization"),
+        "{error}"
+    );
+    assert!(
+        error.contains("--materialization-policy bounded"),
+        "{error}"
+    );
+    assert!(
+        error.contains("no fallback execution was attempted"),
+        "{error}"
+    );
+}
+
+#[test]
+fn native_file_policy_checks_every_bound_source_without_an_input_flag() {
+    let workflow = |sql: &str| {
+        NativeWorkflowDeclaration::new(
+            [
+                "sql",
+                "--sql",
+                sql,
+                "--execution-policy",
+                "native_vortex",
+                "--bounded",
+                "true",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        )
+    };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex");
+    let token = CancellationToken::default();
+    let session = session();
+    for sql in [
+        format!("SELECT COUNT(*) AS n FROM '{}'", path.display()),
+        format!(
+            "WITH input_rows AS (SELECT * FROM '{}') SELECT COUNT(*) AS n FROM input_rows",
+            path.display()
+        ),
+    ] {
+        let operation = workflow(&sql)
+            .unwrap()
+            .prepare(allocation(), &session, &token)
+            .unwrap();
+        let result = operation.execute_native(&token, None).unwrap();
+        let json = result.result.to_bounded_json(&["n".into()], 4096).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(json.value()).unwrap(),
+            serde_json::json!([{"n": 5}])
+        );
+    }
+    for sql in [
+        "SELECT * FROM 'absent.parquet'",
+        "SELECT l.x FROM 'left.vortex' l JOIN 'right.parquet' r ON l.x = r.x",
+        "WITH t AS (SELECT * FROM 'first.parquet') SELECT t.x FROM t JOIN 'second.vortex' r ON t.x = r.x",
+    ] {
+        let error = workflow(sql)
+            .err()
+            .expect("reject compatibility input before opening files");
+        assert!(
+            error
+                .to_string()
+                .contains("native Vortex public routes require"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn embedded_workflow_rechecks_spill_against_the_execution_grant_before_io() {
+    let workflow = NativeWorkflowDeclaration::new([
+        "sql", "--sql", "SELECT metric FROM 'missing.vortex' ORDER BY metric",
+        "--memory-gb", "1", "--max-parallelism", "1", "--bounded", "true",
+        "--spill", r#"{"workspace":"/not-created/shardloom-spill-test","quota_bytes":536870912,"buffer_bytes":134217728}"#,
+    ].into_iter().map(str::to_owned).collect()).unwrap();
+    let session = session();
+    let baseline = session.snapshot().memory.reserved_bytes;
+    let error = workflow
+        .prepare(allocation(), &session, &CancellationToken::default())
+        .err()
+        .expect("spill exceeds current grant");
+    assert!(
+        error.to_string().contains("spill buffer_bytes exceeds"),
+        "{error}"
+    );
+    assert_eq!(session.snapshot().memory.reserved_bytes, baseline);
+}
+
+#[test]
 fn file_sql_and_explicit_workflow_share_native_pipeline_and_preserve_output_names() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")

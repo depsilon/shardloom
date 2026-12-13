@@ -7,15 +7,24 @@
 
 #[path = "sql_binder_expr.rs"]
 pub mod expr;
+#[path = "sql_route_syntax.rs"]
+mod route_syntax;
+pub use route_syntax::{
+    SqlRoutingSyntax, extract_single_source_shape, extract_source_ref_spans, inspect_sql,
+    is_relational_sql_candidate,
+};
+#[path = "sql_wildcard.rs"]
+mod wildcard;
+pub use wildcard::{WildcardEdit, parse_wildcard_edit};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use shardloom_core::{ComparisonOp, Diagnostic, Result, ScalarValue, ShardLoomError};
 use sqlparser::ast::{
-    self, Expr as SqlExpr, GroupByExpr, GroupByWithModifier, InTarget, Join, JoinConstraint,
-    JoinOperator, LimitClause, ObjectNamePart, OrderByKind, Query, Select, SelectItem, SetExpr,
-    SetOperator, SetQuantifier, Statement, TableFactor, Value as SqlValue,
+    self, Expr as SqlExpr, GroupByExpr, GroupByWithModifier, Join, JoinConstraint, JoinOperator,
+    LimitClause, ObjectNamePart, OrderByKind, Query, Select, SelectItem, SetExpr, SetOperator,
+    SetQuantifier, Statement, TableFactor,
 };
 use sqlparser::dialect::Dialect;
 use sqlparser::keywords::Keyword;
@@ -64,6 +73,10 @@ impl Dialect for ShardLoomSqlDialect {
     }
 
     fn supports_select_wildcard_exclude(&self) -> bool {
+        true
+    }
+
+    fn supports_select_wildcard_rename(&self) -> bool {
         true
     }
 
@@ -268,6 +281,7 @@ pub enum LogicalProjectionItem {
     Wildcard {
         qualifier: Option<String>,
     },
+    EditedWildcard(WildcardEdit),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -601,6 +615,9 @@ struct LineEntry {
 struct LineIndex<'a> {
     raw: &'a str,
     lines: Vec<LineEntry>,
+    // Token spans arrive in order. Remember the last character boundary on
+    // a non-ASCII line instead of counting again from the start per token.
+    cursor: Option<(usize, usize, usize)>,
 }
 
 impl<'a> LineIndex<'a> {
@@ -624,10 +641,14 @@ impl<'a> LineIndex<'a> {
             byte_start: line_start,
             is_ascii,
         });
-        Self { raw, lines }
+        Self {
+            raw,
+            lines,
+            cursor: None,
+        }
     }
 
-    fn byte_offset(&self, loc: Location) -> Option<usize> {
+    fn byte_offset(&mut self, loc: Location) -> Option<usize> {
         if loc.line == 0 || loc.column == 0 {
             return None;
         }
@@ -641,17 +662,19 @@ impl<'a> LineIndex<'a> {
         if entry.is_ascii {
             return Some((entry.byte_start + col0).min(line_end));
         }
-        let line_str = &self.raw[entry.byte_start..line_end];
-        if col0 == 0 {
-            return Some(entry.byte_start);
-        }
-        match line_str.char_indices().nth(col0) {
-            Some((rel, _)) => Some(entry.byte_start + rel),
-            None => Some(line_end),
-        }
+        let (column, start) = match self.cursor {
+            Some((line, column, offset)) if line == line_idx && column <= col0 => (column, offset),
+            _ => (0, entry.byte_start),
+        };
+        let byte = self.raw[start..line_end]
+            .char_indices()
+            .nth(col0 - column)
+            .map_or(line_end, |(offset, _)| start + offset);
+        self.cursor = Some((line_idx, col0, byte));
+        Some(byte)
     }
 
-    fn span_bytes(&self, start: Location, end: Location) -> Option<(usize, usize)> {
+    fn span_bytes(&mut self, start: Location, end: Location) -> Option<(usize, usize)> {
         let s = self.byte_offset(start)?;
         let e = self.byte_offset(end)?;
         Some((s, e.max(s)))
@@ -687,12 +710,21 @@ fn validate_raw_intake(raw: &str) -> Result<()> {
     Ok(())
 }
 
-fn tokenize_with_spans(raw: &str) -> Result<Vec<ByteToken>> {
+fn tokenize_raw(raw: &str) -> Result<Vec<TokenWithSpan>> {
     validate_raw_intake(raw)?;
-    let raw_tokens = Tokenizer::new(&ShardLoomSqlDialect, raw)
+    Tokenizer::new(&ShardLoomSqlDialect, raw)
         .tokenize_with_location()
-        .map_err(|err| map_tokenizer_error(raw, &err.message))?;
-    let index = LineIndex::new(raw);
+        .map_err(|err| map_tokenizer_error(raw, &err.message))
+}
+
+fn tokenize_with_spans(raw: &str) -> Result<Vec<ByteToken>> {
+    tokens_with_spans(tokenize_raw(raw)?, &mut LineIndex::new(raw))
+}
+
+fn tokens_with_spans(
+    raw_tokens: Vec<TokenWithSpan>,
+    index: &mut LineIndex<'_>,
+) -> Result<Vec<ByteToken>> {
     let mut out = Vec::with_capacity(raw_tokens.len());
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
@@ -932,28 +964,17 @@ pub fn find_keyword_anywhere_outside_quotes(raw: &str, keyword_phrase: &str) -> 
     let tokens = Tokenizer::new(&ShardLoomSqlDialect, raw)
         .tokenize_with_location()
         .ok()?;
-    let line_index = LineIndex::new(raw);
-    let sig: Vec<(&TokenWithSpan, usize)> = tokens
+    let sig: Vec<&TokenWithSpan> = tokens
         .iter()
         .filter(|tok| !matches!(tok.token, Token::Whitespace(_)))
-        .filter_map(|tok| {
-            line_index
-                .byte_offset(tok.span.start)
-                .map(|start| (tok, start))
-        })
         .collect();
-    for idx in 0..=sig.len().saturating_sub(parts.len()) {
-        let matched = parts.iter().enumerate().all(|(offset, part)| {
-            matches!(
-                &sig[idx + offset].0.token,
-                Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(part)
-            )
-        });
-        if matched {
-            return Some(sig[idx].1);
-        }
-    }
-    None
+    let matched = sig.windows(parts.len()).find(|window| {
+        window.iter().zip(&parts).all(|(token, part)| {
+            matches!(&token.token, Token::Word(w)
+                if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(part))
+        })
+    })?;
+    LineIndex::new(raw).byte_offset(matched[0].span.start)
 }
 
 /// Returns `true` when `keyword_phrase` appears outside quotes/comments.
@@ -1101,9 +1122,49 @@ pub fn find_top_level_binary_operator(
 pub fn find_top_level_comparison_operator(
     raw: &str,
 ) -> Result<Option<(usize, &'static str, ComparisonOp)>> {
+    top_level_comparison(raw, &tokenize_with_spans(raw)?)
+}
+
+/// Classify a predicate at the current SELECT level in one lexical pass.
+/// A scalar subquery and CASE own their inner predicates. The caller removes
+/// parentheses that enclose the entire expression before calling this helper.
+///
+/// # Errors
+/// Returns an error on malformed tokens, nesting, or a chained comparison
+/// with no intervening predicate operator.
+pub fn has_top_level_predicate(raw: &str) -> Result<bool> {
     let tokens = tokenize_with_spans(raw)?;
+    let mut first = true;
+    for token in &tokens {
+        if token.paren_depth != 0
+            || token.bracket_depth != 0
+            || matches!(token.token, Token::Whitespace(_))
+        {
+            continue;
+        }
+        if first && (word_eq(token, "select") || word_eq(token, "case")) {
+            return Ok(false);
+        }
+        first = false;
+        if matches!(token.token, Token::Word(_))
+            && [
+                "is", "not", "in", "exists", "like", "rlike", "regexp", "between", "and", "or",
+            ]
+            .iter()
+            .any(|word| word_eq(token, word))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(top_level_comparison(raw, &tokens)?.is_some())
+}
+
+fn top_level_comparison(
+    raw: &str,
+    tokens: &[ByteToken],
+) -> Result<Option<(usize, &'static str, ComparisonOp)>> {
     let mut candidate = None;
-    for tok in &tokens {
+    for tok in tokens {
         if tok.paren_depth != 0 || tok.bracket_depth != 0 {
             continue;
         }
@@ -1139,11 +1200,22 @@ pub fn find_top_level_comparison_operator(
 /// Returns [`ShardLoomError::InvalidOperation`] on positional placeholders
 /// (`?`/`$`), invalid parameter names, or unclosed quotes.
 pub fn extract_named_parameters(raw: &str) -> Result<BTreeSet<String>> {
+    let tokens = parameter_tokens(raw)?;
+    parameter_names(&tokens, &mut LineIndex::new(raw))
+}
+
+fn parameter_tokens(raw: &str) -> Result<Vec<TokenWithSpan>> {
     validate_raw_intake(raw)?;
-    let raw_tokens = Tokenizer::new(&ShardLoomSqlDialect, raw)
+    Tokenizer::new(&ShardLoomSqlDialect, raw)
         .tokenize_with_location()
-        .map_err(|_| unsupported_sql_error("SQL quoted value is not closed"))?;
-    let line_index = LineIndex::new(raw);
+        .map_err(|_| unsupported_sql_error("SQL quoted value is not closed"))
+}
+
+fn parameter_names(
+    raw_tokens: &[TokenWithSpan],
+    line_index: &mut LineIndex<'_>,
+) -> Result<BTreeSet<String>> {
+    let raw = line_index.raw;
     let mut names = BTreeSet::new();
     let mut idx = 0usize;
     while idx < raw_tokens.len() {
@@ -1191,138 +1263,6 @@ pub fn extract_named_parameters(raw: &str) -> Result<BTreeSet<String>> {
         idx += 1;
     }
     Ok(names)
-}
-
-#[derive(Clone, Copy, Default)]
-struct SourceScopeState {
-    in_select: bool,
-    in_from_clause: bool,
-    expect_source: bool,
-}
-
-/// Extracts source reference byte spans (`FROM` and `JOIN` targets), skipping
-/// string literals, comments, and `IS [NOT] DISTINCT FROM`.
-#[must_use]
-pub fn extract_source_ref_spans(raw: &str) -> Vec<SqlSourceRefSpan> {
-    let Ok(raw_tokens) = Tokenizer::new(&ShardLoomSqlDialect, raw).tokenize_with_location() else {
-        return Vec::new();
-    };
-    let line_index = LineIndex::new(raw);
-    let mut spans = Vec::new();
-    let mut scopes = vec![SourceScopeState::default()];
-    let sig: Vec<&TokenWithSpan> = raw_tokens
-        .iter()
-        .filter(|tok| !matches!(tok.token, Token::Whitespace(_)))
-        .collect();
-    for (idx, tok) in sig.iter().enumerate() {
-        let Some((start, end)) = line_index.span_bytes(tok.span.start, tok.span.end) else {
-            continue;
-        };
-        step_source_ref_token(tok, idx, &sig, start, end, &mut scopes, &mut spans);
-    }
-    spans
-}
-
-fn step_source_ref_token(
-    tok: &TokenWithSpan,
-    idx: usize,
-    sig: &[&TokenWithSpan],
-    start: usize,
-    end: usize,
-    scopes: &mut Vec<SourceScopeState>,
-    spans: &mut Vec<SqlSourceRefSpan>,
-) {
-    if matches!(tok.token, Token::LParen) {
-        if let Some(scope) = scopes.last_mut() {
-            scope.expect_source = false;
-        }
-        scopes.push(SourceScopeState::default());
-        return;
-    }
-    if matches!(tok.token, Token::RParen) {
-        if scopes.len() > 1 {
-            scopes.pop();
-        } else if let Some(scope) = scopes.last_mut() {
-            scope.expect_source = false;
-        }
-        return;
-    }
-    let Some(scope) = scopes.last_mut() else {
-        return;
-    };
-    match &tok.token {
-        Token::SingleQuotedString(value) => {
-            if scope.expect_source {
-                spans.push(SqlSourceRefSpan {
-                    value: value.clone(),
-                    start,
-                    end,
-                    quoted: true,
-                });
-            }
-            scope.expect_source = false;
-        }
-        Token::Word(word) if word.quote_style == Some('"') => {
-            if scope.expect_source {
-                spans.push(SqlSourceRefSpan {
-                    value: word.value.clone(),
-                    start,
-                    end,
-                    quoted: true,
-                });
-            }
-            scope.expect_source = false;
-        }
-        Token::Word(word) => step_source_ref_word(scope, &word.value, idx, sig, start, end, spans),
-        _ => {
-            scope.expect_source = false;
-        }
-    }
-}
-
-fn step_source_ref_word(
-    scope: &mut SourceScopeState,
-    word_value: &str,
-    idx: usize,
-    sig: &[&TokenWithSpan],
-    start: usize,
-    end: usize,
-    spans: &mut Vec<SqlSourceRefSpan>,
-) {
-    let upper = word_value.to_ascii_uppercase();
-    if scope.expect_source {
-        spans.push(SqlSourceRefSpan {
-            value: word_value.to_string(),
-            start,
-            end,
-            quoted: false,
-        });
-        scope.expect_source = false;
-    } else if upper == "SELECT" {
-        scope.in_select = true;
-        scope.in_from_clause = false;
-    } else if scope.in_select && upper == "FROM" {
-        let is_null_safe_from = matches!(
-            idx.checked_sub(1).and_then(|i| sig.get(i)),
-            Some(prev) if matches!(&prev.token, Token::Word(w) if w.value.eq_ignore_ascii_case("DISTINCT"))
-        ) && matches!(
-            idx.checked_sub(2).and_then(|i| sig.get(i)),
-            Some(prev) if matches!(&prev.token, Token::Word(w) if w.value.eq_ignore_ascii_case("IS") || w.value.eq_ignore_ascii_case("NOT"))
-        );
-        if !is_null_safe_from {
-            scope.in_from_clause = true;
-            scope.expect_source = true;
-        }
-    } else if scope.in_select && scope.in_from_clause && upper == "JOIN" {
-        scope.expect_source = true;
-    } else if matches!(
-        upper.as_str(),
-        "WHERE" | "GROUP" | "HAVING" | "ORDER" | "LIMIT" | "OFFSET"
-    ) {
-        scope.in_select = false;
-        scope.in_from_clause = false;
-        scope.expect_source = false;
-    }
 }
 
 /// Splits top-level `item AS alias` using the SQL tokenizer.
@@ -1374,292 +1314,6 @@ pub fn split_top_level_conjunctions(expr: &str) -> Vec<&str> {
         parts.push(tail);
     }
     parts
-}
-
-/// Returns `true` when an AST or lexical structure contains relational operators
-/// (joins, set ops, window specs, CTEs, or nested `SELECT` subqueries).
-#[must_use]
-pub fn is_relational_sql_candidate(raw: &str) -> bool {
-    if let Ok(stmt) = parse_single_ast_statement(raw)
-        && let Statement::Query(query) = stmt
-    {
-        return query_is_relational(&query);
-    }
-    let Ok(tokens) = tokenize_with_spans(raw) else {
-        return false;
-    };
-    let sig = significant_tokens(&tokens);
-    let mut selects = 0usize;
-    for tok in sig {
-        if matches!(&tok.token, Token::Word(w) if w.quote_style.is_none()) {
-            if word_eq(tok, "select") {
-                selects += 1;
-            }
-            if ["join", "union", "intersect", "except", "over", "with"]
-                .iter()
-                .any(|kw| word_eq(tok, kw))
-            {
-                return true;
-            }
-        }
-    }
-    selects > 1
-}
-
-fn query_is_relational(query: &Query) -> bool {
-    if query.with.is_some() {
-        return true;
-    }
-    set_expr_is_relational(&query.body)
-}
-
-fn set_expr_is_relational(body: &SetExpr) -> bool {
-    match body {
-        SetExpr::Select(select) => {
-            if select.from.len() != 1 || !select.from[0].joins.is_empty() {
-                return true;
-            }
-            if !matches!(
-                select.from[0].relation,
-                TableFactor::Table { args: None, .. }
-            ) {
-                return true;
-            }
-            select.projection.iter().any(|item| match item {
-                SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
-                    expr_is_relational(e)
-                }
-                _ => false,
-            }) || select.selection.as_ref().is_some_and(expr_is_relational)
-                || select.having.as_ref().is_some_and(expr_is_relational)
-        }
-        SetExpr::Query(inner) => query_is_relational(inner),
-        _ => true,
-    }
-}
-
-fn function_arg_is_relational(arg: &ast::FunctionArg) -> bool {
-    match arg {
-        ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(e))
-        | ast::FunctionArg::Named {
-            arg: ast::FunctionArgExpr::Expr(e),
-            ..
-        }
-        | ast::FunctionArg::ExprNamed {
-            arg: ast::FunctionArgExpr::Expr(e),
-            ..
-        } => expr_is_relational(e),
-        _ => false,
-    }
-}
-
-fn expr_is_relational(expr: &SqlExpr) -> bool {
-    match expr {
-        SqlExpr::Function(f) => {
-            f.over.is_some()
-                || f.filter.as_deref().is_some_and(expr_is_relational)
-                || match &f.args {
-                    ast::FunctionArguments::Subquery(_) => true,
-                    ast::FunctionArguments::List(list) => {
-                        list.args.iter().any(function_arg_is_relational)
-                    }
-                    ast::FunctionArguments::None => false,
-                }
-        }
-        SqlExpr::Subquery(_) | SqlExpr::Exists { .. } => true,
-        SqlExpr::In { expr, target, .. } => {
-            expr_is_relational(expr)
-                || match target {
-                    InTarget::Subquery(_) => true,
-                    InTarget::List(items) => items.iter().any(expr_is_relational),
-                    _ => false,
-                }
-        }
-        SqlExpr::BinaryOp { left, right, .. }
-        | SqlExpr::AnyOp { left, right, .. }
-        | SqlExpr::AllOp { left, right, .. }
-        | SqlExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        }
-        | SqlExpr::ILike {
-            expr: left,
-            pattern: right,
-            ..
-        }
-        | SqlExpr::IsDistinctFrom(left, right)
-        | SqlExpr::IsNotDistinctFrom(left, right) => {
-            expr_is_relational(left) || expr_is_relational(right)
-        }
-        SqlExpr::Between {
-            expr, low, high, ..
-        } => expr_is_relational(expr) || expr_is_relational(low) || expr_is_relational(high),
-        SqlExpr::UnaryOp { expr, .. }
-        | SqlExpr::Nested(expr)
-        | SqlExpr::Cast { expr, .. }
-        | SqlExpr::IsNull(expr)
-        | SqlExpr::IsNotNull(expr)
-        | SqlExpr::IsTrue(expr)
-        | SqlExpr::IsNotTrue(expr)
-        | SqlExpr::IsFalse(expr)
-        | SqlExpr::IsNotFalse(expr) => expr_is_relational(expr),
-        SqlExpr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            operand.as_deref().is_some_and(expr_is_relational)
-                || conditions
-                    .iter()
-                    .any(|w| expr_is_relational(&w.condition) || expr_is_relational(&w.result))
-                || else_result.as_deref().is_some_and(expr_is_relational)
-        }
-        _ => false,
-    }
-}
-
-/// AST-backed extraction of single-source `SELECT` clause slices for
-/// deterministic fast-path primitive routing in `public_workflow_route.rs`.
-#[must_use]
-pub fn extract_single_source_shape(raw: &str) -> Option<SqlSingleSourceShape> {
-    let Statement::Query(query) = parse_single_ast_statement(raw).ok()? else {
-        return None;
-    };
-    if query.with.is_some() || query.fetch.is_some() || !query.locks.is_empty() {
-        return None;
-    }
-    let SetExpr::Select(select) = query.body.as_ref() else {
-        return None;
-    };
-    if select.from.len() != 1
-        || !select.from[0].joins.is_empty()
-        || !select.named_window.is_empty()
-        || select.qualify.is_some()
-        || !select.lateral_views.is_empty()
-        || !select.cluster_by.is_empty()
-        || !select.distribute_by.is_empty()
-        || !select.sort_by.is_empty()
-    {
-        return None;
-    }
-    let TableFactor::Table {
-        name,
-        args: None,
-        alias: None,
-        ..
-    } = &select.from[0].relation
-    else {
-        return None;
-    };
-    if name.0.len() != 1 {
-        return None;
-    }
-    let ObjectNamePart::Identifier(source_ident) = &name.0[0] else {
-        return None;
-    };
-    let source_ref = source_ident.value.clone();
-    let source_is_identifier = source_ident.quote_style.is_none();
-
-    let projection = slice_projection_before_from(raw)?;
-    let where_clause = select.selection.as_ref().map(ToString::to_string);
-    let group_by = match &select.group_by {
-        GroupByExpr::Expressions(exprs, modifiers)
-            if !exprs.is_empty() || !modifiers.is_empty() =>
-        {
-            let mut parts: Vec<String> = exprs.iter().map(ToString::to_string).collect();
-            for m in modifiers {
-                parts.push(m.to_string());
-            }
-            Some(parts.join(", "))
-        }
-        GroupByExpr::All(modifiers) => {
-            let mut parts = vec!["ALL".to_string()];
-            for m in modifiers {
-                parts.push(m.to_string());
-            }
-            Some(parts.join(" "))
-        }
-        GroupByExpr::Expressions(..) => None,
-    };
-    let having = select.having.as_ref().map(ToString::to_string);
-    let order_by = query.order_by.as_ref().map(|o| match &o.kind {
-        OrderByKind::Expressions(exprs) => exprs
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", "),
-        OrderByKind::All(_) => "ALL".to_string(),
-    });
-    let (limit, offset) = match &query.limit_clause {
-        Some(LimitClause::LimitOffset { limit, offset, .. }) => (
-            limit
-                .as_ref()
-                .map(parse_positive_limit_text)
-                .transpose()
-                .ok()?,
-            offset
-                .as_ref()
-                .map(|o| parse_positive_limit_text(&o.value))
-                .transpose()
-                .ok()?,
-        ),
-        Some(LimitClause::OffsetCommaLimit { offset, limit }) => (
-            Some(parse_positive_limit_text(limit).ok()?),
-            Some(parse_positive_limit_text(offset).ok()?),
-        ),
-        None => (None, None),
-    };
-
-    Some(SqlSingleSourceShape {
-        projection,
-        source_ref,
-        source_is_identifier,
-        where_clause,
-        group_by,
-        having,
-        order_by,
-        limit,
-        offset,
-    })
-}
-
-fn slice_projection_before_from(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches(';').trim();
-    let tokens = tokenize_with_spans(trimmed).ok()?;
-    let sig = significant_tokens(&tokens);
-    let select_tok = sig.first().filter(|tok| word_eq(tok, "select"))?;
-    let from_spans = top_level_keyword_spans(trimmed, "from").ok()?;
-    let (from_start, _) = from_spans.into_iter().next()?;
-    let projection = trimmed[select_tok.end..from_start].trim();
-    if projection.is_empty() {
-        return None;
-    }
-    Some(projection.to_string())
-}
-
-fn parse_positive_limit_text(expr: &SqlExpr) -> Result<String> {
-    match expr {
-        SqlExpr::Value(v) => match &v.value {
-            SqlValue::Number(n, false)
-                if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
-            {
-                let parsed = n.parse::<u64>().map_err(|_| {
-                    unsupported_sql_error(
-                        "LIMIT/OFFSET requires a non-negative u64 integer literal",
-                    )
-                })?;
-                Ok(parsed.to_string())
-            }
-            _ => Err(unsupported_sql_error(
-                "LIMIT/OFFSET requires a non-negative integer literal",
-            )),
-        },
-        _ => Err(unsupported_sql_error(
-            "LIMIT/OFFSET requires a non-negative integer literal",
-        )),
-    }
 }
 
 /// Parses a `WITH [RECURSIVE] ... <body_query>` preamble into its declarations
@@ -1850,6 +1504,26 @@ impl SqlBindErrorKind {
     }
 }
 
+/// Spelling details that are immaterial to the logical plan but affect
+/// the compatibility names exposed by the native SQL surface.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SqlProjectionSyntax {
+    /// An implicit table alias, quoted or implicit projection alias, unnamed
+    /// cast or computed reduction makes sibling names positional.
+    pub positional_names: bool,
+    /// UTF-8 start offsets in `normalized_sql` for unnamed reductions
+    /// requiring the original argument spelling, in SELECT binding order.
+    pub reduction_offsets: Vec<usize>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BindContext {
+    windows: WindowExclusions,
+    projections: SqlProjectionSyntax,
+    reduction_locations: Vec<Location>,
+    explicit_aliases: Vec<Location>,
+}
+
 /// Token-span-keyed window `EXCLUDE` clauses scoped cleanly per `OVER (...)` call
 /// and per `WINDOW w AS (...)` definition, preventing leakage or loss across subqueries/CTEs.
 #[derive(Debug, Default)]
@@ -1888,17 +1562,18 @@ impl WindowExclusions {
     }
 }
 
-struct AsofModifiers {
+#[derive(Default)]
+struct StatementModifiers {
+    explicit_aliases: Vec<Location>,
     left_join_indexes: Vec<usize>,
     tolerances: Vec<Option<u64>>,
     exclusions: WindowExclusions,
 }
 
-fn parse_single_ast_statement_with_asof(
-    raw: &str,
+fn parse_single_ast_statement(
+    tokens: Vec<ByteToken>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<(Statement, AsofModifiers)> {
-    let tokens = tokenize_with_spans(raw)?;
+) -> Result<(Statement, StatementModifiers)> {
     let (adapted, modifiers) = adapt_shardloom_tokens(tokens, diagnostics)?;
     let raw_for_parser: Vec<TokenWithSpan> = adapted
         .into_iter()
@@ -1924,117 +1599,121 @@ fn parse_single_ast_statement_with_asof(
     Ok((statements.remove(0), modifiers))
 }
 
-fn parse_single_ast_statement(raw: &str) -> Result<Statement> {
-    let mut diagnostics = Vec::new();
-    parse_single_ast_statement_with_asof(raw, &mut diagnostics).map(|(stmt, _)| stmt)
-}
-
 fn adapt_shardloom_tokens(
     tokens: Vec<ByteToken>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Result<(Vec<ByteToken>, AsofModifiers)> {
-    let sig_indices: Vec<usize> = tokens
+) -> Result<(Vec<ByteToken>, StatementModifiers)> {
+    let mut modifiers = StatementModifiers::default();
+    let mut follows_as = false;
+    let mut asof = false;
+    let mut exclude = false;
+    for token in &tokens {
+        if matches!(token.token, Token::Whitespace(_)) {
+            continue;
+        }
+        if follows_as {
+            modifiers.explicit_aliases.push(token.raw_span.start);
+        }
+        follows_as = word_eq(token, "as");
+        asof |= word_eq(token, "asof");
+        exclude |= word_eq(token, "exclude");
+    }
+
+    // Ordinary statements enter the parser with their original token buffer.
+    // Only the two syntax extensions need position indexes or token removal.
+    if !asof && !exclude {
+        return Ok((tokens, modifiers));
+    }
+    let sig = tokens
         .iter()
         .enumerate()
         .filter_map(|(i, t)| (!matches!(t.token, Token::Whitespace(_))).then_some(i))
-        .collect();
-
-    let mut drop_mask = vec![false; tokens.len()];
-    let mut left_join_indexes = Vec::new();
-    let mut tolerances = Vec::new();
-    let mut asof_ordinal = 0usize;
-
-    let mut s = 0usize;
-    while s < sig_indices.len() {
-        let tok_idx = sig_indices[s];
-        if word_eq(&tokens[tok_idx], "asof") {
-            let current_ordinal = asof_ordinal;
-            asof_ordinal += 1;
-            let base_depth = tokens[tok_idx].paren_depth;
-            if let (Some(&left_idx), Some(&join_idx)) =
-                (sig_indices.get(s + 1), sig_indices.get(s + 2))
-                && word_eq(&tokens[left_idx], "left")
-                && word_eq(&tokens[join_idx], "join")
+        .collect::<Vec<_>>();
+    let mut dropped = vec![false; tokens.len()];
+    if asof {
+        for (pos, &idx) in sig.iter().enumerate() {
+            if !word_eq(&tokens[idx], "asof") {
+                continue;
+            }
+            if let (Some(&left), Some(&join)) = (sig.get(pos + 1), sig.get(pos + 2))
+                && word_eq(&tokens[left], "left")
+                && word_eq(&tokens[join], "join")
             {
-                drop_mask[left_idx] = true;
-                left_join_indexes.push(current_ordinal);
+                dropped[left] = true;
+                modifiers.left_join_indexes.push(modifiers.tolerances.len());
             }
-            let mut found_tolerance = None;
-            let mut scan = s + 1;
-            while scan < sig_indices.len() {
-                let ti = sig_indices[scan];
-                if tokens[ti].paren_depth < base_depth {
-                    break;
-                }
-                if tokens[ti].paren_depth == base_depth
-                    && tokens[ti].bracket_depth == 0
-                    && matches!(
-                        &tokens[ti].token,
-                        Token::Word(w) if w.quote_style.is_none()
-                            && matches!(
-                                w.value.to_ascii_uppercase().as_str(),
-                                "WHERE" | "GROUP" | "HAVING" | "ORDER" | "LIMIT" | "OFFSET"
-                                    | "UNION" | "INTERSECT" | "EXCEPT" | "JOIN" | "ASOF"
-                            )
-                    )
-                {
-                    let is_match_on = word_eq(&tokens[ti], "on");
-                    if !is_match_on && scan > s + 2 {
-                        break;
-                    }
-                }
-                if tokens[ti].paren_depth == base_depth && word_eq(&tokens[ti], "tolerance") {
-                    let prev_period = scan
-                        .checked_sub(1)
-                        .and_then(|p| sig_indices.get(p))
-                        .is_some_and(|&pi| matches!(tokens[pi].token, Token::Period));
-                    let next_period = sig_indices
-                        .get(scan + 1)
-                        .is_some_and(|&ni| matches!(tokens[ni].token, Token::Period));
-                    if !prev_period && !next_period {
-                        let Some(&val_idx) = sig_indices.get(scan + 1) else {
-                            return Err(unsupported_sql_error(
-                                "ASOF TOLERANCE requires a nonnegative integer",
-                            ));
-                        };
-                        let parsed = match &tokens[val_idx].token {
-                            Token::Number(n, false) => n.parse::<u64>().map_err(|_| {
-                                unsupported_sql_error("ASOF TOLERANCE exceeds uint64")
-                            })?,
-                            _ => {
-                                return Err(unsupported_sql_error(
-                                    "ASOF TOLERANCE requires a nonnegative integer",
-                                ));
-                            }
-                        };
-                        drop_mask[ti] = true;
-                        drop_mask[val_idx] = true;
-                        found_tolerance = Some(parsed);
-                        break;
-                    }
-                }
-                scan += 1;
-            }
-            tolerances.push(found_tolerance);
+            modifiers
+                .tolerances
+                .push(asof_tolerance(&tokens, &sig, pos, &mut dropped)?);
         }
-        s += 1;
     }
-
-    let exclusions = extract_window_exclusions(&tokens, &sig_indices, &mut drop_mask, diagnostics)?;
-
+    if exclude {
+        modifiers.exclusions = extract_window_exclusions(&tokens, &sig, &mut dropped, diagnostics)?;
+    }
     let kept = tokens
         .into_iter()
-        .enumerate()
-        .filter_map(|(i, t)| (!drop_mask[i]).then_some(t))
+        .zip(dropped)
+        .filter_map(|(token, drop)| (!drop).then_some(token))
         .collect();
-    Ok((
-        kept,
-        AsofModifiers {
-            left_join_indexes,
-            tolerances,
-            exclusions,
-        },
-    ))
+    Ok((kept, modifiers))
+}
+
+fn asof_tolerance(
+    tokens: &[ByteToken],
+    sig: &[usize],
+    pos: usize,
+    dropped: &mut [bool],
+) -> Result<Option<u64>> {
+    let depth = tokens[sig[pos]].paren_depth;
+    for (scan, &idx) in sig.iter().enumerate().skip(pos + 1) {
+        let token = &tokens[idx];
+        if token.paren_depth < depth {
+            break;
+        }
+        if token.paren_depth != depth {
+            continue;
+        }
+        if scan > pos + 2
+            && token.bracket_depth == 0
+            && [
+                "where",
+                "group",
+                "having",
+                "order",
+                "limit",
+                "offset",
+                "union",
+                "intersect",
+                "except",
+                "join",
+                "asof",
+            ]
+            .iter()
+            .any(|word| word_eq(token, word))
+        {
+            break;
+        }
+        if !word_eq(token, "tolerance")
+            || matches!(tokens[sig[scan - 1]].token, Token::Period)
+            || sig
+                .get(scan + 1)
+                .is_some_and(|&next| matches!(tokens[next].token, Token::Period))
+        {
+            continue;
+        }
+        let invalid = || unsupported_sql_error("ASOF TOLERANCE requires a nonnegative integer");
+        let &value = sig.get(scan + 1).ok_or_else(invalid)?;
+        let Token::Number(raw, false) = &tokens[value].token else {
+            return Err(invalid());
+        };
+        let tolerance = raw
+            .parse::<u64>()
+            .map_err(|_| unsupported_sql_error("ASOF TOLERANCE exceeds uint64"))?;
+        dropped[idx] = true;
+        dropped[value] = true;
+        return Ok(Some(tolerance));
+    }
+    Ok(None)
 }
 
 fn match_exclude_clause(
@@ -2247,18 +1926,53 @@ fn extract_window_exclusions(
 /// Returns [`SqlBindErrorKind`] with explicit `RFC 0012` diagnostics when SQL is malformed,
 /// positional-parameterized, DML/DDL, or uses unsupported syntax.
 pub fn bind_sql_authoritative(raw: &str) -> std::result::Result<BoundSqlPlan, SqlBindErrorKind> {
+    bind_sql_with_syntax(raw).map(|(plan, _)| plan)
+}
+
+/// Bind a native declaration and retain the lexical facts needed to derive
+/// compatible output names without parsing the statement a second time.
+///
+/// # Errors
+/// Reports the same syntax and policy errors as [`bind_sql_authoritative`].
+pub fn bind_sql_with_syntax(
+    raw: &str,
+) -> std::result::Result<(BoundSqlPlan, SqlProjectionSyntax), SqlBindErrorKind> {
+    bind_sql_for_route(raw, None)
+}
+
+/// Bind once, optionally returning syntax for the public command surface.
+/// Specialized syntax can still have lexical source references when rejected
+/// by the AST parser. The binding result remains authoritative.
+///
+/// # Errors
+/// Reports the same syntax and policy errors as [`bind_sql_authoritative`].
+pub fn bind_sql_for_route(
+    raw: &str,
+    mut route: Option<&mut SqlRoutingSyntax>,
+) -> std::result::Result<(BoundSqlPlan, SqlProjectionSyntax), SqlBindErrorKind> {
+    if let Some(route) = route.as_deref_mut() {
+        *route = SqlRoutingSyntax::default();
+    }
     let trimmed = raw.trim().trim_end_matches(';').trim();
     if trimmed.is_empty() {
         return Err(SqlBindErrorKind::AuthoritativeRejection(
             unsupported_sql_error("SQL statement must not be empty"),
         ));
     }
+    // Validate every parameter (including unused CTEs) before syntax
+    // classification, then move those very tokens into the bounded parser.
+    let tokens = parameter_tokens(trimmed).map_err(SqlBindErrorKind::AuthoritativeRejection)?;
+    let mut index = LineIndex::new(trimmed);
     let named_parameters =
-        extract_named_parameters(trimmed).map_err(SqlBindErrorKind::AuthoritativeRejection)?;
+        parameter_names(&tokens, &mut index).map_err(SqlBindErrorKind::AuthoritativeRejection)?;
+    let tokens =
+        tokens_with_spans(tokens, &mut index).map_err(SqlBindErrorKind::SyntaxOrUnrecognized)?;
+    let projection = route
+        .as_deref_mut()
+        .and_then(|route| route.capture(trimmed, raw.len() - raw.trim_start().len(), &tokens));
     let mut diagnostics = Vec::new();
-    let (statement, mut modifiers) =
-        parse_single_ast_statement_with_asof(trimmed, &mut diagnostics)
-            .map_err(|err| classify_bind_err(&diagnostics, err))?;
+    let (statement, mut modifiers) = parse_single_ast_statement(tokens, &mut diagnostics)
+        .map_err(|error| classify_bind_err(&diagnostics, error))?;
     let Statement::Query(query) = statement else {
         let msg = format!(
             "ShardLoom admits read-only SQL queries only; statement `{statement}` is not admitted"
@@ -2268,22 +1982,45 @@ pub fn bind_sql_authoritative(raw: &str) -> std::result::Result<BoundSqlPlan, Sq
             unsupported_sql_error(&msg),
         ));
     };
-    let mut root = bind_ast_query(&query, &mut diagnostics, &mut modifiers.exclusions)
+    if let Some(route) = route {
+        route.bind_query(&query, projection);
+    }
+    let mut context = BindContext {
+        windows: std::mem::take(&mut modifiers.exclusions),
+        explicit_aliases: std::mem::take(&mut modifiers.explicit_aliases),
+        ..Default::default()
+    };
+    let mut root = bind_ast_query(&query, &mut diagnostics, &mut context)
         .map_err(|err| classify_bind_err(&diagnostics, err))?;
-    modifiers
-        .exclusions
+    context
+        .windows
         .verify_all_consumed(&mut diagnostics)
         .map_err(|err| classify_bind_err(&diagnostics, err))?;
-    apply_asof_modifiers(&mut root, &modifiers, &mut 0);
+    if !modifiers.tolerances.is_empty() {
+        apply_asof_modifiers(&mut root, &modifiers, &mut 0);
+    }
     let mut source_refs = Vec::new();
     collect_bound_sources(&root, &mut source_refs);
-    Ok(BoundSqlPlan {
-        normalized_sql: trimmed.to_string(),
-        root,
-        named_parameters,
-        source_refs,
-        diagnostics,
-    })
+    if !context.projections.positional_names {
+        for location in context.reduction_locations {
+            let start = index.byte_offset(location).ok_or_else(|| {
+                SqlBindErrorKind::AuthoritativeRejection(unsupported_sql_error(
+                    "cannot resolve SQL aggregate projection location",
+                ))
+            })?;
+            context.projections.reduction_offsets.push(start);
+        }
+    }
+    Ok((
+        BoundSqlPlan {
+            normalized_sql: trimmed.to_string(),
+            root,
+            named_parameters,
+            source_refs,
+            diagnostics,
+        },
+        context.projections,
+    ))
 }
 
 fn is_authoritative_diagnostic_feature(feature: &str) -> bool {
@@ -2320,7 +2057,7 @@ pub fn bind_sql(raw: &str) -> Result<BoundSqlPlan> {
     bind_sql_authoritative(raw).map_err(SqlBindErrorKind::into_error)
 }
 
-fn apply_asof_modifiers(rel: &mut LogicalRelation, mods: &AsofModifiers, cursor: &mut usize) {
+fn apply_asof_modifiers(rel: &mut LogicalRelation, mods: &StatementModifiers, cursor: &mut usize) {
     match rel {
         LogicalRelation::Join {
             left,
@@ -2500,91 +2237,9 @@ fn collect_agg_or_window_sources(rel: &LogicalRelation, out: &mut Vec<SqlSourceR
 }
 
 fn collect_expr_sources(expr: &LogicalExpr, out: &mut Vec<SqlSourceRef>) {
-    match expr {
-        LogicalExpr::InSubquery { expr, subquery, .. } => {
-            collect_expr_sources(expr, out);
-            collect_bound_sources(subquery, out);
-        }
-        LogicalExpr::Exists { subquery, .. } | LogicalExpr::ScalarSubquery(subquery) => {
-            collect_bound_sources(subquery, out);
-        }
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => {
-            collect_expr_sources(expr, out);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. } => {
-            collect_expr_sources(left, out);
-            collect_expr_sources(right, out);
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            collect_expr_sources(expr, out);
-            collect_expr_sources(low, out);
-            collect_expr_sources(high, out);
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            collect_expr_sources(expr, out);
-            for item in list {
-                collect_expr_sources(item, out);
-            }
-        }
-        LogicalExpr::Like { expr, pattern, .. } => {
-            collect_expr_sources(expr, out);
-            collect_expr_sources(pattern, out);
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                collect_expr_sources(op, out);
-            }
-            for (c, t) in when_then {
-                collect_expr_sources(c, out);
-                collect_expr_sources(t, out);
-            }
-            if let Some(el) = else_expr {
-                collect_expr_sources(el, out);
-            }
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => {
-            for arg in args {
-                collect_expr_sources(arg, out);
-            }
-            if let Some(f) = filter {
-                collect_expr_sources(f, out);
-            }
-            for s in order_by {
-                collect_expr_sources(&s.expr, out);
-            }
-            if let Some(spec) = over {
-                for key in &spec.partition_by {
-                    collect_expr_sources(key, out);
-                }
-                for s in &spec.order_by {
-                    collect_expr_sources(&s.expr, out);
-                }
-            }
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                collect_expr_sources(item, out);
-            }
-        }
-        LogicalExpr::Literal(_)
-        | LogicalExpr::Column { .. }
-        | LogicalExpr::Parameter(_)
-        | LogicalExpr::Interval { .. }
-        | LogicalExpr::Wildcard { .. } => {}
+    expr.for_each_child(|child| collect_expr_sources(child, out));
+    if let Some(subquery) = expr.subquery() {
+        collect_bound_sources(subquery, out);
     }
 }
 
@@ -2611,7 +2266,7 @@ pub(crate) fn decode_object_name_value(name: &ast::ObjectName) -> String {
 pub(crate) fn bind_ast_query(
     query: &Query,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalRelation> {
     if !query.locks.is_empty()
         || query.for_clause.is_some()
@@ -2626,18 +2281,18 @@ pub(crate) fn bind_ast_query(
     let (mut plan, named_windows, select_handled_order) = match query.body.as_ref() {
         SetExpr::Select(select) => {
             let (rel, named_windows) =
-                bind_select(select, query.order_by.as_ref(), diagnostics, exclusions)?;
+                bind_select(select, query.order_by.as_ref(), diagnostics, context)?;
             (rel, named_windows, true)
         }
         other => {
-            let (rel, named_windows) = bind_set_expr(other, diagnostics, exclusions)?;
+            let (rel, named_windows) = bind_set_expr(other, diagnostics, context)?;
             (rel, named_windows, false)
         }
     };
     if !select_handled_order && let Some(order_by) = &query.order_by {
-        plan = bind_query_order_by(plan, order_by, &named_windows, diagnostics, exclusions)?;
+        plan = bind_query_order_by(plan, order_by, &named_windows, diagnostics, context)?;
     }
-    if let Some((limit, offset)) = bind_limit_and_fetch(query, diagnostics, exclusions)? {
+    if let Some((limit, offset)) = bind_limit_and_fetch(query, diagnostics, context)? {
         plan = LogicalRelation::Limit {
             input: Box::new(plan),
             limit,
@@ -2664,7 +2319,7 @@ pub(crate) fn bind_ast_query(
                 name: cte.alias.name.value.clone(),
                 columns,
                 materialized,
-                query: Box::new(bind_ast_query(&cte.query, diagnostics, exclusions)?),
+                query: Box::new(bind_ast_query(&cte.query, diagnostics, context)?),
             });
         }
         plan = LogicalRelation::WithCte {
@@ -2680,7 +2335,7 @@ fn bind_order_by_keys(
     order_by: &ast::OrderBy,
     named_windows: &BTreeMap<String, LogicalWindowSpec>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<Vec<LogicalSortKey>> {
     if order_by.interpolate.is_some() {
         let msg = "ORDER BY INTERPOLATE is not admitted";
@@ -2690,7 +2345,7 @@ fn bind_order_by_keys(
     let mut keys = match &order_by.kind {
         OrderByKind::Expressions(exprs) => exprs
             .iter()
-            .map(|k| expr::bind_sort_key(k, diagnostics, exclusions))
+            .map(|k| expr::bind_sort_key(k, diagnostics, context))
             .collect::<Result<Vec<_>>>()?,
         OrderByKind::All(_) => {
             let msg = "ORDER BY ALL is not admitted; list explicit ordering columns";
@@ -2709,9 +2364,9 @@ fn bind_query_order_by(
     order_by: &ast::OrderBy,
     named_windows: &BTreeMap<String, LogicalWindowSpec>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalRelation> {
-    let keys = bind_order_by_keys(order_by, named_windows, diagnostics, exclusions)?;
+    let keys = bind_order_by_keys(order_by, named_windows, diagnostics, context)?;
     let mut order_windows = Vec::new();
     for key in &keys {
         collect_windows(&key.expr, &mut order_windows);
@@ -2755,7 +2410,7 @@ fn attach_order_windows(
 fn bind_limit_and_fetch(
     query: &Query,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<Option<(Option<LogicalExpr>, Option<LogicalExpr>)>> {
     let (mut limit_expr, offset_expr) = match &query.limit_clause {
         Some(LimitClause::LimitOffset {
@@ -2771,17 +2426,17 @@ fn bind_limit_and_fetch(
             (
                 limit
                     .as_ref()
-                    .map(|e| expr::bind_ast_expr(e, diagnostics, exclusions))
+                    .map(|e| expr::bind_ast_expr(e, diagnostics, context))
                     .transpose()?,
                 offset
                     .as_ref()
-                    .map(|o| expr::bind_ast_expr(&o.value, diagnostics, exclusions))
+                    .map(|o| expr::bind_ast_expr(&o.value, diagnostics, context))
                     .transpose()?,
             )
         }
         Some(LimitClause::OffsetCommaLimit { offset, limit }) => (
-            Some(expr::bind_ast_expr(limit, diagnostics, exclusions)?),
-            Some(expr::bind_ast_expr(offset, diagnostics, exclusions)?),
+            Some(expr::bind_ast_expr(limit, diagnostics, context)?),
+            Some(expr::bind_ast_expr(offset, diagnostics, context)?),
         ),
         None => (None, None),
     };
@@ -2797,7 +2452,7 @@ fn bind_limit_and_fetch(
             ));
         }
         let fetch_limit = match &fetch.quantity {
-            Some(qty) => expr::bind_ast_expr(qty, diagnostics, exclusions)?,
+            Some(qty) => expr::bind_ast_expr(qty, diagnostics, context)?,
             None => LogicalExpr::Literal(ScalarValue::Int64(1)),
         };
         limit_expr = Some(fetch_limit);
@@ -2808,12 +2463,12 @@ fn bind_limit_and_fetch(
 fn bind_set_expr(
     body: &SetExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<(LogicalRelation, BTreeMap<String, LogicalWindowSpec>)> {
     match body {
-        SetExpr::Select(select) => bind_select(select, None, diagnostics, exclusions),
+        SetExpr::Select(select) => bind_select(select, None, diagnostics, context),
         SetExpr::Query(inner) => Ok((
-            bind_ast_query(inner, diagnostics, exclusions)?,
+            bind_ast_query(inner, diagnostics, context)?,
             BTreeMap::new(),
         )),
         SetExpr::Values(values) => {
@@ -2823,7 +2478,7 @@ fn bind_set_expr(
                 .map(|row| {
                     row.content
                         .iter()
-                        .map(|e| expr::bind_ast_expr(e, diagnostics, exclusions))
+                        .map(|e| expr::bind_ast_expr(e, diagnostics, context))
                         .collect::<Result<Vec<_>>>()
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -2861,8 +2516,8 @@ fn bind_set_expr(
             };
             Ok((
                 LogicalRelation::SetOperation {
-                    left: Box::new(bind_set_expr(left, diagnostics, exclusions)?.0),
-                    right: Box::new(bind_set_expr(right, diagnostics, exclusions)?.0),
+                    left: Box::new(bind_set_expr(left, diagnostics, context)?.0),
+                    right: Box::new(bind_set_expr(right, diagnostics, context)?.0),
                     op: logical_op,
                     distinct,
                 },
@@ -2915,7 +2570,7 @@ pub(crate) fn validate_wildcard_options(
         || opts.opt_rename.is_some()
         || opts.opt_alias.is_some()
     {
-        let msg = "SQL wildcard modifiers (EXCLUDE, EXCEPT, REPLACE, RENAME, ILIKE, AS) are not admitted; project explicit columns instead";
+        let msg = "unsupported SQL wildcard modifiers; use a single unqualified * EXCLUDE (...) or * RENAME (...) projection";
         diagnostics.push(expr::unsupported_diag("sql.wildcard", msg));
         return Err(unsupported_sql_error(msg));
     }
@@ -2927,20 +2582,37 @@ fn bind_select_item(
     named_windows: &BTreeMap<String, LogicalWindowSpec>,
     windows: &mut Vec<(String, LogicalWindowSpec)>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalProjectionItem> {
     match item {
         SelectItem::UnnamedExpr(e) => {
-            let mut bound = expr::bind_ast_expr(e, diagnostics, exclusions)?;
+            let mut bound = expr::bind_ast_expr(e, diagnostics, context)?;
             resolve_expr_named_windows(&mut bound, named_windows)?;
             collect_windows(&bound, windows);
+            context.projections.positional_names |= matches!(bound, LogicalExpr::Cast { .. });
+            if !context.projections.positional_names && bound.needs_aggregate_spelling() {
+                let mut item = e;
+                while let SqlExpr::Nested(inner) = item {
+                    item = inner;
+                }
+                if let SqlExpr::Function(function) = item
+                    && let Some(location) = expr::function_location(function)
+                {
+                    context.reduction_locations.push(location);
+                }
+            }
             Ok(LogicalProjectionItem::Expr {
                 expr: Box::new(bound),
                 alias: None,
             })
         }
         SelectItem::ExprWithAlias { expr: e, alias } => {
-            let mut bound = expr::bind_ast_expr(e, diagnostics, exclusions)?;
+            context.projections.positional_names |= alias.quote_style.is_some()
+                || context
+                    .explicit_aliases
+                    .binary_search(&alias.span.start)
+                    .is_err();
+            let mut bound = expr::bind_ast_expr(e, diagnostics, context)?;
             resolve_expr_named_windows(&mut bound, named_windows)?;
             collect_windows(&bound, windows);
             Ok(LogicalProjectionItem::Expr {
@@ -2949,6 +2621,9 @@ fn bind_select_item(
             })
         }
         SelectItem::Wildcard(opts) => {
+            if let Some(edit) = wildcard::bind(opts, diagnostics)? {
+                return Ok(LogicalProjectionItem::EditedWildcard(edit));
+            }
             validate_wildcard_options(opts, diagnostics)?;
             Ok(LogicalProjectionItem::Wildcard { qualifier: None })
         }
@@ -2977,13 +2652,13 @@ fn bind_select_item(
 fn bind_named_windows(
     defs: &[ast::NamedWindowDefinition],
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<BTreeMap<String, LogicalWindowSpec>> {
     let mut named_windows = BTreeMap::new();
     for ast::NamedWindowDefinition(ident, def) in defs {
         let mut resolved = match def {
             ast::NamedWindowExpr::WindowSpec(spec) => {
-                expr::bind_window_spec_ast(spec, diagnostics, exclusions)?
+                expr::bind_window_spec_ast(spec, diagnostics, context)?
             }
             ast::NamedWindowExpr::NamedWindow(parent) => LogicalWindowSpec {
                 name: Some(parent.value.clone()),
@@ -3006,7 +2681,7 @@ fn bind_named_windows(
                 ident.value
             )));
         }
-        if let Some(label) = exclusions.consume_named(ident.span.start) {
+        if let Some(label) = context.windows.consume_named(ident.span.start) {
             let has_local_frame = matches!(
                 def,
                 ast::NamedWindowExpr::WindowSpec(raw_spec) if raw_spec.window_frame.is_some()
@@ -3029,26 +2704,53 @@ fn bind_named_windows(
     Ok(named_windows)
 }
 
+fn projection_aggregates(
+    items: &[LogicalProjectionItem],
+    having: Option<&LogicalExpr>,
+    order_keys: &[LogicalSortKey],
+    syntax: &mut SqlProjectionSyntax,
+) -> Vec<LogicalAggregateSpec> {
+    let mut aggregates = Vec::new();
+    for item in items {
+        if let LogicalProjectionItem::Expr { expr: e, alias } = item {
+            let previous = aggregates.len();
+            collect_aggregates(e, alias.clone(), &mut aggregates);
+            if aggregates.len() != previous
+                && !matches!(e.as_ref(), LogicalExpr::Function { name, over: None, .. } if is_sql_agg_name(name))
+            {
+                syntax.positional_names = true;
+            }
+        }
+    }
+    if let Some(h) = having {
+        collect_aggregates(h, None, &mut aggregates);
+    }
+    for key in order_keys {
+        collect_aggregates(&key.expr, None, &mut aggregates);
+    }
+    aggregates
+}
+
 fn bind_select(
     select: &Select,
     query_order_by: Option<&ast::OrderBy>,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<(LogicalRelation, BTreeMap<String, LogicalWindowSpec>)> {
     validate_select_modifiers(select, diagnostics)?;
     let mut input = if select.from.is_empty() {
         LogicalRelation::Unit
     } else {
-        bind_from_list(&select.from, diagnostics, exclusions)?
+        bind_from_list(&select.from, diagnostics, context)?
     };
     if let Some(selection) = &select.selection {
         input = LogicalRelation::Filter {
             input: Box::new(input),
-            predicate: expr::bind_ast_expr(selection, diagnostics, exclusions)?,
+            predicate: expr::bind_ast_expr(selection, diagnostics, context)?,
         };
     }
 
-    let named_windows = bind_named_windows(&select.named_window, diagnostics, exclusions)?;
+    let named_windows = bind_named_windows(&select.named_window, diagnostics, context)?;
     if let LogicalRelation::Filter { predicate, .. } = &mut input {
         resolve_expr_named_windows(predicate, &named_windows)?;
     }
@@ -3061,38 +2763,45 @@ fn bind_select(
             &named_windows,
             &mut windows,
             diagnostics,
-            exclusions,
+            context,
         )?);
     }
 
-    let (mut group_by, grouping_sets) = bind_group_by(&select.group_by, diagnostics, exclusions)?;
+    let (mut group_by, grouping_sets) = bind_group_by(&select.group_by, diagnostics, context)?;
     for gb in &mut group_by {
         resolve_expr_named_windows(gb, &named_windows)?;
     }
     let mut having = select
         .having
         .as_ref()
-        .map(|h| expr::bind_ast_expr(h, diagnostics, exclusions))
+        .map(|h| expr::bind_ast_expr(h, diagnostics, context))
         .transpose()?;
     if let Some(ref mut h) = having {
         resolve_expr_named_windows(h, &named_windows)?;
     }
     let order_keys = query_order_by
-        .map(|ob| bind_order_by_keys(ob, &named_windows, diagnostics, exclusions))
+        .map(|ob| bind_order_by_keys(ob, &named_windows, diagnostics, context))
         .transpose()?
         .unwrap_or_default();
 
-    let mut aggregates = Vec::new();
-    for item in &items {
-        if let LogicalProjectionItem::Expr { expr: e, alias } = item {
-            collect_aggregates(e, alias.clone(), &mut aggregates);
-        }
-    }
-    if let Some(h) = &having {
-        collect_aggregates(h, None, &mut aggregates);
-    }
-    for key in &order_keys {
-        collect_aggregates(&key.expr, None, &mut aggregates);
+    let aggregates = projection_aggregates(
+        &items,
+        having.as_ref(),
+        &order_keys,
+        &mut context.projections,
+    );
+    if items
+        .iter()
+        .any(|item| matches!(item, LogicalProjectionItem::EditedWildcard(_)))
+        && (items.len() != 1
+            || !group_by.is_empty()
+            || grouping_sets.is_some()
+            || having.is_some()
+            || !aggregates.is_empty())
+    {
+        let msg = "wildcard edits require a single non-aggregate projection";
+        diagnostics.push(expr::unsupported_diag("sql.wildcard", msg));
+        return Err(unsupported_sql_error(msg));
     }
     if !group_by.is_empty() || grouping_sets.is_some() || having.is_some() || !aggregates.is_empty()
     {
@@ -3133,15 +2842,15 @@ fn bind_select(
 fn bind_from_list(
     from: &[ast::TableWithJoins],
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalRelation> {
     let mut iter = from.iter();
     let first = iter
         .next()
         .ok_or_else(|| unsupported_sql_error("missing FROM relation"))?;
-    let mut current = bind_table_with_joins(first, diagnostics, exclusions)?;
+    let mut current = bind_table_with_joins(first, diagnostics, context)?;
     for next in iter {
-        let right = bind_table_with_joins(next, diagnostics, exclusions)?;
+        let right = bind_table_with_joins(next, diagnostics, context)?;
         current = LogicalRelation::Join {
             left: Box::new(current),
             right: Box::new(right),
@@ -3157,11 +2866,11 @@ fn bind_from_list(
 fn bind_table_with_joins(
     twj: &ast::TableWithJoins,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalRelation> {
-    let mut left = bind_table_factor(&twj.relation, diagnostics, exclusions)?;
+    let mut left = bind_table_factor(&twj.relation, diagnostics, context)?;
     for join in &twj.joins {
-        left = bind_join(left, join, diagnostics, exclusions)?;
+        left = bind_join(left, join, diagnostics, context)?;
     }
     Ok(left)
 }
@@ -3170,9 +2879,9 @@ fn bind_join(
     left: LogicalRelation,
     join: &Join,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalRelation> {
-    let right = bind_table_factor(&join.relation, diagnostics, exclusions)?;
+    let right = bind_table_factor(&join.relation, diagnostics, context)?;
     let (join_type, constraint, match_condition) = match &join.join_operator {
         JoinOperator::Join(c) | JoinOperator::Inner(c) => (LogicalJoinType::Inner, c, None),
         JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => (LogicalJoinType::LeftOuter, c, None),
@@ -3189,11 +2898,7 @@ fn bind_join(
         } => (
             LogicalJoinType::AsOfInner,
             constraint,
-            Some(expr::bind_ast_expr(
-                match_condition,
-                diagnostics,
-                exclusions,
-            )?),
+            Some(expr::bind_ast_expr(match_condition, diagnostics, context)?),
         ),
         other => {
             return Err(unsupported_sql_error(&format!(
@@ -3202,7 +2907,7 @@ fn bind_join(
         }
     };
     let on = match constraint {
-        JoinConstraint::On(e) => Some(expr::bind_ast_expr(e, diagnostics, exclusions)?),
+        JoinConstraint::On(e) => Some(expr::bind_ast_expr(e, diagnostics, context)?),
         JoinConstraint::None => None,
         other => {
             return Err(unsupported_sql_error(&format!(
@@ -3223,6 +2928,7 @@ fn bind_join(
 fn bind_simple_table_alias(
     alias: Option<&ast::TableAlias>,
     diagnostics: &mut Vec<Diagnostic>,
+    context: &mut BindContext,
 ) -> Result<Option<String>> {
     let Some(a) = alias else {
         return Ok(None);
@@ -3232,13 +2938,14 @@ fn bind_simple_table_alias(
         diagnostics.push(expr::unsupported_diag("sql.table_alias", msg));
         return Err(unsupported_sql_error(msg));
     }
+    context.projections.positional_names |= !a.explicit;
     Ok(Some(a.name.value.clone()))
 }
 
 fn bind_table_factor(
     factor: &TableFactor,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalRelation> {
     match factor {
         TableFactor::Table {
@@ -3267,7 +2974,7 @@ fn bind_table_factor(
                 diagnostics.push(expr::unsupported_diag("sql.table_modifier", msg));
                 return Err(unsupported_sql_error(msg));
             }
-            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics)?;
+            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics, context)?;
             if let Some(tf_args) = args {
                 if tf_args.settings.is_some() {
                     let msg = "table function SETTINGS clause is not admitted";
@@ -3276,7 +2983,7 @@ fn bind_table_factor(
                 }
                 let mut bound_args = Vec::with_capacity(tf_args.args.len());
                 for arg in &tf_args.args {
-                    bound_args.push(bind_table_arg(arg, diagnostics, exclusions)?);
+                    bound_args.push(bind_table_arg(arg, diagnostics, context)?);
                 }
                 Ok(LogicalRelation::TableFunction {
                     name: decode_object_name_value(name),
@@ -3307,9 +3014,9 @@ fn bind_table_factor(
                 diagnostics.push(expr::unsupported_diag("sql.lateral_or_sample", msg));
                 return Err(unsupported_sql_error(msg));
             }
-            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics)?;
+            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics, context)?;
             Ok(LogicalRelation::Subquery {
-                input: Box::new(bind_ast_query(subquery, diagnostics, exclusions)?),
+                input: Box::new(bind_ast_query(subquery, diagnostics, context)?),
                 alias: alias_name,
             })
         }
@@ -3317,8 +3024,8 @@ fn bind_table_factor(
             table_with_joins,
             alias,
         } => {
-            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics)?;
-            let inner = bind_table_with_joins(table_with_joins, diagnostics, exclusions)?;
+            let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics, context)?;
+            let inner = bind_table_with_joins(table_with_joins, diagnostics, context)?;
             if let Some(a) = alias_name {
                 Ok(LogicalRelation::Subquery {
                     input: Box::new(inner),
@@ -3337,27 +3044,27 @@ fn bind_table_factor(
 fn bind_table_arg(
     arg: &ast::FunctionArg,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<LogicalTableArg> {
     if let ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(SqlExpr::Subquery(subquery))) = arg
     {
         return Ok(LogicalTableArg::Subquery(Box::new(bind_ast_query(
             subquery,
             diagnostics,
-            exclusions,
+            context,
         )?)));
     }
     Ok(LogicalTableArg::Expr(Box::new(expr::bind_function_arg(
         arg,
         diagnostics,
-        exclusions,
+        context,
     )?)))
 }
 
 fn bind_group_by(
     group_by: &GroupByExpr,
     diagnostics: &mut Vec<Diagnostic>,
-    exclusions: &mut WindowExclusions,
+    context: &mut BindContext,
 ) -> Result<(Vec<LogicalExpr>, Option<LogicalGroupingSpec>)> {
     match group_by {
         GroupByExpr::All(_) => {
@@ -3374,7 +3081,7 @@ fn bind_group_by(
                         spec = Some(LogicalGroupingSpec::Rollup);
                         for set in sets {
                             for e in set {
-                                keys.push(expr::bind_ast_expr(e, diagnostics, exclusions)?);
+                                keys.push(expr::bind_ast_expr(e, diagnostics, context)?);
                             }
                         }
                     }
@@ -3382,7 +3089,7 @@ fn bind_group_by(
                         spec = Some(LogicalGroupingSpec::Cube);
                         for set in sets {
                             for e in set {
-                                keys.push(expr::bind_ast_expr(e, diagnostics, exclusions)?);
+                                keys.push(expr::bind_ast_expr(e, diagnostics, context)?);
                             }
                         }
                     }
@@ -3391,13 +3098,13 @@ fn bind_group_by(
                             .iter()
                             .map(|set| {
                                 set.iter()
-                                    .map(|e| expr::bind_ast_expr(e, diagnostics, exclusions))
+                                    .map(|e| expr::bind_ast_expr(e, diagnostics, context))
                                     .collect::<Result<Vec<_>>>()
                             })
                             .collect::<Result<Vec<_>>>()?;
                         spec = Some(LogicalGroupingSpec::GroupingSets(bound_sets));
                     }
-                    other => keys.push(expr::bind_ast_expr(other, diagnostics, exclusions)?),
+                    other => keys.push(expr::bind_ast_expr(other, diagnostics, context)?),
                 }
             }
             for modifier in modifiers {
@@ -3541,126 +3248,57 @@ fn resolve_expr_named_windows(
 }
 
 fn collect_windows(expr: &LogicalExpr, out: &mut Vec<(String, LogicalWindowSpec)>) {
-    match expr {
-        LogicalExpr::Function {
-            name,
-            args,
-            filter,
-            order_by,
-            over: Some(spec),
-            ..
-        } => {
-            out.push((name.clone(), spec.clone()));
-            for arg in args {
-                collect_windows(arg, out);
-            }
-            if let Some(f) = filter {
-                collect_windows(f, out);
-            }
-            for k in order_by {
-                collect_windows(&k.expr, out);
-            }
-            for p in &spec.partition_by {
-                collect_windows(p, out);
-            }
-            for k in &spec.order_by {
-                collect_windows(&k.expr, out);
-            }
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_windows(arg, out);
-            }
-            if let Some(f) = filter {
-                collect_windows(f, out);
-            }
-            for k in order_by {
-                collect_windows(&k.expr, out);
-            }
-        }
-        LogicalExpr::Unary { expr: inner, .. } | LogicalExpr::Cast { expr: inner, .. } => {
-            collect_windows(inner, out);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            collect_windows(left, out);
-            collect_windows(right, out);
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            collect_windows(expr, out);
-            collect_windows(low, out);
-            collect_windows(high, out);
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            collect_windows(expr, out);
-            for item in list {
-                collect_windows(item, out);
-            }
-        }
-        LogicalExpr::InSubquery { expr, .. } => {
-            collect_windows(expr, out);
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                collect_windows(op, out);
-            }
-            for (w, t) in when_then {
-                collect_windows(w, out);
-                collect_windows(t, out);
-            }
-            if let Some(e) = else_expr {
-                collect_windows(e, out);
-            }
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                collect_windows(item, out);
-            }
-        }
-        _ => {}
+    if let LogicalExpr::Function {
+        name,
+        over: Some(spec),
+        ..
+    } = expr
+    {
+        out.push((name.clone(), spec.clone()));
     }
+    expr.for_each_child(|child| collect_windows(child, out));
 }
 
-fn is_sql_agg_name(name: &str) -> bool {
+/// The binder and lowering must agree that a reduction changes cardinality.
+/// Recognition does not grant execution support for a function or arguments.
+#[must_use]
+pub fn is_sql_agg_name(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "count"
+            | "count_distinct"
             | "sum"
             | "avg"
+            | "mean"
             | "min"
             | "max"
-            | "stddev"
-            | "stddev_samp"
-            | "stddev_pop"
-            | "var_samp"
             | "var_pop"
+            | "var_samp"
             | "variance"
+            | "var"
+            | "stddev_pop"
+            | "stddev_samp"
+            | "stddev"
+            | "std"
+            | "covar_pop"
+            | "covar_samp"
+            | "corr"
             | "median"
+            | "quantile_cont"
+            | "quantile_disc"
+            | "first"
+            | "last"
+            | "arg_min"
+            | "arg_max"
+            | "list"
+            | "array_agg"
+            | "string_agg"
+            | "group_concat"
             | "percentile_cont"
             | "percentile_disc"
             | "approx_quantile"
             | "approx_count_distinct"
-            | "group_concat"
-            | "string_agg"
             | "any_value"
-            | "count_distinct"
     )
 }
 
@@ -3687,290 +3325,13 @@ fn collect_aggregates(
                 alias,
             });
         }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => {
-            for arg in args {
-                collect_aggregates(arg, None, out);
-            }
-            if let Some(f) = filter {
-                collect_aggregates(f, None, out);
-            }
-            for k in order_by {
-                collect_aggregates(&k.expr, None, out);
-            }
-            if let Some(spec) = over {
-                for p in &spec.partition_by {
-                    collect_aggregates(p, None, out);
-                }
-                for k in &spec.order_by {
-                    collect_aggregates(&k.expr, None, out);
-                }
-            }
-        }
-        LogicalExpr::Unary { expr: inner, .. } | LogicalExpr::Cast { expr: inner, .. } => {
-            collect_aggregates(inner, None, out);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            collect_aggregates(left, None, out);
-            collect_aggregates(right, None, out);
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            collect_aggregates(expr, None, out);
-            collect_aggregates(low, None, out);
-            collect_aggregates(high, None, out);
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            collect_aggregates(expr, None, out);
-            for item in list {
-                collect_aggregates(item, None, out);
-            }
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                collect_aggregates(op, None, out);
-            }
-            for (w, t) in when_then {
-                collect_aggregates(w, None, out);
-                collect_aggregates(t, None, out);
-            }
-            if let Some(e) = else_expr {
-                collect_aggregates(e, None, out);
-            }
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                collect_aggregates(item, None, out);
-            }
-        }
-        _ => {}
+        _ => expr.for_each_child(|child| collect_aggregates(child, None, out)),
     }
 }
 
 // ============================================================================
 // Inspection Summary & JSON Serializer (used by CLI and shardloom-python)
 // ============================================================================
-
-/// Inspects a SQL query via `sqlparser`'s tokenizer and AST parser without executing
-/// anything.
-///
-/// # Errors
-/// Returns [`ShardLoomError::InvalidOperation`] on lexical or syntax errors.
-pub fn inspect_sql(raw: &str) -> Result<SqlInspectionSummary> {
-    let trimmed = raw.trim().trim_end_matches(';').trim();
-    if trimmed.is_empty() {
-        return Err(unsupported_sql_error("SQL statement must not be empty"));
-    }
-    let tokens = tokenize_with_spans(trimmed)?;
-    let sig = significant_tokens(&tokens);
-    let named_parameters = extract_named_parameters(trimmed)?;
-
-    let (
-        statement_kind,
-        is_source_free,
-        is_generator,
-        source_refs,
-        top_level_limit,
-        limit_span,
-        is_rel,
-    ) = if let Ok(stmt) = parse_single_ast_statement(trimmed) {
-        inspect_parsed_statement(trimmed, &stmt, &sig)?
-    } else {
-        inspect_tokens_only(trimmed, &sig)?
-    };
-
-    Ok(SqlInspectionSummary {
-        statement_kind,
-        is_source_free,
-        is_generator,
-        source_refs,
-        has_top_level_limit: top_level_limit.is_some() || limit_span.is_some(),
-        top_level_limit,
-        top_level_limit_span: limit_span,
-        named_parameters,
-        is_relational_candidate: is_rel,
-    })
-}
-
-#[allow(clippy::type_complexity)]
-fn inspect_parsed_statement(
-    trimmed: &str,
-    stmt: &Statement,
-    sig: &[&ByteToken],
-) -> Result<(
-    String,
-    bool,
-    bool,
-    Vec<SqlSourceRef>,
-    Option<String>,
-    Option<(usize, usize)>,
-    bool,
-)> {
-    let limit_span = find_top_level_limit_value_span(trimmed, sig)?;
-    let top_level_limit = limit_span.map(|(s, e)| trimmed[s..e].trim().to_string());
-    let Statement::Query(query) = stmt else {
-        return Ok((
-            "other".to_string(),
-            false,
-            false,
-            Vec::new(),
-            top_level_limit,
-            limit_span,
-            false,
-        ));
-    };
-    let is_rel = query_is_relational(query);
-    match query.body.as_ref() {
-        SetExpr::Values(_) => Ok((
-            "values".to_string(),
-            true,
-            false,
-            Vec::new(),
-            top_level_limit,
-            limit_span,
-            true,
-        )),
-        SetExpr::Select(select) => {
-            if select.from.is_empty() {
-                return Ok((
-                    "select".to_string(),
-                    true,
-                    false,
-                    Vec::new(),
-                    top_level_limit,
-                    limit_span,
-                    is_rel,
-                ));
-            }
-            let is_generator = select.from.len() == 1
-                && select.from[0].joins.is_empty()
-                && matches!(
-                    &select.from[0].relation,
-                    TableFactor::Table { name, args: Some(_), .. }
-                        if matches!(name.to_string().to_ascii_lowercase().as_str(), "range" | "generate_series")
-                );
-            let refs = extract_source_ref_spans(trimmed)
-                .into_iter()
-                .map(|span| SqlSourceRef {
-                    reference: span.value,
-                    quoted_path: span.quoted,
-                })
-                .collect();
-            Ok((
-                "select".to_string(),
-                is_generator,
-                is_generator,
-                refs,
-                top_level_limit,
-                limit_span,
-                is_rel,
-            ))
-        }
-        _ => {
-            let refs = extract_source_ref_spans(trimmed)
-                .into_iter()
-                .map(|span| SqlSourceRef {
-                    reference: span.value,
-                    quoted_path: span.quoted,
-                })
-                .collect();
-            Ok((
-                "query".to_string(),
-                false,
-                false,
-                refs,
-                top_level_limit,
-                limit_span,
-                true,
-            ))
-        }
-    }
-}
-
-#[allow(clippy::type_complexity)]
-fn inspect_tokens_only(
-    trimmed: &str,
-    sig: &[&ByteToken],
-) -> Result<(
-    String,
-    bool,
-    bool,
-    Vec<SqlSourceRef>,
-    Option<String>,
-    Option<(usize, usize)>,
-    bool,
-)> {
-    let limit_span = find_top_level_limit_value_span(trimmed, sig)?;
-    let top_level_limit = limit_span.map(|(s, e)| trimmed[s..e].trim().to_string());
-    let first_word = sig.first().and_then(|t| match &t.token {
-        Token::Word(w) => Some(w.value.to_ascii_lowercase()),
-        _ => None,
-    });
-    let statement_kind = first_word.clone().unwrap_or_else(|| "unknown".to_string());
-    let is_values = first_word.as_deref() == Some("values");
-    let has_from = !top_level_keyword_offsets(trimmed, "from")?.is_empty();
-    let refs: Vec<SqlSourceRef> = extract_source_ref_spans(trimmed)
-        .into_iter()
-        .map(|span| SqlSourceRef {
-            reference: span.value,
-            quoted_path: span.quoted,
-        })
-        .collect();
-    let is_source_free = is_values || (first_word.as_deref() == Some("select") && !has_from);
-    Ok((
-        statement_kind,
-        is_source_free,
-        false,
-        refs,
-        top_level_limit,
-        limit_span,
-        is_relational_sql_candidate(trimmed),
-    ))
-}
-
-fn find_top_level_limit_value_span(
-    trimmed: &str,
-    sig: &[&ByteToken],
-) -> Result<Option<(usize, usize)>> {
-    let limit_offsets = top_level_keyword_spans(trimmed, "limit")?;
-    let Some((limit_start, limit_end)) = limit_offsets.last().copied() else {
-        return Ok(None);
-    };
-    let after = sig
-        .iter()
-        .position(|t| t.start == limit_start && t.end == limit_end);
-    let Some(pos) = after else {
-        return Ok(None);
-    };
-    let Some(val_tok) = sig.get(pos + 1) else {
-        return Ok(Some((limit_start, limit_end)));
-    };
-    if val_tok.paren_depth == 0
-        && val_tok.bracket_depth == 0
-        && matches!(&val_tok.token, Token::Number(_, false))
-    {
-        Ok(Some((limit_start, val_tok.end)))
-    } else {
-        Ok(Some((limit_start, limit_end)))
-    }
-}
 
 /// Serializes [`SqlInspectionSummary`] into deterministic JSON without adding
 /// `serde_json` to `shardloom-plan`.

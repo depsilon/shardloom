@@ -513,6 +513,42 @@ impl NativeSession {
         )
     }
 
+    /// Reuse a bounded classification against the exact completed input. No
+    /// Python values become payload and the original producer is never reopened.
+    #[pyo3(name = "_selected_result", signature = (result, flags, *, resources=None, timeout=None))]
+    fn selected_result(
+        &self,
+        py: Python<'_>,
+        result: &NativeResult,
+        flags: &Bound<'_, PyBytes>,
+        resources: Option<&NativeResources>,
+        timeout: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<NativeSource> {
+        let cancellation = self.owner.begin_operation(timeout)?;
+        let resources = self.owner.resources(resources).map_err(native_error)?;
+        let flags = flags.as_bytes();
+        let result = result.retained();
+        py.detach(|| {
+            super::failure::with_resources(
+                &self.owner.runtime,
+                resources,
+                &cancellation,
+                |session, _, controller| {
+                    Ok(NativeSource {
+                        source: ResidentMemorySource::from_selected_result(
+                            session,
+                            &result,
+                            flags,
+                            &cancellation,
+                        )?,
+                        _controller: controller.clone(),
+                    })
+                },
+            )
+            .map_err(|failure| failure.into_python(native_error))
+        })
+    }
+
     /// Copy columnar producer buffers into admitted native owners, without JSON
     /// cells or Python rows. Producer callbacks run only after resource admission.
     #[pyo3(name = "from_arrow", signature = (producer, *, resources=None, timeout=None))]

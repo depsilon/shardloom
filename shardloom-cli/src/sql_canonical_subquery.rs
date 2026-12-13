@@ -18,101 +18,15 @@ pub(super) fn inspect_expr_sources(
     depth: usize,
     state: &mut InspectState,
 ) -> NativeResult<()> {
-    match expr {
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => {
-            inspect_expr_sources(expr, ctes, depth, state)
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            inspect_expr_sources(left, ctes, depth, state)?;
-            inspect_expr_sources(right, ctes, depth, state)
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            inspect_expr_sources(expr, ctes, depth, state)?;
-            inspect_expr_sources(low, ctes, depth, state)?;
-            inspect_expr_sources(high, ctes, depth, state)
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            inspect_expr_sources(expr, ctes, depth, state)?;
-            for item in list {
-                inspect_expr_sources(item, ctes, depth, state)?;
-            }
-            Ok(())
-        }
-        LogicalExpr::InSubquery { expr, subquery, .. } => {
-            inspect_expr_sources(expr, ctes, depth, state)?;
-            inspect_relation(subquery, ctes, depth + 1, state)
-        }
-        LogicalExpr::Exists { subquery, .. } => inspect_relation(subquery, ctes, depth + 1, state),
-        LogicalExpr::ScalarSubquery(subquery) => {
-            let parent = std::mem::replace(&mut state.scalar, true);
-            let result = inspect_relation(subquery, ctes, depth + 1, state);
-            state.scalar = parent;
-            result
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                inspect_expr_sources(op, ctes, depth, state)?;
-            }
-            for (w, t) in when_then {
-                inspect_expr_sources(w, ctes, depth, state)?;
-                inspect_expr_sources(t, ctes, depth, state)?;
-            }
-            if let Some(el) = else_expr {
-                inspect_expr_sources(el, ctes, depth, state)?;
-            }
-            Ok(())
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => {
-            for arg in args {
-                inspect_expr_sources(arg, ctes, depth, state)?;
-            }
-            if let Some(f) = filter {
-                inspect_expr_sources(f, ctes, depth, state)?;
-            }
-            for k in order_by {
-                inspect_expr_sources(&k.expr, ctes, depth, state)?;
-            }
-            if let Some(spec) = over {
-                for p in &spec.partition_by {
-                    inspect_expr_sources(p, ctes, depth, state)?;
-                }
-                for k in &spec.order_by {
-                    inspect_expr_sources(&k.expr, ctes, depth, state)?;
-                }
-            }
-            Ok(())
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                inspect_expr_sources(item, ctes, depth, state)?;
-            }
-            Ok(())
-        }
-        LogicalExpr::Literal(_)
-        | LogicalExpr::Column { .. }
-        | LogicalExpr::Parameter(_)
-        | LogicalExpr::Wildcard { .. }
-        | LogicalExpr::Interval { .. } => Ok(()),
-    }
+    expr.try_for_each_child(|child| inspect_expr_sources(child, ctes, depth, state))?;
+    let Some(subquery) = expr.subquery() else {
+        return Ok(());
+    };
+    let parent = state.scalar;
+    state.scalar |= matches!(expr, LogicalExpr::ScalarSubquery(_));
+    let result = inspect_relation(subquery, ctes, depth + 1, state);
+    state.scalar = parent;
+    result
 }
 
 /// Counts CTE name references inside expression subqueries (respecting inner shadowing).
@@ -121,125 +35,14 @@ pub(super) fn count_expr_cte_refs(
     shadowed: &BTreeSet<String>,
     counts: &mut BTreeMap<String, usize>,
 ) {
-    match expr {
-        LogicalExpr::InSubquery { expr, subquery, .. } => {
-            count_expr_cte_refs(expr, shadowed, counts);
-            super::count_rel_cte_refs(subquery, shadowed, counts);
-        }
-        LogicalExpr::Exists { subquery, .. } | LogicalExpr::ScalarSubquery(subquery) => {
-            super::count_rel_cte_refs(subquery, shadowed, counts);
-        }
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => {
-            count_expr_cte_refs(expr, shadowed, counts);
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            count_expr_cte_refs(left, shadowed, counts);
-            count_expr_cte_refs(right, shadowed, counts);
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            count_expr_cte_refs(expr, shadowed, counts);
-            count_expr_cte_refs(low, shadowed, counts);
-            count_expr_cte_refs(high, shadowed, counts);
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            count_expr_cte_refs(expr, shadowed, counts);
-            for item in list {
-                count_expr_cte_refs(item, shadowed, counts);
-            }
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                count_expr_cte_refs(op, shadowed, counts);
-            }
-            for (w, t) in when_then {
-                count_expr_cte_refs(w, shadowed, counts);
-                count_expr_cte_refs(t, shadowed, counts);
-            }
-            if let Some(el) = else_expr {
-                count_expr_cte_refs(el, shadowed, counts);
-            }
-        }
-        LogicalExpr::Function { args, filter, .. } => {
-            for arg in args {
-                count_expr_cte_refs(arg, shadowed, counts);
-            }
-            if let Some(f) = filter {
-                count_expr_cte_refs(f, shadowed, counts);
-            }
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                count_expr_cte_refs(item, shadowed, counts);
-            }
-        }
-        _ => {}
+    expr.for_each_child(|child| count_expr_cte_refs(child, shadowed, counts));
+    if let Some(subquery) = expr.subquery() {
+        super::count_rel_cte_refs(subquery, shadowed, counts);
     }
 }
 
 pub(super) fn expr_has_subquery(expr: &LogicalExpr) -> bool {
-    match expr {
-        LogicalExpr::Exists { .. }
-        | LogicalExpr::InSubquery { .. }
-        | LogicalExpr::ScalarSubquery(_) => true,
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => expr_has_subquery(expr),
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => expr_has_subquery(left) || expr_has_subquery(right),
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => expr_has_subquery(expr) || expr_has_subquery(low) || expr_has_subquery(high),
-        LogicalExpr::InList { expr, list, .. } => {
-            expr_has_subquery(expr) || list.iter().any(expr_has_subquery)
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            operand.as_deref().is_some_and(expr_has_subquery)
-                || when_then
-                    .iter()
-                    .any(|(w, t)| expr_has_subquery(w) || expr_has_subquery(t))
-                || else_expr.as_deref().is_some_and(expr_has_subquery)
-        }
-        LogicalExpr::Function {
-            args,
-            filter,
-            order_by,
-            over,
-            ..
-        } => {
-            args.iter().any(expr_has_subquery)
-                || filter.as_deref().is_some_and(expr_has_subquery)
-                || order_by.iter().any(|k| expr_has_subquery(&k.expr))
-                || over.as_ref().is_some_and(|spec| {
-                    spec.partition_by.iter().any(expr_has_subquery)
-                        || spec.order_by.iter().any(|k| expr_has_subquery(&k.expr))
-                })
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            items.iter().any(expr_has_subquery)
-        }
-        _ => false,
-    }
+    expr.subquery().is_some() || expr.any_child(expr_has_subquery)
 }
 
 fn split_and_conjuncts<'a>(expr: &'a LogicalExpr, out: &mut Vec<&'a LogicalExpr>) {
@@ -267,14 +70,8 @@ fn conjoin_logical(exprs: &[LogicalExpr]) -> Option<LogicalExpr> {
 }
 
 fn scope_matches_column(entries: &[ScopeColumn], qualifier: Option<&str>, name: &str) -> bool {
-    if let Some(q) = qualifier {
-        let exact = format!("{q}.{name}");
-        entries
-            .iter()
-            .any(|e| (e.qualifier.as_deref() == Some(q) && e.output == name) || e.internal == exact)
-    } else {
-        entries.iter().any(|e| e.output == name)
-    }
+    // Ambiguity in the inner relation must not escape to an outer binding.
+    !matches!(ScopeColumn::lookup(entries, qualifier, name), Ok(None))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,72 +117,12 @@ fn visit_col_refs(
 ) -> NativeResult<()> {
     match expr {
         LogicalExpr::Column { qualifier, name } => visit(qualifier.as_deref(), name),
-        LogicalExpr::Unary { expr, .. } | LogicalExpr::Cast { expr, .. } => {
-            visit_col_refs(expr, visit)
-        }
-        LogicalExpr::Binary { left, right, .. }
-        | LogicalExpr::Compare { left, right, .. }
-        | LogicalExpr::IsDistinctFrom { left, right, .. }
-        | LogicalExpr::Like {
-            expr: left,
-            pattern: right,
-            ..
-        } => {
-            visit_col_refs(left, visit)?;
-            visit_col_refs(right, visit)
-        }
-        LogicalExpr::Between {
-            expr, low, high, ..
-        } => {
-            visit_col_refs(expr, visit)?;
-            visit_col_refs(low, visit)?;
-            visit_col_refs(high, visit)
-        }
-        LogicalExpr::InList { expr, list, .. } => {
-            visit_col_refs(expr, visit)?;
-            for item in list {
-                visit_col_refs(item, visit)?;
-            }
-            Ok(())
-        }
-        LogicalExpr::Case {
-            operand,
-            when_then,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                visit_col_refs(op, visit)?;
-            }
-            for (w, t) in when_then {
-                visit_col_refs(w, visit)?;
-                visit_col_refs(t, visit)?;
-            }
-            if let Some(el) = else_expr {
-                visit_col_refs(el, visit)?;
-            }
-            Ok(())
-        }
-        LogicalExpr::Function { args, filter, .. } => {
-            for arg in args {
-                visit_col_refs(arg, visit)?;
-            }
-            if let Some(f) = filter {
-                visit_col_refs(f, visit)?;
-            }
-            Ok(())
-        }
-        LogicalExpr::Array(items) | LogicalExpr::Tuple(items) => {
-            for item in items {
-                visit_col_refs(item, visit)?;
-            }
-            Ok(())
-        }
         LogicalExpr::InSubquery { .. }
         | LogicalExpr::Exists { .. }
         | LogicalExpr::ScalarSubquery(_) => Err(unsupported_sql_error(
             "nested subquery correlation inside filter predicate is not admitted in this rewrite",
         )),
-        _ => Ok(()),
+        _ => expr.try_for_each_child(|child| visit_col_refs(child, visit)),
     }
 }
 
@@ -403,7 +140,8 @@ fn unwrap_project_filter(
                 let single = if items.len() == 1 {
                     match &items[0] {
                         LogicalProjectionItem::Expr { expr, .. } => Some(expr.as_ref()),
-                        LogicalProjectionItem::Wildcard { .. } => None,
+                        LogicalProjectionItem::Wildcard { .. }
+                        | LogicalProjectionItem::EditedWildcard(_) => None,
                     }
                 } else {
                     None
@@ -422,6 +160,19 @@ pub(super) fn lower_filter_with_subqueries(
     predicate: &LogicalExpr,
 ) -> NativeResult<ScopedRelation> {
     let mut scope = ctx.lower_relation(input)?;
+    // The usual filter has no subquery to de-correlate. Keep its borrowed
+    // expression and grouping instead of cloning and rebuilding every term.
+    if !expr_has_subquery(predicate) {
+        let predicate = match super::fields::RowTest::parse(predicate) {
+            Some(test) => test.lower(ctx, &scope)?,
+            None => ctx.lower_expr(predicate, &scope)?,
+        };
+        scope.plan = Plan::Filter(Box::new(Filter {
+            input: scope.plan,
+            predicate,
+        }));
+        return Ok(scope);
+    }
     let mut conjuncts = Vec::new();
     split_and_conjuncts(predicate, &mut conjuncts);
     let mut pending_scalar = Vec::new();
@@ -573,11 +324,7 @@ fn resolve_or_project_key(
         input: scope.plan.clone(),
         expressions: exprs,
     }));
-    scope.entries.push(ScopeColumn {
-        internal: fresh.clone(),
-        qualifier: None,
-        output: fresh.clone(),
-    });
+    scope.entries.push(ScopeColumn::named(&fresh));
     ColumnRef::new(fresh)
 }
 
@@ -957,11 +704,7 @@ fn build_grouped_corr_agg(
     let agg_entries = inner_corr_cols
         .iter()
         .chain(agg_map.iter().map(|(_, a)| a))
-        .map(|name| ScopeColumn {
-            internal: name.clone(),
-            qualifier: None,
-            output: name.clone(),
-        })
+        .map(|name| ScopeColumn::named(name))
         .collect();
     Ok(ScopedRelation {
         plan: inner_plan,
@@ -1006,11 +749,7 @@ fn join_decorrelated_scalar_agg(
             column: ColumnRef::new(alias.clone())?,
             output_column: right_out.clone(),
         });
-        joined_entries.push(ScopeColumn {
-            internal: right_out.clone(),
-            qualifier: None,
-            output: right_out.clone(),
-        });
+        joined_entries.push(ScopeColumn::named(&right_out));
         let replacement = if count_cols.contains(alias) {
             LogicalExpr::Function {
                 name: "coalesce".into(),
@@ -1570,11 +1309,7 @@ fn finish_subquery_node(
     } else {
         Plan::Subquery(node)
     };
-    outer.entries.push(ScopeColumn {
-        internal: out_col.clone(),
-        qualifier: None,
-        output: out_col.clone(),
-    });
+    outer.entries.push(ScopeColumn::named(&out_col));
     Ok(out_col)
 }
 
@@ -1674,6 +1409,7 @@ fn attach_outer_scope(
             internal: fresh,
             qualifier: entry.qualifier.clone(),
             output: entry.output.clone(),
+            implicit_name: entry.implicit_name.clone(),
         });
     }
     let keys = eq_keys
@@ -1722,19 +1458,10 @@ fn resolve_outer_entry<'a>(
     qualifier: Option<&str>,
     name: &str,
 ) -> Option<&'a str> {
-    if let Some(q) = qualifier {
-        outer_cols
-            .iter()
-            .find(|e| e.qualifier.as_deref() == Some(q) && e.output == name)
-            .map(|e| e.internal.as_str())
-    } else {
-        let matches: Vec<&str> = outer_cols
-            .iter()
-            .filter(|e| e.output == name)
-            .map(|e| e.internal.as_str())
-            .collect();
-        (matches.len() == 1).then(|| matches[0])
-    }
+    ScopeColumn::lookup(outer_cols, qualifier, name)
+        .ok()
+        .flatten()
+        .map(|entry| entry.internal.as_str())
 }
 
 fn combined_scope_with_outer(
@@ -1744,11 +1471,7 @@ fn combined_scope_with_outer(
     let mut entries = inner.entries.clone();
     if let Some(extras) = outer_cols {
         for extra in extras {
-            entries.push(ScopeColumn {
-                internal: extra.internal.clone(),
-                qualifier: None,
-                output: extra.internal.clone(),
-            });
+            entries.push(ScopeColumn::named(&extra.internal));
         }
     }
     ScopedRelation {
@@ -1875,7 +1598,7 @@ fn lower_correlated_project(
     let mut inner = lower_correlated_relation(ctx, outer, input, attached_outer)?;
     let needs_outer = items.iter().any(|item| match item {
         LogicalProjectionItem::Expr { expr, .. } => expr_needs_outer(expr, &inner.entries, outer),
-        LogicalProjectionItem::Wildcard { .. } => false,
+        LogicalProjectionItem::Wildcard { .. } | LogicalProjectionItem::EditedWildcard(_) => false,
     });
     if needs_outer && attached_outer.is_none() {
         *attached_outer = Some(attach_outer_scope(ctx, &mut inner, outer, &[])?);
@@ -1899,6 +1622,8 @@ fn lower_correlated_agg_project(
 ) -> NativeResult<ScopedRelation> {
     let inner_base = lower_correlated_relation(ctx, outer, agg_input, attached_outer)?;
     let outer_cols = attached_outer.take().unwrap_or_default();
+    let expanded = ctx.grouped_projection(items, &inner_base)?;
+    let items = expanded.as_ref();
     let agg_scope = combined_scope_with_outer(&inner_base, Some(&outer_cols));
     let rw_group: Vec<LogicalExpr> = group_by
         .iter()
@@ -1906,15 +1631,14 @@ fn lower_correlated_agg_project(
         .collect();
     let rw_having = having.map(|h| rewrite_outer_refs_in_expr(h, &inner_base.entries, &outer_cols));
     let rw_items = rewrite_outer_refs_in_items(items, &inner_base.entries, &outer_cols);
-    let (mut post, agg_map, group_map, alias_exprs) = ctx.lower_aggregate_prefix_from_scope(
-        &agg_scope,
+    let (prefix, bindings) = ctx.lower_aggregate_prefix_from_scope(
+        agg_scope,
         &rw_group,
         rw_having.as_ref(),
         &rw_items,
         None,
-        &[],
     )?;
-    post = ctx.materialize_having(post, rw_having.as_ref(), &alias_exprs, &agg_map, &group_map)?;
+    let mut post = ctx.materialize_having(prefix, rw_having.as_ref(), &bindings)?;
     if !rw_group.is_empty()
         && outer_cols
             .iter()
@@ -1927,31 +1651,17 @@ fn lower_correlated_agg_project(
     if rw_group.is_empty()
         && items.iter().any(|item| match item {
             LogicalProjectionItem::Expr { expr, .. } => expr_needs_outer(expr, &[], outer),
-            LogicalProjectionItem::Wildcard { .. } => false,
+            LogicalProjectionItem::Wildcard { .. } | LogicalProjectionItem::EditedWildcard(_) => {
+                false
+            }
         })
     {
         let re_attached = attach_outer_scope(ctx, &mut post, outer, &[])?;
         let post_combined = combined_scope_with_outer(&post, Some(&re_attached));
         let post_items = rewrite_outer_refs_in_items(items, &post.entries, &re_attached);
-        return ctx.finish_aggregate_project(
-            post_combined,
-            &post_items,
-            distinct,
-            None,
-            &alias_exprs,
-            &agg_map,
-            &group_map,
-        );
+        return ctx.finish_aggregate_project(post_combined, &post_items, distinct, None, &bindings);
     }
-    ctx.finish_aggregate_project(
-        post,
-        &rw_items,
-        distinct,
-        None,
-        &alias_exprs,
-        &agg_map,
-        &group_map,
-    )
+    ctx.finish_aggregate_project(post, &rw_items, distinct, None, &bindings)
 }
 
 fn rewrite_outer_refs_in_items(
@@ -1962,6 +1672,7 @@ fn rewrite_outer_refs_in_items(
     items
         .iter()
         .map(|item| match item {
+            LogicalProjectionItem::EditedWildcard(_) => item.clone(),
             LogicalProjectionItem::Wildcard { qualifier } => LogicalProjectionItem::Wildcard {
                 qualifier: qualifier.clone(),
             },
@@ -2036,7 +1747,9 @@ fn append_projected_correlation_keys(
                     None
                 }
             }
-            LogicalProjectionItem::Wildcard { .. } => None,
+            LogicalProjectionItem::Wildcard { .. } | LogicalProjectionItem::EditedWildcard(_) => {
+                None
+            }
         })
         .collect();
     let mut rewritten_corr = Vec::with_capacity(corr.len());
@@ -2096,9 +1809,13 @@ fn extract_inner_correlation_for_subquery(
                 ));
             }
             if child_hidden > 0
-                && items
-                    .iter()
-                    .any(|item| matches!(item, LogicalProjectionItem::Wildcard { .. }))
+                && items.iter().any(|item| {
+                    matches!(
+                        item,
+                        LogicalProjectionItem::Wildcard { .. }
+                            | LogicalProjectionItem::EditedWildcard(_)
+                    )
+                })
             {
                 return Ok((rel.clone(), Vec::new(), 0));
             }

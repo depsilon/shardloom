@@ -122,7 +122,7 @@ impl Fixture {
         request.resources.max_parallelism = Some("1".into());
         request.input_uri = Some(path.display().to_string());
         request.input_format = Some(format.into());
-        request.sql_statement = Some(sql.into());
+        request.sql_statement = Some(sql.into().into());
         request.bounded = true;
         request
     }

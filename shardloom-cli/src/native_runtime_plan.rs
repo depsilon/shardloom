@@ -9,7 +9,7 @@ use super::{
 };
 use crate::sql_local_source_runtime::native_relational::{
     BoundRelations, Lowered, LoweringMemo, NativeSqlDeclaration, NativeSqlLowering,
-    ParsedRelationLeaf, ResolvedSources, project_join_outputs, prune_bound_plan,
+    ParsedRelationLeaf, ResolvedSources, observation_plan, project_join_outputs, prune_bound_plan,
 };
 use shardloom_vortex::relational_query::{
     NATIVE_RECURSION_LIMIT, VortexRelationalPlan as Plan, VortexRelationalScan,
@@ -37,7 +37,7 @@ pub struct NativeRelationDeclaration {
     identity: Arc<()>,
     body: Body,
     pub(crate) standalone_sql: bool,
-    file_names: Option<Arc<FileAggregateNames>>,
+    pub(in crate::public_workflow_route) file_names: Option<Arc<FileAggregateNames>>,
     inputs: BoundRelations,
     pub(crate) sources: BTreeMap<ParsedRelationLeaf, u8>,
     pub(crate) metadata_bytes: usize,
@@ -49,6 +49,20 @@ pub struct NativeRelationDeclaration {
 }
 
 impl NativeRelationDeclaration {
+    /// Evidence counts distinct path spellings. Ordered leaves group the same
+    /// path even when identifier, quoting and memory declarations differ.
+    pub(crate) fn source_count(&self) -> usize {
+        let mut previous = None;
+        let mut count = 0;
+        for leaf in self.sources.keys() {
+            if previous != Some(&leaf.path) {
+                count += 1;
+                previous = Some(&leaf.path);
+            }
+        }
+        count
+    }
+
     /// Inspect the shared named-parameter contract without binding or executing.
     /// # Errors
     /// Rejects malformed quoting, parameter names and positional placeholders.
@@ -159,14 +173,36 @@ impl NativeRelationDeclaration {
         relations: Vec<(String, Arc<Self>)>,
         parameters: BTreeMap<String, shardloom_core::Expression>,
     ) -> Result<Self> {
+        Self::bind_sql(raw, relations, parameters, None)
+    }
+
+    pub(in crate::public_workflow_route) fn routed_sql(
+        raw: &str,
+        route: &mut shardloom_plan::sql_binder::SqlRoutingSyntax,
+    ) -> Result<Self> {
+        Self::bind_sql(raw, Vec::new(), BTreeMap::new(), Some(route))
+    }
+
+    fn bind_sql(
+        raw: &str,
+        relations: Vec<(String, Arc<Self>)>,
+        parameters: BTreeMap<String, shardloom_core::Expression>,
+        route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
+    ) -> Result<Self> {
         let has_parameters = !parameters.is_empty();
+        // An embedded SQL declaration has no command to request route syntax.
+        // Unnamed file measures can still need their original projection. Keep
+        // it from this parse only when a function call is possible.
+        let mut file_syntax = shardloom_plan::sql_binder::SqlRoutingSyntax::default();
+        let mut route =
+            route.or_else(|| (!has_parameters && raw.contains('(')).then_some(&mut file_syntax));
         let mut parameter_bytes = CountBytes(0);
         for value in parameters.values() {
             expressions::parameter(value, 0)?;
         }
         write!(&mut parameter_bytes, "{parameters:?}")
             .map_err(|_| failed("parameter metadata size overflow"))?;
-        let sql = NativeSqlDeclaration::new(raw, &relations, parameters)?;
+        let sql = NativeSqlDeclaration::bind(raw, &relations, parameters, route.as_deref_mut())?;
         // An unrelated catalog entry must not change output names or relax
         // the binding rules for a standalone statement.
         let standalone = sql.input_uses.is_empty() && !has_parameters;
@@ -219,10 +255,14 @@ impl NativeRelationDeclaration {
             );
         }
         let file_names =
-            (!has_parameters && !dynamic && sources.len() == 1 && sql.has_unnamed_aggregate())
-                .then(|| FileAggregateNames::from_sql(raw))
-                .flatten()
-                .map(Arc::new);
+            if !has_parameters && !dynamic && sources.len() == 1 && sql.has_unnamed_aggregate() {
+                route
+                    .and_then(|syntax| syntax.single_source.as_ref())
+                    .and_then(FileAggregateNames::from_shape)
+                    .map(Arc::new)
+            } else {
+                None
+            };
         if file_names.is_some() {
             // Include the projection metadata and its transient bound copy.
             metadata_bytes = raw
@@ -354,41 +394,8 @@ impl NativeRelationDeclaration {
     /// # Errors
     /// Rejects non-aggregate expressions, distinct state, subqueries, invalid
     /// names and metadata overflow. Construction performs no input effects.
-    /// # Panics
-    /// Panics if the SQL constructor stops returning a uniquely owned SQL body.
     pub fn observe(self: &Arc<Self>, name: &str, measures: &[String]) -> Result<Self> {
-        if measures.is_empty() {
-            return Err(failed("observation requires at least one aggregate"));
-        }
-        let mut declaration = Self::sql(
-            &format!("SELECT {} FROM __sl_observed_input", measures.join(",")),
-            vec![("__sl_observed_input".into(), Arc::clone(self))],
-        )?;
-        let Body::Sql(sql) = &mut declaration.body else {
-            unreachable!("SQL constructor");
-        };
-        Arc::get_mut(sql)
-            .expect("new SQL declaration")
-            .observe(name)?;
-        if !declaration
-            .observation_names
-            .insert(name.to_ascii_lowercase())
-        {
-            return Err(failed(
-                "observation names must be unique across the complete action",
-            ));
-        }
-        declaration.metadata_bytes = declaration
-            .metadata_bytes
-            .checked_add(
-                name.len()
-                    .checked_mul(8)
-                    .ok_or_else(|| failed("observation metadata overflow"))?,
-            )
-            .ok_or_else(|| failed("observation metadata overflow"))?;
-        // Observation state is flat and independent of the recursive binder.
-        declaration.recursive_depth = self.recursive_depth;
-        Ok(declaration)
+        Self::compose(observation_plan(name, measures)?, vec![Arc::clone(self)])
     }
 
     /// These templates consume exactly one occurrence of their parent. A
@@ -402,6 +409,14 @@ impl NativeRelationDeclaration {
             Plan::Filter(node) => &node.input,
             Plan::Sort(node) => &node.input,
             Plan::Limit(node) => &node.input,
+            Plan::Pipeline(node)
+                if matches!(
+                    node.stages.as_slice(),
+                    [shardloom_vortex::relational_query::VortexRelationalStage::Observe(_)]
+                ) =>
+            {
+                &node.input
+            }
             _ => return false,
         };
         matches!(input, Plan::Input(_))
@@ -566,9 +581,7 @@ impl NativeRelationDeclaration {
                         .as_ref()
                         .is_some_and(|(_, input)| input.preserves_file_fields()))
                 && let Some(leaf) = self.sources.keys().next()
-                && let Some(uris) = sources.uris.get(leaf)
-                && let [uri] = uris.as_slice()
-                && sources.native_files.contains(uri)
+                && let Some(uri) = sources.get(leaf).and_then(|source| source.native_file())
             {
                 names.bind(uri, schemas)?
             } else {
@@ -1316,6 +1329,46 @@ mod tests {
         }
         assert_eq!(session.snapshot().prepared_source_opens, 0);
         observed.unwrap()
+    }
+
+    #[test]
+    fn observations_are_position_preserving_typed_stages_without_sql_sources() {
+        let input = Arc::new(NativeRelationDeclaration::scan("absent.vortex").unwrap());
+        let observed = Arc::new(
+            input
+                .observe(
+                    "Quality",
+                    &[
+                        "COUNT(*) AS rows".into(),
+                        "SUM(k+1) FILTER (WHERE keep) AS total".into(),
+                    ],
+                )
+                .unwrap(),
+        );
+        let Body::Typed(plan) = &observed.body else {
+            panic!("an observation cannot introduce a separately bound SQL request")
+        };
+        let Plan::Pipeline(stage) = plan.as_ref() else {
+            panic!("expected a pipeline")
+        };
+        assert!(matches!(stage.input, Plan::Input(0)));
+        assert_eq!(stage.stages.len(), 1);
+        assert!(observed.direct_stage());
+        assert_eq!(observed.sources, input.sources);
+        assert_eq!(observed.recursive_depth, input.recursive_depth);
+        assert!(observed.observe("QUALITY", &["COUNT(*)".into()]).is_err());
+        for invalid in [
+            "",
+            "COUNT(*) AS n, SUM(k) AS n",
+            "SUM(:value)",
+            "SUM(id) FROM another",
+            "SUM((SELECT 1 AS x))",
+        ] {
+            assert!(
+                input.observe("invalid", &[invalid.into()]).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

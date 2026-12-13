@@ -1,10 +1,11 @@
 //! Inert ASOF syntax; matching executes only in the shared native operator.
 
+use super::join::{equality_keys, pair, unqualified_keyword};
 use super::{
-    ParsedAsOfJoin, ParsedJoin, ParsedJoinKeyPair, ParsedJoinOnPredicateFamily, ParsedJoinType,
-    ParsedSourceClause, ShardLoomError, find_keyword_outside_quotes_and_parentheses,
-    find_top_level_comparison_operator, matching_closing_parenthesis, parse_qualified_column_ref,
-    parse_source, starts_with_keyword, trim_enclosing_predicate_parentheses, unsupported_sql_error,
+    ParsedAsOfJoin, ParsedJoin, ParsedJoinKeyPair, ParsedJoinType, ParsedSourceClause,
+    ShardLoomError, find_keyword_outside_quotes_and_parentheses,
+    find_top_level_comparison_operator, matching_closing_parenthesis, parse_source,
+    starts_with_keyword, unsupported_sql_error,
 };
 use shardloom_vortex::relational_query::{
     VortexRelationalAsOfDirection as Direction, VortexRelationalAsOfOptions as Options,
@@ -88,49 +89,9 @@ pub(super) fn parse(raw: &str) -> Result<Option<ParsedSourceClause>, ShardLoomEr
             right_alias,
             key_pairs,
             on_predicate: None,
-            on_predicate_family: ParsedJoinOnPredicateFamily::EquiKeys,
             asof: Some(ParsedAsOfJoin { on, options }),
         }),
     }))
-}
-
-fn unqualified_keyword(raw: &str, keyword: &str) -> Result<Option<usize>, ShardLoomError> {
-    let mut offset = 0;
-    while let Some(found) = find_keyword_outside_quotes_and_parentheses(&raw[offset..], keyword)? {
-        let index = offset + found;
-        let end = index + keyword.len();
-        // A qualified alias or column named after a keyword remains a key.
-        if !raw[..index].trim_end().ends_with('.') && !raw[end..].trim_start().starts_with('.') {
-            return Ok(Some(index));
-        }
-        offset = end;
-    }
-    Ok(None)
-}
-
-fn equality_keys(raw: &str) -> Result<Vec<ParsedJoinKeyPair>, ShardLoomError> {
-    let mut pending = vec![raw];
-    let mut keys = Vec::new();
-    while let Some(raw) = pending.pop() {
-        let raw = trim_enclosing_predicate_parentheses(raw)?;
-        if let Some(index) = unqualified_keyword(raw, "and")? {
-            pending.extend([raw[index + "and".len()..].trim(), raw[..index].trim()]);
-            continue;
-        }
-        let (index, operator) = find_top_level_comparison_operator(raw)?.ok_or_else(|| {
-            unsupported_sql_error("ASOF ON requires equality between qualified keys")
-        })?;
-        if operator != "=" {
-            return Err(unsupported_sql_error(
-                "ASOF ON admits equality partition keys only",
-            ));
-        }
-        keys.push(pair(
-            raw[..index].trim(),
-            raw[index + operator.len()..].trim(),
-        )?);
-    }
-    Ok(keys)
 }
 
 fn matching(raw: &str) -> Result<(ParsedJoinKeyPair, Options), ShardLoomError> {
@@ -184,13 +145,6 @@ fn matching(raw: &str) -> Result<(ParsedJoinKeyPair, Options), ShardLoomError> {
             allow_exact_matches: operator.ends_with('='),
         },
     ))
-}
-
-fn pair(left: &str, right: &str) -> Result<ParsedJoinKeyPair, ShardLoomError> {
-    Ok(ParsedJoinKeyPair {
-        left: parse_qualified_column_ref(left)?,
-        right: parse_qualified_column_ref(right)?,
-    })
 }
 
 #[cfg(test)]

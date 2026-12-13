@@ -81,7 +81,8 @@ fn collect_with_spill_evidence(
         ));
     }
     assert_eq!(
-        plan.route_id, "native_vortex_relational_collect",
+        plan.route_id(),
+        "native_vortex_relational_collect",
         "{primitive}"
     );
     let policy = native_vortex_materializing_policy(&request).unwrap();

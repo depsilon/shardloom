@@ -1,166 +1,74 @@
-//! Retain one generation-bound native plan. The CLI chooses only the public
-//! representation of its completed result and the associated evidence fields.
+//! Present a completed native operation through the explicit primitive API.
+//! Binding and source generation checks belong to the shared command.
 
 use super::{
-    CommandAdmission, CommandStatus, ExitCode, NativeVortexInputBinding, OutputFormat,
-    PublicExecutionSession, PublicSourcePreparations, PublicVortexPrimitive as Kind,
-    PublicWorkflowRoutePlan, PublicWorkflowRouteRequest, ShardLoomError,
-    append_native_result_schema_fields, append_native_vortex_materializing_primitive_fields, emit,
-    emit_owned_collect, execution_attachment_fields, native_vortex_materializing_error,
-    native_vortex_materializing_policy, native_vortex_request_and_arg, normalized_vortex_primitive,
-    resident_count, resident_count_where, resident_relational,
+    CommandStatus, ExitCode, NativeVortexInputBinding, OutputFormat, PublicVortexPrimitive as Kind,
+    PublicWorkflowRouteRequest, ShardLoomError, append_native_result_schema_fields,
+    append_native_vortex_materializing_primitive_fields, emit, emit_owned_collect,
+    native_vortex_materializing_policy, resident_count, resident_count_where, resident_relational,
 };
 use shardloom_vortex::local_primitives::prepared_relational::{self, CollectedVortexRelational};
 
-struct Delivery<'a> {
-    request: &'a PublicWorkflowRouteRequest,
-    binding: &'a NativeVortexInputBinding,
-    kind: Kind,
-    format: OutputFormat,
-    fields: Vec<(String, String)>,
+/// The renderer only needs the original argument and two bound facts. Keep
+/// those beside the operation instead of reparsing JSON on every cache hit.
+pub(super) struct Presentation {
+    argument: String,
+    limit: Option<u64>,
+    aggregate_spill: bool,
+    _metadata: shardloom_exec::live_memory::MemoryLease,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run(
-    request: &PublicWorkflowRouteRequest,
-    plan: &PublicWorkflowRoutePlan,
-    format: OutputFormat,
-    extra: Vec<(String, String)>,
-    binding: &NativeVortexInputBinding,
-    session: &mut PublicExecutionSession,
-    preparations: &PublicSourcePreparations,
-    admission: &CommandAdmission<'_>,
-) -> ExitCode {
-    let Some(kind) = normalized_vortex_primitive(request) else {
-        return super::emit_error(
-            "run",
-            format,
-            "native operation is absent",
-            &ShardLoomError::InvalidOperation("primitive declaration is absent".into()),
-        );
-    };
-    let mut fields = execution_attachment_fields("run", request, plan);
-    fields.extend(extra);
-    fields.extend(binding.evidence_fields());
-    let delivery = Delivery {
-        request,
-        binding,
-        kind,
-        format,
-        fields,
-    };
-    match delivery.execute(session, preparations, admission) {
-        Ok(exit) if exit == ExitCode::SUCCESS => {
-            if binding.mode != "single_file" {
-                session.clear_operation_slots();
-            }
-            exit
-        }
-        result => {
-            // A failure is terminal. Never replace a source and retry mid-call.
-            session.clear_operation_slots();
-            session.evict_prepared_request_inputs(request);
-            session.evict_prepared_binding(binding);
-            result.unwrap_or_else(|error| native_vortex_materializing_error(format, kind, &error))
-        }
+impl Presentation {
+    pub(super) fn new(
+        argument: String,
+        request: &shardloom_vortex::VortexQueryPrimitiveRequest,
+        owner: &shardloom_vortex::resident_session::ResidentVortexSession,
+    ) -> Result<Self, ShardLoomError> {
+        let metadata = owner.reserve_input_scratch(argument.capacity() as u64)?;
+        Ok(Self {
+            argument,
+            limit: request.source_order_limit.map(|n| n as u64),
+            aggregate_spill: request
+                .simple_aggregate
+                .as_ref()
+                .is_some_and(|a| a.spill.is_some()),
+            _metadata: metadata,
+        })
     }
+}
+
+pub(super) struct Delivery<'a> {
+    pub(super) request: &'a PublicWorkflowRouteRequest,
+    pub(super) binding: &'a NativeVortexInputBinding,
+    pub(super) kind: Kind,
+    pub(super) format: OutputFormat,
+    pub(super) fields: super::DeliveryFields,
 }
 
 impl Delivery<'_> {
-    fn validate(&self) -> Result<(), ShardLoomError> {
-        let request = self.request;
-        if self.kind == Kind::Count
-            && (request.vortex_predicate.is_some()
-                || request.vortex_columns.is_some()
-                || request.vortex_source_order_limit.is_some())
-        {
-            return Err(ShardLoomError::InvalidOperation(
-                "native count-all does not admit predicate, projection, or limit payloads; select an explicit matching primitive; no fallback execution was attempted".into()));
-        }
-        if self.kind == Kind::CountWhere
-            && (request.vortex_columns.is_some() || request.vortex_source_order_limit.is_some())
-        {
-            return Err(ShardLoomError::InvalidOperation(
-                "native filtered count does not admit projection or limit payloads; select an explicit matching primitive; no fallback execution was attempted".into()));
-        }
-        if request.materialization_policy == "zero_decode"
-            && !matches!(self.kind, Kind::Count | Kind::CountWhere)
-        {
-            return Err(ShardLoomError::InvalidOperation(
-                "JSON collect requires scalar decoding at its sink; use --materialization-policy bounded or the native Rust array result API; no fallback execution was attempted".into()));
-        }
-        Ok(())
-    }
-
-    fn execute(
+    pub(super) fn execute(
         mut self,
-        session: &mut PublicExecutionSession,
-        preparations: &PublicSourcePreparations,
-        admission: &CommandAdmission<'_>,
+        operation: &prepared_relational::PreparedVortexRelational,
+        presentation: &Presentation,
+        handle: resident_relational::HandleUse,
+        cancellation: &shardloom_exec::compute_pool::CancellationToken,
     ) -> Result<ExitCode, ShardLoomError> {
-        admission.check()?;
-        self.validate()?;
-        let uri = shardloom_core::DatasetUri::new(self.request.input_uri.as_deref().ok_or_else(
-            || ShardLoomError::InvalidOperation("primitive source is absent".into()),
-        )?)?;
-        let (request, argument) =
-            native_vortex_request_and_arg(self.request, self.kind, uri.clone())?;
-        let policy = native_vortex_materializing_policy(self.request)?;
-        let owner = admission.native_session()?;
-        let cancellation = admission.cancellation();
-        let reused = self.binding.mode == "single_file"
-            && session.relational.as_ref().is_some_and(|entry| {
-                entry.matches(self.request, preparations)
-                    && entry.primitive_source.as_ref() == Some(&uri)
-            });
-        let opens_before = owner.snapshot().prepared_source_opens;
-        if !reused {
-            session.clear_operation_slots();
-            if self.binding.mode != "single_file" {
-                session.evict_prepared_request_inputs(self.request);
-                session.evict_prepared_binding(self.binding);
-            }
-            let mut cache = |uri: &shardloom_core::DatasetUri| {
-                session
-                    .get_or_prepare_uri_source(uri, owner, &cancellation)
-                    .map(|entry| entry.map(|(source, _)| source))
-            };
-            let (operation, _, _) = resident_relational::prepare_declared_primitive(
-                self.request,
-                &request,
-                Some(self.binding),
-                preparations.clone(),
-                owner,
-                &cancellation,
-                Some(&mut cache),
-            )?;
-            session.relational = Some(resident_relational::PreparedPublicRelational::primitive(
-                self.request,
-                uri,
-                operation,
-                preparations.clone(),
-            ));
-        }
-        let opened = !reused && owner.snapshot().prepared_source_opens > opens_before;
-        let prepared = session.relational.as_ref().ok_or_else(|| {
-            ShardLoomError::InvalidOperation("primitive preparation did not complete".into())
-        })?;
-        let operation = &prepared.operation;
+        let opened = handle.footer_opened_this_call.unwrap_or(false);
         let collected = match self.kind {
             Kind::Count if self.binding.mode != "single_file" => {
-                let (count, rows) = operation.collect_count_rows(&cancellation)?;
-                self.fields.extend([
+                let (count, rows) = operation.collect_count_rows(cancellation)?;
+                self.fields.values.extend([
                     ("count".into(), count.to_string()),
                     ("result_known".into(), "true".into()),
                 ]);
                 rows
             }
             Kind::Count | Kind::CountWhere => {
-                let (count, rows) = operation.collect_count_rows(&cancellation)?;
+                let (count, rows) = operation.collect_count_rows(cancellation)?;
                 if self.kind == Kind::Count {
                     return resident_count::render(
                         self.format,
-                        self.fields,
+                        self.fields.completed(&rows.execution),
                         self.binding,
                         count,
                         rows,
@@ -170,7 +78,7 @@ impl Delivery<'_> {
                 if rows.execution.primitive_execution.is_some() {
                     return resident_count_where::render(
                         self.format,
-                        self.fields,
+                        self.fields.completed(&rows.execution),
                         self.request,
                         count,
                         rows,
@@ -179,7 +87,7 @@ impl Delivery<'_> {
                 }
                 // A typed filter can require the shared operator pipeline.
                 // Retain its actual work even when no file kernel is equivalent.
-                self.fields.extend([
+                self.fields.values.extend([
                     ("count".into(), count.to_string()),
                     ("result_known".into(), "true".into()),
                     (
@@ -190,41 +98,31 @@ impl Delivery<'_> {
                 rows
             }
             Kind::Project | Kind::Filter | Kind::FilterProject => {
+                let rows = operation.collect_bounded_rows(cancellation)?;
                 return Ok(emit_owned_collect(
                     self.format,
-                    self.fields,
+                    self.fields
+                        .scanned(&rows.native_io_certificate.file_scans, false),
                     self.kind,
-                    operation.collect_bounded_rows(&cancellation)?,
+                    rows,
                 ));
             }
-            _ => operation.collect_jsonl(&cancellation)?,
+            _ => operation.collect_jsonl(cancellation)?,
         };
-        Ok(self.render(collected, &argument, opened, reused, &request, policy))
+        let policy = native_vortex_materializing_policy(self.request)?;
+        Ok(self.render(collected, presentation, handle, policy))
     }
 
     fn render(
         self,
         collected: CollectedVortexRelational,
-        argument: &str,
-        opened: bool,
-        reused: bool,
-        request: &shardloom_vortex::VortexQueryPrimitiveRequest,
+        presentation: &Presentation,
+        handle: resident_relational::HandleUse,
         policy: shardloom_vortex::VortexLocalPrimitiveExecutionPolicy,
     ) -> ExitCode {
-        let mut fields = self.fields;
+        let mut fields = self.fields.completed(&collected.execution);
         let result = &collected.execution;
-        append_evidence(
-            &mut fields,
-            result,
-            argument,
-            resident_relational::HandleUse {
-                reused,
-                retained: self.binding.mode == "single_file",
-                footer_opened_this_call: Some(opened),
-            },
-            request,
-            policy,
-        );
+        append_evidence(&mut fields, result, presentation, handle, policy);
         // COUNT(*) can supply the native kernel for an aliased aggregate.
         // Keep the public declaration and output shape independent of the
         // underlying provider's input cardinality and physical column names.
@@ -247,28 +145,27 @@ impl Delivery<'_> {
             Kind::Aggregate => fields.extend([
                 (
                     "resident_aggregate_handle_retained".into(),
-                    (self.binding.mode == "single_file").to_string(),
+                    handle.retained.to_string(),
                 ),
                 (
                     "resident_aggregate_lowering_reused".into(),
-                    (reused
-                        && (result.primitive_execution.is_none()
-                            || request
-                                .simple_aggregate
-                                .as_ref()
-                                .is_none_or(|aggregate| aggregate.spill.is_none())))
-                    .to_string(),
+                    (handle.reused
+                        && (result.primitive_execution.is_none() || !presentation.aggregate_spill))
+                        .to_string(),
                 ),
             ]),
             Kind::SortRows | Kind::Count | Kind::CountWhere => {}
             _ => fields.extend([
                 (
                     "resident_unary_handle_retained".into(),
-                    (self.binding.mode == "single_file").to_string(),
+                    handle.retained.to_string(),
                 ),
                 // The primitive declaration, including pivot, is lowered once.
                 // The relational fields separately disclose any schema discovery.
-                ("resident_unary_lowering_reused".into(), reused.to_string()),
+                (
+                    "resident_unary_lowering_reused".into(),
+                    handle.reused.to_string(),
+                ),
             ]),
         }
         crate::execution_resources::append_query_timing_fields(&mut fields, Some(collected.timing));
@@ -299,16 +196,15 @@ impl Delivery<'_> {
 fn append_evidence(
     fields: &mut Vec<(String, String)>,
     result: &prepared_relational::ExecutedVortexRelational,
-    argument: &str,
+    presentation: &Presentation,
     handle: resident_relational::HandleUse,
-    request: &shardloom_vortex::VortexQueryPrimitiveRequest,
     policy: shardloom_vortex::VortexLocalPrimitiveExecutionPolicy,
 ) {
     if let Some(report) = &result.primitive_execution {
         append_native_vortex_materializing_primitive_fields(
             fields,
             report,
-            argument,
+            &presentation.argument,
             Some(&result.native_io_certificate),
             None,
         );
@@ -351,7 +247,7 @@ fn append_evidence(
         // A typed pipeline completed the declared primitive. Keep its
         // actual operator evidence and the explicit absence of a separate
         // file-kernel report or independent correctness certificate.
-        let limit = request.source_order_limit.map(|n| n as u64);
+        let limit = presentation.limit;
         super::append_primitive_limit_fields(
             fields,
             limit,
@@ -362,7 +258,7 @@ fn append_evidence(
         fields.extend([
             ("mode".into(), "native_vortex_primitive".into()),
             ("local_primitive_report_present".into(), "false".into()),
-            ("vortex_primitive_arg".into(), argument.into()),
+            ("vortex_primitive_arg".into(), presentation.argument.clone()),
             (
                 "local_primitive_no_query_answer_cache".into(),
                 "true".into(),

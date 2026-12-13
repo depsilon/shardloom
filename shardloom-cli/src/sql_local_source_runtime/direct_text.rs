@@ -1,9 +1,11 @@
 //! Existing scalar syntax/coercion bound to incremental native source ownership.
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+use super::parse_vortex_ingest_schema_hints;
 use super::{
     BoundTextTemporalColumn, LocalSourceReadPlan, coerce_schema_declared_json_scalar,
     parse_csv_scalar, parse_flat_json_object_with_plan, parse_schema_declared_text_scalar,
-    parse_vortex_ingest_schema_hints, schema_declared_text_arrow_dtype, split_delimited_record,
+    schema_declared_text_arrow_dtype, split_delimited_record,
     strip_utf8_bom_from_first_header_cell, unsupported_sql_error, validate_sql_identifier,
 };
 use arrow_schema::{DataType, Field, Schema};

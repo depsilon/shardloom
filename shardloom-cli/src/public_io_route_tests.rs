@@ -20,6 +20,7 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(feature = "vortex-local-primitives")]
 fn qualified_column_inputs() -> Vec<(&'static str, Vec<u8>)> {
     let columns = vec!["q.id".to_owned(), "total".to_owned()];
     let rows = vec![

@@ -50,7 +50,8 @@ impl Fixture {
         request.resources.max_parallelism = Some("1".into());
         request.input_uri = Some(path.display().to_string());
         request.input_format = Some("parquet".into());
-        request.sql_statement = Some(format!("SELECT value FROM '{}' WHERE id=2", path.display()));
+        request.sql_statement =
+            Some(format!("SELECT value FROM '{}' WHERE id=2", path.display()).into());
         request.bounded = true;
         request
     }
@@ -133,7 +134,7 @@ fn public_parquet_nested_computation_and_reduction_narrow_bound_scan_columns() {
         ),
     ] {
         let mut request = Fixture::request(&fixture.path());
-        request.sql_statement = Some(sql);
+        request.sql_statement = Some(sql.into());
         let collected = Fixture::prepare(&request)
             .unwrap()
             .collect_jsonl(&CancellationToken::default())
@@ -158,12 +159,15 @@ fn public_parquet_join_demand_keeps_hidden_keys_after_nested_star_binding() {
     let other = fixture.0.join("right.parquet");
     Fixture::write(&other);
     let mut request = Fixture::request(&fixture.path());
-    request.sql_statement = Some(format!(
-        "SELECT SUM(f.value) AS total FROM (SELECT * FROM '{}') AS f \
+    request.sql_statement = Some(
+        format!(
+            "SELECT SUM(f.value) AS total FROM (SELECT * FROM '{}') AS f \
          INNER JOIN (SELECT * FROM '{}') AS d ON f.id=d.id",
-        fixture.path().display(),
-        other.display(),
-    ));
+            fixture.path().display(),
+            other.display(),
+        )
+        .into(),
+    );
     let collected = Fixture::prepare(&request)
         .unwrap()
         .collect_jsonl(&CancellationToken::default())
@@ -184,7 +188,7 @@ fn public_parquet_demand_keeps_unused_fallible_projection_errors() {
         request.sql_statement = Some(format!(
             "SELECT {projection} FROM (SELECT id, CAST(unused AS BIGINT) AS invalid FROM '{}') AS q",
             fixture.path().display(),
-        ));
+        ).into());
         let operation = Fixture::prepare(&request).unwrap();
         assert!(
             operation

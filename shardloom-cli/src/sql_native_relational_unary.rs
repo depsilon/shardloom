@@ -15,9 +15,15 @@ pub(super) fn resolve(
     if let Some(weight) = &mut request.sample_weight_column {
         column(weight, input)?;
     }
+    let selector = request.uses_unary_field_selector();
     if let Some(melt) = &mut request.melt_projection {
-        for name in melt.id_columns.iter_mut().chain(&mut melt.value_columns) {
+        for name in &mut melt.id_columns {
             column(name, input)?;
+        }
+        if !selector {
+            for name in &mut melt.value_columns {
+                column(name, input)?;
+            }
         }
     }
     if let Some(rolling) = &mut request.rolling_window {
@@ -34,7 +40,9 @@ pub(super) fn resolve(
             column(name, input)?;
         }
     }
-    if let Some(expressions) = &mut request.expression_projection {
+    // The all-fields selector binds to the exact same input schema as a
+    // typed unary declaration, including fields produced by preceding stages.
+    if !selector && let Some(expressions) = &mut request.expression_projection {
         for rewrite in &mut expressions.rewrites {
             match rewrite {
                 Rewrite::RowNumber { .. } => {} // This declares an output name.

@@ -6,7 +6,7 @@ use super::execute_write_controlled;
 use super::{
     CommandStatus, ExitCode, HandleUse, OutputFormat, PublicWorkflowRoutePlan,
     PublicWorkflowRouteRequest, ShardLoomError, append_execution, emit, emit_error,
-    execute_collect, execution_attachment_fields, is_write_request, sources,
+    execute_collect, execution_attachment_fields, sources,
 };
 use crate::python_batch_protocol::Transport;
 
@@ -35,29 +35,16 @@ fn execute(
     float_policy: shardloom_core::FloatPolicy,
     recursion_limit: shardloom_core::RecursionLimit,
 ) -> Result<(), ShardLoomError> {
-    if transport.stream_results && is_write_request(request) {
+    if transport.stream_results && plan.action.targets().is_some() {
         return Err(ShardLoomError::InvalidOperation(
             "batch result consumption and a file sink must be separate requests".into(),
         ));
     }
-    let statement = request.sql_statement.as_deref().ok_or_else(|| {
-        ShardLoomError::InvalidOperation("native batch SQL declaration is absent".into())
-    })?;
     let cancellation = transport.cancellation.clone();
     cancellation.check()?;
-    #[cfg(feature = "vortex-write")]
-    if is_write_request(request) {
-        shardloom_vortex::local_primitives::output_fanout::preflight_targets(
-            &write_targets(request)?
-                .into_iter()
-                .map(|target| (target.path, target.format))
-                .collect::<Vec<_>>(),
-            request.allow_overwrite,
-        )?;
-    }
+    super::super::workflow_outputs::preflight(plan, request)?;
     let adapter = std::cell::RefCell::new(&mut *transport);
     let (operation, normalized) = sources::prepare_with_input_adapter_and_policies(
-        statement,
         request,
         |session| adapter.borrow_mut().start_reader(session),
         |uri, input, session| adapter.borrow_mut().build_source(uri, input, session),
@@ -79,26 +66,23 @@ fn execute(
     let mut fields = execution_attachment_fields("run", request, plan);
     fields.extend(adapter_fields(transport, normalized));
     cancellation.check()?;
-    if is_write_request(request) {
-        #[cfg(feature = "vortex-write")]
+    #[cfg(feature = "vortex-write")]
+    if let Some(targets) = plan.action.targets() {
         return execute_write_controlled(
-            request,
+            targets,
+            request.allow_overwrite,
             OutputFormat::Json,
             &operation,
-            fields,
+            fields.into(),
             HandleUse::ONCE,
             &cancellation,
         );
-        #[cfg(not(feature = "vortex-write"))]
-        return Err(ShardLoomError::InvalidOperation(
-            "native writers require vortex-write".into(),
-        ));
     }
     if !transport.stream_results {
         return execute_collect(
             OutputFormat::Json,
             &operation,
-            fields,
+            fields.into(),
             HandleUse::ONCE,
             &cancellation,
         );
@@ -238,39 +222,28 @@ fn finish_streaming_execution(
         fields.extend(adapter_fields(&transport.borrow(), normalized));
         fields
     };
-    if is_write_request(request) {
-        #[cfg(feature = "vortex-write")]
-        {
-            let targets = write_targets(request)?;
-            let result = execution.write_many_controlled(
-                &targets
-                    .iter()
-                    .map(|target| (target.path.clone(), target.format))
-                    .collect::<Vec<_>>(),
-                request.allow_overwrite,
-                cancellation,
-            )?;
-            let mut fields = completed_fields();
-            let primary =
-                super::append_written_fanout(&mut fields, &targets, result, HandleUse::ONCE);
-            emit(
-                "run",
-                OutputFormat::Json,
-                CommandStatus::Success,
-                "native relational write".into(),
-                format!(
-                    "wrote {} rows to {}",
-                    primary.rows_written, primary.output_path
-                ),
-                primary.diagnostics,
-                fields,
-            );
-            return Ok(());
-        }
-        #[cfg(not(feature = "vortex-write"))]
-        return Err(ShardLoomError::InvalidOperation(
-            "native writers require vortex-write".into(),
-        ));
+    #[cfg(feature = "vortex-write")]
+    if let Some(targets) = plan.action.targets() {
+        let result = execution.write_many_controlled(
+            &super::super::workflow_outputs::writer_targets(targets),
+            request.allow_overwrite,
+            cancellation,
+        )?;
+        let mut fields = completed_fields();
+        let primary = super::append_written_fanout(&mut fields, targets, result, HandleUse::ONCE);
+        emit(
+            "run",
+            OutputFormat::Json,
+            CommandStatus::Success,
+            "native relational write".into(),
+            format!(
+                "wrote {} rows to {}",
+                primary.rows_written, primary.output_path
+            ),
+            primary.diagnostics,
+            fields,
+        );
+        return Ok(());
     }
     if !stream_results {
         let result = execution.collect_jsonl(cancellation)?;
@@ -305,18 +278,6 @@ fn finish_streaming_execution(
     };
     emit_batches(completed_fields(), &result, &transport.borrow());
     Ok(())
-}
-
-#[cfg(feature = "vortex-write")]
-fn write_targets(
-    request: &PublicWorkflowRouteRequest,
-) -> Result<Vec<super::super::NativeVortexPrimitiveRowExportTarget>, ShardLoomError> {
-    super::native_vortex_primitive_row_export_targets(request, "run").map_err(|blocked| {
-        ShardLoomError::InvalidOperation(format!(
-            "{}: {:?}",
-            blocked.blocker_reason, blocked.diagnostics
-        ))
-    })
 }
 
 fn emit_batches(

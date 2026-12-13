@@ -85,6 +85,7 @@ fn completed(
     );
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn direct_compatibility_source(result: &Value, normalized: usize, first_binding: bool) {
     assert_eq!(
         field(result, "relational_normalized_source_count"),
@@ -103,6 +104,7 @@ fn direct_compatibility_source(result: &Value, normalized: usize, first_binding:
     );
 }
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn assert_no_prepared_artifacts(root: &Path) {
     assert!(
         !root.join(".shardloom/prepared").exists(),

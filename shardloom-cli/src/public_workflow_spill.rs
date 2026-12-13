@@ -2,9 +2,8 @@
 
 use super::{
     CommandStatus, DatasetUri, Diagnostic, DiagnosticCode, PublicVortexPrimitive,
-    PublicWorkflowRoutePlan, PublicWorkflowRouteRequest, ShardLoomError, blocked_route,
-    native_vortex_primitive_arg_for_request, normalized_vortex_primitive,
-    public_workflow_effective_resource_envelope, vortex_primitive_execution,
+    PublicWorkflowRoutePlan, PublicWorkflowRouteRequest, ShardLoomError, WorkflowAction,
+    blocked_route, native_vortex_primitive_input, public_workflow_effective_resource_envelope,
 };
 use shardloom_vortex::{
     VortexAggregateSpillPolicy, VortexQueryPrimitiveRequest, VortexSortSpillPolicy,
@@ -29,6 +28,15 @@ impl Options {
         // Construction validates values without probing or creating the path.
         options.relational()?;
         Ok(options)
+    }
+
+    pub(super) fn validate_budget(&self, budget: u64) -> Result<(), ShardLoomError> {
+        if self.buffer_bytes > budget {
+            return Err(invalid(
+                "spill buffer_bytes exceeds the declared query memory budget",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn relational(
@@ -129,46 +137,34 @@ fn validate(
             "spill requires vortex-local-primitives, vortex-write and Unix file identity",
         ));
     }
-    let budget = public_workflow_effective_resource_envelope(request)?.memory_bytes();
-    if options.buffer_bytes > budget {
-        return Err(invalid(
-            "spill buffer_bytes exceeds the declared query memory budget",
-        ));
-    }
-    match plan.route_id {
-        // The nested native route has already validated the same spill options.
-        "local_file_prepare_once_first_query" => return Ok(()),
-        "native_vortex_relational_collect" | "native_vortex_relational_write" =>
-        {
+    options
+        .validate_budget(public_workflow_effective_resource_envelope(request)?.memory_bytes())?;
+    let primitive = match plan.action {
+        // The prepared action already checked the same spill options.
+        WorkflowAction::PrepareAndRun(_) => return Ok(()),
+        WorkflowAction::RelationalCollect | WorkflowAction::RelationalWrite(_) => {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             if !super::uses_primitive_source_demand(request) {
                 return Ok(());
             }
+            super::normalized_vortex_primitive(request)
         }
-        "native_vortex_sort_rows"
-        | "native_vortex_aggregate"
-        | "native_vortex_primitive_row_export" => {}
+        WorkflowAction::Primitive(kind) | WorkflowAction::Export(kind, _) => Some(kind),
         _ => {
             return Err(invalid(
                 "this public route has no admitted native spill contract",
             ));
         }
-    }
-    // A primitive carries the same explicit permission on every source format.
-    // In particular, reject two owners before opening a compatibility input.
-    let primitive = normalized_vortex_primitive(request)
-        .filter(|primitive| {
-            matches!(
-                primitive,
-                PublicVortexPrimitive::SortRows | PublicVortexPrimitive::Aggregate
-            )
-        })
-        .ok_or_else(|| invalid("this native provider has no admitted spill contract"))?;
-    let arg = native_vortex_primitive_arg_for_request(request, primitive)?;
-    let mut typed = vortex_primitive_execution::parse_vortex_primitive_request(
-        DatasetUri::new("public-spill-validation.vortex")?,
-        &arg,
-    )?;
+    };
+    let Some(primitive @ (PublicVortexPrimitive::SortRows | PublicVortexPrimitive::Aggregate)) =
+        primitive
+    else {
+        return Err(invalid(
+            "this native provider has no admitted spill contract",
+        ));
+    };
+    let mut typed = native_vortex_primitive_input(request, primitive)?
+        .bind(DatasetUri::new("public-spill-validation.vortex")?)?;
     options.attach(&mut typed)
 }
 
@@ -239,8 +235,8 @@ mod tests {
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     #[test]
     fn public_spill_keeps_specialized_provider_and_denies_duplicate_permission() {
-        use super::super::{effective_public_workflow_request, plan_public_workflow_route};
-        let request = PublicWorkflowRouteRequest::parse(
+        use super::super::plan_public_workflow_route;
+        let mut request = PublicWorkflowRouteRequest::parse(
             [
                 "dataframe",
                 "--input",
@@ -264,7 +260,6 @@ mod tests {
             .map(str::to_owned),
         )
         .unwrap();
-        let mut request = effective_public_workflow_request(&request);
         request.spill = Some(options());
         let route = plan_public_workflow_route(&request);
         assert_eq!(
@@ -273,15 +268,11 @@ mod tests {
             "{:?}",
             route.diagnostics
         );
-        assert_eq!(route.route_id, "native_vortex_sort_rows");
-        let arg =
-            native_vortex_primitive_arg_for_request(&request, PublicVortexPrimitive::SortRows)
-                .unwrap();
-        let mut typed = vortex_primitive_execution::parse_vortex_primitive_request(
-            DatasetUri::new("/not-created/source.vortex").unwrap(),
-            &arg,
-        )
-        .unwrap();
+        assert_eq!(route.route_id(), "native_vortex_sort_rows");
+        let mut typed = native_vortex_primitive_input(&request, PublicVortexPrimitive::SortRows)
+            .unwrap()
+            .bind(DatasetUri::new("/not-created/source.vortex").unwrap())
+            .unwrap();
         attach(&request, &mut typed).unwrap();
         assert_eq!(
             typed
@@ -306,15 +297,11 @@ mod tests {
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     #[test]
     fn public_spill_relational_inspection_and_unsupported_routes_have_no_file_effects() {
-        use super::super::{
-            effective_public_workflow_request, execution_attachment_fields,
-            plan_public_workflow_route, route_fields,
-        };
-        let request = PublicWorkflowRouteRequest::parse([
+        use super::super::{execution_attachment_fields, plan_public_workflow_route, route_fields};
+        let mut request = PublicWorkflowRouteRequest::parse([
             "sql", "--sql", "SELECT identifier FROM (SELECT identifier FROM '/not-created/source.vortex') AS derived ORDER BY identifier NULLS LAST",
             "--bounded", "true", "--memory-gb", "1", "--max-parallelism", "7",
         ].into_iter().map(str::to_owned)).unwrap();
-        let mut request = effective_public_workflow_request(&request);
         request.spill = Some(options());
         let route = plan_public_workflow_route(&request);
         assert_eq!(
@@ -323,7 +310,7 @@ mod tests {
             "{:?}",
             route.diagnostics
         );
-        assert_eq!(route.route_id, "native_vortex_relational_collect");
+        assert_eq!(route.route_id(), "native_vortex_relational_collect");
         let fields = route_fields(&request, &route);
         assert!(fields.contains(&("public_workflow_spill_requested".into(), "true".into())));
         assert!(fields.contains(&("memory_gb".into(), "1".into())));

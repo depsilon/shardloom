@@ -16,10 +16,7 @@ use std::{
 mod complete_result;
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-use std::path::Path;
-
-#[cfg(feature = "universal-format-io")]
-use std::{fs::File, sync::Arc};
+use std::{fs::File, path::Path, sync::Arc};
 
 static UNIQUE_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -2006,7 +2003,7 @@ fn vortex_prepare_preserves_columnar_source_state_for_all_structured_formats() {
     }
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn write_parquet_smoke_source(path: &std::path::Path) {
     use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringArray};
     use arrow_schema::{DataType, Field, Schema};
@@ -2060,7 +2057,7 @@ fn write_parquet_vortex_ingest_source(path: &std::path::Path) {
     writer.close().expect("close parquet writer");
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn write_arrow_ipc_smoke_source(path: &std::path::Path) {
     let batch = arrow_smoke_batch();
     let file = File::create(path).expect("create arrow ipc source");
@@ -2070,7 +2067,7 @@ fn write_arrow_ipc_smoke_source(path: &std::path::Path) {
     writer.finish().expect("finish arrow ipc writer");
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn write_arrow_ipc_stream_smoke_source(path: &std::path::Path) {
     let batch = arrow_smoke_batch();
     let file = File::create(path).expect("create arrow ipc stream source");
@@ -2080,7 +2077,7 @@ fn write_arrow_ipc_stream_smoke_source(path: &std::path::Path) {
     writer.finish().expect("finish arrow ipc stream writer");
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn arrow_smoke_batch() -> arrow_array::RecordBatch {
     use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringArray};
     use arrow_schema::{DataType, Field, Schema};
@@ -2103,7 +2100,7 @@ fn arrow_smoke_batch() -> arrow_array::RecordBatch {
     .expect("record batch")
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn write_avro_smoke_source(path: &std::path::Path) {
     use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringArray};
     use arrow_avro::writer::AvroWriter;
@@ -2131,7 +2128,7 @@ fn write_avro_smoke_source(path: &std::path::Path) {
     writer.finish().expect("finish avro writer");
 }
 
-#[cfg(feature = "universal-format-io")]
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 fn write_orc_smoke_source(path: &std::path::Path) {
     use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringArray};
     use arrow_schema::{DataType, Field, Schema};
