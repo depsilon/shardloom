@@ -140,6 +140,44 @@ checks passed. These are
 correctness fixtures, separate from the 13 declines in the frozen
 comparison. The later change has no timing result.
 
+### Retaining the same ordered rows
+
+In the December 13 comparison the five-million-row Arrow IPC and Vortex
+top-k requests each validated 5,000,000 rows in 2,442 batches and copied
+75,702 rows into retained ordering buffers. That is 31 per batch.
+The counters alone do not show how often the winners changed.
+
+A [public test](../../python/tests/test_native_shared_provider_binding.py)
+makes the answer unambiguous. All 8,192 rows have the same ordering key
+and distinct payloads. `ORDER BY score NULLS LAST LIMIT 3 OFFSET 1`
+must keep the first four input positions and return the last three of
+those. All five interfaces return the same three payloads and validate
+the same number of rows before and after the change.
+
+| Format | Retention copies before → after | Rows copied before → after | Rows validated |
+| --- | ---: | ---: | ---: |
+| Arrow IPC | 16 → 1 | 64 → 4 | 8,192 |
+| Vortex | 16 → 1 | 64 → 4 | 8,192 |
+| Parquet | 17 → 2 | 68 → 8 | 8,192 |
+
+Parquet admits a separate read of the winning payload group on this
+fixture. It copies four key and position rows, then four payload rows.
+IPC and Vortex use the same bounded ordering operator on complete records.
+The [shared owner](../../shardloom-vortex/src/local_primitive_relational_transform.rs)
+now records validation and actual copies for both. No format gained an
+extra execution route.
+
+The [operator](../../shardloom-vortex/src/local_primitives/native_relational_sort_streaming.rs)
+first validates the incoming payload and keys and computes the stable
+prefix. The [retained table](../../shardloom-vortex/src/local_primitives/native_relational_batch.rs)
+can drop the incoming batch when the previous prefix is one owned batch
+and its complete ordinal sequence is unchanged. Equal keys alone cannot
+prove this. A [later winner](../../shardloom-vortex/src/local_primitive_relational_batch_order_prefix_tests.rs)
+forces another copy. Pending small batches keep the existing compaction
+rule. Late payload failures, ties, source release, cancellation and spill
+retain their existing contracts. These are work counts. The change has
+no new timing result.
+
 ### Exact SQL literals and delimited input
 
 The [admitted semantics matrix](../../scripts/check_admitted_semantics_matrix.py)

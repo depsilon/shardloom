@@ -17,6 +17,13 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Bounded ordering on public requests, December 13**
+  — The [retained prefix](native-request-optimization-coverage-2026-12-12.md#retaining-the-same-ordered-rows)
+  now survives unchanged winners. All 15 public controls validate 8,192
+  rows each. The source still releases every input batch. A new winner
+  forces a second copy in the native control. Ranked reads and ordinary
+  records now count copies and validated rows through the same owner.
+
 - [x] **Prepared Vortex match inputs, December 13**
   — The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)
   passed all 489 requests. The 34 prepared joins narrowed their fact

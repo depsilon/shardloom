@@ -297,21 +297,13 @@ impl RankedConsumer for Consumer<'_, '_> {
         }
         let ranked = record(&self.rank_spec.fields, columns, input.len())?;
         let rows = ranked.len() as u64;
-        let copied = self
-            .rank
-            .as_mut()
-            .ok_or_else(|| failed("ranking already completed"))?
-            .build(ranked, context)?;
-        self.metrics
-            .record_ordering_copy(copied.rows, copied.buffer_bytes)?;
-        add(&self.metrics.ordering_prefix_batches, 1)?;
-        add(&self.metrics.ordering_prefix_rows_validated, rows)?;
-        self.metrics.ordering_prefix_peak_retained_buffer_bytes.set(
-            self.metrics
-                .ordering_prefix_peak_retained_buffer_bytes
-                .get()
-                .max(copied.retained_buffer_bytes),
-        );
+        self.metrics.build_ordering_prefix(
+            self.rank
+                .as_mut()
+                .ok_or_else(|| failed("ranking already completed"))?,
+            ranked,
+            context,
+        )?;
         add(&self.metrics.scans_started, 1)?;
         add(&self.metrics.data_scans, u64::from(!array.is_empty()))?;
         add(&self.metrics.scan_batches, 1)?;

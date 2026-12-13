@@ -376,6 +376,20 @@ impl Table {
         Ok(start..end)
     }
 
+    /// An owned batch followed by one temporary input can keep its exact
+    /// prefix without gathering. Compare source positions, never key values.
+    pub(super) fn retain_first_if_unchanged(&mut self, selected: &[usize]) -> bool {
+        let [_, incoming] = self.segments.values.as_slice() else {
+            return false;
+        };
+        if incoming.start != selected.len() || selected.iter().copied().ne(0..incoming.start) {
+            return false;
+        }
+        self.rows = incoming.start;
+        self.segments.values.pop();
+        true
+    }
+
     fn locate(&self, row: usize) -> Result<(usize, usize)> {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.row_location_searches += 1);

@@ -66,18 +66,7 @@ impl<'a> StreamingPrefix<'a> {
         } else {
             native_payload::validate_record(&array, &self.sort.spec.fields, context)?;
             self.sort.build(array, context)?;
-            let ordinals = self.sort.ordered_prefix(context, Some(self.cap))?;
-            let copied = ordinals.values.len();
-            let retained = (copied != 0)
-                .then(|| self.sort.gather_rows(&ordinals.values, context))
-                .transpose()?;
-            let bytes = retained.as_ref().map_or(0, ArrayRef::nbytes);
-            self.sort = Sort::new(self.sort.spec, context.memory())?;
-            self.retained_buffer_bytes = bytes;
-            if let Some(retained) = retained {
-                self.sort.build(retained, context)?;
-            }
-            (copied, bytes)
+            self.compact(context)?
         };
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
@@ -99,6 +88,26 @@ impl<'a> StreamingPrefix<'a> {
             buffer_bytes,
             retained_buffer_bytes: self.retained_buffer_bytes,
         })
+    }
+
+    fn compact(&mut self, context: &NativeExecutionContext<'_>) -> Result<(usize, u64)> {
+        let ordinals = self.sort.ordered_prefix(context, Some(self.cap))?;
+        // Payload and keys have already been validated, even for losers.
+        // Drop the incoming owner before requesting the next batch.
+        if self.sort.table.retain_first_if_unchanged(&ordinals.values) {
+            return Ok((0, 0));
+        }
+        let copied = ordinals.values.len();
+        let retained = (copied != 0)
+            .then(|| self.sort.gather_rows(&ordinals.values, context))
+            .transpose()?;
+        let bytes = retained.as_ref().map_or(0, ArrayRef::nbytes);
+        self.sort = Sort::new(self.sort.spec, context.memory())?;
+        self.retained_buffer_bytes = bytes;
+        if let Some(retained) = retained {
+            self.sort.build(retained, context)?;
+        }
+        Ok((copied, bytes))
     }
 
     pub(in crate::local_primitives) fn finish(
