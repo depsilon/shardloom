@@ -59,6 +59,10 @@ class NativeSourceSchemaTests(unittest.TestCase):
         return cls.sl.context(transport=transport, binary=binary, memory_bytes=128 << 20, max_parallelism=2)
 
     def test_delimited_text_keys_and_decimal_tokens_keep_their_spelling(self):
+        from decimal import Decimal
+
+        from shardloom.errors import ShardLoomCommandError
+
         for ext, sep in (("csv", ","), ("tsv", "\t")):
             path = self.root / f"keys.{ext}"
             path.write_text(
@@ -79,6 +83,26 @@ class NativeSourceSchemaTests(unittest.TestCase):
                     ).collect(check=True)
                     self.assertFalse(matched.fallback_attempted)
                     self.assertEqual(matched.to_rows(), ({"id": 1, "code": "0001"},))
+                    amount = self.sl.col("amount").try_cast("decimal128(24,2)")
+                    for predicate, ids in (
+                        (amount == "9007199254740993.01", (1,)),
+                        (amount == Decimal("9007199254740993.02"), (2,)),
+                        (amount >= 10, (1, 2)),
+                        (self.sl.col("code").cast("binary") == "0001", (1, 4)),
+                    ):
+                        with self.subTest(predicate=predicate.sql):
+                            result = frame.filter(predicate).select("id").sort("id").collect(check=True)
+                            self.assertFalse(result.fallback_attempted)
+                            self.assertEqual(result.to_rows(), tuple({"id": i} for i in ids))
+                    for predicate, reason in (
+                        (amount >= 10.0, "explicit lossless cast"),
+                        (amount == self.sl.col("code"), "explicit lossless cast"),
+                        (amount == "1.000", "fractional digits"),
+                    ):
+                        with self.subTest(predicate=predicate.sql):
+                            with self.assertRaisesRegex(ShardLoomCommandError, reason) as caught:
+                                frame.filter(predicate).collect(check=True)
+                            self.assertFalse(caught.exception.envelope.fallback.attempted)
 
     def test_replacement_preserves_unmentioned_columns_and_order(self):
         for transport in ("native", "subprocess"):

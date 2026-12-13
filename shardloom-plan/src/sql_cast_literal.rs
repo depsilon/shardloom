@@ -7,7 +7,9 @@ use super::{
     Diagnostic, LogicalDType, LogicalExpr, Result, ScalarValue, SqlExpr, SqlUnaryOp, SqlValue,
     unsupported_diag, unsupported_sql_error,
 };
-use shardloom_core::expression::{decimal128_dtype_parts, parse_decimal128_text};
+use shardloom_core::expression::{
+    ComparisonLiteral, decimal128_dtype_parts, parse_decimal128_text,
+};
 use std::borrow::Cow;
 
 // Visit only parentheses and signs. In particular, -(1.2) has a unary
@@ -115,21 +117,30 @@ pub(super) fn comparison(
     let LogicalExpr::Cast { target_dtype, .. } = peer else {
         return Ok(());
     };
-    if target_dtype == "binary"
-        && let LogicalExpr::Literal(ScalarValue::Utf8(text)) = operand
+    let target = match target_dtype.as_str() {
+        "binary" => LogicalDType::Binary,
+        name if name.starts_with("decimal128(") => LogicalDType::Extension(target_dtype.clone()),
+        _ => return Ok(()),
+    };
+    let parsed = if let LogicalExpr::Literal(value) = operand
+        && let Some(literal) = ComparisonLiteral::for_cast(&target, value)
     {
-        *operand = LogicalExpr::Literal(ScalarValue::Binary(std::mem::take(text).into_bytes()));
-    } else if let Some((precision, scale)) = decimal(target_dtype) {
-        let parsed = if let LogicalExpr::Literal(ScalarValue::Utf8(text)) = operand {
-            decimal_comparison_literal(text, true, precision, scale)
-        } else if let Some(text) = number(raw) {
-            decimal_comparison_literal(&text, false, precision, scale)
-        } else {
-            return Ok(());
-        };
-        *operand = LogicalExpr::Literal(parsed.inspect_err(|error| {
-            diagnostics.push(unsupported_diag("sql.decimal_literal", &error.to_string()));
-        })?);
-    }
+        literal.resolve().map_err(|reason| {
+            unsupported_sql_error(&format!(
+                "CAST predicate literal cannot be cast to {target_dtype}: {reason}"
+            ))
+        })
+    } else if let Some((precision, scale)) = decimal128_dtype_parts(&target)
+        && let Some(text) = number(raw)
+    {
+        // A SQL number may have already become a rounded float or a unary
+        // expression. Only the parser can still supply its original digits.
+        decimal_comparison_literal(&text, false, precision, scale)
+    } else {
+        return Ok(());
+    };
+    *operand = LogicalExpr::Literal(parsed.inspect_err(|error| {
+        diagnostics.push(unsupported_diag("sql.decimal_literal", &error.to_string()));
+    })?);
     Ok(())
 }

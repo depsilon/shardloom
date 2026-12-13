@@ -1016,6 +1016,15 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
             str(sl.col("amount").try_cast("numeric(10, 2)")),
             "TRY_CAST(amount AS decimal128(10,2))",
         )
+        amount = sl.col("amount").try_cast("numeric(10, 2)")
+        for condition in (
+            amount >= 1.0, amount.between(1.0, 2), amount.is_distinct_from(1.0),
+            amount.isin(1.0, None), amount.not_in(1.0, None),
+        ):
+            self.assertIn("CAST(1.0 AS float64)", str(condition))
+        self.assertEqual(str(sl.col("amount") >= 1.0), "amount >= 1.0")
+        with self.assertRaises(TypeError):
+            amount.isin(sl.col("x"))
         self.assertEqual(
             str(sl.try_cast(sl.col("raw_amount"), "int64") == 42),
             "TRY_CAST(raw_amount AS int64) = 42",

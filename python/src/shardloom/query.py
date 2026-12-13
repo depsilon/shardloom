@@ -346,6 +346,7 @@ class ColumnExpression:
     source_bindings: tuple[WorkflowSource, ...] = ()
     resource_limits: ExecutionResourceLimits | None = None
     _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
+    _cast_target: str = field(default="", init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
         return self.sql
@@ -447,12 +448,18 @@ class ColumnExpression:
     def __ge__(self, value: object) -> PredicateExpression:
         return self._compare(">=", value)
 
+    def _comparison_literal(self, value: object, *, nullable: bool = False) -> str:
+        if value is None and nullable:
+            return "NULL"
+        text = _sql_literal(value)
+        # An untyped SQL number opposite a decimal cast supplies exact digits.
+        # A Python float has already been rounded. Carry its type over the wire.
+        if isinstance(value, float) and self._cast_target.startswith("decimal128("):
+            return f"CAST({text} AS float64)"
+        return text
+
     def _compare(self, operator: str, value: object) -> PredicateExpression:
-        rhs = (
-            _parenthesize_numeric_operand(value.sql)
-            if isinstance(value, ColumnExpression)
-            else _sql_literal(value)
-        )
+        rhs = self._comparison_rhs(value)
         result = PredicateExpression(
             f"{self.sql} {operator} {rhs}", _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
@@ -575,7 +582,7 @@ class ColumnExpression:
         """Return a scoped SQL `IS DISTINCT FROM` null-safe comparison."""
 
         return PredicateExpression(
-            f"{self.sql} IS DISTINCT FROM {self._null_safe_comparison_rhs(value)}",
+            f"{self.sql} IS DISTINCT FROM {self._comparison_rhs(value, nullable=True)}",
             _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
         )
@@ -584,18 +591,16 @@ class ColumnExpression:
         """Return a scoped SQL `IS NOT DISTINCT FROM` null-safe comparison."""
 
         return PredicateExpression(
-            f"{self.sql} IS NOT DISTINCT FROM {self._null_safe_comparison_rhs(value)}",
+            f"{self.sql} IS NOT DISTINCT FROM {self._comparison_rhs(value, nullable=True)}",
             _predicate_sources(self, value),
             resource_limits=_predicate_limits(self, value),
         )
 
-    def _null_safe_comparison_rhs(self, value: object) -> str:
-        if value is None:
-            return "NULL"
+    def _comparison_rhs(self, value: object, *, nullable: bool = False) -> str:
         return (
             _parenthesize_numeric_operand(value.sql)
             if isinstance(value, ColumnExpression)
-            else _sql_literal(value)
+            else self._comparison_literal(value, nullable=nullable)
         )
 
     def is_true(self) -> PredicateExpression:
@@ -828,9 +833,15 @@ class ColumnExpression:
     def isin(self, *values: object) -> PredicateExpression:
         """Return a scoped bounded `IN (...)` predicate."""
 
-        normalized = _normalize_in_values(values)
-        joined = ",".join(_sql_in_literal(value) for value in normalized)
-        return PredicateExpression(f"{self.sql} IN ({joined})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._membership("IN", values)
+
+    def _membership(self, operator: str, values: tuple[object, ...]) -> PredicateExpression:
+        joined = ",".join(
+            self._comparison_literal(value, nullable=True) for value in _normalize_in_values(values)
+        )
+        return PredicateExpression(
+            f"{self.sql} {operator} ({joined})", self.source_bindings, resource_limits=self.resource_limits,
+        )
 
     def isin_source(
         self,
@@ -930,9 +941,7 @@ class ColumnExpression:
     def not_in(self, *values: object) -> PredicateExpression:
         """Return a scoped bounded `NOT IN (...)` predicate."""
 
-        normalized = _normalize_in_values(values)
-        joined = ",".join(_sql_in_literal(value) for value in normalized)
-        return PredicateExpression(f"{self.sql} NOT IN ({joined})", self.source_bindings, resource_limits=self.resource_limits)
+        return self._membership("NOT IN", values)
 
     def not_in_source(
         self,
@@ -973,7 +982,7 @@ class ColumnExpression:
         """
 
         return PredicateExpression(
-            f"({self.sql} >= {_sql_literal(lower)} AND {self.sql} <= {_sql_literal(upper)})",
+            f"({self.sql} >= {self._comparison_literal(lower)} AND {self.sql} <= {self._comparison_literal(upper)})",
             _predicate_sources(self, lower, upper),
             resource_limits=_predicate_limits(self, lower, upper),
         )
@@ -991,8 +1000,12 @@ class ColumnExpression:
     def _cast(self, dtype, *, tolerant):
         normalized_dtype = _normalize_cast_dtype(dtype)
         function = "TRY_CAST" if tolerant else "CAST"
+        result = ColumnExpression(
+            f"{function}({self.sql} AS {normalized_dtype})", self.source_bindings, self.resource_limits,
+        )
+        object.__setattr__(result, "_cast_target", normalized_dtype)
         return _deferred.attach(
-            ColumnExpression(f"{function}({self.sql} AS {normalized_dtype})", self.source_bindings, self.resource_limits),
+            result,
             _deferred.compose(_operator.methodcaller("cast", normalized_dtype, tolerant=tolerant), self._declaration),
         )
 

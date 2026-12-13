@@ -92,6 +92,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_source_fact_cases import check_owned_and_changed_source
         check_owned_and_changed_source(self)
 
+    def test_cast_comparison_literals_match_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_cast_comparisons
+        else:
+            from native_optimization_breadth_cases import check_cast_comparisons
+        check_cast_comparisons(self)
+
     def test_multi_window_compositions_match_all_surfaces_and_formats(self):
         if __package__:
             from .native_optimization_breadth_cases import check_multi_window_compositions

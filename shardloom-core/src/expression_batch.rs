@@ -395,8 +395,15 @@ fn eval_batch_inner(
             eval_binary_batch(&left_col, *op, &right_col, float_policy)
         }
         ExpressionKind::Compare { left, op, right } => {
-            let left_col = eval_batch_inner(left, batch, float_policy)?;
-            let right_col = eval_batch_inner(right, batch, float_policy)?;
+            let operand = |input: &Expression, peer: &Expression| {
+                if let Some(value) = input.eval_comparison_literal(peer)? {
+                    Ok(eval_literal_batch(&value, rows))
+                } else {
+                    eval_batch_inner(input, batch, float_policy)
+                }
+            };
+            let left_col = operand(left, right)?;
+            let right_col = operand(right, left)?;
             eval_compare_batch(&left_col, *op, &right_col, float_policy)
         }
         ExpressionKind::Cast { expr, target_dtype } => {
@@ -1287,6 +1294,71 @@ mod tests {
         } else {
             let actual = batch_res.unwrap().to_scalars();
             assert_eq!(actual, expected, "mismatch for {expr:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_cast_comparisons_bind_only_exact_literals_in_either_order() {
+        use ScalarValue::{Boolean, Null, Utf8};
+        let rows = ["9007199254740993.01", "9007199254740993.02", "東", "1.00"]
+            .map(|text| ExpressionInputRow::from([("x".into(), Utf8(text.into()))]));
+        let batch = ColumnarBatch::from_rows(&rows).unwrap();
+        let decimal = crate::decimal128_dtype(24, 2);
+        let compare = |left, right| {
+            Expression::new(
+                id("cmp"),
+                ExpressionKind::Compare {
+                    left: Box::new(left),
+                    op: ComparisonOp::Eq,
+                    right: Box::new(right),
+                },
+            )
+        };
+        for (dtype, literal, expected) in [
+            (
+                decimal.clone(),
+                Utf8("9007199254740993.01".into()),
+                [Boolean(true), Boolean(false), Null, Boolean(false)],
+            ),
+            (
+                decimal.clone(),
+                ScalarValue::UInt64(1),
+                [Boolean(false), Boolean(false), Null, Boolean(true)],
+            ),
+            (
+                LogicalDType::Binary,
+                Utf8("東".into()),
+                [
+                    Boolean(false),
+                    Boolean(false),
+                    Boolean(true),
+                    Boolean(false),
+                ],
+            ),
+        ] {
+            let cast = Expression::try_cast(id("cast"), col("x"), dtype);
+            for expr in [
+                compare(cast.clone(), lit(literal.clone())),
+                compare(lit(literal), cast),
+            ] {
+                assert_parity(&expr, &rows);
+                assert_eq!(
+                    evaluate_expression_batch(&expr, &batch)
+                        .unwrap()
+                        .to_scalars(),
+                    expected
+                );
+            }
+        }
+        let cast = Expression::try_cast(id("cast"), col("x"), decimal);
+        for rhs in [
+            lit(Utf8("1.000".into())),
+            lit(ScalarValue::Float64(1.0)),
+            col("x"),
+        ] {
+            let expr = compare(cast.clone(), rhs);
+            assert_parity(&expr, &rows);
+            assert!(evaluate_expression_batch(&expr, &batch).is_err());
         }
     }
 
