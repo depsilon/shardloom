@@ -11,6 +11,17 @@ use crate::local_primitives::{
 use std::collections::BTreeSet;
 use vortex::array::dtype::PType;
 
+// The streamed build is detached and validated in full when any batch input
+// participates. The probe never crosses that boundary. Its held file can use
+// the same selected-value proofs as a pair of prepared files.
+fn file_projection(left: &Node, right: &Node, right_owned: bool) -> (bool, bool) {
+    let prepared = prepared_path(left) && prepared_path(right);
+    (
+        prepared || (right_owned && direct_file(left).is_some()),
+        prepared,
+    )
+}
+
 impl Binder<'_> {
     pub(super) fn narrow_join_inputs(
         &mut self,
@@ -18,10 +29,17 @@ impl Binder<'_> {
         right: &mut Node,
         spec: &native::native_relational_join::Spec,
     ) -> Result<()> {
-        let prepared = prepared_path(left) && prepared_path(right);
-        for (side, input, keys) in [
-            (Side::Left, left, &spec.left_keys),
-            (Side::Right, right, &spec.right_keys),
+        let left_owned = self.scan_accepts_source_demand(left);
+        let right_owned = self.scan_accepts_source_demand(right);
+        let (left_file, right_file) = file_projection(left, right, right_owned);
+        for (side, input, keys, can_project) in [
+            (Side::Left, left, &spec.left_keys, left_owned || left_file),
+            (
+                Side::Right,
+                right,
+                &spec.right_keys,
+                right_owned || right_file,
+            ),
         ] {
             let mut needed = keys
                 .iter()
@@ -39,17 +57,14 @@ impl Binder<'_> {
                         }),
                 )
                 .peekable();
-            // Mixed input keeps the original complete build-validation
-            // boundary. Batch ownership is independent of file projection.
-            let owned = self.scan_accepts_source_demand(input);
-            if !prepared && !owned && !matches!(input.kind, NodeKind::Join { .. }) {
+            if !can_project && !matches!(input.kind, NodeKind::Join { .. }) {
                 continue;
             }
             // A join may consume only this side's row population. Keep one
             // already-bound input field for native record ownership and spill.
             // Bind it here so filters/windows keep its real dependencies, while
             // computed projections still control their own input demand.
-            let row_field = if needed.peek().is_none() && (owned || prepared) {
+            let row_field = if needed.peek().is_none() && can_project {
                 self.charge_fields(1)?;
                 input.fields.first().map(|(name, _)| name.clone())
             } else {
@@ -75,7 +90,7 @@ impl Binder<'_> {
         let owned = left_owned && right_owned;
         let left_private = left_owned && (right_owned || provider::single_file(right).is_some());
         let right_private = right_owned && (left_owned || provider::single_file(left).is_some());
-        let prepared = prepared_path(left) && prepared_path(right);
+        let (left_file, right_file) = file_projection(left, right, right_owned);
         let first = (0..spec.fields.len()).find(|&index| spec.retains(index));
         let mut retained = Vec::with_capacity(spec.fields.len());
         for (index, (name, dtype)) in spec.fields.iter().enumerate() {
@@ -104,11 +119,11 @@ impl Binder<'_> {
         for index in 0..spec.columns.len() {
             if !retained[index] {
                 let (side, name) = &spec.columns[index];
-                let (source, private) = match side {
-                    Side::Left => (&**left, left_private),
-                    Side::Right => (&**right, right_private),
+                let (source, private, file) = match side {
+                    Side::Left => (&**left, left_private, left_file),
+                    Side::Right => (&**right, right_private, right_file),
                 };
-                if private || (prepared && self.infallible_file_field(source, name)) {
+                if private || (file && self.infallible_file_field(source, name)) {
                     continue;
                 }
             }

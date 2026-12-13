@@ -2559,8 +2559,14 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         parent = ("limit0+3/sorta_Some(3)/row_number0.d_d_d_/"
                                   "framed.Sum1.a_/group2.Sum/Inner1.3")
                         self.assert_execution_shape(
-                            get, 7, parent + "(filter/file3,batch3)", parent + "(file_projection,batch3)",
+                            get, 7, parent + "(filter/file2,batch3)", parent + "(file_projection,batch3)",
                         )
+                        # The source still filters on active. Only the key and
+                        # region cross the scan boundary into the join.
+                        scan, = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                        self.assertEqual(scan["output_columns"], ["k", "region"])
+                        self.assertIn("active", scan["pushed_predicate_columns"])
+                        self.assertEqual(scan["residual_predicate_columns"], [])
                         # SQL and workflow reuse the typed caller's session.
                         # The frame, typed caller and CLI each open a fresh generation.
                         reused = len(reads) in (2, 3)

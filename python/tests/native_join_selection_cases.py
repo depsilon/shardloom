@@ -52,7 +52,7 @@ def _population(test, left, right, shape):
     ]
 
 
-def _check_work(test, get, encoding, shape, frame, hits):
+def _check_work(test, get, probe, build, shape, frame, hits):
     work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
     duplicate = shape == "duplicates"
     test.assertEqual(work["chains_considered"], 1)
@@ -65,22 +65,29 @@ def _check_work(test, get, encoding, shape, frame, hits):
         test.assertGreater(work["source_batches_direct"], 0)
         test.assertEqual(work["source_batches_declined"], 0)
         test.assertEqual(work["match_rows"], hits)
-    if encoding != "vortex":
+    if probe != "vortex":
         test.assertEqual(int(get("native_source_demand_projected_columns")), 4)
         return
 
     # A projection after the join retains validation of declared text and
     # nested inputs. An explicit output list never declared those inputs.
     fact = {"k", "bucket", "amount"}
-    dimension = {"k"}
     if frame:
         fact.add("label")
-        dimension.add("desc_")
         if shape == "rich":
             fact.add("some_list")
-            dimension.add("extra_list")
+    dimension = {"k"}
+    requested = [fact]
+    if build == "vortex":
+        if frame:
+            dimension.add("desc_")
+            if shape == "rich":
+                dimension.add("extra_list")
+        requested.append(dimension)
+    else:
+        test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
     scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
-    test.assertCountEqual([set(scan["output_columns"]) for scan in scans], [fact, dimension])
+    test.assertCountEqual([set(scan["output_columns"]) for scan in scans], requested)
     if not duplicate:
         test.assertEqual(work["validated_cells"], hits * (len(fact) + len(dimension) - 2))
 
@@ -168,12 +175,13 @@ def check_star(test):
 def check_surfaces(test):
     import shardloom as sl
     relation = test.native.Relation
-    for encoding in ("vortex", "parquet", "arrow"):
+    for probe, build in (("vortex", "vortex"), ("parquet", "parquet"), ("arrow", "arrow"),
+                         ("vortex", "parquet"), ("vortex", "arrow")):
         for shape in ("basic", "rich", "duplicates"):
-            with test.subTest(encoding=encoding, shape=shape), tempfile.TemporaryDirectory() as root, \
+            with test.subTest(probe=probe, build=build, shape=shape), tempfile.TemporaryDirectory() as root, \
                     sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
-                left = Path(root) / f"f.{encoding}"
-                right = Path(root) / f"d.{encoding}"
+                left = Path(root) / f"f.{probe}"
+                right = Path(root) / f"d.{build}"
                 expected = _population(test, left, right, shape)
                 hits = sum(row["hits"] for row in expected)
                 frame = (ctx.read(left).join(ctx.read(right), on="k", how="inner")
@@ -190,7 +198,7 @@ def check_surfaces(test):
                 reports = []
 
                 def check(get):
-                    _check_work(test, get, encoding, shape, not reports, hits)
+                    _check_work(test, get, probe, build, shape, not reports, hits)
                     reports.append(True)
 
                 tables = test.all_surfaces(frame, typed, sql, report_check=check)

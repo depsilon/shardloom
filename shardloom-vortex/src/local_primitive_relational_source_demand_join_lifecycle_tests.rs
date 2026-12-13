@@ -572,6 +572,75 @@ fn prepared_join_payload_mask_cannot_capture_a_later_probe_alias() {
 }
 
 #[test]
+fn mixed_vortex_probe_narrows_only_proved_fields_and_keeps_validation() {
+    let build = ParquetFixture::new();
+    build.corrupt_chunk(0, 2);
+    for (kind, rows) in [
+        (JoinKind::Inner, 2),
+        (JoinKind::Left, 3),
+        (JoinKind::Right, 17),
+        (JoinKind::Full, 18),
+        (JoinKind::LeftSemi, 2),
+        (JoinKind::LeftAnti, 1),
+    ] {
+        let fact = prepared_join_payload_fixture(&[1, 1, 99], &[1., 2., 3.]);
+        let VortexRelationalPlan::Join(mut join) = joined(&build, &build, kind) else {
+            unreachable!()
+        };
+        join.left = fact.scan();
+        let plan = aggregate(VortexRelationalPlan::Join(join), false);
+        let operation = prepare(&[&build], &plan);
+        for _ in 0..2 {
+            let result = operation
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), [json!({"rows": rows})], "{kind:?}");
+            let scans = &result.execution.native_io_certificate.file_scans.contracts;
+            assert_eq!(scans.len(), 1);
+            assert_eq!(
+                scans[0].projected_columns.as_deref().unwrap(),
+                ["n", "text"],
+                "{kind:?}"
+            );
+            assert_eq!(
+                result
+                    .execution
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .columnar_projected_columns,
+                1
+            );
+        }
+    }
+
+    for (bad_key, selected) in [(1, true), (99, false)] {
+        let fact = prepared_join_payload_fixture(&[1, bad_key], &[1., f64::NAN]);
+        let VortexRelationalPlan::Join(mut join) = joined(&build, &build, JoinKind::Inner) else {
+            unreachable!()
+        };
+        join.left = fact.scan();
+        let operation = prepare(
+            &[&build],
+            &aggregate(VortexRelationalPlan::Join(join), false),
+        );
+        let result = operation.collect_jsonl(&CancellationToken::default());
+        if selected {
+            let error = result
+                .err()
+                .expect("hidden matched payload must still fail");
+            assert!(
+                error.to_string().contains("finite declared dtype"),
+                "{error}"
+            );
+            assert_eq!(operation.snapshot().completed_executions, 0);
+        } else {
+            assert_eq!(json_rows(&result.unwrap()), [json!({"rows": 1})]);
+        }
+    }
+}
+
+#[test]
 fn mixed_file_join_narrows_only_the_private_input_and_preserves_hidden_keys() {
     for private_left in [true, false] {
         let private = ParquetFixture::new();
