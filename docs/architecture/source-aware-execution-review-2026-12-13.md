@@ -46,6 +46,15 @@ the first three results of an intervening sort.
 | Ordering, windows and sets | Preserve stable source positions, reuse compatible window state and retain exact keys. One order does not license reuse for a different frame, direction, peer rule or null policy. | Compare memory and spill results, including evictions, equal keys, distinct nulls and a changed prefix. Count copies, lookups and visits separately. |
 | Delivery | One result supplies native batches, consumers and translation sinks under explicit ownership. The [public checks](../../python/tests/test_native_binding.py) also write and reopen real Vortex data. | Close producers before consuming retained values. Check slow consumers, independent errors, and final release. A placeholder artifact proves only the artifact path. Actual Vortex payload checks are separate and do not close CG-3. |
 
+The [SQL binder](../../shardloom-plan/src/sql_binder.rs) borrows the statement
+while binding default names. A caller retaining a public logical plan can
+request its owned text and ordered source list. Execution needs the resolved
+dependencies instead. In a CTE self-join with an expression subquery, the
+[inspection counter](../../shardloom-plan/src/sql_binder_tests.rs) went from
+12 relation visits to zero for that discarded list. The public plan still
+distinguishes a quoted path from an unquoted name and preserves the same
+tree, parameters, projection syntax and diagnostics.
+
 The [declaration tests](../../shardloom-cli/src/sql_native_relational_memory_tests.rs)
 track three references to two generated inputs. Deriving each source identity
 once reduced six derivations to two. Spelling out the default step preserves

@@ -120,6 +120,33 @@ fn unbounded_non_associative_arithmetic_is_rejected_during_binding() {
 }
 
 #[test]
+fn execution_binding_avoids_inspection_work_and_keeps_the_same_tree() {
+    let sql = "  WITH t AS (SELECT id FROM orders WHERE id > :n)
+               SELECT a.id FROM t AS a JOIN t AS b ON a.id = b.id
+               WHERE EXISTS (SELECT id FROM 'orders' AS c WHERE c.id = a.id);  ";
+    let mut route = SqlRoutingSyntax::default();
+    SOURCE_SUMMARY_VISITS.set(0);
+    let (bound, syntax) = bind_sql_declaration(sql, Some(&mut route)).unwrap();
+    assert_eq!(SOURCE_SUMMARY_VISITS.get(), 0);
+    assert!(std::ptr::eq(
+        bound.normalized_sql,
+        sql.trim().trim_end_matches(';')
+    ));
+
+    let (plan, public_syntax) = bind_sql_with_syntax(sql).unwrap();
+    assert!(SOURCE_SUMMARY_VISITS.get() >= 4);
+    assert_eq!(syntax, public_syntax);
+    assert_eq!(BoundSqlPlan::from(bound), plan);
+    assert_eq!(
+        plan.source_refs
+            .iter()
+            .map(|r| (r.reference.as_str(), r.quoted_path))
+            .collect::<Vec<_>>(),
+        [("orders", false), ("t", false), ("orders", true)]
+    );
+}
+
+#[test]
 fn route_syntax_reuses_ast_offsets_and_never_survives_rejection() {
     let mut route = SqlRoutingSyntax::default();
     for (sql, sources, limit) in [

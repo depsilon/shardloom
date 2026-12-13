@@ -144,10 +144,10 @@ fn bind_syntax(
     values: Option<&BTreeMap<String, Expression>>,
     route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
 ) -> NativeResult<NativeSyntax> {
-    use shardloom_plan::sql_binder::{SqlBindErrorKind, bind_sql_for_route};
+    use shardloom_plan::sql_binder::{SqlBindErrorKind, bind_sql_declaration};
     #[cfg(test)]
     SQL_BIND_COUNT.set(SQL_BIND_COUNT.get() + 1);
-    match bind_sql_for_route(raw, route) {
+    match bind_sql_declaration(raw, route) {
         Err(SqlBindErrorKind::AuthoritativeRejection(error)) => return Err(error),
         Ok((bound, syntax)) => {
             if let Some(values) = values {

@@ -25,7 +25,7 @@ use super::{
 };
 use shardloom_core::{BinaryOp, ComparisonOp, ScalarValue, ShardLoomError, UnaryOp};
 use shardloom_plan::sql_binder::{
-    BoundSqlPlan, LogicalAggregateSpec, LogicalCte, LogicalExpr, LogicalJoinType,
+    BoundSqlDeclaration, LogicalAggregateSpec, LogicalCte, LogicalExpr, LogicalJoinType,
     LogicalProjectionItem, LogicalRelation, LogicalSetOp, LogicalSortKey, LogicalWindowSpec,
     expr::parse_core_dtype_label, is_sql_agg_name as is_agg_name,
 };
@@ -92,7 +92,7 @@ pub(super) fn parse_canonical_plan(raw: &str) -> Option<Box<CanonicalPlan>> {
 }
 
 pub(super) fn admit(
-    mut bound: BoundSqlPlan,
+    mut bound: BoundSqlDeclaration<'_>,
     syntax: &shardloom_plan::sql_binder::SqlProjectionSyntax,
 ) -> NativeResult<Option<Box<CanonicalPlan>>> {
     if !rel_supported(&bound.root, &BTreeSet::new())
@@ -108,7 +108,7 @@ pub(super) fn admit(
     };
     if source_names && !syntax.reduction_offsets.is_empty() {
         let mut offsets = syntax.reduction_offsets.iter();
-        bind_measure_names(&mut bound.root, &bound.normalized_sql, &mut offsets)?;
+        bind_measure_names(&mut bound.root, bound.normalized_sql, &mut offsets)?;
         if offsets.next().is_some() {
             return Err(missing_aggregate_name());
         }

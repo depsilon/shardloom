@@ -396,6 +396,31 @@ pub enum LogicalRelation {
     },
 }
 
+/// An admitted statement borrows its spelling only while names are being
+/// resolved. Native declarations walk the tree with their lexical bindings.
+/// Convert to [`BoundSqlPlan`] to retain the text and inspect source spellings.
+#[derive(Debug)]
+pub struct BoundSqlDeclaration<'sql> {
+    pub normalized_sql: &'sql str,
+    pub root: LogicalRelation,
+    pub named_parameters: BTreeSet<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl From<BoundSqlDeclaration<'_>> for BoundSqlPlan {
+    fn from(declaration: BoundSqlDeclaration<'_>) -> Self {
+        let mut source_refs = Vec::new();
+        collect_bound_sources(&declaration.root, &mut source_refs);
+        Self {
+            normalized_sql: declaration.normalized_sql.to_owned(),
+            root: declaration.root,
+            named_parameters: declaration.named_parameters,
+            source_refs,
+            diagnostics: declaration.diagnostics,
+        }
+    }
+}
+
 /// Complete AST-bound logical plan and diagnostics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundSqlPlan {
@@ -1950,8 +1975,21 @@ pub fn bind_sql_with_syntax(
 /// Reports the same syntax and policy errors as [`bind_sql_authoritative`].
 pub fn bind_sql_for_route(
     raw: &str,
-    mut route: Option<&mut SqlRoutingSyntax>,
+    route: Option<&mut SqlRoutingSyntax>,
 ) -> std::result::Result<(BoundSqlPlan, SqlProjectionSyntax), SqlBindErrorKind> {
+    let (declaration, syntax) = bind_sql_declaration(raw, route)?;
+    Ok((declaration.into(), syntax))
+}
+
+/// Bind an executable declaration through the same parser as [`bind_sql_for_route`].
+/// No unscoped source summary is needed to resolve a lexical binding.
+///
+/// # Errors
+/// Reports the same syntax and policy errors as [`bind_sql_authoritative`].
+pub fn bind_sql_declaration<'sql>(
+    raw: &'sql str,
+    mut route: Option<&mut SqlRoutingSyntax>,
+) -> std::result::Result<(BoundSqlDeclaration<'sql>, SqlProjectionSyntax), SqlBindErrorKind> {
     if let Some(route) = route.as_deref_mut() {
         *route = SqlRoutingSyntax::default();
     }
@@ -2001,8 +2039,6 @@ pub fn bind_sql_for_route(
     if !modifiers.tolerances.is_empty() {
         apply_asof_modifiers(&mut root, &modifiers, &mut 0);
     }
-    let mut source_refs = Vec::new();
-    collect_bound_sources(&root, &mut source_refs);
     if !context.projections.positional_names {
         for location in context.reduction_locations {
             let start = index.byte_offset(location).ok_or_else(|| {
@@ -2014,11 +2050,10 @@ pub fn bind_sql_for_route(
         }
     }
     Ok((
-        BoundSqlPlan {
-            normalized_sql: trimmed.to_string(),
+        BoundSqlDeclaration {
+            normalized_sql: trimmed,
             root,
             named_parameters,
-            source_refs,
             diagnostics,
         },
         context.projections,
@@ -2113,7 +2148,14 @@ fn apply_asof_modifiers(rel: &mut LogicalRelation, mods: &StatementModifiers, cu
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static SOURCE_SUMMARY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn collect_bound_sources(rel: &LogicalRelation, out: &mut Vec<SqlSourceRef>) {
+    #[cfg(test)]
+    SOURCE_SUMMARY_VISITS.set(SOURCE_SUMMARY_VISITS.get() + 1);
     match rel {
         LogicalRelation::Source {
             reference,
