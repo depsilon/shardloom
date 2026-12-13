@@ -6705,6 +6705,18 @@ fn parse_selected_order_by(
     parse_order_by(Some(&entries.join(",")))
 }
 
+fn check_order_column<'a>(
+    column: &str,
+    mut prior: impl Iterator<Item = &'a str>,
+) -> Result<(), ShardLoomError> {
+    if prior.any(|name| name == column) {
+        return Err(unsupported_sql_error(
+            "ORDER BY duplicate sort keys are not admitted",
+        ));
+    }
+    Ok(())
+}
+
 fn parse_order_by(raw: Option<&str>) -> Result<Option<ParsedOrderBy>, ShardLoomError> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -6758,14 +6770,10 @@ fn parse_order_by(raw: Option<&str>) -> Result<Option<ParsedOrderBy>, ShardLoomE
             }
         };
         validate_sql_column_ref(column)?;
-        if keys
-            .iter()
-            .any(|existing: &ParsedOrderKey| existing.column == *column)
-        {
-            return Err(unsupported_sql_error(
-                "ORDER BY duplicate sort keys are not admitted",
-            ));
-        }
+        check_order_column(
+            column,
+            keys.iter().map(|key: &ParsedOrderKey| key.column.as_str()),
+        )?;
         keys.push(ParsedOrderKey {
             column: column.clone(),
             direction,

@@ -13,6 +13,7 @@ mod subquery;
 #[path = "sql_canonical_window.rs"]
 mod window;
 
+use super::super::memory_inputs;
 use super::{
     Aggregate, AggregateFunction, ColumnRef, ExprId, Expression, ExpressionKind, Filter, Join,
     JoinColumn, JoinKind, Limit, Lowered, Lowerer, NativeResult, NativeWindowFunction, NullOrder,
@@ -244,6 +245,35 @@ fn cte_references(ctes: &[LogicalCte], body: &LogicalRelation) -> Vec<usize> {
     refs
 }
 
+/// A direct field view adds no work to share. Retaining its entire input
+/// would hide the independent projections and row intervals of its consumers.
+/// Computed definitions still share work, and an explicit choice always wins.
+fn retain_definition(cte: &LogicalCte, references: usize) -> bool {
+    cte.materialized
+        .unwrap_or_else(|| references >= 2 && !is_source_view(&cte.query))
+}
+
+fn is_source_view(rel: &LogicalRelation) -> bool {
+    match rel {
+        LogicalRelation::Source { .. } | LogicalRelation::TableFunction { .. } => true,
+        LogicalRelation::Subquery { input, .. } => is_source_view(input),
+        LogicalRelation::Project {
+            input,
+            items,
+            distinct: false,
+        } => {
+            items.iter().all(|item| match item {
+                LogicalProjectionItem::Wildcard { .. } => true,
+                LogicalProjectionItem::Expr { expr, .. } => {
+                    matches!(expr.as_ref(), LogicalExpr::Column { .. })
+                }
+                LogicalProjectionItem::EditedWildcard(_) => false,
+            }) && is_source_view(input)
+        }
+        _ => false,
+    }
+}
+
 fn with_cte_uses_positional_names(ctes: &[LogicalCte], body: &LogicalRelation) -> bool {
     ctes.iter()
         .zip(cte_references(ctes, body))
@@ -281,7 +311,8 @@ fn rel_output_qualifiers(rel: &LogicalRelation, out: &mut BTreeSet<String>) {
                 out.insert(reference.to_ascii_lowercase());
             }
         }
-        LogicalRelation::Subquery { alias: Some(a), .. } => {
+        LogicalRelation::Subquery { alias: Some(a), .. }
+        | LogicalRelation::TableFunction { alias: Some(a), .. } => {
             out.insert(a.to_ascii_lowercase());
         }
         LogicalRelation::Subquery { input, alias: None }
@@ -402,7 +433,9 @@ fn has_unresolved_outer_qualifier(rel: &LogicalRelation, outer_visible: &BTreeSe
                 .any(|cte| has_unresolved_outer_qualifier(&cte.query, outer_visible))
                 || has_unresolved_outer_qualifier(body, outer_visible)
         }
-        LogicalRelation::TableFunction { .. } => true,
+        LogicalRelation::TableFunction { name, .. } => {
+            memory_inputs::range_function(name).is_none()
+        }
     }
 }
 
@@ -542,9 +575,11 @@ fn rel_supported(rel: &LogicalRelation, forbidden_sources: &BTreeSet<String>) ->
             recursive: false,
             body,
         } => with_cte_supported(ctes, body, forbidden_sources),
+        LogicalRelation::TableFunction { name, .. } => {
+            memory_inputs::range_function(name).is_some()
+        }
         LogicalRelation::Values { .. }
         | LogicalRelation::Unit
-        | LogicalRelation::TableFunction { .. }
         | LogicalRelation::WithCte {
             recursive: true, ..
         } => false,
@@ -987,6 +1022,11 @@ fn inspect_relation(
             &state.bound_lookup,
             state.scalar,
         ),
+        LogicalRelation::TableFunction { name, args, .. } => {
+            let leaf = ParsedRelationLeaf::memory(memory_inputs::bound_range(name, args)?)?;
+            state.dependencies.leaf(leaf, state.scalar);
+            Ok(())
+        }
         LogicalRelation::Subquery { input, .. } => inspect_relation(input, ctes, depth + 1, state),
         LogicalRelation::Filter { input, predicate } => {
             inspect_relation(input, ctes, depth, state)?;
@@ -1059,7 +1099,7 @@ fn inspect_relation(
                 inspect_relation(&cte.query, &inner_ctes, depth + 1, state)?;
                 let index = state
                     .dependencies
-                    .define(parent, cte.materialized.unwrap_or(refs >= 2));
+                    .define(parent, retain_definition(cte, refs));
                 inner_ctes.insert(cte.name.to_ascii_lowercase(), index);
             }
             inspect_relation(body, &inner_ctes, depth, state)
@@ -1279,6 +1319,10 @@ impl CanonicalLowering<'_, '_, '_> {
                 quoted_path,
                 alias,
             } => self.lower_source(reference, *quoted_path, alias.as_deref()),
+            LogicalRelation::TableFunction { name, args, alias } => {
+                let leaf = ParsedRelationLeaf::memory(memory_inputs::bound_range(name, args)?)?;
+                self.lower_leaf(&leaf, alias.as_deref())
+            }
             LogicalRelation::Subquery { input, alias } => {
                 let lowered = self.lower_relation(input)?;
                 Ok(lowered.with_qualifier(alias.as_deref()))
@@ -1419,7 +1463,7 @@ impl CanonicalLowering<'_, '_, '_> {
                 };
             }
             let cte_key = cte.name.to_ascii_lowercase();
-            if cte.materialized.unwrap_or(refs >= 2) {
+            if retain_definition(cte, refs) {
                 cte_rel.plan = Plan::Materialized(Arc::new(cte_rel.plan));
             }
             self.ctes.insert(cte_key, cte_rel);
@@ -1451,11 +1495,19 @@ impl CanonicalLowering<'_, '_, '_> {
             ));
         }
         let leaf = make_relation_leaf(reference, quoted_path)?;
-        let lowered = self.lowerer.scan(&leaf)?;
+        self.lower_leaf(&leaf, qualifier.as_deref())
+    }
+
+    fn lower_leaf(
+        &mut self,
+        leaf: &ParsedRelationLeaf,
+        qualifier: Option<&str>,
+    ) -> NativeResult<ScopedRelation> {
+        let lowered = self.lowerer.scan(leaf)?;
         Ok(ScopedRelation::from_columns(
             lowered.plan,
             lowered.columns,
-            qualifier.as_deref(),
+            qualifier,
         ))
     }
 
@@ -1555,15 +1607,15 @@ impl CanonicalLowering<'_, '_, '_> {
                             saved_entries.len()
                         ))
                     })?;
-                order_keys.push(make_order_key(&saved_entries[idx].internal, key)?);
+                push_order_key(&mut order_keys, &saved_entries[idx].internal, key)?;
             } else if let LogicalExpr::Column { qualifier, name } = &key.expr {
                 let resolved = rel.resolve(qualifier.as_deref(), name)?;
-                order_keys.push(make_order_key(&resolved, key)?);
+                push_order_key(&mut order_keys, &resolved, key)?;
             } else {
                 let hidden = fresh_col(&rel.entries, &mut self.lowerer.serial);
                 let lowered = self.lower_expr(&key.expr, &rel)?;
                 extra_exprs.push((hidden.clone(), lowered));
-                order_keys.push(make_order_key(&hidden, key)?);
+                push_order_key(&mut order_keys, &hidden, key)?;
             }
         }
         let added_extra = !extra_exprs.is_empty() || rel.entries.len() != saved_entries.len();
@@ -1921,7 +1973,7 @@ impl CanonicalLowering<'_, '_, '_> {
         for key in keys {
             let name =
                 self.resolve_sort_key_column(&key.expr, &source, &mut projection, distinct)?;
-            order_keys.push(make_order_key(&name, key)?);
+            push_order_key(&mut order_keys, &name, key)?;
         }
         let ExpandedProjection {
             expressions,
@@ -2965,6 +3017,16 @@ fn allocate_internal_name(
         }
         suffix += 1;
     }
+}
+
+fn push_order_key(
+    keys: &mut Vec<OrderKey>,
+    column: &str,
+    key: &LogicalSortKey,
+) -> NativeResult<()> {
+    super::super::check_order_column(column, keys.iter().map(|key| key.column.as_str()))?;
+    keys.push(make_order_key(column, key)?);
+    Ok(())
 }
 
 fn make_order_key(column: &str, key: &LogicalSortKey) -> NativeResult<OrderKey> {

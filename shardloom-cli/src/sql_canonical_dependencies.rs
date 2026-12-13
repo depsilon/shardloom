@@ -41,7 +41,7 @@ pub(super) struct Summary {
 enum Target {
     Definition(usize),
     Input(usize),
-    File(ParsedRelationLeaf),
+    Leaf(ParsedRelationLeaf),
 }
 
 #[derive(Default)]
@@ -85,10 +85,14 @@ impl Graph {
         } else if !quoted && let Some(&index) = inputs.get(&key) {
             Target::Input(index)
         } else {
-            Target::File(make_relation_leaf(name, quoted)?)
+            Target::Leaf(make_relation_leaf(name, quoted)?)
         };
         self.current.edges.push((target, scalar));
         Ok(())
+    }
+
+    pub(super) fn leaf(&mut self, leaf: ParsedRelationLeaf, scalar: bool) {
+        self.current.edges.push((Target::Leaf(leaf), scalar));
     }
 
     pub(super) fn finish(mut self) -> NativeResult<Summary> {
@@ -116,7 +120,7 @@ impl Graph {
                         }
                         result.input_uses.entry(index).or_default()
                     }
-                    Target::File(leaf) => {
+                    Target::Leaf(leaf) => {
                         let count = result.sources.entry(leaf).or_default();
                         *count = if *count > 0 || uses > 1 { 2 } else { 1 };
                         continue;

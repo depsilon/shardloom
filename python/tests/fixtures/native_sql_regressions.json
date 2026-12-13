@@ -1076,7 +1076,7 @@
     "line": 12649,
     "inputs": [{"format": "csv", "data": "id,label,amount,active,mixed\n1,alpha,8,true,8\n2,beta,,false,beta\n3,gamma,21,true,21\n"}],
     "sql": "SELECT id,label FROM '{}' WHERE id >= 1 ORDER BY amount DESC,amount ASC LIMIT 2",
-    "error": "ORDER BY requires explicit NULLS FIRST or NULLS LAST"
+    "error": "ORDER BY duplicate sort keys are not admitted"
   },
   {
     "line": 12680,

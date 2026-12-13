@@ -167,7 +167,7 @@ class NativeSqlRegressionTests(unittest.TestCase):
             (1878, "SELECT * FROM generate_series(1, 5, 0)", "step must be nonzero"),
             (1883, "SELECT * FROM generate_series(1)", "generate_series requires start, end and optional step"),
             (1888, "SELECT CASE WHEN value >= 3 THEN 'high' ELSE 0 END AS bucket FROM range(1, 4)",
-             "CASE projection THEN/ELSE branches"),
+             "CASE requires a lossless common scalar type. Use an explicit cast"),
             (1898, "SELECT * FROM range(1, 4) WHERE other >= 2", 'column "other"'),
             (1903, "SELECT * FROM range(1, 4) LIMIT -1", "non-negative integer"),
             (1908, "SELECT * FROM range(1, 4) LIMIT 1 ORDER BY value", "ORDER BY"),
@@ -197,6 +197,23 @@ class NativeSqlRegressionTests(unittest.TestCase):
                             context.sql(f"SELECT {expression} FROM range(1, 4)").collect(check=True)
                         self.assertEqual(caught.exception.diagnostics[0].code, "SL_UNSUPPORTED_SQL")
                         self.assertFalse(caught.exception.envelope.fallback.attempted)
+
+    def test_generated_inputs_accept_the_same_bound_expressions_as_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ranges.vortex"
+            with self.context("native") as context:
+                context.range(1, 5).write_vortex(path, check=True)
+            for transport in ("native", "subprocess"):
+                with self.context(transport) as context:
+                    for source in ("range(1, (5))", "generate_series(1, 4)", f"'{path}'"):
+                        for sql, name in (
+                            (f"SELECT r.* FROM {source} AS r ORDER BY 1 DESC", "value"),
+                            (f"SELECT CAST(r.value AS BIGINT) AS id FROM {source} r ORDER BY 1 DESC", "id"),
+                        ):
+                            with self.subTest(transport=transport, sql=sql):
+                                result = context.sql(sql).collect(check=True)
+                                self.assertEqual(result.to_rows(), tuple({name: n} for n in (4, 3, 2, 1)))
+                                self.assertFalse(result.fallback_attempted)
 
     def test_range_bounds_and_size_errors_match_across_surfaces(self):
         from shardloom.errors import ShardLoomCommandError
@@ -339,6 +356,32 @@ class NativeSqlRegressionTests(unittest.TestCase):
                     ordered.write_vortex(output, check=True)
                 with self.context(transport) as reader:
                     self.assertEqual(reader.read_vortex(output).collect(check=True).to_rows(), expected)
+
+    def test_plain_source_views_keep_consumer_demand_until_retention_is_requested(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.vortex"
+            with self.context("native") as context:
+                context.range(0, 40).write_vortex(path, check=True)
+            for transport in ("native", "subprocess"):
+                with self.context(transport) as context:
+                    for source in ("range(0, 40)", f"'{path}'"):
+                        for modifier, retained in (("", 0), ("NOT MATERIALIZED", 0), ("MATERIALIZED", 1)):
+                            sql = (
+                                f"WITH q AS {modifier} (SELECT value AS n FROM {source}) "
+                                "SELECT n FROM (SELECT n FROM q LIMIT 3 OFFSET 2) AS a "
+                                "UNION ALL SELECT n FROM (SELECT n FROM q LIMIT 2 OFFSET 19) AS b"
+                            )
+                            with self.subTest(transport=transport, source=source, modifier=modifier):
+                                result = context.sql(sql).collect(check=True)
+                                self.assertEqual(result.to_rows(), tuple({"n": n} for n in (2, 3, 4, 19, 20)))
+                                for field, expected in (
+                                    ("relational_scan_rows_delivered", 40 if retained else 5),
+                                    ("relational_materialized_relations", retained),
+                                    ("relational_materialized_reuses", retained),
+                                    ("relational_materialized_rows", 40 * retained),
+                                ):
+                                    self.assertEqual(result.envelope.field_int(field), expected, field)
+                                self.assertFalse(result.fallback_attempted)
 
     def test_range_plan_is_inert_and_rebinds_on_endpoint_changes(self):
         from shardloom._native_backend import NativePlanState, native_resources

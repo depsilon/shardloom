@@ -327,6 +327,29 @@ mod tests {
     }
 
     #[test]
+    fn generated_sources_keep_bound_syntax_identity_and_alias_scope() {
+        for raw in [
+            "SELECT value FROM range(-1,5,2) WHERE value > 1 LIMIT 2",
+            "SELECT r.value FROM generate_series(5,-1,-2) AS r",
+            "SELECT value FROM range(0,0) UNION ALL SELECT value FROM range(0,0)",
+            "WITH q AS (SELECT * FROM range(0,9)) SELECT value, ROW_NUMBER() OVER (ORDER BY value) AS n FROM q",
+        ] {
+            let declaration =
+                NativeSqlDeclaration::new(raw, &[binding("range")], BTreeMap::new()).unwrap();
+            assert!(
+                matches!(declaration.query, SqlDeclarationBody::Canonical { .. }),
+                "{raw}"
+            );
+            assert!(declaration.input_uses.is_empty());
+            assert_eq!(declaration.sources.len(), 1);
+            let (leaf, count) = declaration.sources.first_key_value().unwrap();
+            assert_eq!(*count, if raw.contains("UNION") { 2 } else { 1 });
+            assert!(leaf.memory_input.is_some());
+            assert!(!leaf.declared_identifier);
+        }
+    }
+
+    #[test]
     fn named_sources_keep_one_syntax_decision_and_lexical_scope() {
         let names = [binding("Orders"), binding("recent")];
         let statement = "WITH recent AS MATERIALIZED (SELECT id FROM orders)
