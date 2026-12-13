@@ -266,8 +266,12 @@ The December 13 [public request review](native-request-optimization-coverage-202
 closes the local activation and cleanup checklist for item 20. It records
 which source fields, matches and metadata the engine actually used. See the
 [completed ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-for scope and verification. A performance decision still needs the frozen
-comparison. Changes to writer layout feedback and adaptive scheduling retain
+for scope and verification. The [frozen comparison on #1737](../benchmarks/native-requests-2026-12-13/README.md)
+lowered both complete engine totals but exposed an untested prepared-file
+layout. [Selected access to compressed join inputs](native-request-optimization-coverage-2026-12-12.md#prepared-files-and-direct-matches)
+and [reuse of unchanged ordered rows](native-request-optimization-coverage-2026-12-12.md#retaining-the-same-ordered-rows)
+have separate correctness checks. The comparison predates both changes.
+Changes to writer layout feedback and adaptive scheduling retain
 their [evidence requirements](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
 
 - [x] **Shared execution from source to result (item 20)**

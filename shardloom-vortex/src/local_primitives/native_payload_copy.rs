@@ -299,14 +299,7 @@ fn enter<'a, const RETAIN: bool>(
             .source
             .as_ref()
             .ok_or_else(|| failed("payload source is absent"))?;
-        if !RETAIN
-            && matches!(rows, Rows::Indexed(_))
-            && rows.len() == source.len()
-            && rows
-                .iter()
-                .enumerate()
-                .all(|(row, index)| index == Some(row))
-        {
+        if !RETAIN && rows.indexed_identity(source.len()) {
             Some(source.clone())
         } else {
             Some(rows.select(source, context, &visit.allocator)?)

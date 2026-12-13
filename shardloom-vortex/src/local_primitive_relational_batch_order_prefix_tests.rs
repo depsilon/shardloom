@@ -80,6 +80,61 @@ fn streamed_ordering_bounded_prefix_releases_each_source_and_amortizes_tiny_batc
     }
 }
 
+#[test]
+fn streamed_ordering_reuses_an_owned_prefix_until_a_later_row_wins() {
+    // Five large inputs exercise compaction on every callback. Equal keys
+    // must retain the earliest payloads, including those before the offset.
+    for late_winner in [false, true] {
+        let rows = (0..5 * 33)
+            .map(|id| Row {
+                n: Some(if late_winner && id == 110 { -1 } else { 0 }),
+                s: Some(if id % 2 == 0 { "even" } else { "odd" }),
+                id,
+            })
+            .collect::<Vec<_>>();
+        let keys = vec![key("n", false, NullOrder::Last)];
+        let mut expected = rows.clone();
+        reference_sort(&mut expected, &keys);
+        let prepared = prepare_rows(&limited(sorted(scan(), keys), 1, 3));
+        let memory = prepared.session.memory().clone();
+        let baseline = memory.snapshot().reserved_bytes;
+        let mut chunks = rows.chunks(33);
+        let mut prior: Option<Weak<MemoryLease>> = None;
+        let mut input = |session: &ResidentVortexSession| {
+            assert!(prior.as_ref().is_none_or(|lease| lease.strong_count() == 0));
+            chunks
+                .next()
+                .map(|chunk| {
+                    let source = rows_source(session, chunk)?;
+                    prior = Some(source.batch_release_witness()?);
+                    Ok(source)
+                })
+                .transpose()
+        };
+        let result = prepared
+            .with_batch_input(&mut input)
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            expected[1..4].iter().map(Row::json).collect::<Vec<_>>()
+        );
+        let report = result.execution.input.as_ref().unwrap();
+        assert!(report.end_of_input_observed && report.output_ownership_detached);
+        assert_eq!(report.ordering_prefix_batches, 5);
+        assert_eq!(report.ordering_prefix_rows_validated, rows.len() as u64);
+        let changed = 1 + u64::from(late_winner);
+        assert_eq!(report.ordering_batches_detached, changed);
+        assert_eq!(report.ordering_rows_detached, 4 * changed);
+        assert_eq!(report.max_retained_input_batches, 1);
+        drop(result);
+        assert_eq!(memory.snapshot().reserved_bytes, baseline);
+        drop(prepared);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
 fn floating_source(
     session: &ResidentVortexSession,
     payload: &[Option<f64>],

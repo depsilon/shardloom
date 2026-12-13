@@ -1223,6 +1223,48 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                         self.assertTrue(result.schema.equals(schema, check_metadata=False))
                         self.assertEqual(result.to_pylist(), expected)
 
+    def test_unchanged_ordered_prefix_reuses_owned_rows_on_all_five_surfaces(self):
+        import shardloom as sl
+        import pyarrow.parquet as parquet
+
+        size = 8192
+        source = self.pa.table({
+            "seq": range(size), "score": [1] * size,
+            "payload": [f"segment/{i:05d}/α" for i in range(size)],
+        })
+        expected = source.slice(1, 3).to_pylist()
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            ipc = Path(folder) / "stable.arrow"
+            with self.pa.OSFile(str(ipc), "wb") as stream, self.pa.ipc.new_file(stream, source.schema) as out:
+                out.write_table(source, max_chunksize=512)
+            paths = [ipc, ipc.with_suffix(".parquet"), ipc.with_suffix(".vortex")]
+            parquet.write_table(source, paths[1], row_group_size=512)
+            with self.fresh_cli() as cli:
+                cli.vortex_prepare(ipc, paths[2], input_format="arrow-ipc", check=True)
+            for path in paths:
+                with self.subTest(format=path.suffix):
+                    frame = ctx.read(path).sort("score", nulls="last").limit(3, offset=1)
+                    typed = self.native.Relation.scan(str(path)).sort([("score", False, "last")]).limit(3, offset=1)
+                    sql = f"SELECT * FROM '{path}' ORDER BY score NULLS LAST LIMIT 3 OFFSET 1"
+
+                    def check(get):
+                        proof = get("local_primitive_native_io_pushdown_proof_basis")
+                        fields = dict(token.split("=", 1) for token in proof.replace(";", " ").split() if "=" in token)
+                        ranked = path.suffix == ".parquet"
+                        self.assertEqual(int(fields.get("ranked_sources", "0")), int(ranked))
+                        self.assertGreater(int(fields["streaming_ordering_prefix_batches"]), 1)
+                        self.assertEqual(int(fields["streaming_ordering_prefix_rows_validated"]), size)
+                        # Rank keys include the source positions. Only ranked
+                        # reads have a separate gather of four payload rows.
+                        copies = 2 if ranked else 1
+                        self.assertEqual(int(fields["streaming_ordering_batches_detached"]), copies)
+                        self.assertEqual(int(fields["streaming_ordering_rows_detached"]), 4 * copies)
+
+                    for result in self.all_surfaces(frame, typed, sql, report_check=check):
+                        self.assertEqual(result.to_pylist(), expected)
+
     def test_rich_bounded_ordering_preserves_values_and_schema_on_all_five_surfaces(self):
         from decimal import Decimal
         import shardloom as sl

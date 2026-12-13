@@ -1,0 +1,1209 @@
+{
+  "build_command": "cargo build --offline --locked --release -p shardloom-cli -p shardloom-python --features shardloom-cli/release-user-surfaces,shardloom-python/python-native",
+  "builds": {
+    "current": {
+      "receipt_manifest_sha256": "95c86da90cb40907595f1ff9baaebd287784c7c3880663166d3586b311729f5c",
+      "revision": "8f6d0625e27e4631e3a78483c970ffd1feeb4215",
+      "runtime_sha256": {
+        "binary": "d5811273099aabcf23f032ed1cd285d99d0315a24a930cde4569be94f6eec4d5",
+        "library": "941a7cf237fb5a134df4936f2328add97f4eff58e34f0c58d5f3e15bf0be91f5"
+      },
+      "seal_sha256": "1c63453562e75d671eeb9096fb249d2b21bc0c941e5df89abf5c7144217235eb"
+    },
+    "original": {
+      "receipt_manifest_sha256": "2d7fae66e530041e2891a7ddf826958fda9afd2cbc5d01337474d33cb1c8bb70",
+      "revision": "8043f0723187deb969d73891dbd26f34049bc0dd",
+      "runtime_sha256": {
+        "binary": "b18db99edb79c90e6a8d3b1c3a29c5da6c4b77112a48fc23d8b1fc6791db77dc",
+        "library": "961fef0f09d9b86e3e99404253b6eba33cdbe209b595c5f5bc46e57e49575e73"
+      },
+      "seal_sha256": "0852260990b2900936908bfbb1fb2b8672cc3f38b3736fc3ea00310c16ab5ae8"
+    },
+    "prior": {
+      "receipt_manifest_sha256": "e18a280ab6db6af147ee59f83491c944ecb45cfd2035fba1c93112ef8dba16ea",
+      "revision": "b4f8332ccacf682f385ab87e3a01e552da2d7877",
+      "runtime_sha256": {
+        "binary": "bbb0925466d61e4afdfade4fb1bda03709f47fb672b5d0fb95426da7a19a8f41",
+        "library": "e260a82cb289cd866a8ec2c8d4f4150feb12020e1159fb193ea9768c8136820f"
+      },
+      "seal_sha256": "f4de2b318f6c4c7ca1926f138a5b83c32a8dd74d743001188796516707964cb6"
+    }
+  },
+  "main_comparison_sha256": "54b06802de56ba5e944f46f3c6379fd88519142161da82c8b3a7519a5f9115fa",
+  "observations_sha256": "9ecb98a4c557f9e660cc09d472f0a8a2c7efe25171296f37bc0c0351d39697c5",
+  "packages": {
+    "polars": "2.1.0",
+    "polars-runtime-32": "2.1.0",
+    "pyarrow": "25.0.1"
+  },
+  "profiles": {
+    "million": {
+      "layout": "sorted",
+      "sha256": {
+        "arrow-ipc": {
+          "calendar": [
+            "346ccfcbc3a5638e5db0529580f3fad963a64f4163dca3ee92a5b5543d798781"
+          ],
+          "entities": [
+            "6050b501dbc67b4921600c76c0c987cb8db09eb643346b3c9edda9a9fba5047d"
+          ],
+          "fact": [
+            "603a3b00cb3ffd37f927859a5a1b5d09e8aaea54eb7df7aac6f5a0ee03913c3f"
+          ],
+          "products": [
+            "3132fc74f468536fe149f65b29ab10f0ac88764fa8045a007e7aec8f145b9093"
+          ],
+          "relationships": [
+            "3dd8ce3cc25ede0fdb69bfa7c47b2a660f408221aec2bb175338016b35e9bba6"
+          ]
+        },
+        "parquet": {
+          "calendar": [
+            "0a6923b1522f0c1903d5ec74d9297b224c19776e7585fa42dde38e1e494670fb"
+          ],
+          "entities": [
+            "cfd8cc2e22b6de0077da1a5dca77abf4f4cede52f815a7ad7d422a5f7b1aabb5"
+          ],
+          "fact": [
+            "fc7f25469184b802325cca4c2a294ad21665d948280dd24ee55da8c35664d5a9"
+          ],
+          "products": [
+            "1ba58c945f92eadf02cbb8aa0c90dc03010e6b62be1d13a1d5c3562f8e548621"
+          ],
+          "relationships": [
+            "db0878bc2e8cf373359e69a49259aa7417227dc117a7abb16797125e5f1f84e1"
+          ]
+        },
+        "vortex": {
+          "calendar": [
+            "418dfa8c82770f87e894fbf4d83e847be5b5c9198aa37777f08b99d62062fa08"
+          ],
+          "entities": [
+            "59808af40af398e7888f891c3586851cade129c2f2e336abcaf7434ac8ddd19c"
+          ],
+          "fact": [
+            "208db85ad7b439f3e9e1508104c8e909d12deb4b4e7cbb822dcbaea5a97e435c"
+          ],
+          "products": [
+            "7432acc8a7267e3de23cdece9f011d39c6044d24b338b21cfa2c64eb33e8aa5a"
+          ],
+          "relationships": [
+            "bec5da6700ec7105ace95e22e6f3ee035a1696b5f5073d4d24774eca6588ddc2"
+          ]
+        }
+      },
+      "spec": {
+        "calendar_rows": 731,
+        "entity_rows": 100000,
+        "fact_rows": 1000000,
+        "product_rows": 10000,
+        "profile": "balanced",
+        "relationship_rows": 200000,
+        "seed": 2026121103
+      }
+    },
+    "scale": {
+      "layout": "sorted",
+      "sha256": {
+        "arrow-ipc": {
+          "calendar": [
+            "346ccfcbc3a5638e5db0529580f3fad963a64f4163dca3ee92a5b5543d798781"
+          ],
+          "entities": [
+            "f994db1ed2ece1bef7ddbb66fecf3d1e2b75c5eed7107271f62bdb732d1c4671"
+          ],
+          "fact": [
+            "067896b4739db12e6e1b24ae7dafe88c54a53207d69a866326e8bb01e4fdbd26"
+          ],
+          "products": [
+            "2f201b08f06644db5c05f1d9997980cc608dfac2e4c06d6bfae4656dd8b32e20"
+          ],
+          "relationships": [
+            "19700dbd6f65cb2e50a81868b7fe0d0f6a9408622009cc505dd68ef12b069c82"
+          ]
+        },
+        "parquet": {
+          "calendar": [
+            "0a6923b1522f0c1903d5ec74d9297b224c19776e7585fa42dde38e1e494670fb"
+          ],
+          "entities": [
+            "5f85cb6eee3023217687a25b197622f3f0e2afdc8b59bac38e7f97fa6e423db9"
+          ],
+          "fact": [
+            "904314f852dc839e720691da989dab62d424efe3ee2c714958cd6766df8e6522"
+          ],
+          "products": [
+            "90bbbe82e25a8fcf323534bf24352d92d1daaaa38c6ea4112220e01d04db348a"
+          ],
+          "relationships": [
+            "3556c75932d5071dfb636ddcc5260b66a76155abb71c7e84c9470fab1091940b"
+          ]
+        },
+        "vortex": {
+          "calendar": [
+            "51b399a22a2e36eecfd9488baa39a44c18279093bb2afd94b1e78861b3bdee6a"
+          ],
+          "entities": [
+            "a6d06a61795031dfa9b9254f390e6d7f8d2e6dc6b8395346bc14f6ef3ce59e91"
+          ],
+          "fact": [
+            "7c8899f817902ed3971747cfba5efe1c1a4ea3ff046bb53f6ac0842a807d6e42"
+          ],
+          "products": [
+            "64b8d386a1dd53f2344fb1f0d712a6b83418c8001cccf5e11f9cf5ee5d3e55a0"
+          ],
+          "relationships": [
+            "2c6bf3008a3098388bb63fddd61241aa9855a30d15e9f8448c18144cd0b113da"
+          ]
+        }
+      },
+      "spec": {
+        "calendar_rows": 731,
+        "entity_rows": 500000,
+        "fact_rows": 5000000,
+        "product_rows": 50000,
+        "profile": "skewed",
+        "relationship_rows": 1000000,
+        "seed": 2026121104
+      }
+    },
+    "shuffled": {
+      "layout": "shuffled",
+      "sha256": {
+        "arrow-ipc": {
+          "calendar": [
+            "385129732a4122fa6376c50a8b5ee43fb6d61bc47d79c20a20ab9b3b28b0f5c1"
+          ],
+          "entities": [
+            "297ebe98d37fac635705248807afe9a9e72ad44e09f34f74a80d57128e7bbf96"
+          ],
+          "fact": [
+            "83ca7e72ca4472560b6eb62897549e41675095e865b873002c7dc87b225246e8"
+          ],
+          "products": [
+            "5cf0d40ed5bd26646f2de63b13e13b2fc85cacf83623c9a1cc002c891ae4ca81"
+          ],
+          "relationships": [
+            "e6c92bda535193f4b754ce3f044810773036be85436662ea17fd92e304407ffa"
+          ]
+        },
+        "parquet": {
+          "calendar": [
+            "2219d2e64b7c0181cd85cad75636837657f8c267d865bf520220f2a1953b6475"
+          ],
+          "entities": [
+            "ef365c7e185d81fb3a8a3da60eaa38c876422f296d77ef151215f94db356caa6"
+          ],
+          "fact": [
+            "739b4940373e03a1eee139b40e951c6714fe30fc0bba5c13ea3396e990855f92"
+          ],
+          "products": [
+            "d955b82ec396b7e52c1f39c1e22ef397a1d0d8afb370426eca7a2a72135d0035"
+          ],
+          "relationships": [
+            "05262d3a317925d39f23fb796e9a6cda4c2de1f647bea8a229431862972c4b29"
+          ]
+        },
+        "vortex": {
+          "calendar": [
+            "fc0ecf77964f144ce35ef765b8249dcc39fc4c0a3c133a06bcffb303c4c1d7bf"
+          ],
+          "entities": [
+            "0c6f6fce89e43de6be98d0a217e2c28d0a13a4b56459c5f4d7de7856f64c0730"
+          ],
+          "fact": [
+            "695372c0593225acc298b0537b862b9dc0cd2f2189b8b114d80f96d603b96c2d"
+          ],
+          "products": [
+            "e5229071b284995a2b3fdd4ab8470460c1cdf05f391fc1c9c54cf4f4ab4648c8"
+          ],
+          "relationships": [
+            "7eee3d1ada3d0e0094781e04e1629045b76ec86c61758b8952a64e6ccd159c56"
+          ]
+        }
+      },
+      "spec": {
+        "calendar_rows": 731,
+        "entity_rows": 12101,
+        "fact_rows": 100003,
+        "product_rows": 997,
+        "profile": "null_heavy",
+        "relationship_rows": 24117,
+        "seed": 2026121102
+      }
+    },
+    "small": {
+      "layout": "sorted",
+      "sha256": {
+        "arrow-ipc": {
+          "calendar": [
+            "d77a83c3a8e2e47a6b2187c92b9b44b6065389eb4fe6a6589da5e82925fbef1c"
+          ],
+          "entities": [
+            "b2dfd6d4b012ea922451ac8a4daaae32bce521a524d78954597621eef8fec512"
+          ],
+          "fact": [
+            "bdf816b2343427048cf9e86d616743f02f781939519bfa3979bcf781361859a4"
+          ],
+          "products": [
+            "1fac32b3e778b0c00d86feb841b2cd7e9dfc85d90a5ad20701e8f104b2e24803"
+          ],
+          "relationships": [
+            "b6d4b5b0c4787c23c9e522d74e2d6a953ea3d579758fef556def27aa55cd9e42"
+          ]
+        },
+        "parquet": {
+          "calendar": [
+            "272f3e2725b3cfde7c50fb8aaf1b104a302371a28512c7046a1e5ce1ee2c2be3"
+          ],
+          "entities": [
+            "dc4fee4d482de0efbe4e75d7e59fb3ff7b15c9f9dd489c0720dc90f211f6ef16"
+          ],
+          "fact": [
+            "8ae4cb0145d5dc6b5f38802320016fcdad3965c1dfc5d7a41122bc420e5b9950"
+          ],
+          "products": [
+            "fbf0e25a44772eaa1705cd3320c434dae65c25538c109a5a8dad6c6b271ef977"
+          ],
+          "relationships": [
+            "a35c3ac5816628f61f7168a7121a7d7d96997821dffd7a4a3202cf1a26b9c533"
+          ]
+        },
+        "vortex": {
+          "calendar": [
+            "419aa5fd27a14cd6d9780736c4b7f90a51cbef61837e37fb28dd9c5495613463"
+          ],
+          "entities": [
+            "94d43fe051dc2b1e0a16fadbe46b58e2c245716ae73f481514906685d746a711"
+          ],
+          "fact": [
+            "1fd835533191c12d81e736fdad3ae12311dc01f201eedf71c65e86d99f530008"
+          ],
+          "products": [
+            "50782d9868e1cf0429364a802a6d4838888e28a1ce146289e70c5e6c3f7b9b3d"
+          ],
+          "relationships": [
+            "95908f761a487146d814379aab7b065f79c6b18d068bf387de77bf3ac1d0483f"
+          ]
+        }
+      },
+      "spec": {
+        "calendar_rows": 67,
+        "entity_rows": 499,
+        "fact_rows": 4097,
+        "product_rows": 97,
+        "profile": "balanced",
+        "relationship_rows": 841,
+        "seed": 2026121101
+      }
+    }
+  },
+  "queries": {
+    "anti_join_group": {
+      "anchor": false,
+      "archetype": "anti_join_group",
+      "case_identity": "9ed0c0ef9b4034b78c30aba67d9fe49a9ad733eb81c627b99da8b5cb071e5d23",
+      "cell": {
+        "arg": "mostly_null",
+        "build": "selective",
+        "function": "count",
+        "group": "group_key",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_anti_join_group_d8d5b99cd80d9c00",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "asof_backward": {
+      "anchor": false,
+      "archetype": "asof_backward",
+      "case_identity": "1f3f95b89d6f6c2744f8e0a4e3a957b2d2893976f06ee6c68533a3d8f20e496e",
+      "cell": {
+        "calendar": "weekly",
+        "exact": false,
+        "key": "optional_value",
+        "result": "sum",
+        "scope": "first_4096",
+        "tolerance": null
+      },
+      "family": "temporal",
+      "id": "v2_asof_backward_aec2ef96113a15d1",
+      "sources": [
+        "calendar",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "asof_forward": {
+      "anchor": false,
+      "archetype": "asof_forward",
+      "case_identity": "71fc73f9e500768be4c050721244f0145f58ec0f81fa37de58669c4624265d2e",
+      "cell": {
+        "calendar": "all",
+        "exact": true,
+        "key": "run_value",
+        "result": "sum",
+        "scope": "first_4096",
+        "tolerance": 0
+      },
+      "family": "temporal",
+      "id": "v2_asof_forward_0313082fa2c3484e",
+      "sources": [
+        "calendar",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "broad_filter": {
+      "anchor": true,
+      "archetype": "disjunction_reduction",
+      "case_identity": "d1811d91a147659bdb1e512df1ab24a227ff211151f7748bd654a8af23672b86",
+      "cell": {
+        "cutoff": 350000,
+        "function": "sum",
+        "key": "scalar",
+        "other": "independent_key",
+        "scope": "population"
+      },
+      "family": "predicates",
+      "id": "v2_disjunction_reduction_9a0d98bb917136a9",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "calendar_expression_order": {
+      "anchor": false,
+      "archetype": "calendar_expression_order",
+      "case_identity": "6d0568c5d4db5c5e47e6d9dca175470ecc5d0ce631f227824f784fb23275fbdc",
+      "cell": {
+        "arg": "event_date",
+        "function": "day",
+        "reverse": false,
+        "scope": "population",
+        "size": 31,
+        "sort": "event_time"
+      },
+      "family": "temporal",
+      "id": "v2_calendar_expression_order_675c2748bc0908c0",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "deviation_reduction": {
+      "anchor": false,
+      "archetype": "deviation_reduction",
+      "case_identity": "95ac6f82fa694e1dc61f28ef755297575b58f2caeeefc7aee60c39584b545bfa",
+      "cell": {
+        "arg": "optional_value",
+        "expression": "direct",
+        "function": "stddev_pop",
+        "key": "high_key",
+        "rank": true,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_deviation_reduction_9dde97583e4f9df9",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "distinct": {
+      "anchor": true,
+      "archetype": "distinct_ordered_keys",
+      "case_identity": "edd4b274da5e0d642fd95c02d039e4c7d701b87ee0c00e7da496c67c18ebdb0a",
+      "cell": {
+        "arg": "short_text",
+        "key": "group_key",
+        "offset": 0,
+        "reverse": false,
+        "scope": "population",
+        "size": 127
+      },
+      "family": "distinct",
+      "id": "v2_distinct_ordered_keys_ced1f7d43b2f6981",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "distinct_additive_reduction": {
+      "anchor": false,
+      "archetype": "distinct_additive_reduction",
+      "case_identity": "aeed9bf4096882c81dba229df7ca9eeb1efee527a623477a22246c5c5839b549",
+      "cell": {
+        "arg": "signed_value",
+        "expression": "add_column",
+        "function": "avg_distinct",
+        "key": "nullable_flag",
+        "rank": true,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_distinct_additive_reduction_4390ef9fe9dcfac0",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "entity_left_group": {
+      "anchor": false,
+      "archetype": "entity_left_group",
+      "case_identity": "18b1e298b6eb973ab47026de4d9a233c6614537d98f8eccb2f9a22809155ef50",
+      "cell": {
+        "arg": "signed_value",
+        "build": "all",
+        "function": "sum",
+        "group": "medium_key",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_entity_left_group_198db92ce4ba6de6",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "fanout_group": {
+      "anchor": false,
+      "archetype": "fanout_group",
+      "case_identity": "42fe41b53d43e80275d37b12d8dd369ccf9d68b45965ea1d3042e2d98986c11b",
+      "cell": {
+        "arg": "optional_value",
+        "build": "selective",
+        "function": "max",
+        "group": "category",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_fanout_group_a5fef1b92577e5ba",
+      "sources": [
+        "fact",
+        "relationships"
+      ],
+      "surface": "dataframe"
+    },
+    "full_outer_group": {
+      "anchor": false,
+      "archetype": "full_outer_group",
+      "case_identity": "34b8e98755ae15a6fe6586db5f48834af046f67f93836b73d9f03cc682109532",
+      "cell": {
+        "arg": "optional_value",
+        "build": "odd_keys",
+        "function": "sum",
+        "group": "nullable_flag",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_full_outer_group_aad693f98c9ee818",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "global_count_distinct": {
+      "anchor": false,
+      "archetype": "global_count_distinct",
+      "case_identity": "836c22f0ccccb1bf038b9d70589bfc4021dc4c9d2840ffa3476274c494e14529",
+      "family": "global_aggregation",
+      "id": "global_count_distinct",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "global_count_star": {
+      "anchor": false,
+      "archetype": "global_count_star",
+      "case_identity": "ffef3ab482abff7029d2c32e151311b8aedd9758955a1ba2816d031b162c1b7a",
+      "family": "global_aggregation",
+      "id": "global_count_star",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "group_having": {
+      "anchor": false,
+      "archetype": "group_having",
+      "case_identity": "c39944638ad279bf91877a38566488636d30c4109c69b776f932152c16572051",
+      "cell": {
+        "arg": "mostly_null",
+        "expression": "direct",
+        "function": "avg",
+        "key": "group_flag",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_group_having_81fe96efe7d34e74",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "high_cardinality_group": {
+      "anchor": true,
+      "archetype": "single_key_reducer",
+      "case_identity": "71911f39fcf5b5e7e777002bc7485c585282102069aa1377ad9d9fdc9455cd40",
+      "cell": {
+        "arg": "optional_value",
+        "expression": "direct",
+        "function": "count",
+        "key": "high_key",
+        "rank": true,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_single_key_reducer_d7da0557c5fb3f58",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "integer_expression_order": {
+      "anchor": false,
+      "archetype": "integer_expression_order",
+      "case_identity": "fedd145e1997bfb39102c2f7cfeee13dafb05fb2b07b70a16f40c484cd2aa4d4",
+      "cell": {
+        "arg": "signed_value",
+        "function": "add",
+        "operand": "column",
+        "reverse": false,
+        "scope": "population",
+        "size": 31,
+        "sort": "optional_text"
+      },
+      "family": "numeric",
+      "id": "v2_integer_expression_order_d6e3ae5c023977fd",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "join": {
+      "anchor": true,
+      "archetype": "entity_inner_group",
+      "case_identity": "a21e4781e13f35b0928024f2102756e74ac4f6e1ad1774e0a696765becaf64d7",
+      "cell": {
+        "arg": "signed_value",
+        "build": "all",
+        "function": "sum",
+        "group": "group_key",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_entity_inner_group_a54e8e617685a05a",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "list_explode_reduction": {
+      "anchor": false,
+      "archetype": "list_explode_reduction",
+      "case_identity": "380c68dffa38eee30d9e30294102c2ab5a668429d4c153beff1cf692828211aa",
+      "cell": {
+        "function": "sum",
+        "key": "medium_key",
+        "scope": "population",
+        "size": 31
+      },
+      "family": "nested",
+      "id": "v2_list_explode_reduction_8dd0e126d1bf8f53",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "low_cardinality_group": {
+      "anchor": true,
+      "archetype": "single_key_reducer",
+      "case_identity": "98465916e939c80a75b4a572ed7c5146adeca30f500b5087871e703a0343f573",
+      "cell": {
+        "arg": "signed_value",
+        "expression": "direct",
+        "function": "sum",
+        "key": "group_key",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_single_key_reducer_d622461cf5b1606d",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "median_reduction": {
+      "anchor": false,
+      "archetype": "median_reduction",
+      "case_identity": "f57669d419edd318175b8807a99411a4653377d88fc07d1d656b7c4cbc70b14d",
+      "cell": {
+        "arg": "optional_value",
+        "expression": "coalesce",
+        "function": "median",
+        "key": "group_category",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_median_reduction_558be41366e41244",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "mixed_state_aggregate": {
+      "anchor": false,
+      "archetype": "mixed_state_aggregate",
+      "case_identity": "a24fdb8219ca98b702ed6586f60289868bb392d5e51815dab65e868f89ee6a0e",
+      "cell": {
+        "arg": "mostly_null",
+        "expression": "coalesce",
+        "function": "max",
+        "key": "skew_key",
+        "rank": true,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_mixed_state_aggregate_2400bb6f2faeae8a",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "multikey_group": {
+      "anchor": true,
+      "archetype": "multiple_key_reducer",
+      "case_identity": "79fff40d64f4889f212708863836c34cc2710621980a61d9a2e3e3fa2c6f5944",
+      "cell": {
+        "arg": "signed_value",
+        "expression": "direct",
+        "function": "sum",
+        "key": "group_category",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_multiple_key_reducer_f30d4f98739cb9c9",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "nullable_aggregate": {
+      "anchor": true,
+      "archetype": "global_reducer",
+      "case_identity": "e6ba3c4a69e3af6fa2de322a2239698224806d746f8b15ae61d9dbeab5cfb193",
+      "cell": {
+        "arg": "optional_value",
+        "expression": "direct",
+        "function": "avg",
+        "key": "scalar",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "global_aggregation",
+      "id": "v2_global_reducer_4850c72879f2d785",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "nullable_expression_order": {
+      "anchor": false,
+      "archetype": "nullable_expression_order",
+      "case_identity": "c0a0b48854149862394d82f5626e24ac6fdd8b88137de3f249a72639d7247be0",
+      "cell": {
+        "arg": "optional_value",
+        "function": "coalesce",
+        "operand": "literal",
+        "reverse": false,
+        "scope": "population",
+        "size": 31,
+        "sort": "skew_key"
+      },
+      "family": "nullable",
+      "id": "v2_nullable_expression_order_3d860dabad8cce59",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "product_inner_group": {
+      "anchor": false,
+      "archetype": "product_inner_group",
+      "case_identity": "1d88df698744c18653e6e5f12c31c97b13b95a23eda10f5d2968dd979ba9d4df",
+      "cell": {
+        "arg": "signed_value",
+        "build": "all",
+        "function": "count",
+        "group": "medium_key",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_product_inner_group_440b7190f7283484",
+      "sources": [
+        "fact",
+        "products"
+      ],
+      "surface": "dataframe"
+    },
+    "product_left_group": {
+      "anchor": false,
+      "archetype": "product_left_group",
+      "case_identity": "833eaf080fb1c086478a6ee1e0a7493e686e4912929c7bb0560608792cb1624e",
+      "cell": {
+        "arg": "signed_value",
+        "build": "odd_keys",
+        "function": "sum",
+        "group": "category",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_product_left_group_cc149626debcdeac",
+      "sources": [
+        "fact",
+        "products"
+      ],
+      "surface": "dataframe"
+    },
+    "recursive_frontier_reduction": {
+      "anchor": false,
+      "archetype": "recursive_frontier_reduction",
+      "case_identity": "e9255b7883113c84ff3da0c5cca9cc39ea543de46795580305b6b109cc334844",
+      "cell": {
+        "arg": "signed_value",
+        "depth": 9,
+        "function": "count",
+        "key": "group_key",
+        "scope": "first_4096",
+        "step": 7
+      },
+      "family": "cte_composition",
+      "id": "v2_recursive_frontier_reduction_450d4fcce560768e",
+      "sources": [
+        "fact"
+      ],
+      "surface": "python_sql"
+    },
+    "right_outer_group": {
+      "anchor": false,
+      "archetype": "right_outer_group",
+      "case_identity": "7d163f612b754fbc3c826fe45c4c6b0875149eba1001c7b4d6730817901bf0b6",
+      "cell": {
+        "arg": "optional_value",
+        "build": "all",
+        "function": "count",
+        "group": "group_key",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_right_outer_group_32390579baf31ed3",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "scan_sum": {
+      "anchor": true,
+      "archetype": "global_reducer",
+      "case_identity": "2ed23c28b763f733d733ddb1d53932e0029b083f83f4630477f48fa55f7351a8",
+      "cell": {
+        "arg": "signed_value",
+        "expression": "direct",
+        "function": "sum",
+        "key": "scalar",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "global_aggregation",
+      "id": "v2_global_reducer_5352a713b6f7423f",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "selective_filter": {
+      "anchor": true,
+      "archetype": "conjunction_reduction",
+      "case_identity": "aa99447078793dd2fc58f542f104584597cf42dd397df3f508c00d8a1ec1b051",
+      "cell": {
+        "cutoff": 10000,
+        "function": "sum",
+        "key": "scalar",
+        "other": "independent_key",
+        "scope": "population"
+      },
+      "family": "predicates",
+      "id": "v2_conjunction_reduction_70f68783aa2299bf",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "semi_join_group": {
+      "anchor": false,
+      "archetype": "semi_join_group",
+      "case_identity": "99f235a9057b500fd37ef7aa40530a7821f243c0623c6d7faf4494cf77e91b19",
+      "cell": {
+        "arg": "optional_value",
+        "build": "all",
+        "function": "sum",
+        "group": "nullable_flag",
+        "scope": "population"
+      },
+      "family": "joins",
+      "id": "v2_semi_join_group_24fae79ea82fe5c7",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "set_except_reduction": {
+      "anchor": false,
+      "archetype": "set_except_reduction",
+      "case_identity": "ba0e3b47b72e933abf3dd989d69893c8a38c8ef098b96c9ec92bd2fabf72b388",
+      "cell": {
+        "arg": "optional_value",
+        "function": "sum",
+        "key": "category",
+        "right_scope": "broad",
+        "scope": "population"
+      },
+      "family": "sets",
+      "id": "v2_set_except_reduction_61f3dc695105bea3",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "set_intersect_reduction": {
+      "anchor": false,
+      "archetype": "set_intersect_reduction",
+      "case_identity": "4423f3b8d40b79e03a71082927934d341365ae28f019e040a371fc78dd6e09e1",
+      "cell": {
+        "arg": "signed_value",
+        "function": "max",
+        "key": "group_key",
+        "right_scope": "broad",
+        "scope": "population"
+      },
+      "family": "sets",
+      "id": "v2_set_intersect_reduction_11d1faf428a0fd48",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "set_union_all_reduction": {
+      "anchor": false,
+      "archetype": "set_union_all_reduction",
+      "case_identity": "57af37a4026805b5179a879ee4a7b3bb7cdad6520de7d9352621a13d0786d823",
+      "cell": {
+        "arg": "signed_value",
+        "function": "count",
+        "key": "category",
+        "right_scope": "broad",
+        "scope": "population"
+      },
+      "family": "sets",
+      "id": "v2_set_union_all_reduction_d2784df3e15e2c9e",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "set_union_distinct_reduction": {
+      "anchor": false,
+      "archetype": "set_union_distinct_reduction",
+      "case_identity": "659a6802192b4fad9b76032a3d19800e348c72e0418c0f6db339f92ff8adcd11",
+      "cell": {
+        "arg": "mostly_null",
+        "function": "avg",
+        "key": "skew_key",
+        "right_scope": "prefix_17",
+        "scope": "population"
+      },
+      "family": "sets",
+      "id": "v2_set_union_distinct_reduction_5d93b31ed828588b",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "shared_materialized_consumers": {
+      "anchor": false,
+      "archetype": "shared_materialized_consumers",
+      "case_identity": "3a437a8915382703b4dc3962bae851942ca1aca3715eed27b660a9ac7a698d3d",
+      "cell": {
+        "arg": "optional_value",
+        "function": "count",
+        "key": "medium_key",
+        "scope": "population",
+        "threshold": 731
+      },
+      "family": "cte_composition",
+      "id": "v2_shared_materialized_consumers_0ac97d69d2f613b9",
+      "sources": [
+        "fact"
+      ],
+      "surface": "python_sql"
+    },
+    "star_entities_first": {
+      "anchor": false,
+      "archetype": "star_entities_first",
+      "case_identity": "57a5e157d5e9bc38a82818a1bfa509e4bd35a5f86dedf19223c1e34ec8438a74",
+      "cell": {
+        "arg": "mostly_null",
+        "build": "selective",
+        "function": "count",
+        "group": "category",
+        "scope": "population"
+      },
+      "family": "multiway_joins",
+      "id": "v2_star_entities_first_a9f99a6915fd146a",
+      "sources": [
+        "entities",
+        "fact",
+        "products"
+      ],
+      "surface": "dataframe"
+    },
+    "star_products_first": {
+      "anchor": false,
+      "archetype": "star_products_first",
+      "case_identity": "c1af775634fcab72f16c86127806b0d36f9579376d4a9f067bf0fc42ca229f31",
+      "cell": {
+        "arg": "mostly_null",
+        "build": "selective",
+        "function": "count",
+        "group": "category",
+        "scope": "population"
+      },
+      "family": "multiway_joins",
+      "id": "v2_star_products_first_a9f99a6915fd146a",
+      "sources": [
+        "entities",
+        "fact",
+        "products"
+      ],
+      "surface": "dataframe"
+    },
+    "string_filter": {
+      "anchor": true,
+      "archetype": "text_filtered_reduction",
+      "case_identity": "a5deb369083d034bb145df714c4b3f39a2e6aa52b85fc2ae8f34709e0817aecb",
+      "cell": {
+        "arg": "unicode_text",
+        "comparison": "gt",
+        "cutoff": 3,
+        "encoding_length": "length",
+        "function": "count",
+        "key": "scalar",
+        "scope": "population"
+      },
+      "family": "strings",
+      "id": "v2_text_filtered_reduction_16a078078787ca2b",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "subquery_membership": {
+      "anchor": false,
+      "archetype": "subquery_membership",
+      "case_identity": "2f91ba69fcbd11d382b257a92c5fc752f2167a18ff8173d72cf4deb453292e4d",
+      "cell": {
+        "build": "empty",
+        "dimension": "entities",
+        "function": "count",
+        "key": "group_key",
+        "probe": "entity_id",
+        "scope": "population"
+      },
+      "family": "subqueries",
+      "id": "v2_subquery_membership_7ba03036196f4b8b",
+      "sources": [
+        "entities",
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "subquery_null_aware_anti": {
+      "anchor": false,
+      "archetype": "subquery_null_aware_anti",
+      "case_identity": "1a6fc97cf2c5d779312d42134b4e89aba105fda8514ef918be600fbffffbbcf4",
+      "cell": {
+        "build": "small",
+        "dimension": "relationships",
+        "function": "min",
+        "key": "nullable_flag",
+        "probe": "optional_value",
+        "scope": "population"
+      },
+      "family": "subqueries",
+      "id": "v2_subquery_null_aware_anti_208b76f03418b1bd",
+      "sources": [
+        "fact",
+        "relationships"
+      ],
+      "surface": "dataframe"
+    },
+    "text_expression_order": {
+      "anchor": false,
+      "archetype": "text_expression_order",
+      "case_identity": "df4f2a0414ff12df2faff3200d1098f96d777c05b9a0cde95e4366eac41c70c8",
+      "cell": {
+        "arg": "short_text",
+        "function": "octet_length",
+        "reverse": true,
+        "scope": "population",
+        "size": 31,
+        "sort": "event_time"
+      },
+      "family": "strings",
+      "id": "v2_text_expression_order_2d64256f2173e0dd",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "top_k": {
+      "anchor": true,
+      "archetype": "rank_hidden_payload",
+      "case_identity": "8ad3bc154c15b576b3acb2a9915e4c859c44732e9b216929ac24545159d82172",
+      "cell": {
+        "offset": 0,
+        "payload": "wide",
+        "reverse": true,
+        "scope": "population",
+        "size": 31,
+        "sort": "signed_value"
+      },
+      "family": "ordering",
+      "id": "v2_rank_hidden_payload_ec8a8267927d087d",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "topk_0_offset_0": {
+      "anchor": false,
+      "archetype": "topk_boundary",
+      "case_identity": "4be872dc3fa74e25feb50358c7e26b6c21e88711503380fad7d05119fa67abe2",
+      "family": "ordering",
+      "id": "topk_0_offset_0",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "variance_reduction": {
+      "anchor": false,
+      "archetype": "variance_reduction",
+      "case_identity": "3ab4704e84640181b7c2f0ddfa51766c19f8804527f170d66e734053aede94ae",
+      "cell": {
+        "arg": "run_value",
+        "expression": "coalesce",
+        "function": "var_pop",
+        "key": "nullable_flag",
+        "rank": false,
+        "scope": "population"
+      },
+      "family": "grouped_aggregation",
+      "id": "v2_variance_reduction_c0cc25654ae4f0de",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "window": {
+      "anchor": true,
+      "archetype": "window_rolling_sum",
+      "case_identity": "cb74440b13f92d6b2abe0bfe437134369f6744550991be1d82705b77f6e85a2e",
+      "cell": {
+        "arg": "optional_value",
+        "distance": 3,
+        "partition": "group_key",
+        "reverse": false,
+        "scope": "population",
+        "size": 31
+      },
+      "family": "windows",
+      "id": "v2_window_rolling_sum_473addced11c72c6",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "window_lag": {
+      "anchor": false,
+      "archetype": "window_lag",
+      "case_identity": "1f9d83b031e738d09d4795854bf66c80ad137c068ff083161068a3c9a0d644f0",
+      "cell": {
+        "arg": "signed_value",
+        "distance": 3,
+        "partition": "skew_key",
+        "reverse": true,
+        "scope": "population",
+        "size": 31
+      },
+      "family": "windows",
+      "id": "v2_window_lag_fee4efb5afaaaa43",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "window_lead": {
+      "anchor": false,
+      "archetype": "window_lead",
+      "case_identity": "6f1d09b762f4572cb7a10237ccc7e486c53db35d988762b28b7976bb377c09d7",
+      "cell": {
+        "arg": "optional_value",
+        "distance": 3,
+        "partition": "nullable_flag",
+        "reverse": true,
+        "scope": "population",
+        "size": 31
+      },
+      "family": "windows",
+      "id": "v2_window_lead_a600f0c0c60d466b",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    },
+    "window_row_number": {
+      "anchor": false,
+      "archetype": "window_row_number",
+      "case_identity": "cad9474e83bf2201b72d55477663f250431d25e7365409f421c4ec34afbcac44",
+      "cell": {
+        "partition": "group_key",
+        "reverse": false,
+        "scope": "population",
+        "size": 31
+      },
+      "family": "windows",
+      "id": "v2_window_row_number_802ff50c7ec1c0a3",
+      "sources": [
+        "fact"
+      ],
+      "surface": "dataframe"
+    }
+  },
+  "receipt_audit_sha256": "c3bb40d1567455044ed1386de512f032dff16be64fa438661f32b7416616bf0c"
+}

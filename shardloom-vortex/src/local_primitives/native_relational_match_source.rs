@@ -13,6 +13,7 @@ use vortex::array::{
     arrays::{ChunkedArray, Filter, Patched},
     dtype::DType,
 };
+use vortex::encodings::decimal_byte_parts::DecimalByteParts;
 
 struct Segment {
     start: usize,
@@ -156,15 +157,21 @@ impl Source {
 }
 
 fn known_storage(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<bool> {
-    // Filter and Patched can be introduced by a selected scan. They are
-    // valid transient owners even though transfer cannot persist them.
+    // A scan can yield transient wrappers and compressed leaves that a
+    // resident transfer cannot persist. Admission here permits only selected
+    // access. Every child and buffer must still pass the same inspection.
     for (index, node) in array.depth_first_traversal().enumerate() {
         if index.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
-        if (VortexEncodedChunkDescriptor::inspect(&node).is_none()
-            && !node.is::<Filter>()
-            && !node.is::<Patched>())
+        // Vortex 0.93 registers OnPair but does not re-export its vtable.
+        let supported = VortexEncodedChunkDescriptor::inspect(&node).is_some()
+            || node.is::<Filter>()
+            || node.is::<Patched>()
+            || node.is::<DecimalByteParts>()
+            || (node.encoding_id().as_ref() == "vortex.onpair"
+                && matches!(node.dtype(), DType::Utf8(_) | DType::Binary(_)));
+        if !supported
             || node
                 .buffer_handles()
                 .iter()

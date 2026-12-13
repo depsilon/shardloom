@@ -64,6 +64,10 @@ mod validation;
 pub(super) use validation::{validate_record, validate_typed_column};
 
 #[cfg(all(test, feature = "vortex-write"))]
+#[path = "native_payload_decimal_tests.rs"]
+mod decimal_tests;
+
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_storage_tests.rs"]
 mod storage_tests;
 

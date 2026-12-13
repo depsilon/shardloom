@@ -1,8 +1,8 @@
 //! Bit-preserving native selection before a numeric observation boundary.
 
 use super::{
-    ArrayRef, CopyPolicy, DType, HostAllocatorRef, NativeExecutionContext, Result, check, failed,
-    vortex_error,
+    ArrayRef, CopyPolicy, DType, HostAllocatorRef, NativeExecutionContext, Result, Rows, check,
+    failed, vortex_error,
 };
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use vortex::{
@@ -23,6 +23,7 @@ use vortex::{
         validity::Validity,
     },
     buffer::{Alignment, BitBuffer, Buffer, ByteBuffer},
+    encodings::decimal_byte_parts::{DecimalByteParts, DecimalBytePartsArraySlotsExt as _},
 };
 
 pub(super) fn copy(
@@ -83,13 +84,47 @@ pub(super) fn copy(
 /// movement preserves storage without evaluating an unobserved measure.
 pub(super) fn decimal<const RETAIN: bool>(
     source: Option<&ArrayRef>,
-    rows: super::Rows<'_>,
+    rows: Rows<'_>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
     allocator: &HostAllocatorRef,
 ) -> Result<ArrayRef> {
+    let DType::Decimal(decimal, _) = dtype else {
+        return Err(failed("private decimal copy changed dtype"));
+    };
+    if policy == CopyPolicy::ValidateValues
+        && !crate::native_payload_schema::admitted_decimal(*decimal)
+    {
+        return Err(failed(
+            "decimal payload exceeds admitted precision or scale",
+        ));
+    }
     let mut execution = context.native_session().create_execution_ctx();
+    // Vortex pushes nonnullable takes into each byte part without using
+    // DecimalBuilder. Assemble that selection once, preserving the storage
+    // width and leaving value validation in the original visitation order.
+    let selected;
+    let (source, rows) = if let Some(array) = source
+        && array.is::<DecimalByteParts>()
+        && rows.len() != 0
+        && rows.all_present()
+        && !matches!(rows, Rows::Native(owner) if owner.primitive().dtype().is_nullable())
+    {
+        context.check_cancelled()?;
+        let parts = if rows.indexed_identity(array.len()) {
+            array.clone()
+        } else {
+            rows.select(array, context, allocator)?
+        };
+        selected = DecimalStorage::resolve(parts, &mut execution, context.memory())?;
+        if selected.dtype() != array.dtype() || selected.len() != rows.len() {
+            return Err(failed("decimal selection changed dtype or row count"));
+        }
+        (Some(&selected), Rows::All(rows.len()))
+    } else {
+        (source, rows)
+    };
     decimal_with::<RETAIN>(
         source,
         rows.iter(),
@@ -113,10 +148,7 @@ pub(in crate::local_primitives) fn decimal_key(
     cancellation: &CancellationToken,
 ) -> Result<DecimalArray> {
     cancellation.check()?;
-    let array = source
-        .clone()
-        .execute_until::<DecimalStorage>(execution)
-        .map_err(vortex_error)?;
+    let array = DecimalStorage::resolve(source.clone(), execution, memory)?;
     if array.dtype() != source.dtype() || array.len() != source.len() {
         return Err(failed(
             "decimal storage execution changed dtype or row count",
@@ -161,13 +193,6 @@ fn decimal_with<const RETAIN: bool>(
     let DType::Decimal(decimal, _) = dtype else {
         return Err(failed("private decimal copy changed dtype"));
     };
-    if policy == CopyPolicy::ValidateValues
-        && !crate::native_payload_schema::admitted_decimal(*decimal)
-    {
-        return Err(failed(
-            "decimal payload exceeds admitted precision or scale",
-        ));
-    }
     let length = if RETAIN { rows.len() } else { 0 };
     let mut values = super::ReservedVec::new(work.memory)?;
     values.reserve(length)?;
@@ -180,7 +205,7 @@ fn decimal_with<const RETAIN: bool>(
         }
         let value = if let Some(original) = original {
             let source = source.ok_or_else(|| failed("private decimal source is absent"))?;
-            decimal_value(source, original, work.cancellation, work.execution)?
+            decimal_value(source, original, work)?
         } else if dtype.is_nullable() {
             None
         } else {
@@ -246,6 +271,72 @@ fn decimal_with<const RETAIN: bool>(
 
 struct DecimalStorage;
 
+impl DecimalStorage {
+    fn resolve(
+        source: ArrayRef,
+        execution: &mut ExecutionCtx,
+        memory: &LiveMemoryPool,
+    ) -> Result<ArrayRef> {
+        // execute_until constructs an optimizer even for a terminal array.
+        // Raw owners and existing selection wrappers are ready to visit.
+        if Self::try_match(&source).is_some() {
+            return Ok(source);
+        }
+        // Vortex 0.93 reuses a narrow most-significant buffer. With lower
+        // parts it assembles a fresh BufferMut outside the session allocator.
+        // Reserve that buffer including its alignment padding before decoding.
+        let layout = match source
+            .as_opt::<DecimalByteParts>()
+            .map(|a| a.lower_parts().len())
+        {
+            None | Some(0) => None,
+            Some(1) => Some(std::alloc::Layout::new::<i128>()),
+            Some(_) => Some(std::alloc::Layout::new::<i256>()),
+        };
+        let credit = if let Some(layout) = layout
+            && !source.is_empty()
+        {
+            let bytes = source
+                .len()
+                .checked_mul(layout.size())
+                .and_then(|n| n.checked_add(layout.align()))
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(|| failed("decimal assembly size overflow"))?;
+            Some(memory.reserve(bytes)?)
+        } else {
+            None
+        };
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.decimal_provider_calls += 1;
+            counts.decimal_provider_rows += source.len() as u64;
+        });
+        let values = source
+            .execute_until::<Self>(execution)
+            .map_err(vortex_error)?;
+        let Some(credit) = credit else {
+            return Ok(values);
+        };
+        let parts = values
+            .try_downcast::<Decimal>()
+            .map_err(|_| failed("decimal assembly did not produce native storage"))?
+            .into_data_parts();
+        let buffer = parts
+            .values
+            .as_host_opt()
+            .ok_or_else(|| failed("decimal assembly requires host storage"))?;
+        let buffer = crate::owned_buffers::retain_credit(buffer.clone(), credit);
+        DecimalArray::try_new_handle(
+            vortex::array::buffer::BufferHandle::new_host(buffer),
+            parts.values_type,
+            parts.decimal_dtype,
+            parts.validity,
+        )
+        .map(vortex::array::IntoArray::into_array)
+        .map_err(vortex_error)
+    }
+}
+
 impl Matcher for DecimalStorage {
     type Match<'a> = ();
     fn try_match(array: &ArrayRef) -> Option<()> {
@@ -262,18 +353,23 @@ impl Matcher for DecimalStorage {
 fn decimal_value(
     source: &ArrayRef,
     mut row: usize,
-    cancellation: &CancellationToken,
-    execution: &mut ExecutionCtx,
+    work: &mut DecimalWork<'_>,
 ) -> Result<Option<DecimalValue>> {
     let mut source = source.clone();
+    let execution = &mut *work.execution;
     loop {
-        cancellation.check()?;
+        work.cancellation.check()?;
         if row >= source.len() {
             return Err(failed("private decimal index exceeds its native owner"));
         }
-        source = source
-            .execute_until::<DecimalStorage>(execution)
-            .map_err(vortex_error)?;
+        // Masked or segmented coordinates can reach a byte-parts leaf only
+        // after resolving their wrappers. Slice its parts before assembly;
+        // an unobserved sibling must not be narrowed or validated.
+        if source.is::<DecimalByteParts>() && source.len() > 1 {
+            source = source.slice(row..row + 1).map_err(vortex_error)?;
+            row = 0;
+        }
+        source = DecimalStorage::resolve(source, execution, work.memory)?;
         if let Some(array) = source.as_opt::<Decimal>() {
             if !array
                 .validity()

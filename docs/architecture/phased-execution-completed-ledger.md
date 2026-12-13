@@ -17,6 +17,23 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Bounded ordering on public requests, December 13**
+  — The [retained prefix](native-request-optimization-coverage-2026-12-12.md#retaining-the-same-ordered-rows)
+  now survives unchanged winners. All 15 public controls validate 8,192
+  rows each. The source still releases every input batch. A new winner
+  forces a second copy in the native control. Ranked reads and ordinary
+  records now count copies and validated rows through the same owner.
+
+- [x] **Prepared Vortex match inputs, December 13**
+  — The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)
+  passed all 489 requests. The 34 prepared joins narrowed their fact
+  fields but recorded no direct updates. The [follow-up checks](native-request-optimization-coverage-2026-12-12.md#prepared-files-and-direct-matches)
+  cover OnPair text, decimal byte parts, selected validation, wide buffer
+  ownership, an unsupported child and both single and segmented build
+  inputs. The prepared fixture adds 15 calls across five public surfaces
+  and ten wrapped probes. The timing result belongs to the earlier merge.
+  No further timing pass or competitive gate closure follows from these tests.
+
 - [x] **Public request optimization and cleanup, December 13**
   — The [item 20 review](native-request-optimization-coverage-2026-12-12.md)
   covers the [#1737 changes](https://github.com/depsilon/shardloom/pull/1737)
@@ -67,8 +84,8 @@ phase plan first.
     the Vortex read. All ten now retain the required fields and return the
     expected results with Parquet and Arrow IPC. All 16 Rust join lifecycle
     tests pass, including hidden validation and error order.
-  - The [next comparison](native-request-optimization-coverage-2026-12-12.md#when-to-compare-again)
-    remains paused. Both original failed cases are preserved. No package
+  - The [comparison protocol](native-request-optimization-coverage-2026-12-12.md#when-to-compare-again)
+    preserves both original failed cases. No package
     was published. The broader item 20 and CG-1 through CG-23 remain open.
 
 - [x] **Seven shared operator changes, December 12**

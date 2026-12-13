@@ -203,6 +203,11 @@ impl Rows<'_> {
         }
     }
 
+    pub(super) fn indexed_identity(self, source_len: usize) -> bool {
+        matches!(self, Self::Indexed(rows) if rows.len() == source_len
+            && rows.iter().enumerate().all(|(row, index)| *index == Some(row)))
+    }
+
     pub(in crate::local_primitives) fn select(
         self,
         source: &ArrayRef,

@@ -1,0 +1,171 @@
+//! Selected decimal byte parts must preserve raw width, validation order and buffer ownership.
+
+use super::*;
+use crate::{
+    local_primitives::native_relational_batch::index_array, resident_session::ResidentVortexSession,
+};
+use shardloom_exec::compute_pool::CancellationToken;
+use vortex::{
+    array::{
+        arrays::{DecimalArray, decimal::DecimalArrayExt as _},
+        dtype::DecimalDType,
+    },
+    encodings::decimal_byte_parts::DecimalByteParts,
+};
+
+#[test]
+fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let source = DecimalByteParts::try_new(
+        PrimitiveArray::from_option_iter((0..1024).map(|row| match row {
+            1 => None,
+            7 => Some(12_345_i32), // outside precision, never observed by a valid selection
+            _ => Some(row % 99 - 50),
+        }))
+        .into_array(),
+        DecimalDType::new(2, 0),
+    )
+    .unwrap()
+    .into_array();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let indices = index_array(4, false, context, |i| Ok(Some([91, 1, 0, 91][i])))?;
+            let before = context.memory().snapshot().reserved_bytes;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            validate_selection(&source, &indices, source.dtype(), context)?;
+            #[cfg(debug_assertions)]
+            {
+                let counts = work.finish();
+                assert_eq!(
+                    (counts.decimal_provider_calls, counts.decimal_provider_rows),
+                    (1, 4)
+                );
+            }
+            let mut execution = context.native_session().create_execution_ctx();
+            let copy = take(&source, &indices, source.dtype(), context)?;
+            let values = copy
+                .execute::<DecimalArray>(&mut execution)
+                .map_err(vortex_error)?;
+            assert_eq!(values.buffer::<i128>().as_slice(), &[41, 0, -50, 41]);
+            assert!(
+                !values
+                    .as_ref()
+                    .is_valid(1, &mut execution)
+                    .map_err(vortex_error)?
+            );
+            drop(values);
+            assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            let bad = index_array(1, false, context, |_| Ok(Some(7)))?;
+            assert!(validate_selection(&source, &bad, source.dtype(), context).is_err());
+            let raw = take_with_policy(
+                &source,
+                &bad,
+                source.dtype(),
+                CopyPolicy::PreserveUnobserved,
+                context,
+            )?;
+            let raw = raw
+                .execute::<DecimalArray>(&mut execution)
+                .map_err(vortex_error)?;
+            assert_eq!(raw.buffer::<i128>()[0], 12_345);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn wide_decimal_parts_reserve_assembly_before_use_and_keep_credit_on_the_buffer() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let source = DecimalByteParts::try_new_with_lower_parts(
+        PrimitiveArray::from_iter([0_i64, -1, 1]).into_array(),
+        vec![PrimitiveArray::from_iter([4_u64, u64::MAX, 2]).into_array()],
+        DecimalDType::new(20, 1),
+    )
+    .unwrap()
+    .into_array();
+    let values = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let initial = memory.snapshot().reserved_bytes;
+            let mut execution = context.native_session().create_execution_ctx();
+            let pressure = memory.reserve(memory.snapshot().limit_bytes - initial - 1)?;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            assert!(decimal_key(&source, &mut execution, memory, context.cancellation()).is_err());
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().decimal_provider_calls, 0);
+            drop(pressure);
+            assert_eq!(memory.snapshot().reserved_bytes, initial);
+            Ok(
+                decimal_key(&source, &mut execution, memory, context.cancellation())?
+                    .buffer::<i128>(),
+            )
+        })
+        .unwrap();
+    assert_eq!(values.as_slice(), &[4, -1, (1_i128 << 64) + 2]);
+    assert!(session.memory().snapshot().reserved_bytes >= 3 * 16);
+    drop(values);
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn decimal_parts_keep_wide_limbs_across_chunks_and_missing_coordinates() {
+    // The last stored value exceeds the declared precision. Neither a null
+    // gather coordinate nor a different row in its chunk can expose it.
+    let parts = DecimalByteParts::try_new_with_lower_parts(
+        PrimitiveArray::from_option_iter([Some(-1_i64), None, Some(1), Some(6)]).into_array(),
+        vec![PrimitiveArray::from_iter([u64::MAX, 42, 9, 0]).into_array()],
+        DecimalDType::new(20, 2),
+    )
+    .unwrap()
+    .into_array();
+    let chunks = ChunkedArray::try_new(
+        vec![parts.slice(0..2).unwrap(), parts.slice(2..4).unwrap()],
+        parts.dtype().clone(),
+    )
+    .unwrap()
+    .into_array();
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for source in [&parts, &chunks] {
+                for missing in [false, true] {
+                    let indices = index_array(4, missing, context, |i| {
+                        Ok(if i == 1 && missing {
+                            None
+                        } else {
+                            Some([2, 1, 0, 2][i])
+                        })
+                    })?;
+                    #[cfg(debug_assertions)]
+                    let work =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let selected = take(source, &indices, source.dtype(), context)?;
+                    #[cfg(debug_assertions)]
+                    {
+                        let counts = work.finish();
+                        assert_eq!(counts.decimal_provider_rows, if missing { 3 } else { 4 });
+                    }
+                    let mut execution = context.native_session().create_execution_ctx();
+                    let values = selected
+                        .execute::<DecimalArray>(&mut execution)
+                        .map_err(vortex_error)?;
+                    let wide = (1_i128 << 64) + 9;
+                    assert_eq!(values.buffer::<i128>().as_slice(), &[wide, 0, -1, wide]);
+                    assert!(
+                        !values
+                            .as_ref()
+                            .is_valid(1, &mut execution)
+                            .map_err(vortex_error)?
+                    );
+                }
+                let bad = index_array(1, false, context, |_| Ok(Some(3)))?;
+                assert!(validate_selection(source, &bad, source.dtype(), context).is_err());
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}

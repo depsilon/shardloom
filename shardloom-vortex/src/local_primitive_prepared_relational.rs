@@ -1335,30 +1335,6 @@ impl Metrics<'_> {
         )
     }
 
-    fn detach_ordering_input(
-        &self,
-        array: ArrayRef,
-        unobserved_fields: &[usize],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        if self.input.is_none() {
-            return Ok(array);
-        }
-        let detached = super::native_payload::detach_with_unobserved_fields(
-            &array,
-            unobserved_fields,
-            context,
-        )?;
-        self.record_ordering_copy(array.len(), detached.nbytes())?;
-        Ok(detached)
-    }
-
-    fn record_ordering_copy(&self, rows: usize, buffer_bytes: u64) -> Result<()> {
-        add(&self.ordering_batches_detached, 1)?;
-        add(&self.ordering_rows_detached, rows as u64)?;
-        add(&self.ordering_payload_buffer_bytes_copied, buffer_bytes)
-    }
-
     fn detach_join_build(
         &self,
         array: ArrayRef,
