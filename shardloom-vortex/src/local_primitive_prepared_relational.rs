@@ -648,7 +648,7 @@ enum NodeKind {
     },
     Aggregate {
         input: Box<Node>,
-        spec: native_relational_aggregate::Spec,
+        spec: native_relational_aggregate::Program,
         expansion: Option<Box<grouping::Spec>>,
         // An immediate total sort makes group insertion order unobservable.
         count_partial: bool,
@@ -2363,7 +2363,7 @@ impl PreparedVortexRelational {
     fn run_aggregate_node(
         &self,
         input: &Node,
-        spec: &native_relational_aggregate::Spec,
+        spec: &native_relational_aggregate::Program,
         expansion: Option<&grouping::Spec>,
         count_partial: bool,
         context: &NativeExecutionContext<'_>,
@@ -2420,42 +2420,32 @@ impl PreparedVortexRelational {
             )?;
             return Ok(());
         }
-        let mut aggregate =
-            native_relational_aggregate::Aggregate::new_for_execution(spec, context.memory())?;
-        if expansion.is_none()
-            && parameter.is_none()
-            && let Some(plan) = join_aggregate::Plan::admit(input, spec, context)?
-        {
-            plan.run(
-                self,
-                &mut aggregate,
-                context,
-                metrics,
-                batch_rows,
-                count_partial,
-            )?;
-            return aggregate.finish(context, batch_rows, consume);
-        }
         if expansion.is_none() && parameter.is_none() {
-            match scan_parallel::run_parallel_aggregate(
+            if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
+                let mut aggregate = spec.start(context.memory())?;
+                plan.run(
+                    self,
+                    &mut aggregate,
+                    context,
+                    metrics,
+                    batch_rows,
+                    count_partial,
+                )?;
+                return aggregate.finish(context, batch_rows, consume);
+            }
+            if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
                 self,
                 input,
                 spec,
-                &mut aggregate,
                 count_partial,
                 context,
                 metrics,
                 batch_rows,
             )? {
-                scan_parallel::ParallelAggregateOutcome::Completed(completed) => {
-                    return completed.finish(context, batch_rows, consume);
-                }
-                scan_parallel::ParallelAggregateOutcome::ConsumedIntoCaller => {
-                    return aggregate.finish(context, batch_rows, consume);
-                }
-                scan_parallel::ParallelAggregateOutcome::NotAdmitted => {}
+                return aggregate.finish(context, batch_rows, consume);
             }
         }
+        let mut aggregate = spec.start(context.memory())?;
         produce(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial))?;
         aggregate.finish(context, batch_rows, consume)
     }

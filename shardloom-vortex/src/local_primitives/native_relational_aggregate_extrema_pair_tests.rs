@@ -33,9 +33,7 @@ fn measure(function: Function, dtype: &DType) -> Measure {
         decimal_source: None,
         input_ptype: None,
         decimal_output: None,
-        distinct_fields: vec![],
-        // The ordinary binder retains these labels even for non-DISTINCT measures.
-        distinct_names: vec!["group".into(), "value".into()],
+        distinct_fields: std::sync::Arc::default(),
     }
 }
 
@@ -67,8 +65,8 @@ fn spec(dtype: &DType, reverse: bool, count: bool) -> Spec {
     );
     Spec {
         fields,
-        groups,
-        group_names: vec!["g".into()],
+        groups: groups.into(),
+        group_names: vec!["g".into()].into(),
         measures,
     }
 }
@@ -280,9 +278,10 @@ fn integer_extrema_pair_admission_declines_without_changing_any_state() {
                     2 => binding.measures[2].filter_column = Some("keep".into()),
                     3 => binding.measures[2].function = Function::Count,
                     4 => binding.measures[2].secondary_column = Some("other".into()),
-                    5 => binding.measures[1]
-                        .distinct_fields
-                        .push(("n".into(), column.dtype().clone())),
+                    5 => {
+                        binding.measures[1].distinct_fields =
+                            vec![("n".into(), column.dtype().clone())].into();
+                    }
                     6 => actual[1].count = 1,
                     7 => actual[3].count = 1,
                     8 => actual[1].extreme = Some(Cell::Float(1.0_f64.to_bits())),

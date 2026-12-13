@@ -3,7 +3,7 @@
 //! join is sealed. The readers own only layout-specific operations and proof.
 
 use super::super::{
-    native_relational_aggregate::{Aggregate, Spec as AggregateSpec},
+    native_relational_aggregate::{Aggregate, Program as AggregateProgram},
     native_relational_join::Join,
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
@@ -19,13 +19,6 @@ use std::{ops::Range, sync::Arc};
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
 const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
-
-#[allow(clippy::large_enum_variant)]
-pub(super) enum ParallelAggregateOutcome {
-    Completed(Aggregate<'static>),
-    ConsumedIntoCaller,
-    NotAdmitted,
-}
 
 struct SourceChain<'n, 'p> {
     source: &'n ScanSource,
@@ -355,14 +348,14 @@ impl Operator for Ordered {
 }
 
 struct PartialAggregate {
-    spec: Arc<AggregateSpec>,
+    spec: AggregateProgram,
     count_partial: bool,
 }
 
 impl Operator for PartialAggregate {
     type State = Aggregate<'static>;
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
-        Aggregate::new_shared(Arc::clone(&self.spec), context.memory())
+        self.spec.start(context.memory())
     }
     fn consume(
         &self,
@@ -486,33 +479,31 @@ impl Admitted<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_parallel_aggregate(
     prepared: &PreparedVortexRelational,
     input: &Node,
-    spec: &AggregateSpec,
-    aggregate: &mut Aggregate<'_>,
+    spec: &AggregateProgram,
     count_partial: bool,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     batch_rows: usize,
-) -> Result<ParallelAggregateOutcome> {
+) -> Result<Option<Aggregate<'static>>> {
     if context.cpu_lanes() <= 1 {
-        return Ok(ParallelAggregateOutcome::NotAdmitted);
+        return Ok(None);
     }
 
     let Some(chain) = SourceChain::build(input, &[]) else {
-        return Ok(ParallelAggregateOutcome::NotAdmitted);
+        return Ok(None);
     };
     // A borrowed producer must release its batch on the consuming thread.
     // Ordered reductions over those batches use the ordinary streaming scan.
-    if matches!(chain.source, ScanSource::Batch { .. }) && !spec.admits_parallel_range_merge() {
-        return Ok(ParallelAggregateOutcome::NotAdmitted);
+    if matches!(chain.source, ScanSource::Batch { .. }) && !spec.mergeable {
+        return Ok(None);
     }
     let Some(admitted) = chain.admit(prepared, context, metrics)? else {
-        return Ok(ParallelAggregateOutcome::NotAdmitted);
+        return Ok(None);
     };
-    if let Some(spec) = spec.try_clone_for_parallel_merge() {
+    if spec.mergeable {
         let mut merged: Option<Aggregate<'static>> = None;
         admitted.execute(
             &chain,
@@ -521,7 +512,7 @@ pub(super) fn run_parallel_aggregate(
             metrics,
             batch_rows,
             PartialAggregate {
-                spec,
+                spec: spec.clone(),
                 count_partial,
             },
             None,
@@ -545,23 +536,23 @@ pub(super) fn run_parallel_aggregate(
                 Ok(())
             },
         )?;
-        // A metadata-excluded scan never needs to construct a worker state.
-        if let Some(merged) = merged {
-            return Ok(ParallelAggregateOutcome::Completed(merged));
-        }
-    } else {
-        admitted.execute(
-            &chain,
-            prepared,
-            context,
-            metrics,
-            batch_rows,
-            Ordered,
-            Some(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial)),
-            |(), _| Ok(()),
-        )?;
+        // Empty, excluded inputs still owe scalar COUNT and other empty results.
+        return merged
+            .map_or_else(|| spec.start(context.memory()), Ok)
+            .map(Some);
     }
-    Ok(ParallelAggregateOutcome::ConsumedIntoCaller)
+    let mut aggregate = spec.start(context.memory())?;
+    admitted.execute(
+        &chain,
+        prepared,
+        context,
+        metrics,
+        batch_rows,
+        Ordered,
+        Some(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial)),
+        |(), _| Ok(()),
+    )?;
+    Ok(Some(aggregate))
 }
 
 #[allow(clippy::too_many_arguments)]

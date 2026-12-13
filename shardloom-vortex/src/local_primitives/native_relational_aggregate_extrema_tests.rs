@@ -17,8 +17,8 @@ use vortex::array::{
 fn spec(function: Function, dtype: &DType) -> Spec {
     Spec {
         fields: vec![("extreme".into(), dtype.as_nullable())],
-        groups: vec![],
-        group_names: vec![],
+        groups: std::sync::Arc::default(),
+        group_names: std::sync::Arc::default(),
         measures: vec![Measure {
             function,
             column: Some("n".into()),
@@ -31,8 +31,7 @@ fn spec(function: Function, dtype: &DType) -> Spec {
             decimal_source: None,
             input_ptype: None,
             decimal_output: None,
-            distinct_fields: vec![],
-            distinct_names: vec![],
+            distinct_fields: std::sync::Arc::default(),
         }],
     }
 }

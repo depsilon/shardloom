@@ -69,7 +69,7 @@ impl Binder<'_> {
                 .cloned(),
         );
         aggregate.group_names = groups.iter().map(|(name, _)| name.clone()).collect();
-        aggregate.groups = groups;
+        aggregate.groups = groups.into();
         aggregate.fields = result_fields;
         validate_unique(&expansion.fields)?;
         validate_unique(&aggregate.fields)?;
@@ -96,7 +96,7 @@ impl Binder<'_> {
                 fields: aggregate.fields.clone(),
                 kind: NodeKind::Aggregate {
                     input,
-                    spec: aggregate,
+                    spec: kernel::Program::new(aggregate),
                     expansion: Some(Box::new(expansion)),
                     count_partial: false,
                 },
@@ -192,7 +192,7 @@ fn normalized(
     Ok(Spec {
         fields: originals.clone(),
         originals,
-        group_sources: aggregate.group_names.clone(),
+        group_sources: aggregate.group_names.to_vec(),
         group_fields: vec![],
         sets,
         indicators,

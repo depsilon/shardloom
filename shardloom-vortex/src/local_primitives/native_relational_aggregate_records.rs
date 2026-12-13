@@ -284,14 +284,13 @@ impl Layout {
                 input_ptype: measure.input_ptype,
                 decimal_source: measure.decimal_source,
                 decimal_output: measure.decimal_output,
-                distinct_fields: vec![],
-                distinct_names: vec![],
+                distinct_fields: std::sync::Arc::default(),
             });
         }
         let scalar = aggregate::Spec {
             fields: spec.fields[spec.groups.len()..].to_vec(),
-            groups: vec![],
-            group_names: vec![],
+            groups: std::sync::Arc::default(),
+            group_names: std::sync::Arc::default(),
             measures,
         };
         let records = layout_order(spec, &columns, &values, &collections, &group_names)?;

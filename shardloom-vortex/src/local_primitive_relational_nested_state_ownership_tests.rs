@@ -73,8 +73,8 @@ fn native_nested_parent_validity_does_not_prepare_hidden_child_keys() {
             let count_dtype = DType::Primitive(PType::U64, Nullability::NonNullable);
             let spec = Spec {
                 fields: vec![("n".into(), count_dtype.clone())],
-                groups: vec![],
-                group_names: vec![],
+                groups: std::sync::Arc::default(),
+                group_names: std::sync::Arc::default(),
                 measures: vec![Measure {
                     separator: None,
                     secondary_column: None,
@@ -87,8 +87,7 @@ fn native_nested_parent_validity_does_not_prepare_hidden_child_keys() {
                     function: SimpleAggregateFunction::Count.into(),
                     column: Some("hidden".into()),
                     dtype: count_dtype,
-                    distinct_fields: vec![],
-                    distinct_names: vec![],
+                    distinct_fields: std::sync::Arc::default(),
                 }],
             };
             let mut count = Aggregate::new(&spec, &memory)?;

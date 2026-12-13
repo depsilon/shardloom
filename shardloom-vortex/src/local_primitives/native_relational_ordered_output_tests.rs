@@ -48,8 +48,8 @@ fn ordered_input_collection_domain_proof_is_once_per_state_across_output_chunks(
                 ("forward".into(), DType::Utf8(Nullability::Nullable)),
                 ("backward".into(), DType::Utf8(Nullability::Nullable)),
             ],
-            groups: vec![("group".into(), group_dtype)],
-            group_names: vec!["group".into()],
+            groups: vec![("group".into(), group_dtype)].into(),
+            group_names: vec!["group".into()].into(),
             measures: vec![collection(false), collection(true)],
         };
         session

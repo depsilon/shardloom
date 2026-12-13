@@ -558,11 +558,6 @@ fn relational_spec() -> native_relational_aggregate::Spec {
         } else {
             vec![]
         };
-        let distinct_names = if distinct_fields.is_empty() {
-            vec![]
-        } else {
-            vec!["group".into(), "value".into()]
-        };
         Measure {
             function,
             column: column.map(str::to_string),
@@ -575,8 +570,7 @@ fn relational_spec() -> native_relational_aggregate::Spec {
             input_ptype: column.map(|_| PType::I64),
             decimal_source: None,
             decimal_output: None,
-            distinct_fields,
-            distinct_names,
+            distinct_fields: distinct_fields.into(),
         }
     };
 
@@ -608,8 +602,8 @@ fn relational_spec() -> native_relational_aggregate::Spec {
 
     Spec {
         fields,
-        groups: vec![("grp".into(), grp_dtype)],
-        group_names: vec!["grp".into()],
+        groups: vec![("grp".into(), grp_dtype)].into(),
+        group_names: vec!["grp".into()].into(),
         measures,
     }
 }

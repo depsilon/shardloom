@@ -12,9 +12,8 @@ pub(super) fn admitted(measure: &Measure) -> bool {
         && measure.column.is_some()
         && measure.decimal_source.is_none()
         && measure.decimal_output.is_none()
-        && measure.distinct_names == ["group", "value"]
         && matches!(
-            measure.distinct_fields.as_slice(),
+            measure.distinct_fields.as_ref(),
             [(group, DType::Primitive(PType::U64, Nullability::NonNullable)), (value, dtype)]
                 if group == "group" && value == "value" && !native_payload::is_nested(dtype)
         )

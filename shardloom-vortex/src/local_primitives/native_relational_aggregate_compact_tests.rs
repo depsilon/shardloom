@@ -25,8 +25,7 @@ pub(super) fn measure(function: Function, column: Option<&str>) -> Measure {
         decimal_source: None,
         input_ptype: None,
         decimal_output: None,
-        distinct_fields: vec![],
-        distinct_names: vec![],
+        distinct_fields: Arc::default(),
     }
 }
 
@@ -55,8 +54,8 @@ pub(super) fn binding() -> Spec {
     );
     Spec {
         fields,
-        groups,
-        group_names: vec!["identity".into(), "zone".into()],
+        groups: groups.into(),
+        group_names: vec!["identity".into(), "zone".into()].into(),
         measures,
     }
 }
@@ -168,7 +167,7 @@ fn compact_groups_preserve_filtered_nullable_dictionary_and_chunked_measures() {
     ];
     spec.measures[2].filter_column = Some("keep".into());
     spec.measures[3].filter_column = Some("keep".into());
-    spec.fields = spec.groups.clone();
+    spec.fields = spec.groups.to_vec();
     spec.fields.extend(
         ["rows", "nonnull", "total", "average"]
             .into_iter()

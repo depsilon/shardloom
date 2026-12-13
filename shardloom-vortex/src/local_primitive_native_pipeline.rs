@@ -237,14 +237,19 @@ fn absorb_output_aliases(node: &mut Node) {
         return;
     }
     let (output, retained) = match &mut input.kind {
-        NodeKind::Join { spec, .. } => (&mut spec.fields, spec.retained.as_deref()),
-        NodeKind::Window { spec, .. } => (&mut spec.fields, None),
+        NodeKind::Join { spec, .. } => (spec.fields.as_mut_slice(), spec.retained.as_deref()),
+        NodeKind::Window { spec, .. } => (spec.fields.as_mut_slice(), None),
         NodeKind::Aggregate {
             input,
             spec,
             expansion: None,
             count_partial: false,
-        } if provider::single_file(input).is_none() => (&mut spec.fields, None),
+        } if provider::single_file(input).is_none() => {
+            let Some(fields) = spec.unique_output_fields() else {
+                return;
+            };
+            (fields, None)
+        }
         _ => return,
     };
     // A masked join field still participates in payload validation. Only

@@ -116,8 +116,8 @@ fn compact_admission_keeps_small_scalar_distinct_extrema_and_decimal_contracts()
             spec.measures[1].decimal_source = Some(DecimalDType::new(18, 2));
             assert!(Table::promote(&spec, &[], 8193, context)?.is_none());
             spec.measures[1].decimal_source = None;
-            spec.groups.clear();
-            spec.group_names.clear();
+            spec.groups = std::sync::Arc::default();
+            spec.group_names = std::sync::Arc::default();
             assert!(Table::promote(&spec, &[], 8193, context)?.is_none());
             spec.measures.clear();
             assert!(Table::promote(&spec, &[], 8193, context)?.is_none());

@@ -16,8 +16,8 @@ fn scalar_spec(function: Function) -> Spec {
             "total".into(),
             DType::Primitive(PType::F64, Nullability::Nullable),
         )],
-        groups: vec![],
-        group_names: vec![],
+        groups: Arc::default(),
+        group_names: Arc::default(),
         measures: vec![Measure {
             secondary_column: None,
             filter_column: None,
@@ -30,8 +30,7 @@ fn scalar_spec(function: Function) -> Spec {
             decimal_source: None,
             input_ptype: None,
             decimal_output: None,
-            distinct_fields: vec![],
-            distinct_names: vec![],
+            distinct_fields: Arc::default(),
         }],
     }
 }
@@ -436,8 +435,8 @@ fn composed_numeric_consumer_binds_grouped_numeric_updates_once_per_batch() {
     let memory = session.memory().clone();
     let numbers = PrimitiveArray::from_iter([2i64, 1, 2]).into_array();
     let mut binding = scalar_spec(Function::Sum);
-    binding.groups = vec![("n".into(), numbers.dtype().clone())];
-    binding.group_names = vec!["n".into()];
+    binding.groups = vec![("n".into(), numbers.dtype().clone())].into();
+    binding.group_names = vec!["n".into()].into();
     binding
         .fields
         .insert(0, ("n".into(), numbers.dtype().clone()));
@@ -472,8 +471,8 @@ fn composed_numeric_consumer_groups_across_distinct_dictionary_domains_and_nulls
     let memory = session.memory().clone();
     let group_type = DType::Utf8(Nullability::Nullable);
     let mut binding = scalar_spec(Function::Sum);
-    binding.groups = vec![("g".into(), group_type.clone())];
-    binding.group_names = vec!["g".into()];
+    binding.groups = vec![("g".into(), group_type.clone())].into();
+    binding.group_names = vec!["g".into()].into();
     binding.fields.insert(0, ("g".into(), group_type));
     binding
         .fields
@@ -657,8 +656,7 @@ fn wide_i64_cancellation_preserves_exact_sum_and_avg_across_consumers() {
                 decimal_source: None,
                 input_ptype,
                 decimal_output: None,
-                distinct_fields: vec![],
-                distinct_names: vec![],
+                distinct_fields: Arc::default(),
             })
             .collect();
         let mut fields = groups.clone();
@@ -670,8 +668,8 @@ fn wide_i64_cancellation_preserves_exact_sum_and_avg_across_consumers() {
         );
         Spec {
             fields,
-            groups,
-            group_names: vec!["g".into()],
+            groups: groups.into(),
+            group_names: vec!["g".into()].into(),
             measures,
         }
     };

@@ -62,7 +62,7 @@ impl<'a> Plan<'a> {
         }
         let mut groups = ReservedVec::new(context.memory())?;
         groups.reserve(aggregate.group_names.len())?;
-        for name in &aggregate.group_names {
+        for name in aggregate.group_names.iter() {
             let Some(index) = position(input, name) else {
                 return Ok(None);
             };
