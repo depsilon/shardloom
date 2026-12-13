@@ -5,8 +5,11 @@
 December 11, 2026 · Source review at `ae3fe3508`. December 12 follow-up on
 [PR #1732](https://github.com/depsilon/shardloom/pull/1732), merged at `f4af43f0c`,
 and [PR #1733](https://github.com/depsilon/shardloom/pull/1733), merged at `c4a3ad108`.
-[PR #1734](https://github.com/depsilon/shardloom/pull/1734) applies the same
-contract to the operators below.
+[PR #1734](https://github.com/depsilon/shardloom/pull/1734) merged at
+`6e2a1eae7`. The December 13 [public request review](native-request-optimization-coverage-2026-12-12.md)
+follows those operators into source demand, match consumption and delivery.
+It distinguishes applied work from declarations, opportunities declined
+under the execution contract and features that remain advisory.
 The [phase plan](phased-execution-plan.md#current-execution) owns item 20 status
 and sequencing. This document supplies the design, evidence and acceptance tests.
 

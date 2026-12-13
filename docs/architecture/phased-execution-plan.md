@@ -262,6 +262,14 @@ keeps public depth limits unchanged. Further depth expansion retains its
 Foundry dependency. Portable host and Foundry proofs proceed when their
 environments are available. Other item 20 obligations remain below.
 
+The December 13 [public request review](native-request-optimization-coverage-2026-12-12.md#observed-execution-on-december-13)
+closes the local activation and cleanup checklist for item 20. It records
+which source fields, matches and metadata the engine actually used. See the
+[completed ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+for scope and verification. A performance decision still needs the frozen
+comparison. Changes to writer layout feedback and adaptive scheduling retain
+their [evidence requirements](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
+
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the
     [analytical program](#everyday-analytical-completion). First close differences
@@ -929,7 +937,7 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
     - [x] Replaced the remaining workspace production `Ordering::SeqCst` (`native_local_selection_observation.rs`) with `AcqRel`/`Release`; confirmed `exact_distinct_pairs.rs:493`, `native_numeric_accessor.rs:269`, and `compound_count_partial.rs:525` are `#[cfg(test)]` injectors.
     - [x] Converted `prepared_source_binding::local_preparation_identity_controlled` to reuse thread-local `CurrentThreadRuntime` (and exposed `local_preparation_identity_with_runtime`); remaining production callers (`ingest_runtime.rs:35`, `local_primitives.rs:2622`, `resident_session.rs:688`, `vortex_ingest.rs:14493`) align with `E2E-PERF-01` session reuse.
     - [x] Eliminated redundant parse-back JSON synthesis in `count_where_report` (`local_primitives.rs`), leaving the remaining `16` production `serde_json::json!` sites in `local_primitives.rs` to lazy `explain`/`publication_proof` deferral alongside `E2E-PERF-06` owned-batch envelopes.
-    - [x] Added explicit `NativeSinkPlan::with_durable_sync(bool)` opt-in/opt-out (`local_primitive_native_sink.rs`, default `true` preserved); `memory_file_generation.rs:518,537` stays durable for generation-verified commits.
+    - [x] Keep durable synchronization on for production writes. The only caller of `NativeSinkPlan::with_durable_sync(false)` is the [sink test](../../shardloom-vortex/src/local_primitive_native_sink_tests.rs). The setter is compiled only in tests. Generation-verified commits stay durable.
   - Claim boundary: `claim_gate_status=not_claim_grade`.
   - Fallback boundary: `fallback_attempted=false` and `external_engine_invoked=false`.
 
@@ -938,7 +946,7 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
   - V1 scope classification: `required_for_v1`.
   - Execution checklist:
     - [x] Land Slice 1 exact Vortex footer metadata aggregate completion (`shardloom-vortex/src/local_primitive_footer_aggregate*.rs`, PR `#1713`), partitioned multi-file metadata completion (`footer_aggregate::complete_partitioned`, `merge_partition` metadata tracking), and selected file statistics in `local_primitive_native_writer.rs:132`.
-    - [x] Keep `reader_generated_encoded_kernel_inputs_from_vortex_chunk` (`local_primitives.rs`, `#[cfg(test)]`) as test parity only and inspect production `BitPacked`/`Dict`/`Sparse`/`RunEnd` chunks via O(1) `VortexEncodedChunkDescriptor::inspect` without heap `Vec` unpacking.
+    - [x] Keep `reader_generated_encoded_kernel_inputs_from_vortex_chunk` as a test oracle. [Physical storage classification](../../shardloom-vortex/src/native_array_storage.rs) reads the encoding ID of one array without unpacking it. Resident transfer and direct join admission check child storage, support and ownership separately.
     - [x] Eliminate `execution_session.clear()` resets via cross-query `PublicExecutionSession::prepared_sources` + resource-envelope rebind + truthful `footer_opened_this_call`, add persistent `ResidentLayoutSlotPool` + per-slot `LayoutReaderContext::storage_allocator` (`vendor/vortex-layout`, `vendor/vortex-file::has_cached_layout_reader`, `resident_execution_context.rs`, `resident_session.rs`) preserving `LayoutReader` / `ZonedLayout` caches across queries and concurrency stress tests, and preserve `order_conjunction_predicates` + `SortRows` `And` pushdown (`row_idx`) + `AlwaysFalse`/`And` short-circuit (`local_primitives.rs`) + `BinaryOp::Or -> InList` folding (`local_primitive_relational_provider_plan.rs`; `runtime_utilization.rs` stays honest).
     - [x] Expand footer/`ZonedLayout`/pruning coverage (`local_primitive_file_pruning.rs`: `F32`/`F64` with `NaNCount == 0`, `Bool`, `Utf8`, `InList`, constant `NotEq` with `NullCount == 0`, `IsNull`/`IsNotNull`, constant `StringContains`, recursive `And`, `file_stats().is_none()` soundness, partitioned files) and land `resident_segment_prefetch.rs` (`SegmentPrefetchPolicy`, `plan_coalesced_byte_ranges`, `collect_projected_segment_ids`, `BoundedPrefetchSegmentSource`, `PrefetchScanGuard` wired into wide sort late materialization over `SegmentSource` with `ReadWork` accounting; absorbed `E2E-ARCH-03`; 100M mounted-dataset screen deferred to baseline capture).
   - Claim boundary: `claim_gate_status=not_claim_grade`.
@@ -1016,7 +1024,7 @@ with `CG-1` through `CG-23` open and `claim_gate_status=not_claim_grade`.
   - Queue identifier only: `E2E-PERF-05C` splits the spill modernization slice under canonical `PERF-06` and `PERF-10`, with relevant competitive gates `CG-2`, `CG-5`, `CG-6`, and `CG-14` (`CG-1` through `CG-23` remain visible and open); adds no new canonical phase ID.
   - V1 scope classification: `required_for_v1`.
   - Execution checklist:
-    - [x] Raise native spill block geometry from `MAX_BLOCK_ROWS = 1024` (`local_primitive_sort_spill.rs:38`) to `16K–64K` streaming blocks across sorts, general/compound/distinct aggregates, `DistinctRows`, and `E2E-PERF-05A` hash joins, raise k-way merge fan-in without per-row allocations, and replace triple `validate_run_bytes` SHA-256 disk re-reads (`local_primitive_query_run_store.rs:511,631,833`) with streaming single-pass write digests + bounded head/tail footer verification.
+    - [x] Bound [sort geometry](../../shardloom-vortex/src/local_primitive_sort_spill.rs) by the merge grant, up to 65,536 rows per block and 32 readers. Smaller grants can select blocks down to 1,024 rows and two readers. The [run writer](../../shardloom-vortex/src/local_primitive_query_run_writer.rs) records SHA-256 for the first 4 KiB and last 64 KiB of successfully written data. The [run store](../../shardloom-vortex/src/local_primitive_query_run_store.rs) validates the held generation and those ranges on reopen. This gives bounded verification without claiming a whole-file digest.
   - Claim boundary: `claim_gate_status=not_claim_grade`.
   - Fallback boundary: `fallback_attempted=false` and `external_engine_invoked=false`.
 
