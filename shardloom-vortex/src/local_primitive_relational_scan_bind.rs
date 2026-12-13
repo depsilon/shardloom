@@ -1,5 +1,5 @@
 //! Narrow fully bound operator inputs and normalize safe predicates into the
-//! native file/batch scan. Expressions keep their original evaluation order.
+//! native scan. Expressions keep their original evaluation order.
 
 use super::super::{PipelineKind, PipelineStage, SubqueryRelation};
 use super::{Binder, DType, Node, NodeKind, Result, Side, failed, field};
@@ -25,7 +25,7 @@ impl Binder<'_> {
         if matches!(input.kind, NodeKind::Join { .. }) {
             return self.narrow_join_outputs(input, needed);
         }
-        if !self.scan_accepts_source_demand(input) && !super::join_demand::held_path(input) {
+        if self.projection_scope(input).is_none() {
             return Ok(());
         }
         match &mut input.kind {
@@ -265,46 +265,6 @@ impl Binder<'_> {
         Ok(())
     }
 
-    pub(super) fn scan_accepts_source_demand(&self, input: &Node) -> bool {
-        match &input.kind {
-            NodeKind::Scan {
-                source: ScanSource::Batch { index, .. },
-                ..
-            } => !self.batch_sources.values[*index].external(),
-            NodeKind::Filter { input, .. }
-            | NodeKind::Limit { input, .. }
-            | NodeKind::Project { input, .. }
-            | NodeKind::Sort { input, .. }
-            | NodeKind::Window { input, .. } => self.scan_accepts_source_demand(input),
-            NodeKind::Unary { input, operation } if operation.accepts_output_demand() => {
-                self.scan_accepts_source_demand(input)
-            }
-            NodeKind::Pipeline { input, stages } => {
-                stages.iter().all(|stage| {
-                    matches!(
-                        stage.kind,
-                        PipelineKind::Project(_)
-                            | PipelineKind::Filter(_)
-                            | PipelineKind::Limit { .. }
-                    )
-                }) && self.scan_accepts_source_demand(input)
-            }
-            NodeKind::Join { left, right, .. } => {
-                self.scan_accepts_source_demand(left) && self.scan_accepts_source_demand(right)
-            }
-            NodeKind::Subquery {
-                input: outer,
-                relation: SubqueryRelation::Bound(inner),
-                spec,
-                parameterized: false,
-                initialize_on_demand: false,
-            } if matches!(spec.kind, native::native_relational_subquery::Kind::In) => {
-                self.scan_accepts_source_demand(outer) && self.scan_accepts_source_demand(inner)
-            }
-            _ => false,
-        }
-    }
-
     pub(super) fn narrow_scan_projection(
         &mut self,
         input: &mut Node,
@@ -313,14 +273,13 @@ impl Binder<'_> {
         // Binding has already checked every expression, including unused or
         // fallible computations. Only narrow its input; do not remove or move
         // the computation across a predicate or range.
-        let demanded =
-            self.scan_accepts_source_demand(input) || super::join_demand::held_path(input);
+        let demanded = self.projection_scope(input).is_some();
         let pushdown_capable = matches!(input.kind, NodeKind::Scan { .. } | NodeKind::Join { .. });
         if !demanded && !pushdown_capable {
             return Ok(());
         }
         // A caller-owned batch still owes complete input validation. A
-        // closed file plan keeps every computed output and its dependencies.
+        // closed plan keeps every computed output and its dependencies.
         if !demanded
             && expressions
                 .iter()

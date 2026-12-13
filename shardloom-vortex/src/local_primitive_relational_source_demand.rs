@@ -6,7 +6,76 @@ use shardloom_core::ColumnRef;
 use shardloom_plan::{ProjectionRequest, SourceDemand};
 use std::ops::Range;
 
+/// An engine-owned local reader can accept a new schema before opening.
+/// A held input can expose a narrower view but still owes value checks.
+/// Absence means a barrier or a caller-owned provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProjectionScope {
+    Local,
+    Held,
+}
+
 impl Binder<'_> {
+    pub(super) fn projection_scope(&self, node: &Node) -> Option<ProjectionScope> {
+        use ProjectionScope::{Held, Local};
+        match &node.kind {
+            NodeKind::Scan {
+                source: ScanSource::Batch { index, .. },
+                ..
+            } => (!self.batch_sources.values[*index].external()).then_some(Local),
+            NodeKind::Scan {
+                plan,
+                residual: None,
+                ..
+            } if plan.source_order_limit.is_none()
+                && plan.embedded_derived_column_rewrites.is_empty() =>
+            {
+                Some(Held)
+            }
+            NodeKind::Filter { input, .. }
+            | NodeKind::Limit { input, .. }
+            | NodeKind::Project { input, .. } => self.projection_scope(input),
+            NodeKind::Pipeline { input, stages }
+                if stages.iter().all(|stage| {
+                    matches!(
+                        stage.kind,
+                        PipelineKind::Project(_)
+                            | PipelineKind::Filter(_)
+                            | PipelineKind::Limit { .. }
+                    )
+                }) =>
+            {
+                self.projection_scope(input)
+            }
+            NodeKind::Join { left, right, .. } => {
+                let scope = self.projection_scope(left)?;
+                (self.projection_scope(right)? == scope).then_some(scope)
+            }
+            NodeKind::Sort { input, .. } | NodeKind::Window { input, .. } => {
+                self.projection_scope(input).filter(|scope| *scope == Local)
+            }
+            NodeKind::Unary { input, operation } if operation.accepts_output_demand() => {
+                self.projection_scope(input).filter(|scope| *scope == Local)
+            }
+            NodeKind::Subquery {
+                input: outer,
+                relation: SubqueryRelation::Bound(inner),
+                spec,
+                parameterized: false,
+                initialize_on_demand: false,
+            } if matches!(
+                spec.kind,
+                crate::local_primitives::native_relational_subquery::Kind::In
+            ) =>
+            {
+                (self.projection_scope(outer) == Some(Local)
+                    && self.projection_scope(inner) == Some(Local))
+                .then_some(Local)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn apply_source_demand(&mut self, root: &mut Node) -> Result<()> {
         // An execution-time binder borrows already admitted local descriptors.
         // Only a complete static declaration can narrow their shared schema.

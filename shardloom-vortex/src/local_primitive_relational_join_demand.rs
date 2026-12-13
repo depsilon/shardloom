@@ -2,6 +2,7 @@
 //! Dropping an output does not by itself discharge its validation obligation.
 
 use super::super::PipelineKind;
+use super::source_demand::ProjectionScope::{self, Held, Local};
 use super::{Binder, DType, Node, NodeKind, Result, ScanSource, Side};
 use crate::local_primitives::{
     self as native,
@@ -11,35 +12,31 @@ use crate::local_primitives::{
 use std::collections::BTreeSet;
 use vortex::array::dtype::PType;
 
-// The streamed build is detached and validated in full when any batch input
-// participates. A single held probe keeps its proofs across the same unary
-// stages as a prepared pair. Neither a file reachable through some other
-// operator nor a subtree with another join qualifies for the mixed case.
-fn held_projection(left: &Node, right: &Node, right_owned: bool) -> (bool, bool) {
-    let probe = held_path(left);
-    let pair = probe && held_path(right);
-    let mixed = right_owned && probe && provider::single_file(left).is_some();
-    (pair || mixed, pair)
-}
-
 impl Binder<'_> {
+    /// A streamed build must be validated in full. Only a single held
+    /// file probe keeps its projection proof with a private local build.
+    fn join_projection(
+        &self,
+        left: &Node,
+        right: &Node,
+    ) -> (Option<ProjectionScope>, Option<ProjectionScope>) {
+        match (self.projection_scope(left), self.projection_scope(right)) {
+            pair @ (Some(Held), Some(Held)) => pair,
+            pair @ (Some(Held), Some(Local)) if provider::single_file(left).is_some() => pair,
+            (left, right) => (left.filter(|s| *s == Local), right.filter(|s| *s == Local)),
+        }
+    }
+
     pub(super) fn narrow_join_inputs(
         &mut self,
         left: &mut Node,
         right: &mut Node,
         spec: &native::native_relational_join::Spec,
     ) -> Result<()> {
-        let left_owned = self.scan_accepts_source_demand(left);
-        let right_owned = self.scan_accepts_source_demand(right);
-        let (left_held, right_held) = held_projection(left, right, right_owned);
+        let (left_scope, right_scope) = self.join_projection(left, right);
         for (side, input, keys, can_project) in [
-            (Side::Left, left, &spec.left_keys, left_owned || left_held),
-            (
-                Side::Right,
-                right,
-                &spec.right_keys,
-                right_owned || right_held,
-            ),
+            (Side::Left, left, &spec.left_keys, left_scope.is_some()),
+            (Side::Right, right, &spec.right_keys, right_scope.is_some()),
         ] {
             let mut needed = keys
                 .iter()
@@ -85,12 +82,12 @@ impl Binder<'_> {
         };
         self.charge_named_fields(&spec.fields)?;
         let needed: BTreeSet<_> = needed.into_iter().collect();
-        let left_owned = self.scan_accepts_source_demand(left);
-        let right_owned = self.scan_accepts_source_demand(right);
-        let owned = left_owned && right_owned;
-        let left_private = left_owned && (right_owned || provider::single_file(right).is_some());
-        let right_private = right_owned && (left_owned || provider::single_file(left).is_some());
-        let (left_held, right_held) = held_projection(left, right, right_owned);
+        let (left_scope, right_scope) = self.join_projection(left, right);
+        let owned = left_scope == Some(Local) && right_scope == Some(Local);
+        let left_private =
+            left_scope == Some(Local) && (owned || provider::single_file(right).is_some());
+        let right_private =
+            right_scope == Some(Local) && (owned || provider::single_file(left).is_some());
         let first = (0..spec.fields.len()).find(|&index| spec.retains(index));
         let mut retained = Vec::with_capacity(spec.fields.len());
         for (index, (name, dtype)) in spec.fields.iter().enumerate() {
@@ -120,10 +117,10 @@ impl Binder<'_> {
             if !retained[index] {
                 let (side, name) = &spec.columns[index];
                 let (source, private, held) = match side {
-                    Side::Left => (&**left, left_private, left_held),
-                    Side::Right => (&**right, right_private, right_held),
+                    Side::Left => (&**left, left_private, left_scope == Some(Held)),
+                    Side::Right => (&**right, right_private, right_scope == Some(Held)),
                 };
-                if private || (held && self.infallible_file_field(source, name)) {
+                if private || (held && self.infallible_held_field(source, name)) {
                     continue;
                 }
             }
@@ -143,7 +140,7 @@ impl Binder<'_> {
         Ok(())
     }
 
-    fn infallible_file_field<'a>(&self, node: &'a Node, mut name: &'a str) -> bool {
+    fn infallible_held_field<'a>(&self, node: &'a Node, mut name: &'a str) -> bool {
         // Walk actual bound column references, including simultaneous alias
         // swaps. A same-named computed expression cannot inherit a file proof.
         let mut source = node;
@@ -180,10 +177,12 @@ impl Binder<'_> {
                 _ => break,
             }
         }
-        let Some(ScanSource::File(index)) = held_scan(source) else {
-            return false;
-        };
-        let NodeKind::Scan { columns, .. } = &source.kind else {
+        let NodeKind::Scan {
+            source: ScanSource::File(index),
+            columns,
+            ..
+        } = &source.kind
+        else {
             return false;
         };
         let Some(position) = source.fields.iter().position(|(field, _)| field == name) else {
@@ -225,43 +224,5 @@ fn projected_column<'a>(
     match &expressions.get(index)?.kind {
         Kind::Column(source) => Some(source),
         _ => None,
-    }
-}
-
-fn held_scan(node: &Node) -> Option<&ScanSource> {
-    match &node.kind {
-        NodeKind::Scan {
-            source,
-            plan,
-            residual: None,
-            ..
-        } if !matches!(source, ScanSource::Batch { .. })
-            && plan.source_order_limit.is_none()
-            && plan.embedded_derived_column_rewrites.is_empty() =>
-        {
-            Some(source)
-        }
-        _ => None,
-    }
-}
-
-/// File, resident and retained-array scans own their input for the entire
-/// execution. Projecting those scans never waives per-field validation.
-pub(super) fn held_path(node: &Node) -> bool {
-    match &node.kind {
-        NodeKind::Scan { .. } => held_scan(node).is_some(),
-        NodeKind::Filter { input, .. }
-        | NodeKind::Limit { input, .. }
-        | NodeKind::Project { input, .. } => held_path(input),
-        NodeKind::Pipeline { input, stages } => {
-            stages.iter().all(|stage| {
-                matches!(
-                    stage.kind,
-                    PipelineKind::Filter(_) | PipelineKind::Limit { .. } | PipelineKind::Project(_)
-                )
-            }) && held_path(input)
-        }
-        NodeKind::Join { left, right, .. } => held_path(left) && held_path(right),
-        _ => false,
     }
 }
