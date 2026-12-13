@@ -90,15 +90,8 @@ pub(super) fn merge_scalar(
     let mut mapping = ReservedVec::new(context.memory())?;
     // The scalar group ordinal remains zero, so the stored native key hash is
     // still valid. Reuse the ordinary set merge and copy only new payloads.
-    for (batch_start, batch) in source.table().batches() {
-        target.intern_merged_batch(
-            batch,
-            source.index(),
-            batch_start,
-            context,
-            batch_rows,
-            &mut mapping,
-        )?;
+    for batch in source.indexed_batches()? {
+        target.intern_merged_batch(batch, context, batch_rows, &mut mapping)?;
     }
     context.check_cancelled()?;
     u64::try_from(target.rows() - prior_rows).map_err(vortex_error)

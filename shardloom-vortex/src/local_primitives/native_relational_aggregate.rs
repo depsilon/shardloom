@@ -596,19 +596,13 @@ impl<'a> Aggregate<'a> {
             .then(|| ReservedVec::new(context.memory()))
             .transpose()?;
         let mut mapped = ReservedVec::new(context.memory())?;
-        for (batch_start, batch) in other_groups.table().batches() {
+        for batch in other_groups.indexed_batches()? {
+            let batch_start = batch.start();
             context.check_cancelled()?;
             self.groups
                 .as_mut()
                 .ok_or_else(|| failed("grouped target rows absent during merge"))?
-                .intern_merged_batch(
-                    batch,
-                    other_groups.index(),
-                    batch_start,
-                    context,
-                    batch_rows,
-                    &mut mapped,
-                )?;
+                .intern_merged_batch(batch, context, batch_rows, &mut mapped)?;
             if let Some(mapping) = &mut distinct_group_mapping {
                 mapping.reserve(mapped.values.len())?;
                 mapping.values.extend_from_slice(&mapped.values);

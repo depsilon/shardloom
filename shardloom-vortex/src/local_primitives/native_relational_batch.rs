@@ -128,22 +128,29 @@ impl Batch {
                 context.cancellation(),
                 context.float_policy(),
             )?);
-            #[cfg(all(test, debug_assertions))]
-            if matches!(purpose, Preparation::HashOnDemand) {
-                super::native_relational_observation::record(|counts| {
-                    counts.membership_key_preparations.push(
-                        super::native_relational_observation::MembershipKeyPreparation {
-                            name: name.into(),
-                            rows: column.len(),
-                            input_encoding: column.encoding_id().to_string(),
-                            dtype: column.dtype().to_string(),
-                            numeric: matches!(keys.values.last(), Some(KeyColumn::Numeric(_))),
-                        },
-                    );
-                });
-            }
         }
         Ok(Self { array, keys })
+    }
+
+    /// Input observations exclude gathered keys retained for equality checks.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn observe_membership_input(&self, names: &[String]) {
+        use super::native_relational_observation::{MembershipKeyPreparation, record};
+        record(|counts| {
+            for (name, key) in names.iter().zip(&self.keys.values) {
+                let column = logical_field_from_native_array(&self.array, name)
+                    .expect("membership key was just bound");
+                counts
+                    .membership_key_preparations
+                    .push(MembershipKeyPreparation {
+                        name: name.clone(),
+                        rows: column.len(),
+                        input_encoding: column.encoding_id().to_string(),
+                        dtype: column.dtype().to_string(),
+                        numeric: matches!(key, KeyColumn::Numeric(_)),
+                    });
+            }
+        });
     }
 
     pub(super) fn validate_keys(&self, row: usize) -> Result<()> {

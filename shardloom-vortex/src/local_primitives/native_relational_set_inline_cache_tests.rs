@@ -13,7 +13,7 @@ use vortex::array::{
     validity::Validity,
 };
 
-fn record(arrays: Vec<ArrayRef>) -> ArrayRef {
+pub(super) fn record(arrays: Vec<ArrayRef>) -> ArrayRef {
     let rows = arrays[0].len();
     let names = (0..arrays.len())
         .map(|column| format!("k{column}"))
@@ -175,7 +175,7 @@ fn inline_cache_complete_text_and_binary_results_survive_changed_batches() {
 }
 
 #[test]
-fn membership_hashes_only_exact_cache_misses_and_retained_unique_keys() {
+fn membership_hashes_only_exact_cache_misses_without_rehashing_retained_keys() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();
     session
@@ -195,10 +195,12 @@ fn membership_hashes_only_exact_cache_misses_and_retained_unique_keys() {
                 #[cfg(debug_assertions)]
                 {
                     let counts = observation.finish();
+                    assert_eq!(counts.membership_key_preparations.len(), 1);
+                    assert_eq!(counts.membership_key_preparations[0].rows, 2053);
                     assert_eq!(counts.variable_domain_values, 2054);
                     assert_eq!(counts.variable_hash_on_demand_values, 1);
-                    assert_eq!(counts.variable_hash_values, 2);
-                    assert_eq!(counts.variable_hash_slot_bytes, 8);
+                    assert_eq!(counts.variable_hash_values, 1);
+                    assert_eq!(counts.variable_hash_slot_bytes, 0);
                     assert_eq!(counts.key_inline_cache_hits, 2052);
                 }
             }

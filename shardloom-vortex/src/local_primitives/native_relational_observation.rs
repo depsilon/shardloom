@@ -27,6 +27,8 @@ pub(crate) struct Counts {
     pub(crate) key_inline_cache_batches: u64,
     pub(crate) key_inline_cache_hits: u64,
     pub(crate) key_exact_lookups: u64,
+    pub(crate) key_merged_hash_reuses: u64,
+    pub(crate) key_transient_domain_slots: u64,
     pub(crate) group_ordinal_rows: u64,
     pub(crate) group_input_batches: u64,
     pub(crate) membership_key_preparations: Vec<MembershipKeyPreparation>,
