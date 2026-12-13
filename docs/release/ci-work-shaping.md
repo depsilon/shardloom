@@ -66,6 +66,24 @@ release-readiness
 That preserves default Rust formatting/lint/tests, Python shard and aggregate checks, website
 validation, and the CI contract check. Omitted jobs carry a reason and must be reported as skipped.
 
+## Source checkouts
+
+The planner compares commit trees with the complete history. The source
+checkout omits only gzip and XZ payloads and their three-digit split parts
+under `docs/benchmarks/evidence/` and `docs/release/evidence/`. The same
+paths remain in the Git index and in the changed-path list. Editing even one
+omitted archive still selects broad validation. Manifests, verification
+scripts, fixtures outside those directories and all code remain available.
+
+The Rust jobs, native package producers and wheel tests, compatibility
+matrix, CI checks and final report assembly use that checkout. The Python
+shards and archived packet verifiers keep complete checkouts, as do the
+package dry run, security, release evidence producers and website checks.
+A job that starts reading archived bytes must keep a full checkout.
+The [checkout contract test](../../scripts/test_ci_execution_plan.py)
+applies the workflow patterns to a real Git repository and checks both
+file availability and planning after an archive edit.
+
 ## Always-running outcome summary
 
 The always-running `release-readiness` job depends on the complete workflow job inventory. The
