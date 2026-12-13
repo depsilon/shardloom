@@ -1347,6 +1347,11 @@ fn workflow_unsupported_diagnostic(operation: WorkflowUnsupportedOperation) -> D
             "{} is prohibited by ShardLoom's no-fallback policy.",
             operation.label
         )
+    } else if operation.diagnostic_code == DiagnosticCode::MaterializationRequired {
+        format!(
+            "{} cannot use the requested representation for this workflow.",
+            operation.label
+        )
     } else {
         format!(
             "{} is not implemented for native ShardLoom workflow execution yet.",
@@ -1449,7 +1454,7 @@ fn workflow_unsupported_from_arrow_table() -> WorkflowUnsupportedOperation {
         feature: "cg21.workflow.from_arrow_table",
         blocker_id: "cg21.workflow.from_arrow_table.decoded_columnar_input_unsupported",
         required_evidence: "arrow_table_boundary,adapter_fidelity_report,native_io_certificate",
-        suggested_next_action: "Use a file-backed native Vortex or compatibility-source plan until Arrow table import is certified.",
+        suggested_next_action: "Supply a supported Arrow table and a matching schema. Use native transport for columnar input.",
         diagnostic_code: DiagnosticCode::MaterializationRequired,
         materialization_required: true,
         write_required: false,
@@ -1465,7 +1470,7 @@ fn workflow_unsupported_from_arrow_ipc() -> WorkflowUnsupportedOperation {
         feature: "cg21.workflow.from_arrow_ipc",
         blocker_id: "cg21.workflow.from_arrow_ipc.decoded_ipc_input_unsupported",
         required_evidence: "arrow_ipc_boundary,adapter_fidelity_report,native_io_certificate",
-        suggested_next_action: "Use input-plan arrow-ipc for report-only adapter posture until Arrow IPC import is certified.",
+        suggested_next_action: "Supply a readable Arrow IPC file or stream, PyArrow and a compatible schema. Use read_arrow_ipc for a lazy file scan.",
         diagnostic_code: DiagnosticCode::MaterializationRequired,
         materialization_required: true,
         write_required: false,
@@ -1497,7 +1502,7 @@ fn workflow_unsupported_to_arrow() -> WorkflowUnsupportedOperation {
         feature: "cg21.workflow.to_arrow",
         blocker_id: "cg21.workflow.to_arrow.decoded_columnar_unsupported",
         required_evidence: "decoded_columnar_boundary,native_io_certificate,adapter_fidelity_report",
-        suggested_next_action: "Use native Vortex artifact planning until Arrow IPC materialization is certified.",
+        suggested_next_action: "Check PyArrow and the result types. Use iter_batches for larger results.",
         diagnostic_code: DiagnosticCode::MaterializationRequired,
         materialization_required: true,
         write_required: false,
@@ -1513,7 +1518,7 @@ fn workflow_unsupported_to_arrow_table() -> WorkflowUnsupportedOperation {
         feature: "cg21.workflow.to_arrow_table",
         blocker_id: "cg21.workflow.to_arrow_table.decoded_table_unsupported",
         required_evidence: "decoded_columnar_boundary,native_io_certificate,adapter_fidelity_report",
-        suggested_next_action: "Use native Vortex artifact planning until Arrow table materialization is certified.",
+        suggested_next_action: "Check PyArrow and the result types. Use iter_batches for larger tables.",
         diagnostic_code: DiagnosticCode::MaterializationRequired,
         materialization_required: true,
         write_required: false,
@@ -1529,7 +1534,7 @@ fn workflow_unsupported_to_arrow_ipc() -> WorkflowUnsupportedOperation {
         feature: "cg21.workflow.to_arrow_ipc",
         blocker_id: "cg21.workflow.to_arrow_ipc.decoded_ipc_unsupported",
         required_evidence: "decoded_columnar_boundary,arrow_ipc_fidelity_report,native_io_certificate",
-        suggested_next_action: "Use REST data-plane artifact-reference reports until Arrow IPC output is certified.",
+        suggested_next_action: "Check PyArrow and the result types. Use write_arrow_ipc for larger outputs.",
         diagnostic_code: DiagnosticCode::MaterializationRequired,
         materialization_required: true,
         write_required: false,
@@ -13382,6 +13387,28 @@ mod tests {
         drop(names);
         assert_eq!(pool.snapshot().reserved_bytes, 0);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn arrow_boundary_failures_preserve_the_blocker_and_identify_the_request() {
+        for (token, action) in [
+            ("from-arrow-ipc", "read_arrow_ipc"),
+            ("from-arrow-table", "matching schema"),
+            ("to-arrow-ipc", "write_arrow_ipc"),
+        ] {
+            let operation = workflow_unsupported_operation(token).unwrap();
+            let diagnostic = workflow_unsupported_diagnostic(operation);
+            assert_eq!(diagnostic.code, DiagnosticCode::MaterializationRequired);
+            assert_eq!(diagnostic.feature.as_deref(), Some(operation.feature));
+            let reason = diagnostic.reason.unwrap();
+            assert!(reason.contains(operation.label));
+            assert!(reason.contains("requested representation"));
+            assert!(diagnostic.suggested_next_step.unwrap().contains(action));
+            let fields = workflow_unsupported_fields(operation, "read_memory()", "arrow");
+            assert_eq!(output_field(&fields, "blocker_id"), operation.blocker_id);
+            assert_eq!(output_field(&fields, "fallback_attempted"), "false");
+            assert_eq!(output_field(&fields, "external_engine_invoked"), "false");
+        }
     }
 
     #[test]

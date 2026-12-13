@@ -7564,7 +7564,7 @@ class ShardLoomContext:
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
     ) -> LazyFrame | UnsupportedWorkflowOperationReport:
-        """Normalize bounded Arrow IPC input into native scalar rows."""
+        """Import a snapshot of an Arrow IPC file or stream under the current grant."""
         allocation = resolve_resources(
             memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
             resources=resources, inherited=self.resources, limits=self.resource_limits,

@@ -21,6 +21,7 @@ from ._temporal import parse_temporal_declaration, encode_temporal_dtype, tempor
 _ENCODING = "vortex.dtype.serde.v1"
 _BINARY_OBJECT_EXTENSION_ID = "shardloom.binary-object.v1"
 _BINARY_OBJECT_METADATA = b'{"version":1}'
+MAX_PROCESS_ROWS = 65_536
 _MAX_BYTES = 8 << 20
 _LEGACY = {"int64", "float64", "bool", "utf8"}
 _ALIASES = {"int": "int64", "integer": "int64", "float": "float64", "double": "float64",
@@ -42,6 +43,50 @@ def normalize_schema(schema: Mapping[str, object] | None) -> tuple[tuple[str, Re
     if len({name for name, _ in fields}) != len(fields):
         raise ValueError("native input field names must be distinct")
     return tuple(fields)
+
+
+def arrow_input_fields(schema, pa, declared) -> tuple[tuple[str, ResultType], ...]:
+    """Recover the declared types before a process transport materializes Python values."""
+    from ._result_schema import _arrow_type
+    from ._temporal import arrow_temporal_name
+
+    plain = {_arrow_type(ResultType(name, True), pa): name for name in _PRIMITIVES | {"bool", "utf8", "binary"}}
+    plain.update({pa.large_string(): "utf8", pa.large_binary(): "binary"})
+
+    def children(fields, depth):
+        declarations = {field.name: declaration(field, depth) for field in fields}
+        if len(declarations) != len(fields):
+            raise ValueError("Arrow input requires distinct field names")
+        return declarations
+
+    def declaration(field, depth):
+        if depth > 24:
+            raise ValueError("nested input schema exceeds depth 24")
+        kind = field.type
+        tagged = b"ARROW:extension:name" in (field.metadata or {}) or hasattr(kind, "extension_name")
+        if not depth and field.name in declared and (tagged or pa.types.is_null(kind)):
+            # The input edge has already checked the complete extension field.
+            return declared[field.name]
+        if tagged:
+            raise ValueError("Arrow extension input requires its explicit native representation")
+        if pa.types.is_dictionary(kind):
+            kind = kind.value_type
+        dtype = plain.get(kind) or arrow_temporal_name(kind, pa)
+        if dtype:
+            return {"type": dtype, "nullable": field.nullable}
+        if pa.types.is_decimal128(kind):
+            return {"type": f"decimal128({kind.precision},{kind.scale})", "nullable": field.nullable}
+        if pa.types.is_struct(kind):
+            return {"type": "struct", "nullable": field.nullable, "fields": children(kind, depth + 1)}
+        if pa.types.is_list(kind) or pa.types.is_large_list(kind) or pa.types.is_fixed_size_list(kind):
+            item = declaration(kind.value_field, depth + 1)
+            if pa.types.is_fixed_size_list(kind):
+                return {"type": "fixed_size_list", "item": item, "size": kind.list_size,
+                        "nullable": field.nullable}
+            return {"type": "list", "item": item, "nullable": field.nullable}
+        raise ValueError(f"Arrow type {kind} requires an explicit input schema for process transport")
+
+    return normalize_schema(children(schema, 0))
 
 
 def _result_type_parameters(dtype: ResultType) -> dict[str, object]:

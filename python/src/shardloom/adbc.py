@@ -63,23 +63,7 @@ def _arrow_schema(frame):
 def _parameter_values(batch):
     import pyarrow as pa
     from .types import scalar
-    from ._temporal import canonical_temporal_name
-
-    def temporal_dtype(dtype):
-        if pa.types.is_date32(dtype):
-            return "date32"
-        if pa.types.is_date64(dtype):
-            return "date64"
-        if pa.types.is_time32(dtype) or pa.types.is_time64(dtype):
-            return canonical_temporal_name(f"time({dtype.unit})")
-        if pa.types.is_timestamp(dtype):
-            if dtype.unit == "us" and dtype.tz is None:
-                return "timestamp_micros"
-            zone = f",{dtype.tz}" if dtype.tz is not None else ""
-            return canonical_temporal_name(f"timestamp({dtype.unit}{zone})")
-        if pa.types.is_duration(dtype):
-            return canonical_temporal_name(f"duration({dtype.unit})")
-        return None
+    from ._temporal import arrow_temporal_name
 
     values = {}
     supported = {pa.bool_(): "bool", pa.int64(): "int64", pa.uint64(): "uint64",
@@ -89,7 +73,7 @@ def _parameter_values(batch):
         if pa.types.is_null(dtype):
             values[field.name] = None
             continue
-        temporal = temporal_dtype(dtype)
+        temporal = arrow_temporal_name(dtype, pa)
         if temporal is not None:
             native = temporal
         elif pa.types.is_decimal128(dtype):

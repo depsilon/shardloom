@@ -422,6 +422,8 @@ def _arrow_array_python_values(array: Any, dtype: ResultType, pyarrow: Any) -> l
         return values
     if not _needs_arrow_custom_conversion(dtype):
         return array.to_pylist()
+    if pyarrow.types.is_dictionary(array.type):
+        array = array.dictionary_decode()
     if isinstance(array, pyarrow.ExtensionArray):
         array = array.storage
     if dtype.name in {"variable_shape_tensor", *_vector.KINDS, *_spatial.KINDS}:

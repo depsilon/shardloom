@@ -65,7 +65,7 @@ Point, LineString and Polygon columns, coordinate metadata and the shared
 `ST_*` function family in published 1.3.0 and current source builds.
 
 <!-- BEGIN GENERATED APPLICATION REFERENCE -->
-Source identity: `384edb8c2d680bd0b3898492a8bc3dffcdb7059787f78206724469703030d4aa` (SHA-256 of the listed source inputs).
+Source identity: `948d4f4dad3572103379c23c8f8db5646f0bb6126366e013ac04923b7a2d3aac` (SHA-256 of the listed source inputs).
 This reference describes the listed source inputs; published package availability is tracked in the [selected-channel package readiness matrix](../release/package-channel-readiness-matrix.md).
 
 ### Python application exports
@@ -120,7 +120,7 @@ Method contracts are available on the linked classes; normal use starts with `co
 | [`dense_rank`](../../python/src/shardloom/query.py) | function | Return a scoped `DENSE_RANK() OVER (...) AS alias` expression. |
 | [`exists_source`](../../python/src/shardloom/query.py) | function | Return a scoped local-source `EXISTS (SELECT ... FROM ...)` predicate. |
 | [`floor`](../../python/src/shardloom/query.py) | function | Return a scoped `FLOOR(column)` numeric rounding expression. |
-| [`from_arrow_ipc`](../../python/src/shardloom/query.py) | function | Create a scoped generated-row source from an Arrow IPC stream/file. |
+| [`from_arrow_ipc`](../../python/src/shardloom/query.py) | function | Import an Arrow IPC file or stream into a reusable memory source. |
 | [`from_arrow_table`](../../python/src/shardloom/query.py) | function | Create a source from an Arrow-compatible input or retained native result. |
 | [`from_base64`](../../python/src/shardloom/query.py) | function | Return a scoped `FROM_BASE64(column)` binary helper projection expression. |
 | [`from_batches`](../../python/src/shardloom/query.py) | function | Declare native input in batches of up to 2,048 rows. |

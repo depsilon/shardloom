@@ -107,6 +107,26 @@ reports actual publication; it is not collected data and cannot be passed to
 non-overwrite restrictions and multi-destination failure semantics still apply.
 No multi-file atomic publication guarantee is introduced.
 
+### Arrow inputs in the development tree
+
+Use `ctx.read_arrow_ipc(path)` to plan a lazy file scan. Use
+`ctx.from_arrow_ipc(source)` to take a reusable snapshot of a file, stream or
+buffer. Install PyArrow for this import. A caller-owned stream stays open.
+Once import succeeds you can close it or remove the file.
+
+Native transport admits the receiver before opening the stream. It copies
+decoded batches into the same native owner as `from_arrow_table`. This keeps
+declared widths, nested fields and the schema of an empty input. For IPC,
+`schema=` may reorder matching names and request checked type conversion.
+Only changed columns cross the bounded Python value conversion. An unsupported
+type or an invalid later batch fails the import.
+
+Process transport uses the existing bounded row declaration for both inputs.
+It takes the types from the supplied Arrow schema before converting values.
+The limits of 65,536 rows and 8 MiB per declaration still apply. The producer
+and PyArrow decoding allocations are outside the native memory grant. These
+source changes are separate from the published 1.3.0 package.
+
 ## Shared lifetime and errors
 
 `ctx.session()` shares the context's client, resource policy and lifecycle.

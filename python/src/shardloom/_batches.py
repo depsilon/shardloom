@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 from .errors import ShardLoomCommandError, ShardLoomProtocolError, ShardLoomTimeoutError
 from ._result_schema import ResultType, arrow_table_python_rows, python_rows, schema_fields
 
+MAX_INPUT_BATCH_ROWS = 2048
 _MAX_INPUT_FRAME = 8 << 20
 _MAX_RESPONSE_FRAME = (16 << 20) + 4096
 
@@ -80,7 +81,7 @@ class BatchInput:
 
         if isinstance(batch, (str, bytes, bytearray)) or not isinstance(batch, Sequence):
             raise TypeError("each input batch must be a sequence of row mappings")
-        if len(batch) > 2048:
+        if len(batch) > MAX_INPUT_BATCH_ROWS:
             raise ValueError("each input batch must contain at most 2,048 rows")
         names = {name for name, _ in self.schema}
         rows = []
@@ -130,7 +131,8 @@ class BatchInput:
             }
         return value
 
-    def encode_arrow_ipc(self, batch: object) -> bytes:
+    def arrow_batch(self, batch: object):
+        """Admit one bounded batch against the declared input types."""
         import pyarrow
 
         from ._result_schema import _arrow_field, _contains_uuid, arrow_table
@@ -138,7 +140,7 @@ class BatchInput:
         expected_names = tuple(name for name, _ in self.schema)
         pa_schema = pyarrow.schema([_arrow_field(name, dtype, pyarrow) for name, dtype in self._types])
         if isinstance(batch, pyarrow.RecordBatch):
-            if batch.num_rows > 2048 or tuple(batch.schema.names) != expected_names:
+            if batch.num_rows > MAX_INPUT_BATCH_ROWS or tuple(batch.schema.names) != expected_names:
                 raise ValueError("input RecordBatch schema or row count differs from declaration")
             for idx, expected_field in enumerate(pa_schema):
                 actual_field = batch.schema.field(idx)
@@ -152,7 +154,7 @@ class BatchInput:
                 else batch
             )
         elif isinstance(batch, pyarrow.Table):
-            if batch.num_rows > 2048 or tuple(batch.schema.names) != expected_names:
+            if batch.num_rows > MAX_INPUT_BATCH_ROWS or tuple(batch.schema.names) != expected_names:
                 raise ValueError("input Table schema or row count differs from declaration")
             for idx, expected_field in enumerate(pa_schema):
                 actual_field = batch.schema.field(idx)
@@ -188,6 +190,12 @@ class BatchInput:
         else:
             raise TypeError("each input batch must be a RecordBatch, Table, or sequence of row mappings")
 
+        return record_batch
+
+    def encode_arrow_ipc(self, batch: object) -> bytes:
+        import pyarrow
+
+        record_batch = self.arrow_batch(batch)
         sink = pyarrow.BufferOutputStream()
         with pyarrow.ipc.new_stream(sink, record_batch.schema) as writer:
             writer.write_batch(record_batch)
@@ -474,7 +482,7 @@ class ResultBatchIterator:
         if (not isinstance(uri, str) or uri not in self._inputs
                 or uri in self._ended_inputs or type(index) is not int
                 or index != self._input_indices.get(uri, 0)
-                or request.get("max_rows") != 2048 or request.get("max_bytes") != _MAX_INPUT_FRAME):
+                or request.get("max_rows") != MAX_INPUT_BATCH_ROWS or request.get("max_bytes") != _MAX_INPUT_FRAME):
             raise ShardLoomProtocolError("native input request does not match its declaration or sequence")
         source = self._inputs[uri]
         if uri not in self._iterators:

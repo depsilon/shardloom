@@ -932,10 +932,10 @@ USER_SURFACE_GRADUATION_ROWS: tuple[UserSurfaceGraduationRow, ...] = (
         "high_level_context",
         "global_runtime_supported",
         context_methods=("from_pandas", "from_arrow_table", "from_arrow_ipc"),
-        runtime_route="bounded_materialization_container_boundary|generated_rows_reentry_boundary",
+        runtime_route="bounded_materialization_container_boundary|native_columnar_input|generated_rows_reentry_boundary",
         promotion_criteria=(
-            "bounded to_* helpers are explicit decoded container boundaries after Vortex "
-            "preparation/native input, and from_* helpers re-enter through generated-source routes"
+            "Bounded exports decode explicitly. Arrow tables and IPC streams enter the native "
+            "columnar owner. Process declarations and pandas inputs use typed rows."
         ),
         evidence_refs=(
             "decoded_materialization_interop",

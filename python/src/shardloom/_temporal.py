@@ -236,6 +236,22 @@ def validate_temporal_ticks(name: str, value: object) -> int:
     return value
 
 
+def arrow_temporal_name(dtype: Any, pa: Any) -> str | None:
+    """Map an Arrow temporal type to the canonical input name without changing units."""
+    if pa.types.is_date32(dtype):
+        return "date32"
+    if pa.types.is_date64(dtype):
+        return "date64"
+    if pa.types.is_time32(dtype) or pa.types.is_time64(dtype):
+        return canonical_temporal_name(f"time({dtype.unit})")
+    if pa.types.is_timestamp(dtype):
+        zone = f",{dtype.tz}" if dtype.tz is not None else ""
+        return canonical_temporal_name(f"timestamp({dtype.unit}{zone})")
+    if pa.types.is_duration(dtype):
+        return canonical_temporal_name(f"duration({dtype.unit})")
+    return None
+
+
 def arrow_temporal_type(name: str, pa: Any) -> Any | None:
     """Map a temporal name to its standard Arrow type through a supplied API."""
     parts = temporal_parts(name)

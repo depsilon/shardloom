@@ -135,7 +135,7 @@ class RequiredResourceBoundaryTests(unittest.TestCase):
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                 make(value)
             self.assertEqual(value.accesses, 0)
-        with patch("shardloom.query._read_arrow_ipc_table", side_effect=AssertionError("opened")) as opened:
+        with patch("shardloom._arrow_ipc._open", side_effect=AssertionError("opened")) as opened:
             with self.assertRaises(sl.ShardLoomResourceConfigurationError):
                 sl.from_arrow_ipc("must-not-open.arrow")
             opened.assert_not_called()
