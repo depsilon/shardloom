@@ -1,0 +1,184 @@
+# Source-aware execution review
+
+This is the December 13 follow-up to the [whole-engine review](native-execution-design-review-2026-12-11.md)
+and [request audit](native-request-optimization-coverage-2026-12-12.md).
+It covers local item 20 under RFC 0044. The [phase plan](phased-execution-plan.md#current-execution)
+still owns the queue and CG-1 through CG-23. These are correctness and
+work observations. The [last frozen comparison](../benchmarks/native-requests-2026-12-13/README.md)
+predates the repairs.
+
+## Where a source fact belongs
+
+A source can prove something about its own data. The bound operator decides
+whether that fact applies at its position in the query. Only the owner that
+performed the work can report it. For example, an exact row interval on an
+input is useful for an outer limit through a rename. It says nothing about
+the first three results of an intervening sort.
+
+1. Bind names, types, scopes, effect restrictions and source identities before
+   opening an input. A quoted path cannot become a registered table. An unused
+   registration cannot change the grammar.
+2. Carry the consumer's real fields, predicate, order, positions and validation
+   obligations back through the bound plan. A key, hidden payload, late error,
+   or required end-of-stream check remains a dependency.
+3. Ask the provider for evidence at the selected generation. Exact metadata
+   can answer a request. Conservative statistics can exclude work. An
+   approximate filter can only exclude a provable miss. A positive still
+   needs the native operator.
+4. Give the caller and workers the same bound expressions, key equivalence,
+   state layout, credit and cancellation rules. Reuse a result only for its
+   admitted lifetime. A selected output retains its backing storage until
+   its last owner leaves.
+5. Check values, schema, nulls, order and diagnostics before inspecting
+   work counters. Compare with a case in which the optimization must decline.
+   A worker grant, an available kernel or a certificate alone cannot prove
+   that a read was skipped.
+
+## What the review changed
+
+| Boundary | Owner and decision | Evidence to check |
+| --- | --- | --- |
+| SQL and typed declarations | [Declaration](../../shardloom-cli/src/sql_native_relation_declaration.rs) and [dependencies](../../shardloom-cli/src/sql_canonical_dependencies.rs) keep lexical source use and replay requirements together. The ordinary binder accepts literal ranges and series. | Quoted names, self-joins, aliases, retained inputs, signed endpoints, rejected arities and both Python transports in [SQL regression tests](../../python/tests/test_native_sql_regressions_binding.py). |
+| Source demand | [One bound traversal](../../shardloom-vortex/src/local_primitive_relational_source_demand.rs) handles static and execution-time roots. Local descriptors combine references. Independent scans keep their own intervals. Caller streams still owe completion. | Three requested rows across nested offsets and renames. Two independent consumers of a 40-row view receive five rows. Explicit retention reads 40 once and reuses the result. Both generated and reopened Vortex inputs exercise the contract. |
+| Resident input | [Scan binding](../../shardloom-vortex/src/local_primitive_relational_scan_bind.rs) refreshes a prepared projection when a predicate or projection changes. Holding the input gives no waiver for hidden values. | A nullable key is required for the predicate. Only the payload reaches projection. Two matching rows out of four survive, including a null payload. Reusing the prepared owner restores its memory baseline. |
+| Files and compatibility inputs | [Shared source controller](../../shardloom-vortex/src/local_primitive_relational_ranges.rs) gives [ordered readers](../../shardloom-vortex/src/local_primitive_relational_scan_parallel.rs) one grant and teardown policy. Vortex, retained arrays and admitted Parquet ranges supply their own read operations. IPC snapshots enter the shared columnar input owner. | Empty and partial ranges, denied memory, cancellation, retry, aliases and fresh Vortex readback. An IPC stream remains a completion-bearing producer. |
+| Joins and grouping | [Join demand](../../shardloom-vortex/src/local_primitive_relational_join_demand.rs) preserves the original order of selected-value checks. Wrapped text and decimal access, actual probe selections, shared match bits and bound aggregate programs survive worker handoff. | Verify direct updates against complete answers. Keep duplicate keys, invalid hidden payloads, key collisions, unmatched rows and impossible grants as separate controls. A positive Bloom test cannot count as a match. |
+| Ordering, windows and sets | Preserve stable source positions, reuse compatible window state and retain exact keys. One order does not license reuse for a different frame, direction, peer rule or null policy. | Compare memory and spill results, including evictions, equal keys, distinct nulls and a changed prefix. Count copies, lookups and visits separately. |
+| Delivery | One result supplies native batches, consumers and translation sinks under explicit ownership. The [public checks](../../python/tests/test_native_binding.py) also write and reopen real Vortex data. | Close producers before consuming retained values. Check slow consumers, independent errors, and final release. A placeholder artifact proves only the artifact path. Actual Vortex payload checks are separate and do not close CG-3. |
+
+## Encoded sequence contract
+
+A signed or unsigned arithmetic sequence with a proved integer domain can
+answer an additional question. Which contiguous interval, if any, contains
+exactly the rows satisfying a predicate? This is an additive experimental
+query on the existing encoded value description. It neither introduces a
+public plan variant nor changes the selection vector wire format.
+
+Vortex 0.93 supplies the native sequence representation, slice and comparison
+kernels. Its constant comparison produces a Boolean buffer proportional to
+the logical length. The source-demand binder needs two physical bounds
+before allocating any value or mask buffer. Use the core encoded predicate
+owner to derive those bounds with checked, widened arithmetic. Keep Vortex
+arrays, scan execution, cancellation, memory ownership and certification at
+their established boundaries.
+
+- Admit non-null integer sequences, matching field identity and type, checked
+  endpoints and exact comparisons. Intersect complete conjunctions. A gap,
+  unsupported predicate, unknown validity, invalid arithmetic or incomplete
+  binding gives no interval proof. An empty result is distinct from no proof.
+- Combine a following offset and count in the coordinate system of matching
+  rows. Preserve the original predicate and the limit as validation and order
+  boundaries. Never move the request past an earlier limit, sort, computed
+  projection, residual, shared definition or external producer.
+- Check both directions and every comparison against decoded values. Cover
+  non-unit strides, extreme signed inputs, equality misses, overflow,
+  disjoint predicates, empty ranges and reuse after cancellation. Require
+  exact same results through ordinary SQL and typed input declarations.
+
+## What an ordinary request avoids
+
+For example, this query has 19 matches before applying the offset and count.
+
+```sql
+SELECT value FROM range(0, 40) WHERE value > 20 LIMIT 3 OFFSET 2
+```
+
+The [sequence implementation](../../shardloom-core/src/encoded_sequence.rs)
+proves the half-open interval `[21, 40)`. The source can deliver just
+`[23, 26)` to the existing filter. The answer is 23, 24, 25. The
+[public tests](../../python/tests/test_native_sql_regressions_binding.py)
+check three delivered rows and include a trillion-row logical sequence
+whose final two rows are requested. They also check a descending series,
+empty selections, non-unit strides, overflow and an earlier limit. A
+descending sort over the same 40-row source still needs all 40 inputs.
+
+The [decoded oracle](../../shardloom-core/src/encoded_sequence_tests.rs)
+checks the intervals and ordinary selection vectors against element-wise
+comparisons. The [source tests](../../shardloom-vortex/src/local_primitive_relational_memory_tests.rs)
+also exercise nested limits, shared definitions and completion obligations.
+
+| Case | Observed work | What would make the shortcut unsafe |
+| --- | --- | --- |
+| Two uses of the same transparent SQL view | Five rows delivered in total for both a generated input and a reopened Vortex file | Explicit materialization requires a single 40-row result and two references to it. |
+| Join with two selected text keys out of 64 | Two key hashes in the selected probe | A positive filter can still collide. Exact equality and payload validation remain necessary. |
+| Outer join over 4,097 build positions | A shared 520-byte match bitmap, rounded up to whole 64-bit words | Match publication must finish before unmatched rows are emitted. |
+| Arrow input with a change of unit | Convert only changed native fields. Both transports reject 1,234 ns as a whole number of microseconds. | Python calendar objects can round or wrap the source value before validation. Zoned, negative, nested, dictionary and null values retain source units. |
+
+Inspect [Arrow input tests](../../python/tests/test_native_arrow_ipc_binding.py)
+for IPC file and stream conversion, the process table edge and the native
+65,537-row write and reopen. A direct native Arrow table continues to require
+an exact declared schema. A declared format alone cannot certify payloads.
+The [fanout tests](../../python/tests/test_native_binding.py) reopen Vortex,
+Parquet, Arrow IPC, Avro and ORC and compare values. ORC also has an
+independent PyArrow read. Unsupported types fail before the producer opens.
+
+Two reporting fixes keep the evidence tied to the operation. The
+[relational certificate](../../shardloom-vortex/src/local_primitive_relational_report.rs)
+uses versions derived from the [manifest pins](../../shardloom-vortex/build.rs)
+for each source adapter, independently of the sink. The
+[version 1 plan tests](../../shardloom-plan/src/sql_binder_tests.rs)
+require explicit unsupported nodes when the metadata schema cannot represent
+a set or window operator. A two-input union has two scans. An unsupported
+metadata node does not change executable SQL admission.
+
+## History and limits of the evidence
+
+The history inventory through `c52f978d6` covered 3,344 reachable commits,
+1,630 first-parent commits, 1,517 distinct PR references and 1,752 paths
+absent from that tree. Moves appear as paths. The counts describe the search
+space. The detailed review traced 20 shipped decisions, 33 declined or
+deferred ideas, 19 component entries, 35 source-aware observations, 19 input
+and nine delivery boundaries, and 14 surface entries. A static citation
+establishes reachability only when it resolves to a live caller. Behavioral
+claims require executable checks.
+
+The old smoke command stayed retired. Its read-only assertions now exercise
+179 archived requests and 24 distinct generated-input statements through
+the current APIs. The fixtures keep original statement locations. Input
+values, expected dtypes and required rejections matter more than the old
+output envelope. Other historical tests include writing, effects, experimental
+formats and obsolete command contracts. Counting them as restored on the
+strength of a matching name would overstate coverage.
+
+The [November source-aware design](native-source-aware-engine-2026-11-26.md)
+records the earlier implementation. Its separate sealed join is superseded.
+Capillary work units and the shared ComputePool operate inside the admitted
+grant. PulseWeave advice cannot widen an active grant. The memory pool and
+source leases govern actual buffers. Chrysalis can certify completed column
+coverage within its recorded scope. It cannot infer durable global coverage.
+The review found no live Resonance owner for shared live preparation.
+The vector payload and math checks do not certify an index service.
+
+### Test ownership and retirement
+
+- The November 13 catalog at `cac86e8b0` listed 338 Rust tests. At the
+  review revision, 334 still had the same source path and name. Of those,
+  276 had the same body and 58 had changed. Four more were located under
+  new names or paths. A running test can still miss an important input.
+- Compiler inputs accounted for 1,622 of 1,624 first-party Rust files
+  across default, release and optional configurations. The remaining two
+  were independent fixture producers. The Python inventory found 171
+  selected test modules and 19 helpers. Assertion coverage requires separate
+  checks against observed work and independently expected answers.
+- Removed four unreferenced test builders and three unused imports. Kept
+  protocol methods, mixins and fixture exports whose callers use indirection.
+  CLI tests use the [same directory owner](../../shardloom-cli/tests/support/test_dir.rs)
+  for input files, outputs, sidecars and negative controls. The release
+  CLI suite and the reduced writer checks left their private roots empty.
+  [Local storage policy](local-development-storage.md) covers stale test
+  executables independently of fixture cleanup.
+- The [cyclic existence observation](../../scripts/native_cyclic_existence_probe.py),
+  [computed file readback](../../scripts/run_native_result_stream_uat.py) and
+  [finite input pressure check](../../scripts/run_native_streaming_input_pressure.py)
+  are standalone manual tools. They require their own storage, resource and
+  workload controls. Test discovery should never launch them implicitly.
+
+## Further decisions
+
+| Evidence needed | Decision and stop condition |
+| --- | --- |
+| One clean integrated build with identical inputs, resource grants, answers and clock definitions | Use the complete frozen populations under the [benchmark policy](../skills/benchmarking.md). Keep every loss and failure. Only compare public collection with public collection. Never infer Polars engine time. |
+| Repeated avoidable reads of the same generation and regions by real consumers | Revisit [Order 6](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real) only with separate preparation cost, layout and repeated-read evidence. Keep the current writer policy until then. |
+| Sustained worker imbalance after projection and pruning, with queue, credit and consumer evidence | Revisit Order 7 through the existing controller. Compare uniform, skewed, selective and blocked consumers under one grant. No additional pool or scheduler. |
+| A retired idea with a changed physical precondition | Identify the original failure, active owner, new precondition and independent negative control. Keep declined eager preparation, duplicate overlap queues and speculative caches retired without that evidence. |
+| A claim beyond local execution | Require the matching host, remote, packaging, governance or recovery proof. Local file and loopback checks cannot establish hosted service, object-store transaction, Foundry, live-state or production-readiness claims. CG-5 and CG-6 still gate competitive claims. |

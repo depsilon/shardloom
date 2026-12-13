@@ -2,6 +2,11 @@
 
 # Source-Aware Engine Foundation: Orders 1–5 Architecture (2026-11-26)
 
+This page records the November design. The [December follow-up](source-aware-execution-review-2026-12-13.md)
+supersedes the separate `SealedJoin` described under Order 5. The caller
+and workers now share one retained join, with one match bitmap when outer
+rows require it. The same controller admits ranges across source readers.
+
 ## 1. Grounding & Scope
 
 - **Base commit SHA:** `04ad4b6d1ea1f12200b6bbd9bdb82e5ad5827bf3` (`origin/main`, after [PR #1722](https://github.com/depsilon/shardloom/pull/1722) merged the `2026-11-25` direct Parquet aggregation & early join-filter follow-on).

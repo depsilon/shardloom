@@ -17,6 +17,18 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Source-aware execution through ordinary requests, December 13**
+  — The [source review](source-aware-execution-review-2026-12-13.md)
+  connects the historical inventory to current SQL and typed calls.
+  Exact generated intervals, per-consumer source demand, retained join
+  matches and aggregate programs share their existing owners. The checks
+  distinguish a transparent view from explicit retention, completion
+  obligations from bounded reads and actual Vortex payloads from artifacts.
+  IPC admission preserves source units across both transports. Test cleanup
+  covers scoped CLI fixtures, unused Python helpers and guarded removal of
+  superseded debug test binaries. The recorded work counts are independent
+  of the earlier timing pass.
+
 - [x] **Bounded ordering on public requests, December 13**
   — The [retained prefix](native-request-optimization-coverage-2026-12-12.md#retaining-the-same-ordered-rows)
   now survives unchanged winners. All 15 public controls validate 8,192

@@ -274,6 +274,13 @@ have separate correctness checks. The comparison predates both changes.
 Changes to writer layout feedback and adaptive scheduling retain
 their [evidence requirements](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
 
+The [source-aware follow-up](source-aware-execution-review-2026-12-13.md)
+traces the same item through SQL declaration, bound demand, native source
+admission, worker state and result delivery. It records the controls that
+force a full read, the history and test cleanup, and the evidence required
+before changing writer layout or scheduling. The #1737 observations remain
+the prior comparison for the integrated changes.
+
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the
     [analytical program](#everyday-analytical-completion). First close differences
