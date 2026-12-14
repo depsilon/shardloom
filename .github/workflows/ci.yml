@@ -579,45 +579,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  native-package-build-macos:
-    name: Build native Python package (macos)
-    runs-on: macos-latest
-    if: ${{ needs.ci-work-shaping.result == 'success' && contains(fromJSON(needs.ci-work-shaping.outputs.selected_jobs || '[]'), 'native-package-build-macos') }}
-    timeout-minutes: 120
-    needs: [ci-work-shaping]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
-        with: *source-checkout
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
-        with:
-          python-version: "3.13"
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # Swatinem/rust-cache@v2
-        with:
-          key: native-package-macos-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
-      - name: Install pinned native wheel build tooling
-        run: python -m pip install --require-hashes -r .github/requirements/ci-native-python-build.txt
-      - name: Build ordinary wheel and separate observation extension
-        run: python scripts/ci_native_package.py build --output "$RUNNER_TEMP/native-package"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
-        if: always()
-        with:
-          name: native-package-macos
-          path: |
-            ${{ runner.temp }}/native-package/manifest.json
-            ${{ runner.temp }}/native-package/cli
-            ${{ runner.temp }}/native-package/extension
-            ${{ runner.temp }}/native-package/observation
-            ${{ runner.temp }}/native-package/wheel-build/report.json
-            ${{ runner.temp }}/native-package/wheel-build/dist/*.whl
-            ${{ runner.temp }}/native-package/wheel-build/*.log
-          compression-level: 1
-          if-no-files-found: error
-          retention-days: 14
-
   python-native-wheel-linux:
     name: Native Python wheel (${{ matrix.lane }})
     runs-on: ubuntu-24.04
@@ -671,20 +632,27 @@ jobs:
     name: Native Python wheel (py313_macos)
     runs-on: macos-latest
     if: ${{ needs.ci-work-shaping.result == 'success' && contains(fromJSON(needs.ci-work-shaping.outputs.selected_jobs || '[]'), 'python-native-wheel-macos') }}
-    timeout-minutes: 60
-    needs: [ci-work-shaping, native-package-build-macos]
+    timeout-minutes: 180
+    needs: [ci-work-shaping]
+    # One interpreter consumes the macOS build. Keep the wheel and its
+    # manifest on this runner through isolated installation and proof.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
         with: *source-checkout
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.SHARDLOOM_RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # Swatinem/rust-cache@v2
         with:
-          name: native-package-macos
-          path: ${{ runner.temp }}/native-package
-      - name: Install pinned native wheel proof tooling
+          key: native-package-macos-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+      - name: Install pinned native wheel build tooling
         run: python -m pip install --require-hashes -r .github/requirements/ci-native-python-build.txt
+      - name: Build ordinary wheel and separate observation extension
+        run: python scripts/ci_native_package.py build --output "$RUNNER_TEMP/native-package"
       - name: Download pinned Arrow, ADBC and notebook test clients
         run: |
           python -m pip download --require-hashes --only-binary=:all: --no-deps -r .github/requirements/ci-native-python.txt --dest "$RUNNER_TEMP/native-wheelhouse"
@@ -694,6 +662,21 @@ jobs:
         run: python -B -m unittest discover -s scripts -p test_python_license_bundle.py -v
       - name: Prove exact wheel installation, all bindings and observation feature
         run: python scripts/ci_native_package.py test --package "$RUNNER_TEMP/native-package" --output "$RUNNER_TEMP/native-proof" --wheelhouse "$RUNNER_TEMP/native-wheelhouse"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-package-macos
+          path: |
+            ${{ runner.temp }}/native-package/manifest.json
+            ${{ runner.temp }}/native-package/cli
+            ${{ runner.temp }}/native-package/extension
+            ${{ runner.temp }}/native-package/observation
+            ${{ runner.temp }}/native-package/wheel-build/report.json
+            ${{ runner.temp }}/native-package/wheel-build/dist/*.whl
+            ${{ runner.temp }}/native-package/wheel-build/*.log
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
         if: always()
         with:
@@ -1028,7 +1011,6 @@ jobs:
       - python-tests
       - python-compatibility-matrix
       - native-package-build-linux
-      - native-package-build-macos
       - python-native-wheel-linux
       - python-native-wheel-macos
       - python-native-wheel

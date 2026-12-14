@@ -21,7 +21,7 @@ JOBS = [
     "native-test-build", "native-test-partitions", "patched-provider-tests", "native-tests",
     "native-cli-build-debug", "native-cli-build-release", "rust-msrv", "python-test-shards",
     "python-tests", "python-compatibility-matrix", "native-package-build-linux",
-    "native-package-build-macos", "python-native-wheel-linux", "python-native-wheel-macos",
+    "python-native-wheel-linux", "python-native-wheel-macos",
     "python-native-wheel", "python-package", "dependency-security", "release-runtime-core",
     "release-package-governance", "release-user-surface", "website-docs", "release-readiness",
 ]
@@ -395,10 +395,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((repo / archive).exists())
         self.assertTrue(fixture.plan()["full_validation"])
 
-    def test_archive_consumers_keep_a_full_checkout(self) -> None:
+    @staticmethod
+    def workflow_jobs() -> dict[str, str]:
         workflow = (execution.ROOT / ".github/workflows/ci.yml").read_text()
-        jobs = dict(re.findall(r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)",
-                               workflow.split("\njobs:\n", 1)[1]))
+        chunks = workflow.split("\njobs:\n", 1)[1]
+        return dict(re.findall(r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", chunks))
+
+    def test_macos_proves_the_same_package_on_its_build_runner(self) -> None:
+        jobs = self.workflow_jobs()
+        mac = jobs["python-native-wheel-macos"]
+        self.assertIn("runs-on: macos-latest", mac)
+        self.assertIn("needs: [ci-work-shaping]", mac)
+        self.assertNotIn("actions/download-artifact@", mac)
+        self.assertEqual(mac.count("- uses: actions/checkout@"), 1)
+        self.assertEqual(mac.count("- uses: actions/setup-python@"), 1)
+        self.assertEqual(mac.count("/ci-native-python-build.txt"), 1)
+        build = 'run: python scripts/ci_native_package.py build --output "$RUNNER_TEMP/native-package"'
+        proof = 'run: python scripts/ci_native_package.py test --package "$RUNNER_TEMP/native-package"'
+        builders = [job for job, steps in jobs.items() if build in steps and "macos-latest" in steps]
+        self.assertEqual(builders, ["python-native-wheel-macos"])
+        self.assertEqual(mac.count(build), 1)
+        self.assertEqual(mac.count(proof), 1)
+        self.assertLess(mac.index(build), mac.index(proof))
+        for product in ("native-package-macos", "native-python-wheel-py313_macos"):
+            self.assertIn(f"name: {product}\n", mac)
+        self.assertIn("python-native-wheel-macos", jobs["python-native-wheel"])
+
+    def test_archive_consumers_keep_a_full_checkout(self) -> None:
+        jobs = self.workflow_jobs()
         self.assertIn("fetch-depth: 0", jobs["ci-work-shaping"])
         self.assertIn("sparse-checkout: &source-files", jobs["ci-work-shaping"])
         self.assertIn("with: &source-checkout", jobs["rust-baseline"])

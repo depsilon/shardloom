@@ -59,9 +59,10 @@ boundary; a step or comment cannot satisfy it. See GitHub's
   `buffer`, `formats`) using committed locks and a shared Cargo target directory.
 - CLI debug and release artifacts are produced in separate jobs and verified by release evidence.
 - Linux builds one abi3 wheel plus a separate observation product. Python 3.10 and 3.13 proof jobs
-  consume and identify the same Linux wheel artifact. macOS builds and proves its own Python 3.13
-  artifact. Windows compatibility, bundled native CLI, and native resource-admission checks remain
-  active.
+  consume and identify the same Linux wheel artifact. On macOS one runner builds the wheel and
+  separate observation extension, then verifies the manifest and installs that wheel in an isolated
+  Python 3.13 environment. The build and proof retain separate evidence. Windows compatibility,
+  bundled native CLI and native resource-admission checks remain active.
 - The native-wheel aggregate verifies all three platform/interpreter proofs and identical Linux
   wheel identity across Python 3.10 and 3.13.
 - Evidence producers run independently; the always-running `release-readiness` job aggregates
@@ -227,7 +228,7 @@ The Python job runs the following checks.
 - Release blockers: `platform native package and distinct observation product`
 - Workflow markers: `ubuntu-24.04`; `python-version: "3.10"`; `if-no-files-found: error`; `native-cli-build-release`; `native-cli-release-linux`
 
-### native_package_build_macos — native-package-build-macos
+### native_package_build_macos — python-native-wheel-macos
 
 - Commands: `python -m pip install --require-hashes -r .github/requirements/ci-native-python-build.txt`; `python scripts/ci_native_package.py build --output "$RUNNER_TEMP/native-package"`
 - Artifacts: `native-package-macos`; `${{ runner.temp }}/native-package/manifest.json`; `${{ runner.temp }}/native-package/wheel-build/report.json`; `${{ runner.temp }}/native-package/wheel-build/dist/*.whl`
@@ -246,7 +247,7 @@ The Python job runs the following checks.
 - Commands: `python -m pip install --require-hashes -r .github/requirements/ci-native-python-build.txt`; `python -m pip download --require-hashes --only-binary=:all: --no-deps -r .github/requirements/ci-native-python.txt --dest "$RUNNER_TEMP/native-wheelhouse"`; `python -B -m unittest discover -s scripts -p 'test_*native_python*.py' -v`; `python -B -m unittest discover -s scripts -p test_python_license_bundle.py -v`; `python scripts/ci_native_package.py test --package "$RUNNER_TEMP/native-package" --output "$RUNNER_TEMP/native-proof" --wheelhouse "$RUNNER_TEMP/native-wheelhouse"`
 - Artifacts: `native-package-macos`; `${{ runner.temp }}/native-proof/ci-package-proof.json`; `${{ runner.temp }}/native-proof/proof/report.json`; `${{ runner.temp }}/native-proof/proof/integration.json`; `${{ runner.temp }}/native-proof/output-window-tests.json`; `native-python-wheel-py313_macos`
 - Release blockers: `native Python wheel integrity and isolated installation`
-- Workflow markers: `macos-latest`; `native-package-build-macos`; `if-no-files-found: error`; `python-version: "3.13"`
+- Workflow markers: `macos-latest`; `if-no-files-found: error`; `python-version: "3.13"`
 
 ### native_python_wheel — python-native-wheel
 

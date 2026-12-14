@@ -80,7 +80,7 @@ fn runtime_change_requires_hard_lane_and_source_aware_benchmark_rerun() {
     assert!(output.contains(&field("benchmark_artifact_scan_required", "true")));
     assert!(output.contains(&field(
         "recommended_job_order",
-        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,native-package-build-macos,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
+        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
     )));
     assert!(output.contains(&field("runtime_execution", "false")));
     assert!(output.contains(&field("fallback_attempted", "false")));
@@ -95,7 +95,7 @@ fn python_surface_hard_lane_preserves_python_shard_before_aggregate_order() {
     assert!(output.contains(&field("merge_hard_lane_required", "true")));
     assert!(output.contains(&field(
         "recommended_job_order",
-        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,native-package-build-macos,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
+        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
     )));
 }
 
@@ -146,7 +146,7 @@ fn workflow_and_release_change_escalates_to_release_proof_lane() {
     assert!(output.contains(&field("hard_gate_preserved", "true")));
     assert!(output.contains(&field(
         "recommended_job_order",
-        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,native-package-build-macos,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
+        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
     )));
     assert!(output.contains(&field("publication_attempted", "false")));
     assert!(output.contains(&field("tag_created", "false")));
@@ -163,7 +163,7 @@ fn unknown_paths_fail_closed_into_hard_lane() {
     assert!(output.contains(&field("merge_hard_lane_required", "true")));
     assert!(output.contains(&field(
         "recommended_job_order",
-        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,native-package-build-macos,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
+        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
     )));
 }
 
@@ -182,7 +182,7 @@ fn merge_mode_docs_change_recommends_hard_lane_producers() {
     assert!(output.contains(&field("merge_hard_lane_required", "true")));
     assert!(output.contains(&field(
         "recommended_job_order",
-        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,native-package-build-macos,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
+        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
     )));
 }
 
@@ -200,7 +200,7 @@ fn release_packaging_change_recommends_release_proof_producers_before_readiness(
     assert!(output.contains(&field("release_proof_lane_required", "true")));
     assert!(output.contains(&field(
         "recommended_job_order",
-        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,native-package-build-macos,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
+        "ci-work-shaping,ci-gate-matrix,rust-baseline,rust-feature-matrix,native-test-build,native-test-partitions,patched-provider-tests,native-tests,native-cli-build-debug,native-cli-build-release,rust-msrv,python-test-shards,python-tests,python-compatibility-matrix,native-package-build-linux,python-native-wheel-linux,python-native-wheel-macos,python-native-wheel,python-package,dependency-security,release-runtime-core,website-docs,release-package-governance,release-user-surface,release-readiness"
     )));
 }
 
