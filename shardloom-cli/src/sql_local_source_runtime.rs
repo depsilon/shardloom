@@ -14,6 +14,16 @@ mod whole_json_typed;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub(crate) mod direct_text;
 
+mod delimited;
+mod json_record;
+use delimited::split_delimited_record;
+
+// Count field payload construction before projection can hide unnecessary work.
+#[cfg(test)]
+std::thread_local! {
+    static TEXT_PAYLOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(all(
     feature = "vortex-local-primitives",
     feature = "vortex-write",
@@ -137,6 +147,15 @@ impl LocalSourceReadPlan {
         }
     }
 
+    #[cfg(any(
+        test,
+        not(all(
+            feature = "vortex-local-primitives",
+            feature = "vortex-write",
+            feature = "universal-format-io",
+            unix
+        ))
+    ))]
     fn should_materialize(&self, column: &str) -> bool {
         match self.required_columns.as_ref() {
             Some(columns) => columns.contains(column),
@@ -1503,10 +1522,10 @@ impl SchemaDeclaredTextRecordBatchReader {
             line
         };
         values.fill(ScalarValue::Null);
-        visit_flat_json_object_with_plan_controlled(
+        json_record::visit(
             line.trim(),
-            &self.read_plan,
-            &self.cancellation,
+            |key| self.read_plan.should_materialize(key),
+            Some(&self.cancellation),
             |column, value| {
                 if let Some(&index) = self.column_indices.get(&column) {
                     values[index] = value;
@@ -9935,78 +9954,14 @@ fn visit_json_source_rows_with_plan_controlled(
     content: &str,
     read_plan: &LocalSourceReadPlan,
     cancellation: &CancellationToken,
-    mut visitor: impl FnMut(Vec<(String, ScalarValue)>) -> Result<(), ShardLoomError>,
+    visitor: impl FnMut(Vec<(String, ScalarValue)>) -> Result<(), ShardLoomError>,
 ) -> Result<(), ShardLoomError> {
-    cancellation.check()?;
-    let trimmed = content.trim_start_matches('\u{feff}').trim();
-    if trimmed.is_empty() {
-        return Err(unsupported_sql_error(
-            "JSON source must include one flat object or an array of flat object rows",
-        ));
-    }
-    let chars = json_source_chars(trimmed, cancellation)?;
-    let mut index = skip_json_ws(&chars, 0, cancellation)?;
-    match chars.get(index) {
-        Some('{') => {
-            let (fields, next_index) = parse_flat_json_object_at_with_plan(
-                &chars,
-                index,
-                "JSON",
-                read_plan,
-                cancellation,
-            )?;
-            index = skip_json_ws(&chars, next_index, cancellation)?;
-            if index != chars.len() {
-                return Err(unsupported_sql_error(
-                    "JSON source must contain exactly one flat object or one array of flat objects",
-                ));
-            }
-            visitor(fields)?;
-        }
-        Some('[') => {
-            index += 1;
-            loop {
-                cancellation.check()?;
-                index = skip_json_ws(&chars, index, cancellation)?;
-                if chars.get(index) == Some(&']') {
-                    index += 1;
-                    break;
-                }
-                let (fields, next_index) = parse_flat_json_object_at_with_plan(
-                    &chars,
-                    index,
-                    "JSON",
-                    read_plan,
-                    cancellation,
-                )?;
-                visitor(fields)?;
-                index = skip_json_ws(&chars, next_index, cancellation)?;
-                match chars.get(index) {
-                    Some(',') => index += 1,
-                    Some(']') => {
-                        index += 1;
-                        break;
-                    }
-                    _ => {
-                        return Err(unsupported_sql_error(
-                            "JSON array rows must be separated by ','",
-                        ));
-                    }
-                }
-            }
-            if skip_json_ws(&chars, index, cancellation)? != chars.len() {
-                return Err(unsupported_sql_error(
-                    "JSON source array must be the only top-level value",
-                ));
-            }
-        }
-        _ => {
-            return Err(unsupported_sql_error(
-                "JSON source must be a flat object or an array of flat object rows",
-            ));
-        }
-    }
-    cancellation.check()
+    json_record::document(
+        content,
+        |key| read_plan.should_materialize(key),
+        cancellation,
+        visitor,
+    )
 }
 
 #[cfg(any(
@@ -10127,52 +10082,6 @@ fn append_flat_json_fields_to_materialized_rows(
     Ok(())
 }
 
-fn parse_flat_json_object_with_plan(
-    raw: &str,
-    read_plan: &LocalSourceReadPlan,
-) -> Result<Vec<(String, ScalarValue)>, ShardLoomError> {
-    let mut fields = Vec::new();
-    visit_flat_json_object_with_plan(raw, read_plan, |key, value| fields.push((key, value)))?;
-    Ok(fields)
-}
-
-fn visit_flat_json_object_with_plan(
-    raw: &str,
-    read_plan: &LocalSourceReadPlan,
-    visitor: impl FnMut(String, ScalarValue),
-) -> Result<(), ShardLoomError> {
-    visit_flat_json_object_with_plan_controlled(
-        raw,
-        read_plan,
-        &CancellationToken::default(),
-        visitor,
-    )
-}
-
-fn visit_flat_json_object_with_plan_controlled(
-    raw: &str,
-    read_plan: &LocalSourceReadPlan,
-    cancellation: &CancellationToken,
-    mut visitor: impl FnMut(String, ScalarValue),
-) -> Result<(), ShardLoomError> {
-    cancellation.check()?;
-    let chars = json_source_chars(raw.trim(), cancellation)?;
-    let index = visit_flat_json_object_at_with_plan(
-        &chars,
-        skip_json_ws(&chars, 0, cancellation)?,
-        "JSONL",
-        read_plan,
-        cancellation,
-        &mut visitor,
-    )?;
-    if skip_json_ws(&chars, index, cancellation)? != chars.len() {
-        return Err(unsupported_sql_error(
-            "JSONL rows must contain exactly one JSON object per line",
-        ));
-    }
-    cancellation.check()
-}
-
 #[cfg(any(
     test,
     not(all(
@@ -10182,388 +10091,11 @@ fn visit_flat_json_object_with_plan_controlled(
         unix
     ))
 ))]
-fn parse_flat_json_object_at_with_plan(
-    chars: &[char],
-    index: usize,
-    source_label: &str,
-    read_plan: &LocalSourceReadPlan,
-    cancellation: &CancellationToken,
-) -> Result<(Vec<(String, ScalarValue)>, usize), ShardLoomError> {
-    let mut fields = Vec::new();
-    let index = visit_flat_json_object_at_with_plan(
-        chars,
-        index,
-        source_label,
-        read_plan,
-        cancellation,
-        &mut |key, value| fields.push((key, value)),
-    )?;
-    Ok((fields, index))
-}
-
-fn visit_flat_json_object_at_with_plan(
-    chars: &[char],
-    mut index: usize,
-    source_label: &str,
-    read_plan: &LocalSourceReadPlan,
-    cancellation: &CancellationToken,
-    visitor: &mut impl FnMut(String, ScalarValue),
-) -> Result<usize, ShardLoomError> {
-    if chars.get(index) != Some(&'{') {
-        return Err(unsupported_sql_error(&format!(
-            "{source_label} rows must be flat JSON objects"
-        )));
-    }
-    index += 1;
-    let mut has_fields = false;
-    loop {
-        cancellation.check()?;
-        index = skip_json_ws(chars, index, cancellation)?;
-        if chars.get(index) == Some(&'}') {
-            index += 1;
-            break;
-        }
-        let (key, next_index) = parse_json_string(chars, index, cancellation)?;
-        validate_sql_identifier(&key)?;
-        index = skip_json_ws(chars, next_index, cancellation)?;
-        if chars.get(index) != Some(&':') {
-            return Err(unsupported_sql_error(
-                "JSON object fields must use ':' between key and value",
-            ));
-        }
-        index += 1;
-        if read_plan.should_materialize(&key) {
-            let (value, next_index) = parse_json_value(chars, index, cancellation)?;
-            visitor(key, value);
-            index = next_index;
-        } else {
-            index = skip_json_value(chars, index, cancellation)?;
-            visitor(key, ScalarValue::Null);
-        }
-        has_fields = true;
-        index = skip_json_ws(chars, index, cancellation)?;
-        match chars.get(index) {
-            Some(',') => index += 1,
-            Some('}') => {
-                index += 1;
-                break;
-            }
-            _ => {
-                return Err(unsupported_sql_error(
-                    "JSON object fields must be separated by ','",
-                ));
-            }
-        }
-    }
-    if !has_fields {
-        return Err(unsupported_sql_error(&format!(
-            "{source_label} object rows must include at least one field"
-        )));
-    }
-    Ok(index)
-}
-
-fn parse_json_value(
-    chars: &[char],
-    mut index: usize,
-    cancellation: &CancellationToken,
-) -> Result<(ScalarValue, usize), ShardLoomError> {
-    cancellation.check()?;
-    index = skip_json_ws(chars, index, cancellation)?;
-    match chars.get(index) {
-        Some('"') => {
-            let (value, next_index) = parse_json_string(chars, index, cancellation)?;
-            Ok((ScalarValue::Utf8(value), next_index))
-        }
-        Some('{' | '[') => {
-            let next_index = skip_json_value(chars, index, cancellation)?;
-            let raw = chars[index..next_index].iter().collect::<String>();
-            let value = serde_json::from_str::<serde_json::Value>(&raw).map_err(|error| {
-                unsupported_sql_error(&format!(
-                    "JSON nested object/array value is not valid JSON: {error}"
-                ))
-            })?;
-            let canonical = serde_json::to_string(&value).map_err(|error| {
-                unsupported_sql_error(&format!(
-                    "JSON nested object/array value could not be normalized as UTF-8 JSON payload: {error}"
-                ))
-            })?;
-            cancellation.check()?;
-            Ok((ScalarValue::Utf8(canonical), next_index))
-        }
-        Some(_) => {
-            let start = index;
-            while let Some(ch) = chars.get(index) {
-                json_scan_checkpoint(index, cancellation)?;
-                if *ch == ',' || *ch == '}' {
-                    break;
-                }
-                index += 1;
-            }
-            let token = chars[start..index]
-                .iter()
-                .collect::<String>()
-                .trim()
-                .to_string();
-            if token.is_empty() {
-                return Err(unsupported_sql_error(
-                    "JSON scalar values must not be empty",
-                ));
-            }
-            let value = parse_json_bare_scalar(&token)?;
-            cancellation.check()?;
-            Ok((value, index))
-        }
-        None => Err(unsupported_sql_error("JSONL object value is missing")),
-    }
-}
-
-fn skip_json_value(
-    chars: &[char],
-    mut index: usize,
-    cancellation: &CancellationToken,
-) -> Result<usize, ShardLoomError> {
-    cancellation.check()?;
-    index = skip_json_ws(chars, index, cancellation)?;
-    match chars.get(index) {
-        Some('"') => skip_json_string_value(chars, index, cancellation),
-        Some('{') => skip_json_object_value(chars, index, cancellation),
-        Some('[') => skip_json_array_value(chars, index, cancellation),
-        Some(_) => {
-            let start = index;
-            while let Some(ch) = chars.get(index) {
-                json_scan_checkpoint(index, cancellation)?;
-                if *ch == ',' || *ch == '}' || *ch == ']' {
-                    break;
-                }
-                index += 1;
-            }
-            let token = chars[start..index]
-                .iter()
-                .collect::<String>()
-                .trim()
-                .to_string();
-            if token.is_empty() {
-                return Err(unsupported_sql_error(
-                    "JSON scalar values must not be empty",
-                ));
-            }
-            parse_json_bare_scalar(&token)?;
-            Ok(index)
-        }
-        None => Err(unsupported_sql_error("JSONL object value is missing")),
-    }
-}
-
-fn skip_json_string_value(
-    chars: &[char],
-    mut index: usize,
-    cancellation: &CancellationToken,
-) -> Result<usize, ShardLoomError> {
-    cancellation.check()?;
-    if chars.get(index) != Some(&'"') {
-        return Err(unsupported_sql_error(
-            "JSON object keys and string values must be quoted strings",
-        ));
-    }
-    index += 1;
-    while let Some(ch) = chars.get(index).copied() {
-        json_scan_checkpoint(index, cancellation)?;
-        index += 1;
-        match ch {
-            '"' => return Ok(index),
-            '\\' => {
-                let Some(escaped) = chars.get(index).copied() else {
-                    return Err(unsupported_sql_error("JSONL string escape is incomplete"));
-                };
-                index += 1;
-                match escaped {
-                    '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {}
-                    'u' => {
-                        for _ in 0..4 {
-                            let Some(hex) = chars.get(index).copied() else {
-                                return Err(unsupported_sql_error(
-                                    "JSON unicode escape is incomplete",
-                                ));
-                            };
-                            if !hex.is_ascii_hexdigit() {
-                                return Err(unsupported_sql_error(
-                                    "JSON unicode escape must contain four hex digits",
-                                ));
-                            }
-                            index += 1;
-                        }
-                    }
-                    _ => {
-                        return Err(unsupported_sql_error(
-                            "JSON string contains an unsupported escape sequence",
-                        ));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Err(unsupported_sql_error("JSON string is not closed"))
-}
-
-fn skip_json_object_value(
-    chars: &[char],
-    mut index: usize,
-    cancellation: &CancellationToken,
-) -> Result<usize, ShardLoomError> {
-    if chars.get(index) != Some(&'{') {
-        return Err(unsupported_sql_error(
-            "JSON object value must start with '{'",
-        ));
-    }
-    index += 1;
-    loop {
-        cancellation.check()?;
-        index = skip_json_ws(chars, index, cancellation)?;
-        if chars.get(index) == Some(&'}') {
-            return Ok(index + 1);
-        }
-        index = skip_json_string_value(chars, index, cancellation)?;
-        index = skip_json_ws(chars, index, cancellation)?;
-        if chars.get(index) != Some(&':') {
-            return Err(unsupported_sql_error(
-                "JSON object fields must use ':' between key and value",
-            ));
-        }
-        index = skip_json_value(chars, index + 1, cancellation)?;
-        index = skip_json_ws(chars, index, cancellation)?;
-        match chars.get(index) {
-            Some(',') => index += 1,
-            Some('}') => return Ok(index + 1),
-            _ => {
-                return Err(unsupported_sql_error(
-                    "JSON object fields must be separated by ','",
-                ));
-            }
-        }
-    }
-}
-
-fn skip_json_array_value(
-    chars: &[char],
-    mut index: usize,
-    cancellation: &CancellationToken,
-) -> Result<usize, ShardLoomError> {
-    if chars.get(index) != Some(&'[') {
-        return Err(unsupported_sql_error(
-            "JSON array value must start with '['",
-        ));
-    }
-    index += 1;
-    loop {
-        cancellation.check()?;
-        index = skip_json_ws(chars, index, cancellation)?;
-        if chars.get(index) == Some(&']') {
-            return Ok(index + 1);
-        }
-        index = skip_json_value(chars, index, cancellation)?;
-        index = skip_json_ws(chars, index, cancellation)?;
-        match chars.get(index) {
-            Some(',') => index += 1,
-            Some(']') => return Ok(index + 1),
-            _ => {
-                return Err(unsupported_sql_error(
-                    "JSON array values must be separated by ','",
-                ));
-            }
-        }
-    }
-}
-
-fn parse_json_bare_scalar(token: &str) -> Result<ScalarValue, ShardLoomError> {
-    if token == "null" {
-        Ok(ScalarValue::Null)
-    } else if token == "true" {
-        Ok(ScalarValue::Boolean(true))
-    } else if token == "false" {
-        Ok(ScalarValue::Boolean(false))
-    } else if let Ok(parsed) = token.parse::<i64>() {
-        Ok(ScalarValue::Int64(parsed))
-    } else if let Ok(parsed) = token.parse::<u64>() {
-        Ok(ScalarValue::UInt64(parsed))
-    } else if token
-        .trim_start_matches(['-', '+'])
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-    {
-        Err(unsupported_sql_error(
-            "JSON integer is outside the exact int64/uint64 range; use an explicit string representation",
-        ))
-    } else if let Ok(parsed) = token.parse::<f64>() {
-        if parsed.is_finite() {
-            Ok(ScalarValue::Float64(parsed))
-        } else {
-            Err(unsupported_sql_error(
-                "JSON numeric values must be finite int64 or float64 scalars",
-            ))
-        }
-    } else {
-        Err(unsupported_sql_error(
-            "JSON bare values are limited to null, booleans, finite numbers, and quoted strings",
-        ))
-    }
-}
-
-fn parse_json_string(
-    chars: &[char],
-    index: usize,
-    cancellation: &CancellationToken,
-) -> Result<(String, usize), ShardLoomError> {
-    if chars.get(index) != Some(&'"') {
-        return Err(unsupported_sql_error(
-            "JSON object keys and string values must be quoted strings",
-        ));
-    }
-    let next_index = skip_json_string_value(chars, index, cancellation)?;
-    let raw = chars[index..next_index].iter().collect::<String>();
-    let value = serde_json::from_str::<String>(&raw).map_err(|error| {
-        unsupported_sql_error(&format!(
-            "JSON string value is not valid JSON text: {error}"
-        ))
-    })?;
-    cancellation.check()?;
-    Ok((value, next_index))
-}
-
-fn skip_json_ws(
-    chars: &[char],
-    mut index: usize,
-    cancellation: &CancellationToken,
-) -> Result<usize, ShardLoomError> {
-    while chars.get(index).is_some_and(|ch| ch.is_whitespace()) {
-        json_scan_checkpoint(index, cancellation)?;
-        index += 1;
-    }
-    Ok(index)
-}
-
-fn json_source_chars(
+fn parse_flat_json_object_with_plan(
     raw: &str,
-    cancellation: &CancellationToken,
-) -> Result<Vec<char>, ShardLoomError> {
-    raw.chars()
-        .enumerate()
-        .map(|(index, ch)| {
-            json_scan_checkpoint(index, cancellation)?;
-            Ok(ch)
-        })
-        .collect()
-}
-
-fn json_scan_checkpoint(
-    index: usize,
-    cancellation: &CancellationToken,
-) -> Result<(), ShardLoomError> {
-    if index.is_multiple_of(4096) {
-        cancellation.check()?;
-    }
-    Ok(())
+    read_plan: &LocalSourceReadPlan,
+) -> Result<Vec<(String, ScalarValue)>, ShardLoomError> {
+    json_record::parse(raw, |key| read_plan.should_materialize(key), None)
 }
 
 fn normalize_local_output_path(value: &str) -> Result<PathBuf, ShardLoomError> {
@@ -11525,54 +11057,6 @@ fn read_csv_record(
 #[cfg(test)]
 fn split_csv_record(raw: &str) -> Result<Vec<String>, ShardLoomError> {
     split_delimited_record(raw, ',')
-}
-
-fn split_delimited_record(raw: &str, delimiter: char) -> Result<Vec<String>, ShardLoomError> {
-    let mut values = Vec::new();
-    let mut current = String::new();
-    let mut chars = raw.chars().peekable();
-    let mut in_quote = false;
-    let mut field_started = false;
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' if in_quote && chars.peek() == Some(&'"') => {
-                current.push('"');
-                let _ = chars.next();
-                field_started = true;
-            }
-            '"' if in_quote => {
-                in_quote = false;
-                if chars.peek().is_some_and(|next| *next != delimiter) {
-                    return Err(unsupported_sql_error(
-                        "delimited text closing quote must be followed by the delimiter or end of record",
-                    ));
-                }
-            }
-            '"' if !field_started => {
-                in_quote = true;
-                field_started = true;
-            }
-            '"' => {
-                return Err(unsupported_sql_error(
-                    "delimited text quote may only open at the beginning of a field",
-                ));
-            }
-            ch if ch == delimiter && !in_quote => {
-                values.push(current);
-                current = String::new();
-                field_started = false;
-            }
-            _ => {
-                current.push(ch);
-                field_started = true;
-            }
-        }
-    }
-    if in_quote {
-        return Err(unsupported_sql_error("CSV quoted field is not closed"));
-    }
-    values.push(current);
-    Ok(values)
 }
 
 fn validate_sql_identifier(value: &str) -> Result<(), ShardLoomError> {

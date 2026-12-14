@@ -208,6 +208,84 @@ fn decoder() -> TextRecordDecoder {
 }
 
 #[test]
+fn demanded_text_replay_borrows_the_current_projection_and_operation() {
+    let fixture = Fixture::new(r#"[{"id":1,"payload":"x","score":9}]"#);
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let discovery = CancellationToken::default();
+    let mut source = fixture.source(&memory, &discovery).unwrap();
+    TextSource::set_replay_decoder(
+        &mut source,
+        Arc::new(|_, replay| {
+            replay.cancellation.check()?;
+            assert_eq!(replay.source_schema.fields().len(), 3);
+            assert!(!replay.requests("unknown"));
+            for (index, field) in replay.source_schema.fields().iter().enumerate() {
+                assert_eq!(
+                    replay.requests(field.name()),
+                    replay.indices.contains(&index)
+                );
+            }
+            if replay.requests("payload") {
+                replay.cancellation.cancel();
+                replay.cancellation.check()?;
+            }
+            let fields = replay
+                .indices
+                .iter()
+                .map(|&i| {
+                    let name = replay.source_schema.field(i).name();
+                    (
+                        name.clone(),
+                        ScalarValue::Int64(if name == "score" { 9 } else { 1 }),
+                    )
+                })
+                .collect();
+            Ok(fields)
+        }),
+    )
+    .unwrap();
+    discovery.cancel();
+    let interrupted = CancellationToken::default();
+    let mut reader = source
+        .open(&[1], 1, &interrupted, Arc::new(TextReadMetrics::default()))
+        .unwrap();
+    let error = reader.next().unwrap().unwrap_err();
+    assert!(error.to_string().contains("cancel"), "{error}");
+    assert!(interrupted.is_cancelled());
+    drop(reader);
+
+    let fresh = CancellationToken::default();
+    let mut reader = source
+        .open(&[2, 0], 1, &fresh, Arc::new(TextReadMetrics::default()))
+        .unwrap();
+    let batch = reader.next().unwrap().unwrap();
+    assert!(reader.next().is_none());
+    assert_eq!(
+        batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        9
+    );
+    assert_eq!(
+        batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0),
+        1
+    );
+    assert!(!fresh.is_cancelled());
+    drop((reader, source));
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(batch);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn streaming_json_discovers_late_fields_and_retains_credited_output_lifetime() {
     let fixture =
         Fixture::new(r#"[{"id":1,"text":"東京🙂"},{"id":2,"late":true},{"id":3,"text":null}]"#);

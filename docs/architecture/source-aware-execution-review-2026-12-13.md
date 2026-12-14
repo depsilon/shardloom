@@ -218,6 +218,30 @@ the identifier succeeds for the file. Asking for the wide field or reading
 the complete stream still requires the original physical unit. Denied and
 cancelled readers release their credits without invalidating held results.
 
+### Applying field demand during text replay
+
+A CSV, TSV, JSON, JSONL or NDJSON source still has to establish its schema,
+frame complete records and check the held generation. A filter column can
+be absent from the output and still be required. The [text reader](../../shardloom-vortex/src/universal_format_io/text_stream.rs)
+lends the adapter its bound names, source positions and current cancellation
+token. The positional callback remains an adapter to the same replay step.
+
+The [delimited scanner](../../shardloom-cli/src/sql_local_source_runtime/delimited.rs)
+checks quotes and width across the whole record before applying codecs.
+It keeps borrowed spans for requested cells and unescapes them in request
+order. The [JSON scanner](../../shardloom-cli/src/sql_local_source_runtime/json_record.rs)
+reads the original UTF-8. It retains every field name and validates omitted
+values, including nested number ranges and Unicode escapes. Only a requested
+nested value needs a normalized JSON payload. Duplicate names retain their
+first position and final value before declared coercion.
+
+[Decoder tests](../../shardloom-cli/src/sql_local_source_runtime/text_projection_tests.rs)
+count constructed fields and compare skipped-field errors with full discovery.
+[Public checks](../../python/tests/native_text_projection_cases.py) exercise
+hidden predicates, a changed projection and malformed late rows through all
+five entry points. The work avoided is field construction during replay.
+Framing, full discovery and the bytes required by each codec remain charged.
+
 ### Carrying a private allocation into native intake
 
 The [controlled reader contract](native-shared-performance-2026-10-29.md#candidate-3-controlled-reader-buffer-transfer-at-shared-intake)

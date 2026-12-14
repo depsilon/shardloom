@@ -1,0 +1,332 @@
+//! Verify work at the adapter boundary, before the output row discards fields.
+use super::super::TEXT_PAYLOADS;
+use super::*;
+
+impl RecordDecoder {
+    // The outer text reader resolves duplicate fields before observing a row.
+    fn decode(
+        &self,
+        record: &str,
+        projection: Option<(&Schema, &[usize])>,
+    ) -> Result<Vec<(String, ScalarValue)>> {
+        let order = projection
+            .filter(|(_, slots)| !slots.is_sorted())
+            .map(|(_, slots)| {
+                let mut ordered = (0..slots.len()).collect::<Vec<_>>();
+                ordered.sort_unstable_by_key(|&pos| slots[pos]);
+                ordered
+            });
+        let fields = self.decode_record(
+            record,
+            projection.map(|(schema, indices)| delimited::Projection {
+                schema,
+                indices,
+                order: order.as_deref(),
+            }),
+            |name| {
+                projection.is_none_or(|(schema, slots)| {
+                    schema.index_of(name).is_ok_and(|i| slots.contains(&i))
+                })
+            },
+            &CancellationToken::default(),
+        )?;
+        Ok(if self.delimiter.is_none() {
+            resolve_record_fields(fields)
+        } else {
+            fields
+        })
+    }
+}
+
+#[test]
+fn demanded_text_json_requested_and_omitted_values_share_validation_and_keys() {
+    let (decoder, schema) = adapter(None, &["id", "unused"]);
+    for raw in [
+        r#""\uD83D\uDE42""#,
+        r#""\u0000""#,
+        r#""🐳東京""#,
+        r#"[{"nested":{"same":true,"same":null}},["\b\t\\",0.25],-8,18446744073709551615]"#,
+        "true",
+        "false",
+        "null",
+        "-1.25e-10",
+        "-9223372036854775808",
+        "18446744073709551615",
+        r#"{"ключ":"雪","symbols":"}]"}"#,
+    ] {
+        let row = format!("{{\"id\":17,\u{2003}\"un\\u0075sed\":{raw}}}");
+        let full = decoder.decode(&row, None).unwrap();
+        let keep = decoder.decode(&row, Some((&schema, &[1]))).unwrap();
+        let skip = decoder.decode(&row, Some((&schema, &[0]))).unwrap();
+        assert_eq!(full[0], ("id".to_owned(), ScalarValue::Int64(17)));
+        assert_eq!(full[0], skip[0]);
+        assert_eq!(full[1], keep[1]);
+        assert_eq!(skip[1], ("unused".to_owned(), ScalarValue::Null));
+    }
+}
+
+#[test]
+fn demanded_text_json_depth_and_cancellation_fail_before_output() {
+    let (decoder, schema) = adapter(None, &["id", "skip"]);
+    let row = format!(
+        r#"{{"id":1,"skip":{}0{}}}"#,
+        "[".repeat(512),
+        "]".repeat(512)
+    );
+    for projection in [None, Some((&schema, &[0][..]))] {
+        let error = decoder.decode(&row, projection).unwrap_err().to_string();
+        assert!(error.contains("recursion limit"), "{error}");
+    }
+    let token = CancellationToken::default();
+    token.cancel();
+    for delimiter in [Some(','), None] {
+        let (decoder, _) = adapter(delimiter, &["key"]);
+        let record = if delimiter.is_some() {
+            "東京"
+        } else {
+            r#"{"key":"東京"}"#
+        };
+        let failure = decoder
+            .decode_record(record, None, |_| true, &token)
+            .unwrap_err();
+        assert!(failure.to_string().contains("cancel"), "{failure}");
+    }
+}
+
+#[test]
+fn demanded_text_real_reader_compiles_reordered_slots_once_and_changes_projection() {
+    use crate::test_dir::TestDir;
+    use arrow_array::{Int64Array, StringArray};
+    use shardloom_vortex::universal_format_io::text_stream::TextReadMetrics;
+
+    let root = TestDir::new("text-field-demand");
+    let pool = LiveMemoryPool::new(8 << 20).unwrap();
+    for (format, content, per_row) in [
+        (
+            "csv",
+            "id,hidden,tag\n1,\"hidden\"\"value\",alpha\n2,\"ignored,too\",Ω\n",
+            2,
+        ),
+        (
+            "tsv",
+            "id\thidden\ttag\n1\t\"hidden\"\"value\"\talpha\n2\t\"ignored\ttoo\"\tΩ\n",
+            2,
+        ),
+        (
+            "jsonl",
+            "{\"id\":1,\"hidden\":[1,2],\"tag\":\"alpha\"}\n{\"tag\":\"Ω\",\"id\":2,\"hidden\":\"\\u03a9\"}\n",
+            1,
+        ),
+    ] {
+        let path = root.join(format!("fields.{format}"));
+        std::fs::write(&path, content).unwrap();
+        let hints = Arc::new(Hints {
+            values: Vec::new(),
+            temporal: Vec::new(),
+            _metadata: pool.reserve(4096).unwrap(),
+        });
+        let discovery = CancellationToken::default();
+        let source = prepare(&path, format, &hints, None, &pool, &discovery).unwrap();
+        discovery.cancel();
+        let after_prepare = pool.snapshot().reserved_bytes;
+        for indices in [[2, 0], [0, 2]] {
+            let operation = CancellationToken::default();
+            let mut reader = source
+                .open(
+                    &indices,
+                    1,
+                    &operation,
+                    Arc::new(TextReadMetrics::default()),
+                )
+                .unwrap();
+            TEXT_PAYLOADS.set(0);
+            for (id, tag) in [(1, "alpha"), (2, "Ω")] {
+                let batch = reader.next().unwrap().unwrap();
+                assert_eq!(batch.num_rows(), 1);
+                assert_eq!(
+                    batch
+                        .column_by_name("id")
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .value(0),
+                    id
+                );
+                assert_eq!(
+                    batch
+                        .column_by_name("tag")
+                        .unwrap()
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .unwrap()
+                        .value(0),
+                    tag
+                );
+            }
+            assert!(reader.next().is_none());
+            assert_eq!(TEXT_PAYLOADS.get(), 2 * per_row);
+            drop(reader);
+            assert_eq!(pool.snapshot().reserved_bytes, after_prepare);
+        }
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+fn adapter(delimiter: Option<char>, names: &[&str]) -> (RecordDecoder, Schema) {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let header = names.iter().map(|name| (*name).to_owned()).collect();
+    let schema = Schema::new(
+        names
+            .iter()
+            .map(|name| Field::new(*name, DataType::Utf8, true))
+            .collect::<Vec<_>>(),
+    );
+    let decoder = RecordDecoder {
+        delimiter,
+        header,
+        hints: Arc::new(Hints {
+            values: Vec::new(),
+            temporal: Vec::new(),
+            _metadata: memory.reserve(4096).unwrap(),
+        }),
+    };
+    (decoder, schema)
+}
+
+fn counted(
+    f: impl FnOnce() -> Result<Vec<(String, ScalarValue)>>,
+) -> (Vec<(String, ScalarValue)>, usize) {
+    TEXT_PAYLOADS.set(0);
+    let fields = f().unwrap();
+    (fields, TEXT_PAYLOADS.get())
+}
+
+fn value(key: &str, text: &str) -> (String, ScalarValue) {
+    (key.to_owned(), ScalarValue::Utf8(text.to_owned()))
+}
+
+#[test]
+fn demanded_text_delimited_opens_only_requested_fields_after_width_and_quote_checks() {
+    for delimiter in [',', '\t'] {
+        let (decoder, schema) = adapter(Some(delimiter), &["id", "skip", "keep", "last"]);
+        let raw = format!(
+            "007{delimiter}\"hidden{delimiter}a\"\"b\né💠\"{delimiter}\"a\"\"β\"{delimiter}"
+        );
+        let (full, count) = counted(|| decoder.decode(&raw, None));
+        assert_eq!(full.len(), 4);
+        assert_eq!(
+            full[1],
+            value("skip", &format!("hidden{delimiter}a\"b\né💠"))
+        );
+        assert_eq!(count, 4);
+        for indexes in [&[2, 0][..], &[0, 2], &[0, 2, 2], &[2, 0, 2], &[]] {
+            let (cells, payloads) = counted(|| decoder.decode(&raw, Some((&schema, indexes))));
+            let expected = indexes
+                .iter()
+                .map(|&i| {
+                    if i == 0 {
+                        value("id", "007")
+                    } else {
+                        value("keep", "a\"β")
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(cells, expected);
+            assert_eq!(
+                payloads,
+                indexes.len(),
+                "hidden CSV/TSV values were materialized"
+            );
+        }
+    }
+}
+
+#[test]
+fn demanded_text_delimited_preserves_complete_errors_on_omitted_fields() {
+    let (decoder, schema) = adapter(Some(','), &["id", "skip", "keep"]);
+    for row in [
+        "a,b",
+        "a,b,c,d",
+        "a,\"b\"x,c",
+        "a,b\"c,d",
+        "a,\"never closed,c",
+    ] {
+        let full = decoder.decode(row, None).unwrap_err().to_string();
+        for indexes in [&[][..], &[0], &[4]] {
+            let demand = decoder
+                .decode(row, Some((&schema, indexes)))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(demand, full, "{row:?} {indexes:?}");
+        }
+    }
+    let failure = decoder
+        .decode("a,b,c", Some((&schema, &[3])))
+        .unwrap_err()
+        .to_string();
+    assert!(failure.contains("projection exceeds its header"));
+}
+
+#[test]
+fn demanded_text_json_skips_unused_strings_and_nested_normalization_but_retains_names() {
+    let (decoder, schema) = adapter(None, &["keep", "skip", "nested", "other"]);
+    let row = r#"{"skip":"a \uD834\uDD1E", "keep":"007","nested":{"a":[1,2,3]},"other":"é💠", "keep":"Ω\n","new_name":"absent"}"#;
+    let (full, count) = counted(|| decoder.decode(row, None));
+    assert_eq!(count, 6);
+    assert_eq!(full[0], value("skip", "a 𝄞"));
+    assert_eq!(full[2], value("nested", r#"{"a":[1,2,3]}"#));
+    for indexes in [&[0][..], &[], &[2, 0], &[1, 2, 3]] {
+        let (cells, payloads) = counted(|| decoder.decode(row, Some((&schema, indexes))));
+        let expected = full
+            .iter()
+            .map(|(name, v)| {
+                let keep = schema.index_of(name).is_ok_and(|i| indexes.contains(&i));
+                (
+                    name.clone(),
+                    if keep { v.clone() } else { ScalarValue::Null },
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(cells, expected);
+        assert_eq!(cells[1].0, "keep");
+        if indexes.contains(&0) {
+            assert_eq!(cells[1], value("keep", "Ω\n"));
+        }
+        assert_eq!(
+            payloads,
+            indexes.len() + usize::from(indexes.contains(&0)),
+            "hidden JSON payloads were constructed"
+        );
+    }
+}
+
+#[test]
+fn demanded_text_json_rejects_invalid_omitted_payloads_before_duplicate_resolution() {
+    let (decoder, schema) = adapter(None, &["id", "skip"]);
+    for raw in [
+        r#""\uD800""#,
+        r#""\uDC00""#,
+        r#""\u0x01""#,
+        "\"raw\ncontrol\"",
+        "18446744073709551616",
+        "1e9999",
+        "[1,]",
+        r#"{"bad":1,}"#,
+        r#"[{"key":"\uD800"}]"#,
+        "[18446744073709551616]",
+        "[01]",
+        "[true false]",
+        "{\"abc\":1e9999}",
+    ] {
+        let row = format!(r#"{{"id":1,"skip":{raw},"skip":null}}"#);
+        let full = decoder.decode(&row, None).unwrap_err().to_string();
+        for indexes in [&[][..], &[0]] {
+            let demand = decoder
+                .decode(&row, Some((&schema, indexes)))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(demand, full, "{row}");
+        }
+    }
+}
