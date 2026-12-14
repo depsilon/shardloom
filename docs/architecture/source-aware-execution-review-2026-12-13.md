@@ -6,7 +6,9 @@ It covers local item 20 under RFC 0044. The [phase plan](phased-execution-plan.m
 still owns the queue and CG-1 through CG-23. The controls below record
 correctness and actual work. The [integrated comparison](../benchmarks/native-requests-integrated-2026-12-13/README.md)
 measures the changes through #1745. It predates the shared join filter in
-#1746 and subsequent Arrow IPC intake changes.
+#1746 and subsequent Arrow IPC intake changes. The [December 14 comparison](../benchmarks/native-requests-source-2026-12-14/README.md)
+measures their combined effect with the later changes in the recorded tree.
+It distinguishes reader bytes, intake copies, retained rows and engine time.
 
 ## Where a source fact belongs
 

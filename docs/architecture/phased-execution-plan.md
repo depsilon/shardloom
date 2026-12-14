@@ -279,17 +279,30 @@ their [evidence requirements](native-execution-design-review-2026-12-11.md#make-
 The [source-aware follow-up](source-aware-execution-review-2026-12-13.md)
 traces the same item through SQL declaration, bound demand, native source
 admission, worker state and result delivery. It records the controls that
-force a full read and the history and test cleanup. Use `cb096110f` as
-the reference for the two complete populations. Later filter sharing and
-Arrow IPC changes require their own evidence.
+force a full read and the history and test cleanup. The [December 14 comparison](../benchmarks/native-requests-source-2026-12-14/README.md)
+advances both complete references to local integration `a8aa9697b`.
+Arrow IPC requested fewer bytes through more reads. Three IPC counts used
+checked headers. The Parquet key and payload totals now reconcile.
+These checks establish source activation at the measured tree.
 
-Use the [remaining work](../benchmarks/native-requests-integrated-2026-12-13/README.md#what-the-requests-actually-did)
-to direct investigation within the same owners. Verify projected reads and
-buffer ownership at intake. Check partition order and retained window rows
-before sorting. For joins, grouping and distinct, distinguish input demand,
-match expansion and retained keys before selecting another change. Preserve
-typed answers, error order, memory grants and decline cases across formats.
-Keep timing decisions separate from work counts.
+Prioritize the following work within item 20. Keep typed answers, error
+order, memory grants and decline cases across formats. Use ordinary
+requests to prove activation before seeking a separate timing decision.
+
+1. **Windows.** Check the order within each partition before allocating
+   or sorting a permutation. Distinguish retained partition state from
+   fields carried only for final delivery. Verify nulls, tied order,
+   shuffled partitions, late failures and results restored to source order.
+2. **Distinct and grouping.** Trace every key observation to its equality
+   owner. Reuse an identity only after exact comparison within its source
+   domain. Cover dictionary changes, signed zero, a long value after a
+   repeated prefix and first, last and all-duplicate policies.
+3. **Joins and selections.** Follow residual matches, aggregate filters,
+   ordering and sparse source coordinates through the original rows.
+   Bound fragmented selections, avoid repeated gathers and account for
+   lookup and payload work separately. Recheck outer, duplicate, empty
+   and spill cases. Preserve complete reads when prior validation,
+   order or coverage obligations require them.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the
