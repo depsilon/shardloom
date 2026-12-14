@@ -55,11 +55,11 @@ execution.
 - Scope: `.github/workflows/ci.yml` evidence-reuse steps only.
 - Release-note boundary: v8 is an ESM action and its digest-mismatch default is error.
 - ShardLoom does not override the secure digest behavior in this update.
-- The October 25 CI revision has 24 download steps after adding reusable native
-  test, CLI and package products and the mandatory execution summary. Each
-  download resolves to an artifact producer in the same workflow. The existing
-  v8.0.2 pin and digest-mismatch behavior are unchanged; the dependency-freshness
-  inventory tracks the revised count.
+- The October 25 CI revision had 24 download steps. The December 14 change
+  keeps the macOS wheel on its build runner for its sole installation proof,
+  reducing that count to 23. Each remaining download resolves to a producer
+  in the same workflow. The v8.0.2 pin and digest checks are unchanged. The
+  dependency freshness check enforces the revised count.
 
 ## CI And Security Action Pin Refresh
 

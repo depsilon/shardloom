@@ -5428,8 +5428,20 @@ jobs:
                 self.assertIn('scripts/ci_native_package.py test', job)
                 self.assertIn('--output "$RUNNER_TEMP/native-proof"', job)
                 self.assertIn('--wheelhouse "$RUNNER_TEMP/native-wheelhouse"', job)
-                self.assertIn('path: ${{ runner.temp }}/native-package', job)
-                self.assertNotIn('Swatinem/rust-cache', job)
+                proof = 'scripts/ci_native_package.py test --package "$RUNNER_TEMP/native-package"'
+                self.assertEqual(job.count(proof), 1)
+                if lane_id == "native_package_proof_linux":
+                    self.assertIn('path: ${{ runner.temp }}/native-package', job)
+                    self.assertNotIn('Swatinem/rust-cache', job)
+                    self.assertNotIn('scripts/ci_native_package.py build', job)
+                else:
+                    # Only the build may use Cargo's cache. The proof still
+                    # takes a sealed package from a separate temporary directory.
+                    build = 'scripts/ci_native_package.py build --output "$RUNNER_TEMP/native-package"'
+                    self.assertEqual(job.count(build), 1)
+                    self.assertLess(job.index(build), job.index(proof))
+                    self.assertNotIn('Swatinem/rust-cache', job[job.index(build):])
+                    self.assertNotIn('actions/download-artifact@', job)
                 self.assertNotIn('cargo build', job)
                 self.assertNotIn('target/native-python-proof', job)
         # Consumers must fail instead of reusing an existing proof directory.

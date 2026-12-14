@@ -365,7 +365,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
     ),
     CiLane(
         lane_id="native_package_build_macos",
-        job_id="native-package-build-macos",
+        job_id="python-native-wheel-macos",
         commands=(
             "python -m pip install --require-hashes -r .github/requirements/ci-native-python-build.txt",
             "python scripts/ci_native_package.py build --output \"$RUNNER_TEMP/native-package\"",
@@ -437,7 +437,6 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         ),
         workflow_markers=(
             "macos-latest",
-            "native-package-build-macos",
             "if-no-files-found: error",
             "python-version: \"3.13\"",
         ),
