@@ -171,6 +171,52 @@ still reserve it under the same memory policy. Predicate-only consumers
 keep the bounds without requesting a Bloom filter. Scan decisions and
 post-validation index probes remain separate observations.
 
+### Applying field demand to Arrow IPC files
+
+The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)
+included 159 Arrow IPC requests. Their source reports counted
+59,179,504,208 data bytes. Each request selected one to eight fields across
+its sources. The projection reached the decoder, but each record batch
+arrived there with its entire body. Narrow projection could still exceed
+the memory grant because of a large unused field.
+
+The [universal I/O envelope](../rfcs/0031-universal-native-io-envelope.md)
+and [IPC ownership rules](native-adaptive-execution-2026-11-01.md#ipc-ownership-continuation)
+apply at this boundary. Vortex 0.93 offers positioned reads, its own IPC
+messages and Arrow array conversion. Apache Arrow IPC block framing,
+dictionary generations, compression and projected field traversal belong to
+the [pinned Arrow IPC provider](../../vendor/arrow-ipc/README.shardloom.md).
+Keep the same source identity, byte accounting, cancellation and pool in
+[the demanded reader](../../shardloom-vortex/src/universal_format_io/demanded/ipc.rs).
+Only the file adapter supplies ranges. The shared decoder validates the
+whole message directory, including skipped buffer extents, before asking
+for selected buffers. Each request must return exactly the admitted bytes.
+All selected values still use the same array, codec and ownership checks.
+
+A file with a complete projection can keep its contiguous read. Streams
+still consume complete messages and dictionary updates remain ordered.
+Projection can reduce body bytes for a seekable file. It cannot shrink a
+record batch's physical row count or turn a sliced result into an adaptive
+decode. No SQL special case, external execution, additional scheduler or
+alternate native conversion is involved. Check the actual read ranges,
+complete values and final release separately. A change in read volume
+alone establishes no timing result.
+
+In the [public projection check](../../python/tests/native_optimization_breadth_cases.py),
+six rows span two uncompressed batches. The query needs an identifier and
+a hidden filter field on opposite sides of a large text column. All five
+interfaces kept the same two rows, including a null identifier. The source
+reported 393,920 data bytes in two requests before the change and 658
+bytes in eight requests after it. Each read 304 metadata bytes separately
+and decoded six rows. Asking for all fields still returns the full text.
+The extra requests matter when evaluating the change on different storage.
+
+The [range and memory controls](../../shardloom-vortex/src/universal_format_io/demanded/ipc_tests.rs)
+also check an omitted one MiB column under a 256 KiB grant. Reading only
+the identifier succeeds for the file. Asking for the wide field or reading
+the complete stream still requires the original physical unit. Denied and
+cancelled readers release their credits without invalidating held results.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

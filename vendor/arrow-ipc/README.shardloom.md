@@ -59,10 +59,24 @@ An IPC physical record batch remains indivisible; prefix slicing reports the
 full decoded row count and records no adaptive decoder completion. Broader
 engine/interface acceptance remains separate.
 
+For projected files, `OwnedFileDecoder::read_record_batch_ranges` takes the
+complete encapsulated metadata for the block and a caller-owned source for
+body bytes. The file adapter checks the block against the held source length.
+The decoder checks the prefix, metadata extent, version, declared body length
+and the extents of **all** buffers before the first body request. The existing
+field traversal requests only the nonempty buffers it consumes. A repeated
+projection reuses the decoded array. Short, overlong or failed reads are
+errors. The caller retains each selected buffer's byte credit with its owner.
+
+Contiguous and range inputs share the same record batch decoder, projection,
+structural reservations, codec controls and validation. A stream still
+consumes complete messages and an IPC file still processes its dictionary
+index in order. The physical row count of each record batch stays fixed.
+
 The root lock owns shipped dependencies. The separate reviewed
 `.github/provider-locks/arrow-ipc.lock` fixes standalone tests at Arrow 59.3.2.
 The `formats` provider CI group runs all library tests with `lz4,zstd` and strict
-library/test Clippy; all fixtures are generated locally. At this scoped revision,
+library/test Clippy; all fixtures are generated locally. At the initial ownership revision,
 154 library tests and strict library/test Clippy pass with both codecs; the
 default build passes 145 tests, without ignored tests. Seven native IPC controls
 cover complete values/owners, codecs, dictionary generations, pressure,
@@ -70,3 +84,10 @@ cancellation, changed sources, framing, prefixes and small/irreducible physical
 units. The broader selected source/ingestion suite passes all 287 tests, and
 native Vortex/CLI all-target strict lint passes. Complete engine acceptance
 remains separate.
+
+On the current 59.3.2 standalone lock the range checks are included in 157
+library tests with both codecs and 148 with default features. Both sets
+passed without ignores, as did strict codec-enabled library and test Clippy.
+The [native tests](../../shardloom-vortex/src/universal_format_io/demanded/ipc_tests.rs)
+also check actual file ranges, projected and full memory limits, and the
+stream control. These are correctness and resource checks.

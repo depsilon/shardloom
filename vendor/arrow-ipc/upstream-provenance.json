@@ -2,7 +2,7 @@
   "added_files_sha256": {
     "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
     "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-    "README.shardloom.md": "14ae1194ac5bcf5ff11e1ddfc987c931d46926c4b113b82583c7a90c35365a2a",
+    "README.shardloom.md": "b2f1ac761de6e2d3f19d96a3f76fc721b4f8da3e70849794f871d221049e9f91",
     "src/reader/array_structure.rs": "c03e89b8dfc153e2814c82cef6b3f2a233e8e38569d51e4fc88a08e670fc3d9a",
     "src/reader/controlled_array_tests.rs": "deeba10bfbdd803d7c8095d07d0ba437bef9c7071b3f0a67a91180b3ea87ba1c",
     "src/reader/decoder_memory.rs": "03cc79853401e19a5cd899f9d4b72a6c14e9383b5d7309cd6103397247d7255b",
@@ -10,8 +10,8 @@
     "src/reader/dictionary_delta.rs": "9b2b8bcf343101fb1d9dce19d52d1ae543517335a42582b2c8466792390cc6e6",
     "src/reader/dictionary_delta_tests.rs": "53b018b8abc44573b156f4587accc8ac5a18a67b425ee19ee8c3b07224a26a48",
     "src/reader/lz4_owned.rs": "8f01c81733adb41631fc2cffb7ccf86d6878900b527ae6f9ae6d01e71a27766c",
-    "src/reader/owned_file_decoder.rs": "fdc7aa2d4c417af6546c77b61bfb7a29ac6fe0d1159d5556a197608df804fbbb",
-    "src/reader/owned_file_decoder_tests.rs": "18df57647270bd2962e03e4371f15bb85bd7511f81b19c84d76b1fb1d68d3758",
+    "src/reader/owned_file_decoder.rs": "38c436b16e068a4b2ebe3a0c6da951e19baa8c89adb133d168b0042201503cdc",
+    "src/reader/owned_file_decoder_tests.rs": "1192deeb8b96e728873fb2e2e81b4ce743977b31746efb215834270f2f66bc22",
     "src/reader/owned_record_batch.rs": "3d5e1af0d55740324a46266cd39eeba9f749f7b60bd5721bef0c4f67d25059d2",
     "src/reader/owned_record_batch_tests.rs": "67e90cf60f314a35ecfe87406c65ed806a1a197e937d63e5a611a02b11935dee",
     "src/reader/schema_owned.rs": "29fed2d2b87bf6fd0849856ce8e666fe19181045aad5f061565173e73da811f9",
@@ -22,13 +22,13 @@
   "license_url": "https://static.crates.io/crates/arrow-ipc/arrow-ipc-59.3.2.crate#LICENSE.txt",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "14ae1194ac5bcf5ff11e1ddfc987c931d46926c4b113b82583c7a90c35365a2a"
+    "sha256": "b2f1ac761de6e2d3f19d96a3f76fc721b4f8da3e70849794f871d221049e9f91"
   },
   "migration_status": "retained_local_contract_port",
   "modified_files_sha256": {
     "Cargo.toml": "1ca23069d5cccb4c85c68474f834b35c173df999b04f1eea38fbfc4d7737be93",
     "src/compression.rs": "e9a684fc5244b441fd12c233aebdab6596b3625146940d4b4f0450b4b69a6ad9",
-    "src/reader.rs": "efc2af6f5f690d2ac1dbd63e5a7f4e4aee9f1c3fc9f51b94e2766fe112a48e38"
+    "src/reader.rs": "c086953914d156c21fdd59d518eb10ee395b1489cf3c1c4f2a1457489bd8bef5"
   },
   "notice_sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
   "notice_url": "https://static.crates.io/crates/arrow-ipc/arrow-ipc-59.3.2.crate#NOTICE.txt",

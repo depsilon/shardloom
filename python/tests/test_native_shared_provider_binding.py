@@ -92,6 +92,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_source_fact_cases import check_owned_and_changed_source
         check_owned_and_changed_source(self)
 
+    def test_ipc_projection_requires_only_bound_buffers_on_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_ipc_projection
+        else:
+            from native_optimization_breadth_cases import check_ipc_projection
+        check_ipc_projection(self)
+
     def test_cast_comparison_literals_match_all_five_surfaces(self):
         if __package__:
             from .native_optimization_breadth_cases import check_cast_comparisons

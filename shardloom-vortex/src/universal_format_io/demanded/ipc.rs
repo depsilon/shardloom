@@ -233,6 +233,7 @@ pub(super) struct Reader {
     dictionary: usize,
     batch: usize,
     position: u64,
+    projected: bool,
     _credit: MemoryLease,
 }
 
@@ -257,7 +258,12 @@ impl Reader {
             Layout::Stream { start } => start,
             Layout::File { .. } => 0,
         };
+        let projected = !projection
+            .iter()
+            .copied()
+            .eq(0..metadata.schema.schema().fields().len());
         Ok(Self {
+            projected,
             decoder: Some(decoder),
             input,
             metadata,
@@ -307,13 +313,21 @@ impl Reader {
                         return Ok(None);
                     };
                     let (start, length) = block_extent(block, *boundary)?;
-                    let input = wire(&self.input, start, length, &self.memory)?;
-                    let output = decoder
-                        .read_record_batch(block, &input)
-                        .map_err(source_error)?
-                        .ok_or_else(|| {
-                            failed("IPC record batch index contains a non-batch message")
-                        })?;
+                    let output = if self.projected {
+                        let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
+                        let metadata = wire(&self.input, start, size, &self.memory)?;
+                        let body = add(start, size as u64)?;
+                        decoder.read_record_batch_ranges(block, &metadata, |offset, bytes| {
+                            add(body, offset as u64)
+                                .and_then(|start| wire(&self.input, start, bytes, &self.memory))
+                                .map_err(memory::external)
+                        })
+                    } else {
+                        let input = wire(&self.input, start, length, &self.memory)?;
+                        decoder.read_record_batch(block, &input)
+                    }
+                    .map_err(source_error)?
+                    .ok_or_else(|| failed("IPC record batch index contains a non-batch message"))?;
                     self.batch += 1;
                     output
                 }

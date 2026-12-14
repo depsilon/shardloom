@@ -2,8 +2,8 @@
 //! Caller-owned file/stream message decoding with explicit dictionary owners.
 
 use super::{
-    DecoderMemory, DecoderMemoryReservation, FileDecoder, OwnedRecordBatch, OwnedSchema,
-    RecordBatchDecoder, array_structure, block_body,
+    DecoderMemory, DecoderMemoryReservation, FileDecoder, MessageBody, OwnedRecordBatch,
+    OwnedSchema, RecordBatchDecoder, array_structure, block_body, block_directory,
     decoder_memory::invalid,
     dictionary_delta,
     schema_owned::{add, table, times},
@@ -139,7 +139,7 @@ impl OwnedFileDecoder {
         message: &crate::Message<'_>,
         body: &Buffer,
     ) -> Result<(), ArrowError> {
-        self.validate_message(message, body)?;
+        self.validate_message(message, body.len())?;
         let batch = message
             .header_as_dictionary_batch()
             .ok_or_else(|| invalid("expected IPC dictionary message"))?;
@@ -211,6 +211,33 @@ impl OwnedFileDecoder {
         self.read_record_batch_message(&message, &body)
     }
 
+    /// Decode one file batch using its complete encapsulated metadata and a
+    /// body reader. The callback receives a checked byte offset relative to
+    /// the body and a nonzero length. It must return exactly that range of
+    /// the same held file, retaining its payload owner after this call.
+    ///
+    /// All buffer extents are checked, including those of skipped fields.
+    /// Projection is applied by the same decoder as for contiguous messages.
+    pub fn read_record_batch_ranges(
+        &self,
+        block: &crate::Block,
+        metadata: &Buffer,
+        read: impl Fn(usize, usize) -> Result<Buffer, ArrowError> + Sync,
+    ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
+        let (header, length) = block_directory(block, metadata)?;
+        if header != metadata.len() {
+            return Err(invalid("IPC block metadata length mismatch"));
+        }
+        let message = self.inner.read_message(metadata)?;
+        self.decode_batch(
+            &message,
+            MessageBody::Ranges {
+                length,
+                read: &read,
+            },
+        )
+    }
+
     /// Decode separately owned, verified message metadata and its exact body.
     /// The returned batch owns schema/structure credits independently of both
     /// the decoder and the metadata input.
@@ -219,14 +246,22 @@ impl OwnedFileDecoder {
         message: &crate::Message<'_>,
         body: &Buffer,
     ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
-        self.validate_message(message, body)?;
+        self.decode_batch(message, MessageBody::Contiguous(body))
+    }
+
+    fn decode_batch(
+        &self,
+        message: &crate::Message<'_>,
+        body: MessageBody<'_>,
+    ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
+        self.validate_message(message, body.len())?;
         if message.header_type() == crate::MessageHeader::NONE {
             return Ok(None);
         }
         let batch = message
             .header_as_record_batch()
             .ok_or_else(|| invalid("expected IPC record batch message"))?;
-        let mut decoded = RecordBatchDecoder::try_new(
+        let mut decoded = RecordBatchDecoder::from_body(
             body,
             batch,
             self.inner.schema.clone(),
@@ -247,14 +282,14 @@ impl OwnedFileDecoder {
     fn validate_message(
         &self,
         message: &crate::Message<'_>,
-        body: &Buffer,
+        body_length: usize,
     ) -> Result<(), ArrowError> {
         if self.inner.version != crate::MetadataVersion::V1
             && message.version() != self.inner.version
         {
             return Err(invalid("IPC metadata versions mismatch"));
         }
-        if usize::try_from(message.bodyLength()).ok() != Some(body.len()) {
+        if usize::try_from(message.bodyLength()).ok() != Some(body_length) {
             return Err(invalid("IPC message body length mismatch"));
         }
         Ok(())

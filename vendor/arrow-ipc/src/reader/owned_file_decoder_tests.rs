@@ -231,3 +231,129 @@ fn separate_message_inputs_preserve_delta_values_and_reject_extent_and_version_m
     drop(outputs);
     assert_eq!(memory.current(), 0);
 }
+
+fn projected_file(memory: &Memory) -> (OwnedFileDecoder, crate::Block, Buffer, RecordBatch) {
+    let options = IpcWriteOptions::default();
+    let generator = IpcDataGenerator::default();
+    let mut tracker = DictionaryTracker::new(false);
+    let list = ListArray::from_iter_primitive::<types::Int32Type, _, _>([
+        Some(vec![Some(4), None]),
+        None,
+        Some(vec![]),
+    ]);
+    let view = StringViewArray::from(vec![Some("a non-inline value"), None, Some("β")]);
+    let original = RecordBatch::try_from_iter([
+        ("nested", Arc::new(list) as ArrayRef),
+        ("view", Arc::new(view) as ArrayRef),
+        (
+            "omitted",
+            Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let encoded_schema = generator.schema_to_bytes_with_dictionary_tracker(
+        &original.schema(),
+        &mut tracker,
+        &options,
+    );
+    let schema = crate::root_as_message(&encoded_schema.ipc_message).unwrap();
+    let owned = read_schema_with_memory(schema.header_as_schema().unwrap(), memory).unwrap();
+    let projection = [1, 0, 1];
+    let decoder = OwnedFileDecoder::new(
+        owned,
+        schema.version(),
+        Some(&projection),
+        Arc::new(memory.clone()),
+    )
+    .unwrap();
+    let (dictionaries, encoded) = generator
+        .encode(&original, &mut tracker, &options, &mut Default::default())
+        .unwrap();
+    assert!(dictionaries.is_empty());
+    let (block, data) = message(encoded, &options);
+    (decoder, block, data, original.project(&projection).unwrap())
+}
+
+#[test]
+fn file_ranges_keep_nested_and_variadic_values_and_reject_inexact_reads() {
+    let memory = Memory::new(1 << 20);
+    let (decoder, block, data, expected) = projected_file(&memory);
+    let size = usize::try_from(block.metaDataLength()).unwrap();
+    let header = data.slice_with_length(0, size);
+    let held = memory.current();
+    for extra in [false, true] {
+        let err = decoder
+            .read_record_batch_ranges(&block, &header, |_, len| {
+                assert_ne!(len, 0);
+                Ok(Buffer::from_vec(vec![
+                    0_u8;
+                    if extra { len + 1 } else { len - 1 }
+                ]))
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("IPC range length mismatch"));
+        assert_eq!(memory.current(), held);
+    }
+    let err = decoder
+        .read_record_batch_ranges(&block, &header, |_, _| Err(invalid("range denied")))
+        .unwrap_err();
+    assert!(err.to_string().contains("range denied"));
+    assert_eq!(memory.current(), held);
+    let batch = decoder
+        .read_record_batch_ranges(&block, &header, |offset, len| {
+            assert_ne!(len, 0);
+            Ok(data.slice_with_length(size + offset, len))
+        })
+        .unwrap()
+        .unwrap();
+    drop(data);
+    drop(header);
+    drop(decoder);
+    assert_eq!(batch.batch(), &expected);
+    assert!(memory.current() > 0);
+    drop(batch);
+    assert_eq!(memory.current(), 0);
+}
+
+#[test]
+fn file_ranges_validate_skipped_extents_and_message_framing_before_body_reads() {
+    let memory = Memory::new(1 << 20);
+    let (decoder, block, data, _) = projected_file(&memory);
+    let size = usize::try_from(block.metaDataLength()).unwrap();
+    let header = data.slice_with_length(0, size);
+    let held = memory.current();
+    let never = |_, _| panic!("invalid metadata requested a body buffer");
+    for extent in [0, size - 1, size + 1] {
+        let bad = data.slice_with_length(0, extent);
+        assert!(
+            decoder
+                .read_record_batch_ranges(&block, &bad, never)
+                .is_err()
+        );
+    }
+    let wrong = crate::Block::new(
+        block.offset(),
+        block.metaDataLength(),
+        block.bodyLength() + 1,
+    );
+    assert!(
+        decoder
+            .read_record_batch_ranges(&wrong, &header, never)
+            .is_err()
+    );
+
+    // Corrupt the offset of the final, unprojected column's data buffer.
+    let meta = super::super::parse_message(&header).unwrap();
+    let buffers = meta.header_as_record_batch().unwrap().buffers().unwrap();
+    let last = buffers.get(buffers.len() - 1);
+    let offset = last.0.as_ptr().addr() - header.as_ptr().addr();
+    let mut malformed = header.as_slice().to_vec();
+    malformed[offset..offset + 8].copy_from_slice(&block.bodyLength().to_le_bytes());
+    let err = decoder
+        .read_record_batch_ranges(&block, &Buffer::from_vec(malformed), never)
+        .unwrap_err();
+    assert!(err.to_string().contains("IPC buffer extent"));
+    assert_eq!(memory.current(), held);
+    drop(decoder);
+    assert_eq!(memory.current(), 0);
+}
