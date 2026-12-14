@@ -96,6 +96,59 @@ fn nullable_input(
 }
 
 #[test]
+fn computed_only_window_delivers_under_the_same_grant_as_ordering() {
+    // One result vector, with room for either the ordering workspace or the
+    // output column. No input field is requested by the consumer.
+    const ROWS: usize = 4096;
+    let mut spec = window_spec(false, false, false, None);
+    spec.columns.clear();
+    spec.fields.drain(..3);
+    spec.keys.remove(0);
+    spec.ordering_keys = 1;
+    spec.groups[0].partition.clear();
+    spec.groups[0].order[0].key = 0;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut window = Window::new(&spec, context.memory())?;
+            window.build(
+                StructArray::new(
+                    FieldNames::from(["ord"]),
+                    vec![PrimitiveArray::from_iter(0..i64::try_from(ROWS).unwrap()).into_array()],
+                    ROWS,
+                    Validity::NonNullable,
+                )
+                .into_array(),
+                context,
+            )?;
+            let before = memory.snapshot();
+            let held =
+                memory.reserve(before.limit_bytes - before.reserved_bytes - 20 * ROWS as u64)?;
+            let mut delivered = None;
+            window.finish(context, ROWS, &mut |batch| {
+                assert!(delivered.replace(batch).is_none());
+                Ok(())
+            })?;
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations
+            );
+            drop(held);
+            let output = delivered.unwrap();
+            assert_eq!(output.len(), ROWS);
+            let numbers = output_key(&output, "rn", context)?;
+            for i in 0..ROWS {
+                assert_eq!(numbers.raw_cell(i)?, Cell::NonnegativeInteger(i as u64 + 1));
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once() {
     for input_rows in [1, 7, 11, 33] {
         for output_rows in [1, 7, 11, 33] {
@@ -175,6 +228,7 @@ fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once(
                         assert_eq!(counts.order_checks, 5, "{counts:?}");
                         assert_eq!(counts.ordered_input_sorts, 3, "{counts:?}");
                         assert_eq!(counts.ordered_input_rows, 33, "{counts:?}");
+                        assert_eq!(counts.take_index_bytes, 0, "{counts:?}");
                         assert_eq!(counts.order_heap_sorts, 1, "{counts:?}");
                     }
                     Ok(())
@@ -184,6 +238,78 @@ fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once(
             assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
     }
+}
+
+#[test]
+fn navigation_only_gathers_nullable_neighbors_in_partition_order() {
+    let mut spec = window_spec(true, true, false, Some(NullOrder::Last));
+    spec.columns.clear();
+    spec.fields = vec![
+        ("previous".into(), integer(true)),
+        ("next".into(), integer(true)),
+    ];
+    spec.functions = vec![
+        Function::Lag {
+            column: shardloom_core::ColumnRef::new("source").unwrap(),
+            offset: 1,
+        },
+        Function::Lead {
+            column: shardloom_core::ColumnRef::new("source").unwrap(),
+            offset: 1,
+        },
+    ];
+    spec.frames.push(None);
+    spec.fills.push(None);
+    spec.groups[0].functions.push(1);
+    // Source row numbers in visit order: [2, 4, 0], [3, 1], [5].
+    let partitions = [Some(0), Some(1), Some(0), Some(1), Some(0), None];
+    let order = [None, Some(2), Some(1), Some(1), Some(1), None];
+    let previous = [Some(4), Some(3), None, None, Some(2), None];
+    let next = [None, None, Some(4), Some(1), Some(0), None];
+    let source = [0, 1, 2, 3, 4, 5];
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut window = Window::new(&spec, context.memory())?;
+            for range in [0..2, 2..3, 3..6] {
+                window.build(
+                    nullable_input(
+                        &source[range.clone()],
+                        &partitions[range.clone()],
+                        &order[range],
+                    ),
+                    context,
+                )?;
+            }
+            for output_rows in [1, 4, 6] {
+                #[cfg(debug_assertions)]
+                let observation = native_relational_observation::Session::start();
+                let mut seen = 0;
+                window.finish(context, output_rows, &mut |batch| {
+                    for (name, expected) in [("previous", previous), ("next", next)] {
+                        let actual = output_key(&batch, name, context)?;
+                        for local in 0..batch.len() {
+                            let cell =
+                                expected[seen + local].map_or(Cell::Null, Cell::NonnegativeInteger);
+                            assert_eq!(actual.raw_cell(local)?, cell, "{name} at {}", seen + local);
+                        }
+                    }
+                    seen += batch.len();
+                    Ok(())
+                })?;
+                assert_eq!(seen, source.len());
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    observation.finish().take_index_bytes,
+                    2 * source.len() as u64 * 8
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

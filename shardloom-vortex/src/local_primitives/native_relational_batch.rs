@@ -14,7 +14,7 @@ use shardloom_exec::live_memory::LiveMemoryPool;
 use std::hash::Hasher as _;
 use vortex::array::{
     ArrayRef, Columnar, IntoArray as _, VortexSessionExecute as _,
-    arrays::{ChunkedArray, PrimitiveArray, StructArray},
+    arrays::{PrimitiveArray, StructArray},
     builtins::ArrayBuiltins as _,
     dtype::{DType, FieldNames, Nullability, PType},
     memory::HostMemorySessionExt as _,
@@ -30,6 +30,10 @@ mod numeric_gather;
 
 #[path = "native_relational_dictionary_gather.rs"]
 mod dictionary_gather;
+
+#[path = "native_relational_gather.rs"]
+mod gather;
+pub(super) use gather::{Gather, whole_integer};
 
 pub(super) fn failed(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
@@ -627,205 +631,6 @@ impl Table {
     pub(super) fn hash_key(&self, row: usize, key: usize) -> Result<Option<u64>> {
         let (batch, row) = self.locate_batch(row)?;
         batch.hash_key(row, key)
-    }
-
-    pub(super) fn gather<'a>(
-        &'a self,
-        rows: &[Option<usize>],
-        nullable: bool,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Gather<'a>> {
-        let mut segments = ReservedVec::new(context.memory())?;
-        segments.reserve(rows.len())?;
-        for row in rows.iter().flatten() {
-            segments.values.push(self.locate(*row)?.0);
-        }
-        segments.values.sort_unstable();
-        segments.values.dedup();
-        // Upstream chunked take allocates one bucket per input chunk. Supply only
-        // touched chunks, bounding that metadata by the output batch size.
-        let mut offsets = ReservedVec::new(context.memory())?;
-        offsets.reserve(segments.values.len())?;
-        let mut end = 0usize;
-        for &segment in &segments.values {
-            offsets.values.push(end);
-            end = end
-                .checked_add(self.segments.values[segment].batch.array.len())
-                .ok_or_else(|| failed("gather offset overflow"))?;
-        }
-        let indices = index_array(rows.len(), nullable, context, |position| {
-            rows[position]
-                .map(|row| {
-                    let (segment, local) = self.locate(row)?;
-                    let position = segments
-                        .values
-                        .binary_search(&segment)
-                        .map_err(|_| failed("gather segment is absent"))?;
-                    offsets.values[position]
-                        .checked_add(local)
-                        .ok_or_else(|| failed("gather index overflow"))
-                })
-                .transpose()
-        })?;
-        #[cfg(test)]
-        super::native_relational_join_cost::gathered_coordinates(rows.len(), segments.values.len());
-        Ok(Gather {
-            table: self,
-            segments,
-            indices,
-        })
-    }
-}
-
-pub(super) struct Gather<'a> {
-    table: &'a Table,
-    segments: ReservedVec<usize>,
-    indices: ArrayRef,
-}
-
-impl Gather<'_> {
-    pub(super) fn validate_column(
-        &self,
-        name: &str,
-        dtype: &DType,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        if self.segments.values.is_empty() {
-            return self.column(name, dtype, context).map(drop);
-        }
-        native_payload::validate_selection(
-            &self.source_column(name, context)?,
-            &self.indices,
-            dtype,
-            context,
-        )
-    }
-
-    pub(super) fn column(
-        &self,
-        name: &str,
-        dtype: &DType,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        self.column_with_policy(
-            name,
-            dtype,
-            native_payload::CopyPolicy::ValidateValues,
-            context,
-        )
-    }
-
-    pub(super) fn column_with_policy(
-        &self,
-        name: &str,
-        dtype: &DType,
-        policy: native_payload::CopyPolicy,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        if self.segments.values.is_empty() {
-            if native_payload::is_nested(dtype) {
-                return native_payload::defaults(dtype, self.indices.len(), context);
-            }
-            return result_batch::build_column_with_float_policy(
-                dtype,
-                self.indices.len(),
-                &context.native_session().host_allocator(),
-                context.float_policy(),
-                |_| Ok(result_batch::Value::Null),
-            );
-        }
-        let array = self.source_column(name, context)?;
-        take_column_with_policy(&array, Some(&self.indices), dtype, policy, context)
-    }
-
-    /// Validate the complete selected field before copying its retained prefix.
-    /// Rich values keep the recursive masks and field order; flat values keep
-    /// their original selection/cast boundary before shared typed validation.
-    pub(super) fn column_prefix(
-        &self,
-        name: &str,
-        dtype: &DType,
-        retained: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        context.check_cancelled()?;
-        let array = self.source_column(name, context)?;
-        if native_payload::is_nested(dtype) || matches!(dtype, DType::Decimal(..)) {
-            native_payload::validate_selection(&array, &self.indices, dtype, context)?;
-        } else {
-            let mut execution = context.native_session().create_execution_ctx();
-            // The scalar prefix builder widens only retained registers. A
-            // provider Float16 cast would quiet signaling NaNs before copying.
-            let selected_dtype = if float16_promotion(array.dtype(), dtype) {
-                array.dtype()
-            } else {
-                dtype
-            };
-            let selected =
-                select_column(&array, Some(&self.indices), selected_dtype, &mut execution)?;
-            let numeric = if selected_dtype == dtype
-                && (matches!(dtype, DType::Primitive(..))
-                    || crate::native_payload_schema::temporal_storage(dtype).is_some())
-            {
-                let primitive = result_batch::scalar_storage(&selected, &mut execution)?
-                    .execute::<PrimitiveArray>(&mut execution)
-                    .map_err(vortex_error)?;
-                Some(NativeNumericOwner::new(primitive, &mut execution)?)
-            } else {
-                None
-            };
-            if !native_payload::validate_typed_column(
-                &selected,
-                dtype,
-                self.indices.len(),
-                numeric.as_ref(),
-                &mut execution,
-                context,
-            )? {
-                return result_batch::build_column_prefix_with_float_policy(
-                    dtype,
-                    self.indices.len(),
-                    retained,
-                    &context.native_session().host_allocator(),
-                    context.float_policy(),
-                    |row| {
-                        if row.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
-                        result_batch::scalar_value(&selected, row, &mut execution)
-                    },
-                );
-            }
-            // Validation's selected buffers and numeric views drop before
-            // prefix copying acquires its independently retained ownership.
-        }
-        let retained_indices = self.indices.slice(0..retained).map_err(vortex_error)?;
-        take_column_with_policy(
-            &array,
-            Some(&retained_indices),
-            dtype,
-            native_payload::CopyPolicy::ValidateValues,
-            context,
-        )
-    }
-
-    fn source_column(&self, name: &str, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
-        if self.segments.values.is_empty() {
-            return Err(failed("prefix gathering requires retained source rows"));
-        }
-        let mut chunks = ReservedVec::new(context.memory())?;
-        chunks.reserve(self.segments.values.len())?;
-        for &segment in &self.segments.values {
-            chunks.values.push(logical_field_from_native_array(
-                &self.table.segments.values[segment].batch.array,
-                name,
-            )?);
-        }
-        let source_dtype = chunks.values[0].dtype().clone();
-        let (chunks, _ownership) = chunks.into_parts();
-        Ok(ChunkedArray::try_new(chunks, source_dtype)
-            .map_err(vortex_error)?
-            .into_array())
     }
 }
 
