@@ -116,6 +116,40 @@ fn recursive(maximum: i64, distinct: bool) -> Plan {
 }
 
 #[test]
+fn materialized_definition_seeks_once_and_keeps_each_consumers_own_offset() {
+    let limit = |input, offset, count| {
+        Plan::Limit(Box::new(Limit {
+            input,
+            offset,
+            count,
+        }))
+    };
+    let definition = Arc::new(limit(scan(), 2, 4));
+    let plan = Plan::Set(Box::new(VortexRelationalSet {
+        left: limit(Plan::Materialized(Arc::clone(&definition)), 3, 1),
+        right: limit(Plan::Materialized(definition), 1, 2),
+        kind: SetKind::UnionAll,
+    }));
+    let values = [Some(0), Some(1), Some(2), None, Some(4), Some(5), Some(6)];
+    let prepared = prepare(&plan, &values, 10).unwrap();
+    let baseline = prepared.snapshot().memory.reserved_bytes;
+    for _ in 0..2 {
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            json_rows(&result),
+            [json!({"n": 5}), json!({"n": null}), json!({"n": 4})]
+        );
+        assert_eq!(result.execution.scan_rows_delivered, 4);
+        assert_eq!(result.execution.composition.materialized_rows, 4);
+        assert_eq!(result.execution.composition.materialized_reuses, 1);
+        drop(result);
+        assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
+    }
+}
+
+#[test]
 fn materialized_aliases_retain_complete_rows_once_and_recompute_each_action() {
     let definition = Arc::new(scan());
     let plan = Plan::Set(Box::new(VortexRelationalSet {

@@ -21,6 +21,7 @@ from run_python_test_shard import (  # noqa: E402
 from run_python_test_shard import (  # noqa: E402
     SHARD_ORDER,
     discover_test_modules,
+    module_names_for_shard,
 )
 
 
@@ -54,26 +55,48 @@ def shard_evidence_paths(shard_root: Path) -> list[Path]:
     return sorted(shard_root.rglob("*.json"))
 
 
+COUNT_FIELDS = (
+    "test_count", "started_count", "not_started_count", "passed_count", "skipped_count",
+    "expected_failure_count", "unexpected_success_count", "failure_count", "error_count",
+)
+
+
+def check_counts(row: dict[str, Any]) -> str | None:
+    if any(type(row.get(k)) is not int or row[k] < 0 for k in COUNT_FIELDS):
+        return "test counts must be non-negative integers"
+    if not row["test_count"] or row["started_count"] + row["not_started_count"] != row["test_count"]:
+        return "started and unstarted tests must account for all discovered cases"
+    if row["failure_count"] or row["error_count"] or row["unexpected_success_count"]:
+        return "test outcomes include failures, errors or unexpected successes"
+    completed = row["passed_count"] + row["expected_failure_count"]
+    if completed > row["started_count"]:
+        return "completed more tests than started"
+    # Keep unittest's skip event count. A skipped class is one event even
+    # when none of its methods start, and subtests can skip individually.
+    if not row["skipped_count"] and completed != row["test_count"]:
+        return "unaccounted tests without a skip event"
+    return None
+
+
 def build_report(repo_root: Path, shard_root: Path) -> dict[str, Any]:
     blockers: list[str] = []
-    shard_payloads: list[dict[str, Any]] = []
     by_shard: dict[str, dict[str, Any]] = {}
     for path in shard_evidence_paths(shard_root):
         payload = load_json(path)
-        shard_payloads.append(payload)
         shard_id = str(payload.get("shard_id") or "")
+        if shard_id not in SHARD_ORDER:
+            blockers.append(f"unknown Python test shard {shard_id!r}")
+            continue
         if shard_id in by_shard:
             blockers.append(f"duplicate Python test shard evidence for {shard_id}")
-        if shard_id:
-            by_shard[shard_id] = payload
+        by_shard[shard_id] = payload
 
     for shard in SHARD_ORDER:
         if shard not in by_shard:
             blockers.append(f"missing Python test shard evidence for {shard}")
 
     observed_modules: list[str] = []
-    total_tests = 0
-    total_skipped = 0
+    totals = dict.fromkeys(COUNT_FIELDS, 0)
     total_elapsed = 0.0
     for shard in SHARD_ORDER:
         payload = by_shard.get(shard)
@@ -91,8 +114,13 @@ def build_report(repo_root: Path, shard_root: Path) -> dict[str, Any]:
             blockers.append(f"{shard}: modules must be a non-empty list")
             modules = []
         observed_modules.extend(str(module) for module in modules)
-        total_tests += int(payload.get("test_count") or 0)
-        total_skipped += int(payload.get("skipped_count") or 0)
+        if payload.get("module_count") != len(modules) or modules != module_names_for_shard(shard, repo_root):
+            blockers.append(f"{shard}: modules differ from the assigned test shard")
+        if reason := check_counts(payload):
+            blockers.append(f"{shard}: {reason}")
+        else:
+            for field in COUNT_FIELDS:
+                totals[field] += payload[field]
         total_elapsed += float(payload.get("elapsed_seconds") or 0.0)
 
     duplicated_modules = sorted(
@@ -126,21 +154,20 @@ def build_report(repo_root: Path, shard_root: Path) -> dict[str, Any]:
         ]
         + [COMPILE_COMMAND],
         "replaced_logical_command": REPLACED_LOGICAL_COMMAND,
-        "coverage_equivalent_to_discover": not missing_modules and not unexpected_modules,
+        "coverage_equivalent_to_discover": not (duplicated_modules or missing_modules or unexpected_modules),
         "shard_count": len(SHARD_ORDER),
         "shards": [
             {
                 "shard_id": shard,
                 "status": by_shard.get(shard, {}).get("status", "missing"),
                 "module_count": by_shard.get(shard, {}).get("module_count", 0),
-                "test_count": by_shard.get(shard, {}).get("test_count", 0),
+                **{field: by_shard.get(shard, {}).get(field, 0) for field in COUNT_FIELDS},
                 "elapsed_seconds": by_shard.get(shard, {}).get("elapsed_seconds", 0),
             }
             for shard in SHARD_ORDER
         ],
         "module_count": len(observed_module_set),
-        "test_count": total_tests,
-        "skipped_count": total_skipped,
+        **totals,
         "shard_elapsed_seconds_sum": round(total_elapsed, 3),
         "blockers": blockers,
         "fallback_attempted": False,

@@ -120,7 +120,7 @@ fn collect_with_spill_evidence(
         let spill = result.execution.spill.as_ref();
         assert_eq!(spill.map(|s| (s.quota_bytes, s.buffer_bytes)), expected);
         if let Some(spill) = spill {
-            assert_eq!(spill.workspace, fixture.0);
+            assert_eq!(spill.workspace, fixture.0.as_ref());
             assert!(spill.peak_disk_bytes <= spill.quota_bytes);
         }
         assert!(
@@ -497,7 +497,7 @@ fn explicit_direct_sources_retain_the_original_spill_grant() {
         ),
     ] {
         let memory = 3 << 20;
-        let shared = serde_json::json!({"workspace":fixture.0, "quota_bytes": 8 << 20, "buffer_bytes":memory}).to_string();
+        let shared = serde_json::json!({"workspace":fixture.0.as_ref(), "quota_bytes": 8 << 20, "buffer_bytes":memory}).to_string();
         let check = |payload: &str, external: bool, grant| {
             let mut options = vec![(flag, payload)];
             if primitive == "sort_rows" {
@@ -510,8 +510,7 @@ fn explicit_direct_sources_retain_the_original_spill_grant() {
         };
         let rows = check(&spec.to_string(), true, Some((8 << 20, memory))).unwrap();
         assert_eq!(rows, expected);
-        spec["spill"] =
-            serde_json::json!({"workspace":fixture.0, "quota_bytes":quota, "memory_bytes":memory});
+        spec["spill"] = serde_json::json!({"workspace":fixture.0.as_ref(), "quota_bytes":quota, "memory_bytes":memory});
         let embedded = spec.to_string();
         let rows = check(&embedded, false, Some((quota, memory))).unwrap();
         assert_eq!(rows, expected);

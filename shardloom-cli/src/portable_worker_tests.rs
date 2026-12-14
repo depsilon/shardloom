@@ -2,43 +2,12 @@ use super::*;
 use crate::native::portable_worker_store::{
     ArtifactKind, DurablePreparedSourceManifest, ReclaimOutcome,
 };
+use crate::test_dir::TestDir;
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_ipc::writer::FileWriter as ArrowIpcWriter;
 use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter as ParquetArrowWriter;
-use std::{
-    fs,
-    path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-
-struct TempWorkspace {
-    dir: PathBuf,
-}
-
-impl TempWorkspace {
-    fn new(tag: &str) -> Self {
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "shardloom-portable-worker-test-{}-{tag}-{id}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self { dir }
-    }
-
-    fn path(&self, rel: &str) -> PathBuf {
-        self.dir.join(rel)
-    }
-}
-
-impl Drop for TempWorkspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
+use std::{fs, path::Path};
 
 fn sample_batch() -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![
@@ -169,12 +138,12 @@ fn parse_jsonl_rows(bytes: &[u8]) -> Vec<serde_json::Value> {
 
 #[test]
 fn portable_worker_parity_across_vortex_parquet_arrow_ipc_json_and_csv() {
-    let ws = TempWorkspace::new("parity");
-    let parquet_path = ws.path("input.parquet");
-    let ipc_path = ws.path("input.arrow");
-    let vortex_path = ws.path("input.vortex");
-    let jsonl_path = ws.path("input.jsonl");
-    let csv_path = ws.path("input.csv");
+    let ws = TestDir::new("parity");
+    let parquet_path = ws.join("input.parquet");
+    let ipc_path = ws.join("input.arrow");
+    let vortex_path = ws.join("input.vortex");
+    let jsonl_path = ws.join("input.jsonl");
+    let csv_path = ws.join("input.csv");
     write_parquet_fixture(&parquet_path);
     write_arrow_ipc_fixture(&ipc_path);
     write_vortex_fixture(&vortex_path, &parquet_path);
@@ -193,7 +162,7 @@ fn portable_worker_parity_across_vortex_parquet_arrow_ipc_json_and_csv() {
         serde_json::json!({"grp": "beta", "total": 60.0}),
     ];
     for (idx, (format, path, schema)) in cases.into_iter().enumerate() {
-        let root = ws.path(&format!("store-{idx}"));
+        let root = ws.join(format!("store-{idx}"));
         let req = format!("req-parity-{idx}");
         let job = default_job(
             &req,
@@ -224,11 +193,11 @@ fn portable_worker_parity_across_vortex_parquet_arrow_ipc_json_and_csv() {
 
 #[test]
 fn portable_worker_fresh_worker_reuses_durable_vortex_after_producer_disappears() {
-    let ws = TempWorkspace::new("reuse");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("reuse");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
     let (sha, size) = sha256_file(&parquet_path).unwrap();
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
     let spec = || WorkerInputSpec {
         reference: "orders".to_string(),
         path: parquet_path.clone(),
@@ -270,11 +239,11 @@ fn portable_worker_fresh_worker_reuses_durable_vortex_after_producer_disappears(
 
 #[test]
 fn portable_worker_rejects_stale_corrupted_missing_incompatible_unauthorized_and_secrets() {
-    let ws = TempWorkspace::new("adversarial");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("adversarial");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
     let (sha, size) = sha256_file(&parquet_path).unwrap();
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
     let sql = "SELECT COUNT(*) AS cnt FROM 'orders'";
 
     // 1. Missing required prepared artifact fails deterministically.
@@ -364,11 +333,11 @@ fn portable_worker_rejects_stale_corrupted_missing_incompatible_unauthorized_and
 
 #[test]
 fn portable_worker_rejects_corrupted_or_incompatible_prepared_artifacts() {
-    let ws = TempWorkspace::new("corrupt");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("corrupt");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
     let (sha, size) = sha256_file(&parquet_path).unwrap();
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
     let sql = "SELECT COUNT(*) AS cnt FROM 'orders'";
     let inputs = vec![WorkerInputSpec {
         reference: "orders".to_string(),
@@ -442,10 +411,10 @@ fn portable_worker_rejects_corrupted_or_incompatible_prepared_artifacts() {
 
 #[test]
 fn portable_worker_atomic_commit_fencing_preserves_first_winner_across_competing_attempts() {
-    let ws = TempWorkspace::new("fencing");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("fencing");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
 
     let reports: Vec<PortableWorkerReport> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -519,10 +488,10 @@ fn portable_worker_atomic_commit_fencing_preserves_first_winner_across_competing
 
 #[test]
 fn portable_worker_failures_clean_attempts_and_preserve_committed_manifest() {
-    let ws = TempWorkspace::new("failures");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("failures");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
     let input = WorkerInputSpec {
         reference: "orders".to_string(),
         path: parquet_path,
@@ -615,10 +584,10 @@ fn portable_worker_failures_clean_attempts_and_preserve_committed_manifest() {
 
 #[test]
 fn durable_store_retained_owner_lease_blocks_reclamation_until_dropped() {
-    let ws = TempWorkspace::new("leases");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("leases");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
     let job = default_job(
         "req-lease",
         "attempt-1",
@@ -669,10 +638,10 @@ fn durable_store_retained_owner_lease_blocks_reclamation_until_dropped() {
 
 #[test]
 fn portable_worker_respects_inline_max_bytes_cutoff_and_stage_timings() {
-    let ws = TempWorkspace::new("inline-cutoff");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("inline-cutoff");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
-    let store_root = ws.path("durable");
+    let store_root = ws.join("durable");
     let mut job = default_job(
         "req-handle-only",
         "attempt-1",
@@ -759,12 +728,12 @@ fn wide_input(
 
 #[test]
 fn portable_worker_selective_column_preparation_shrinks_artifact_and_reuses_canonical_key() {
-    let ws = TempWorkspace::new("selective-prep-shrink");
-    let wide_path = ws.path("wide_orders.parquet");
+    let ws = TestDir::new("selective-prep-shrink");
+    let wide_path = ws.join("wide_orders.parquet");
     write_wide_parquet_fixture(&wide_path, 64);
     let (sha, size) = sha256_file(&wide_path).unwrap();
-    let full_store = ws.path("store-full");
-    let narrow_store = ws.path("store-narrow");
+    let full_store = ws.join("store-full");
+    let narrow_store = ws.join("store-narrow");
     let agg_sql = "SELECT grp, SUM(val) AS total FROM 'orders' GROUP BY grp ORDER BY grp";
 
     let full_rep = PortableWorker::execute(
@@ -848,11 +817,11 @@ fn portable_worker_selective_column_preparation_shrinks_artifact_and_reuses_cano
 
 #[test]
 fn portable_worker_selective_column_preparation_isolates_omitted_and_invalid_columns() {
-    let ws = TempWorkspace::new("selective-prep-isolate");
-    let wide_path = ws.path("wide_orders.parquet");
+    let ws = TestDir::new("selective-prep-isolate");
+    let wide_path = ws.join("wide_orders.parquet");
     write_wide_parquet_fixture(&wide_path, 32);
     let (sha, size) = sha256_file(&wide_path).unwrap();
-    let narrow_store = ws.path("store-narrow");
+    let narrow_store = ws.join("store-narrow");
     let narrow_cols = Some(vec!["grp".to_string(), "val".to_string()]);
 
     PortableWorker::execute(
@@ -921,12 +890,12 @@ fn portable_worker_selective_column_preparation_isolates_omitted_and_invalid_col
 
 #[test]
 fn portable_worker_prepare_if_reuse_justifies_declines_low_reuse_or_oversize() {
-    let ws = TempWorkspace::new("cost-aware-decline");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("cost-aware-decline");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
     let (_, size) = sha256_file(&parquet_path).unwrap();
     let sql = "SELECT grp, SUM(val) AS total FROM 'orders' GROUP BY grp ORDER BY grp";
-    let declined_store = ws.path("store-declined");
+    let declined_store = ws.join("store-declined");
     let empty: Vec<String> = Vec::new();
     let input = WorkerInputSpec {
         reference: "orders".to_string(),
@@ -1037,12 +1006,12 @@ fn run_concurrent_prepared_cohort(
 
 #[test]
 fn portable_worker_five_frozen_local_cohorts() {
-    let ws = TempWorkspace::new("five-cohorts");
-    let parquet_path = ws.path("orders.parquet");
+    let ws = TestDir::new("five-cohorts");
+    let parquet_path = ws.join("orders.parquet");
     write_parquet_fixture(&parquet_path);
     let (_, size) = sha256_file(&parquet_path).unwrap();
     let sql = "SELECT grp, SUM(val) AS total FROM 'orders' GROUP BY grp ORDER BY grp";
-    let cohort_store = ws.path("store-cohorts");
+    let cohort_store = ws.join("store-cohorts");
     let justified_policy = WorkerRoutingPolicy::PrepareIfReuseJustifies {
         expected_reuse_count: 4,
         max_source_bytes: size.saturating_add(1024),
@@ -1102,7 +1071,7 @@ fn portable_worker_five_frozen_local_cohorts() {
         r_cold_direct.inline_payload_bytes
     );
 
-    let alt_path = ws.path("orders_v2.parquet");
+    let alt_path = ws.join("orders_v2.parquet");
     write_alt_orders_fixture(&alt_path);
     let r_invalidated = PortableWorker::execute(
         &default_job(

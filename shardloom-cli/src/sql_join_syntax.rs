@@ -7,7 +7,8 @@ use super::{
     find_keyword_outside_quotes_and_parentheses, find_top_level_comparison_operator,
     parse_comparison_op, parse_generic_expression_predicate, parse_qualified_column_ref,
     parse_sql_literal, parse_token_predicate, split_whitespace_outside_quotes,
-    trim_enclosing_predicate_parentheses, unsupported_sql_error, validate_sql_column_ref,
+    trim_enclosing_predicate_parentheses, unavailable_sql_feature, unsupported_sql_error,
+    validate_sql_column_ref,
 };
 
 pub(super) fn parse(raw: &str) -> Result<ParsedJoinOn, ShardLoomError> {
@@ -37,7 +38,7 @@ fn parse_join_on_complex_key_blocker(raw: &str) -> Result<(), ShardLoomError> {
         || contains_function_call_outside_quotes(raw, "struct")
         || contains_function_call_outside_quotes(raw, "row")
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "JOIN ON complex key expressions are not admitted by the current join profile; use scalar qualified columns or admitted scalar expression predicates",
         ));
     }

@@ -62,11 +62,22 @@ impl Eq for WorkflowSql {}
 
 impl WorkflowSql {
     fn binding(&self) -> &Binding {
+        self.bind(None)
+    }
+
+    fn bind(
+        &self,
+        #[cfg_attr(
+            not(all(feature = "vortex-local-primitives", unix)),
+            allow(unused_variables)
+        )]
+        request: Option<&super::PublicWorkflowRouteRequest>,
+    ) -> &Binding {
         self.binding.get_or_init(|| {
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             {
                 let mut syntax = SqlRoutingSyntax::default();
-                let declaration = NativeRelationDeclaration::routed_sql(self, &mut syntax);
+                let declaration = NativeRelationDeclaration::routed_sql(self, &mut syntax, request);
                 Binding {
                     syntax,
                     declaration,
@@ -88,6 +99,10 @@ impl WorkflowSql {
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 impl WorkflowSql {
+    pub(super) fn bind_request(&self, request: &super::PublicWorkflowRouteRequest) {
+        self.bind(Some(request));
+    }
+
     pub(super) fn declaration(&self) -> Result<&NativeRelationDeclaration, ShardLoomError> {
         self.binding().declaration.as_ref().map_err(Clone::clone)
     }

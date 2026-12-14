@@ -4,6 +4,9 @@
 
 use crate::{Diagnostic, DiagnosticCode, Result, ShardLoomError};
 
+#[path = "encoded_sequence.rs"]
+mod sequence;
+
 const ENCODED_PREDICATE_EVALUATION_SCHEMA_VERSION: &str =
     "shardloom.encoded_predicate_evaluation.v1";
 
@@ -1194,10 +1197,11 @@ pub fn evaluate_predicate_on_encoded_values(
         );
     }
 
-    let selection_vector = match encoded_value_selection_vector(predicate, values, row_count) {
-        Ok(selection_vector) => selection_vector,
-        Err(reason) => return encoded_value_predicate_blocked(segment, predicate, reason),
-    };
+    let selection_vector =
+        match encoded_value_selection_vector(&segment.column, predicate, values, row_count) {
+            Ok(selection_vector) => selection_vector,
+            Err(reason) => return encoded_value_predicate_blocked(segment, predicate, reason),
+        };
     let selected_count = selection_vector.selected_count();
     let proof = if selected_count == row_count {
         PredicateProof::AlwaysTrue {
@@ -1253,6 +1257,7 @@ fn encoded_value_predicate_blocked(
 }
 
 fn encoded_value_selection_vector(
+    column: &ColumnRef,
     predicate: &PredicateExpr,
     values: &EncodedValueBatch,
     row_count: u64,
@@ -1291,9 +1296,9 @@ fn encoded_value_selection_vector(
         EncodedValueBatch::BitPackedUnsigned { values, .. } => {
             bitpacked_unsigned_selection_vector(predicate, values, row_count)
         }
-        EncodedValueBatch::ArithmeticSequence {
-            base, multiplier, ..
-        } => encoded_sequence_selection_vector(predicate, base, multiplier, row_count),
+        EncodedValueBatch::ArithmeticSequence { .. } => {
+            sequence::selection_vector(column.as_str(), values, predicate)
+        }
     }
 }
 
@@ -1477,67 +1482,6 @@ fn selection_vector_from_indices(indices: Vec<u64>, row_count: u64) -> Selection
         SelectionVector::all(row_count)
     } else {
         SelectionVector::from_indices(indices)
-    }
-}
-
-fn encoded_sequence_selection_vector(
-    predicate: &PredicateExpr,
-    base: &StatValue,
-    multiplier: &StatValue,
-    row_count: u64,
-) -> std::result::Result<SelectionVector, String> {
-    match predicate {
-        PredicateExpr::AlwaysFalse | PredicateExpr::IsNull { .. } => {
-            return Ok(SelectionVector::none());
-        }
-        PredicateExpr::AlwaysTrue | PredicateExpr::IsNotNull { .. } => {
-            return Ok(SelectionVector::all(row_count));
-        }
-        PredicateExpr::Compare { .. }
-        | PredicateExpr::And(_)
-        | PredicateExpr::StringContains { .. }
-        | PredicateExpr::InList { .. } => {}
-    }
-
-    let mut indices = Vec::new();
-    for row_index in 0..row_count {
-        let value = sequence_value_at(base, multiplier, row_index)?;
-        if predicate_matches_encoded_value(predicate, Some(&value))? {
-            indices.push(row_index);
-        }
-    }
-    Ok(selection_vector_from_indices(indices, row_count))
-}
-
-fn sequence_value_at(
-    base: &StatValue,
-    multiplier: &StatValue,
-    row_index: u64,
-) -> std::result::Result<StatValue, String> {
-    match (base, multiplier) {
-        (StatValue::UInt64(base), StatValue::UInt64(multiplier)) => {
-            let delta = multiplier
-                .checked_mul(row_index)
-                .ok_or_else(|| "unsigned sequence multiplier overflow".to_string())?;
-            base.checked_add(delta)
-                .map(StatValue::UInt64)
-                .ok_or_else(|| "unsigned sequence value overflow".to_string())
-        }
-        (StatValue::Int64(base), StatValue::Int64(multiplier)) => {
-            let index = i64::try_from(row_index)
-                .map_err(|_| "sequence row index does not fit i64".to_string())?;
-            let delta = multiplier
-                .checked_mul(index)
-                .ok_or_else(|| "signed sequence multiplier overflow".to_string())?;
-            base.checked_add(delta)
-                .map(StatValue::Int64)
-                .ok_or_else(|| "signed sequence value overflow".to_string())
-        }
-        _ => Err(format!(
-            "unsupported arithmetic sequence base dtype {} and multiplier dtype {}",
-            base.dtype().as_str(),
-            multiplier.dtype().as_str()
-        )),
     }
 }
 

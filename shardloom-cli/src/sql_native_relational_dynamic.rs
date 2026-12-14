@@ -3,10 +3,30 @@
 
 use super::{ParsedPredicate, ParsedRelationQuery, ParsedRelationSource, ParsedSqlLocalSource};
 
+pub(super) type SourceNames =
+    std::collections::BTreeMap<std::path::PathBuf, super::ParsedRelationLeaf>;
+
 #[derive(Clone)]
 pub(super) struct Declaration {
     pub(super) sources: std::sync::Arc<super::ResolvedSources>,
+    pub(super) source_names: Option<std::sync::Arc<SourceNames>>,
     pub(super) bytes: usize,
+}
+
+impl Declaration {
+    pub(super) fn source(
+        &self,
+        leaf: &super::ParsedRelationLeaf,
+    ) -> Option<&super::ResolvedSource> {
+        let physical = if leaf.declared_identifier
+            && let Some(names) = &self.source_names
+        {
+            names.get(&leaf.path)?
+        } else {
+            leaf
+        };
+        self.sources.get(physical)
+    }
 }
 
 pub(super) fn required(query: &ParsedRelationQuery) -> bool {

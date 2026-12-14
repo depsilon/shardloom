@@ -1590,11 +1590,8 @@ fn prepared_local_workflow_sql_statement(
     let source_refs = &statement.syntax().sources;
     let mut rewritten = statement.to_string();
     for source_ref in source_refs.iter().rev() {
-        let matches = |uri: &str| {
-            source_ref.value == uri
-                || (!source_ref.quoted
-                    && declared_sql_source_identifier_matches(&source_ref.value, uri))
-        };
+        let matches =
+            |uri: &str| request.matches_sql_source(&source_ref.value, !source_ref.quoted, uri);
         let target = if matches(input_uri) {
             Some(left_target)
         } else {
@@ -1612,28 +1609,33 @@ fn prepared_local_workflow_sql_statement(
     (rewritten != **statement).then_some(rewritten)
 }
 
-fn declared_sql_source_identifier_matches(source_ref: &str, old_ref: &str) -> bool {
-    if !is_summary_identifier(source_ref) {
+fn single_sql_identifier(
+    syntax: &shardloom_plan::sql_binder::SqlRoutingSyntax,
+    name: &str,
+) -> bool {
+    let [source] = syntax.sources.as_slice() else {
         return false;
-    }
-    declared_sql_source_identifier_aliases(old_ref)
-        .into_iter()
-        .any(|alias| source_ref.eq_ignore_ascii_case(&alias))
+    };
+    syntax.single_source.is_some()
+        && !source.quoted
+        && is_summary_identifier(name)
+        && source.value.eq_ignore_ascii_case(name)
 }
 
-fn declared_sql_source_identifier_aliases(source_ref: &str) -> Vec<String> {
-    let path = Path::new(source_ref);
-    let mut aliases = Vec::new();
-    if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
-        aliases.push(stem.to_string());
+/// Binding, inspection and explicit preparation use the same source identity.
+/// Only ordinary identifiers can denote a declared name or file stem.
+fn declared_sql_source_matches(name: &str, identifier: bool, uri: &str) -> bool {
+    if name == uri {
+        return true;
     }
-    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-        aliases.push(name.to_string());
+    if !identifier || !is_summary_identifier(name) {
+        return false;
     }
-    aliases
+    let path = Path::new(uri);
+    [path.file_stem(), path.file_name()]
         .into_iter()
-        .filter(|alias| is_summary_identifier(alias))
-        .collect()
+        .flatten()
+        .any(|part| part.to_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
 }
 
 fn sql_string_literal(value: &str) -> String {

@@ -1,28 +1,5 @@
 use super::*;
 
-struct UnaryWorkspace(PathBuf);
-
-impl UnaryWorkspace {
-    fn new() -> Self {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-worker-unary-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-
-impl Drop for UnaryWorkspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 impl Worker {
     fn unary(&mut self, path: &Path, primitive: &str, extra: &[&str]) -> Value {
         let mut args = vec![
@@ -371,8 +348,8 @@ fn worker_unary_rejects_unsupported_predicates_before_opening() {
 
 #[test]
 fn worker_unary_rebinds_changed_columns_and_resources_and_rejects_source_replacement() {
-    let workspace = UnaryWorkspace::new();
-    let root = &workspace.0;
+    let workspace = TestDir::new("worker-unary");
+    let root = &workspace;
     let path = root.join("source.vortex");
     std::fs::copy(fixture(), &path).unwrap();
     let mut worker = Worker::new();
@@ -493,8 +470,8 @@ fn worker_unary_rejects_zero_decode_before_opening_the_source() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_unary_binary_writes_reopen_complete_values_without_structured_payloads() {
-    let workspace = UnaryWorkspace::new();
-    let root = &workspace.0;
+    let workspace = TestDir::new("worker-unary");
+    let root = &workspace;
     let mut worker = Worker::new();
     for (case, (format, request)) in [
         ("vortex", "write_vortex"),
@@ -570,8 +547,8 @@ fn worker_unary_binary_writes_reopen_complete_values_without_structured_payloads
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_unary_explode_preserves_nullable_list_elements_and_reuses_preparation() {
-    let workspace = UnaryWorkspace::new();
-    let root = &workspace.0;
+    let workspace = TestDir::new("worker-unary");
+    let root = &workspace;
     let source = root.join("source.vortex");
     let mut worker = Worker::new();
     let prepared = worker.request(&[
@@ -632,8 +609,8 @@ fn worker_unary_explode_preserves_nullable_list_elements_and_reuses_preparation(
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn separate_options_preserve_delimiters_in_native_predicates() {
-    let workspace = UnaryWorkspace::new();
-    let source = workspace.0.join("literal.vortex");
+    let workspace = TestDir::new("worker-unary");
+    let source = workspace.join("literal.vortex");
     let mut worker = Worker::new();
     let binding = json!({"memory://inline":{"input_format":"memory","memory_input":{
         "kind":"rows","schema":[["id","int64"],["label","utf8"]],

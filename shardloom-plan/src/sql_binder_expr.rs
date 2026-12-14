@@ -21,7 +21,7 @@ use sqlparser::{
 use crate::sql_binder::{
     BindContext, LogicalRelation, LogicalSortKey, LogicalWindowFrame, LogicalWindowSpec,
     LogicalWindowUnits, bind_ast_query, decode_object_name_value, decode_wildcard_qualifier,
-    unsupported_sql_error,
+    unavailable_sql_feature, unsupported_sql_error,
 };
 
 #[path = "sql_cast_literal.rs"]
@@ -650,14 +650,16 @@ fn bind_extended_expr(
             let msg = format!(
                 "SQL COLLATE, ILIKE, and locale-aware collation/case-folding semantics are not admitted (found COLLATE {collation}); UTF-8 comparisons remain codepoint comparisons"
             );
-            diagnostics.push(unsupported_diag("sql.collate", &msg));
-            Err(unsupported_sql_error(&msg))
+            Err(unavailable_sql_feature(diagnostics, "sql.collate", &msg))
         }
         SqlExpr::AtTimeZone { .. } => {
             let msg =
                 "timezone database semantics are not admitted; use UTC or naive timestamp_micros";
-            diagnostics.push(unsupported_diag("sql.timezone_dtype", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(
+                diagnostics,
+                "sql.timezone_dtype",
+                msg,
+            ))
         }
         SqlExpr::AnyOp { .. } | SqlExpr::AllOp { .. } => Err(unsupported_sql_error(&format!(
             "quantified comparison `{expr}` requires specialized native subquery lowering"
@@ -1059,8 +1061,7 @@ fn validate_null_treatment(
     match nt {
         ast::NullTreatment::IgnoreNulls => {
             let msg = "window and aggregate IGNORE NULLS modifiers are not admitted";
-            diagnostics.push(unsupported_diag("sql.function", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(diagnostics, "sql.function", msg))
         }
         ast::NullTreatment::RespectNulls => {
             if has_over
@@ -1072,8 +1073,7 @@ fn validate_null_treatment(
                 Ok(())
             } else {
                 let msg = "RESPECT NULLS is only admitted on window navigation functions";
-                diagnostics.push(unsupported_diag("sql.function", msg));
-                Err(unsupported_sql_error(msg))
+                Err(unavailable_sql_feature(diagnostics, "sql.function", msg))
             }
         }
     }
@@ -1231,8 +1231,7 @@ pub(crate) fn bind_function_arg(
         },
         FunctionArg::Named { .. } | FunctionArg::ExprNamed { .. } => {
             let msg = "named SQL function arguments are not admitted; pass positional arguments";
-            diagnostics.push(unsupported_diag("sql.function", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(diagnostics, "sql.function", msg))
         }
     }
 }
@@ -1312,16 +1311,14 @@ pub(crate) fn bind_sort_key(
 ) -> Result<LogicalSortKey> {
     if key.with_fill.is_some() {
         let msg = "ORDER BY WITH FILL is not admitted";
-        diagnostics.push(unsupported_diag("sql.order_by", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.order_by", msg));
     }
     let descending = match &key.options.sort {
         None | Some(ast::OrderBySort::Asc) => false,
         Some(ast::OrderBySort::Desc) => true,
         Some(ast::OrderBySort::Using(op)) => {
             let msg = format!("ORDER BY USING `{op}` is not admitted");
-            diagnostics.push(unsupported_diag("sql.order_by", &msg));
-            return Err(unsupported_sql_error(&msg));
+            return Err(unavailable_sql_feature(diagnostics, "sql.order_by", &msg));
         }
     };
     Ok(LogicalSortKey {
@@ -1471,8 +1468,11 @@ fn normalize_sql_dtype(dtype: &SqlDataType, diagnostics: &mut Vec<Diagnostic>) -
                 ast::TimezoneInfo::None | ast::TimezoneInfo::WithoutTimeZone
             ) {
                 let msg = "timezone database semantics are not admitted; use UTC or naive timestamp_micros";
-                diagnostics.push(unsupported_diag("sql.timezone_dtype", msg));
-                return Err(unsupported_sql_error(msg));
+                return Err(unavailable_sql_feature(
+                    diagnostics,
+                    "sql.timezone_dtype",
+                    msg,
+                ));
             }
             match prec {
                 None | Some(6) => Ok("timestamp_micros".to_string()),
@@ -1480,8 +1480,11 @@ fn normalize_sql_dtype(dtype: &SqlDataType, diagnostics: &mut Vec<Diagnostic>) -
                     let msg = format!(
                         "SQL TIMESTAMP({p}) precision is not admitted; use TIMESTAMP or TIMESTAMP(6)"
                     );
-                    diagnostics.push(unsupported_diag("sql.timestamp_precision", &msg));
-                    Err(unsupported_sql_error(&msg))
+                    Err(unavailable_sql_feature(
+                        diagnostics,
+                        "sql.timestamp_precision",
+                        &msg,
+                    ))
                 }
             }
         }
@@ -1494,8 +1497,7 @@ fn normalize_sql_dtype(dtype: &SqlDataType, diagnostics: &mut Vec<Diagnostic>) -
         },
         SqlDataType::Union(_) => {
             let msg = "union dtype casts are not admitted by the current complex dtype profile";
-            diagnostics.push(unsupported_diag("sql.union_dtype", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(diagnostics, "sql.union_dtype", msg))
         }
         SqlDataType::Custom(..) => normalize_custom_sql_dtype(dtype, diagnostics),
         other => {
@@ -1530,13 +1532,15 @@ fn normalize_custom_sql_dtype(
         "timestamptz" | "timestamp_tz" => {
             let msg =
                 "timezone database semantics are not admitted; use UTC or naive timestamp_micros";
-            diagnostics.push(unsupported_diag("sql.timezone_dtype", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(
+                diagnostics,
+                "sql.timezone_dtype",
+                msg,
+            ))
         }
         s if s == "union" || s.starts_with("union<") || s.starts_with("union(") => {
             let msg = "union dtype casts are not admitted by the current complex dtype profile";
-            diagnostics.push(unsupported_diag("sql.union_dtype", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(diagnostics, "sql.union_dtype", msg))
         }
         _ => {
             let msg = format!("unsupported SQL data type `{dtype}`");

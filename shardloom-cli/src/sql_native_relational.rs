@@ -2,7 +2,20 @@
 //! The decoded reference preparation/evaluator is never called from this module.
 
 pub(crate) use super::relation_sources::ParsedRelationLeaf;
-use super::*;
+use super::{
+    AggregateFunction, BTreeMap, BTreeSet, BinaryOp, ColumnRef, ComparisonOp, ExprId, Expression,
+    ExpressionKind, ParsedAggregate, ParsedAggregateArgument, ParsedInSubquery, ParsedJoinType,
+    ParsedOrderBy, ParsedOrderKey, ParsedPredicate, ParsedProjectionOutput,
+    ParsedQuantifiedSubqueryQuantifier, ParsedRelationQuery, ParsedRelationSource,
+    ParsedRowValueInSubquery, ParsedSqlLocalSource, ParsedWindowProjection, ScalarValue,
+    ShardLoomError, SortDirection, SortNullOrdering, SqlUnionMode, UnaryOp, WildcardEdit,
+    WindowFunction, additive_projection_name, aggregate_spelling_name,
+    append_ordered_projection_expression, expression_source_columns, find_projection_by_alias,
+    generic_expression_compare_expression, grouping_syntax, is_outer_correlation_ref,
+    literal_projection_name, parse_aggregate_projection, parse_qualified_column_ref,
+    relation_sources, scalar_expression, simple_aggregate_name, unsupported_sql_error,
+    validate_sql_identifier,
+};
 use shardloom_core::DatasetUri;
 use shardloom_plan::ProjectionRequest;
 #[cfg(test)]
@@ -131,10 +144,10 @@ fn bind_syntax(
     values: Option<&BTreeMap<String, Expression>>,
     route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
 ) -> NativeResult<NativeSyntax> {
-    use shardloom_plan::sql_binder::{SqlBindErrorKind, bind_sql_for_route};
+    use shardloom_plan::sql_binder::{SqlBindErrorKind, bind_sql_declaration};
     #[cfg(test)]
     SQL_BIND_COUNT.set(SQL_BIND_COUNT.get() + 1);
-    match bind_sql_for_route(raw, route) {
+    match bind_sql_declaration(raw, route) {
         Err(SqlBindErrorKind::AuthoritativeRejection(error)) => return Err(error),
         Ok((bound, syntax)) => {
             if let Some(values) = values {
@@ -170,25 +183,11 @@ pub(crate) fn source_leaves(raw: &str) -> NativeResult<BTreeSet<ParsedRelationLe
     )
 }
 
-fn admitted_statement(raw: &str) -> NativeResult<(String, bool)> {
-    relation_sources::validate_query_structure(raw)?;
-    let mut statement = normalize_sql_statement(raw)?;
-    let synthetic_limit = top_level_keyword_indexes(&statement, "limit")?.is_empty();
-    if synthetic_limit {
-        write!(&mut statement, " LIMIT {}", usize::MAX).expect("String writes cannot fail");
-    }
-    Ok((statement, synthetic_limit))
-}
-
 fn parsed_native_query(raw: &str) -> NativeResult<ParsedRelationQuery> {
-    let (statement, synthetic_limit) = admitted_statement(raw)?;
-    let mut query = ParsedRelationQuery::parse(&statement)?;
-    // The legacy parser requires a limit token. Preserve its origin so a
-    // completion-aware source is not mistaken for a prefix-limited query.
-    // An explicitly written LIMIT (even usize::MAX) keeps its own semantics.
-    if synthetic_limit && let ParsedRelationQuery::Select(select) = &mut query {
-        select.limit_is_synthetic = true;
-    }
+    relation_sources::validate_query_structure(raw)?;
+    // The grammar that parses each SELECT owns its explicit or implicit
+    // limit. In particular, a WITH body must keep its own completion policy.
+    let query = ParsedRelationQuery::parse(raw)?;
     scalar::validate_query(&query)?;
     Ok(query)
 }
@@ -487,7 +486,7 @@ impl Lowerer<'_, '_> {
         let sources = self
             .declaration
             .as_ref()
-            .and_then(|decl| decl.sources.get(leaf))
+            .and_then(|decl| decl.source(leaf))
             .map(|source| source.uris.as_ref())
             .ok_or_else(|| unsupported_sql_error("bound SQL source was not declared"))?;
         let source_uri = sources

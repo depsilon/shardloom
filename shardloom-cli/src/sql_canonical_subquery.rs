@@ -16,7 +16,7 @@ pub(super) fn inspect_expr_sources(
     expr: &LogicalExpr,
     ctes: &BTreeMap<String, usize>,
     depth: usize,
-    state: &mut InspectState,
+    state: &mut InspectState<'_>,
 ) -> NativeResult<()> {
     expr.try_for_each_child(|child| inspect_expr_sources(child, ctes, depth, state))?;
     let Some(subquery) = expr.subquery() else {

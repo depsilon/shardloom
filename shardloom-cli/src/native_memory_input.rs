@@ -98,12 +98,7 @@ impl MemoryInput {
                 step,
                 column,
                 inclusive,
-            } => {
-                if column.is_empty() || column.len() > 256 {
-                    return Err(failed("range field must contain 1..=256 bytes"));
-                }
-                range_len(*start, *end, *step, *inclusive).map(|_| ())
-            }
+            } => range_len(column, *start, *end, *step, *inclusive).map(|_| ()),
         }
     }
 
@@ -113,7 +108,6 @@ impl MemoryInput {
         session: &shardloom_vortex::resident_session::ResidentVortexSession,
     ) -> Result<shardloom_vortex::resident_memory_source::ResidentMemorySource, ShardLoomError>
     {
-        self.validate()?;
         match self {
             Self::Unit => {
                 shardloom_vortex::resident_memory_source::ResidentMemorySource::from_int64_range(
@@ -125,7 +119,10 @@ impl MemoryInput {
                 )
             }
             Self::Rows { schema, rows } => crate::native_memory_rows::build(schema, rows, session),
-            Self::Batches { .. } => Err(failed("batch input requires the bounded batch transport")),
+            Self::Batches { .. } => {
+                self.validate()?;
+                Err(failed("batch input requires the bounded batch transport"))
+            }
             Self::Range {
                 start,
                 end,
@@ -137,7 +134,7 @@ impl MemoryInput {
                 column,
                 *start,
                 *step,
-                range_len(*start, *end, *step, *inclusive)?,
+                range_len(column, *start, *end, *step, *inclusive)?,
             ),
         }
     }
@@ -207,9 +204,22 @@ fn validate_rows_with_limits(
     Ok(())
 }
 
-fn range_len(start: i64, end: i64, step: i64, inclusive: bool) -> Result<usize, ShardLoomError> {
+pub(crate) fn range_len(
+    column: &str,
+    start: i64,
+    end: i64,
+    step: i64,
+    inclusive: bool,
+) -> Result<usize, ShardLoomError> {
+    if column.is_empty() || column.len() > 256 {
+        return Err(failed("range field must contain 1..=256 bytes"));
+    }
     if step == 0 {
-        return Err(failed("range step must be nonzero"));
+        return Err(failed(if inclusive {
+            "generate_series step must be nonzero"
+        } else {
+            "range step must be nonzero"
+        }));
     }
     let distance = if step > 0 {
         i128::from(end) - i128::from(start)
@@ -290,15 +300,23 @@ mod tests {
 
     #[test]
     fn generated_range_length_has_no_fixed_total_and_preserves_signed_endpoints() {
-        assert_eq!(range_len(0, 1_000_017, 1, false).unwrap(), 1_000_017);
-        assert_eq!(range_len(1_000_016, 0, -1, true).unwrap(), 1_000_017);
-        assert_eq!(range_len(i64::MIN, i64::MAX, i64::MAX, true).unwrap(), 3);
-        assert_eq!(range_len(i64::MAX, i64::MIN, i64::MIN, true).unwrap(), 2);
-        assert_eq!(range_len(7, 7, 1, false).unwrap(), 0);
-        assert_eq!(range_len(7, 7, -1, true).unwrap(), 1);
-        assert_eq!(range_len(0, 1, -1, true).unwrap(), 0);
-        assert!(range_len(0, 1, 0, false).is_err());
-        assert!(range_len(i64::MIN, i64::MAX, 1, true).is_err());
+        assert!(range_len("", 1, 2, 1, false).is_err());
+        assert!(range_len(&"x".repeat(257), 1, 2, 1, false).is_err());
+        assert_eq!(range_len("n", 0, 1_000_017, 1, false).unwrap(), 1_000_017);
+        assert_eq!(range_len("n", 1_000_016, 0, -1, true).unwrap(), 1_000_017);
+        assert_eq!(
+            range_len("n", i64::MIN, i64::MAX, i64::MAX, true).unwrap(),
+            3
+        );
+        assert_eq!(
+            range_len("n", i64::MAX, i64::MIN, i64::MIN, true).unwrap(),
+            2
+        );
+        assert_eq!(range_len("n", 7, 7, 1, false).unwrap(), 0);
+        assert_eq!(range_len("n", 7, 7, -1, true).unwrap(), 1);
+        assert_eq!(range_len("n", 0, 1, -1, true).unwrap(), 0);
+        assert!(range_len("n", 0, 1, 0, false).is_err());
+        assert!(range_len("n", i64::MIN, i64::MAX, 1, true).is_err());
     }
 
     #[test]

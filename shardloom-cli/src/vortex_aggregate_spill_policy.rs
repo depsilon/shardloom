@@ -46,10 +46,8 @@ mod tests {
     #[test]
     fn exact_distinct_spill_policy_is_explicit_and_side_effect_free() {
         assert!(parse(None).unwrap().is_none());
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-distinct-policy-only-{}",
-            std::process::id()
-        ));
+        let fixture = crate::test_dir::TestDir::new("distinct-policy");
+        let root = fixture.join("absent");
         let before = root.exists();
         let policy = parse(Some(
             &json!({"workspace": root, "quota_bytes": 16_777_216_u64,

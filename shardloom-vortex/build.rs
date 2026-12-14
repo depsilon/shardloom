@@ -21,9 +21,50 @@ fn main() {
             )
         });
     println!("cargo:rustc-env=SHARDLOOM_UPSTREAM_VORTEX_PROVIDER_VERSION={vortex_version}");
+
+    // Relational certificates describe the linked adapter family. Keep the
+    // version components tied to the exact pins even for compatibility reads.
+    let local_manifest = manifest_dir.join("Cargo.toml");
+    println!("cargo:rerun-if-changed={}", local_manifest.display());
+    let local = fs::read_to_string(&local_manifest)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", local_manifest.display()));
+    for (name, pin) in [
+        ("VORTEX", Some(vortex_version)),
+        (
+            "ARROW",
+            workspace_dependency_version(&workspace_manifest_text, "arrow-array"),
+        ),
+        (
+            "PARQUET",
+            workspace_dependency_version(&workspace_manifest_text, "parquet"),
+        ),
+        (
+            "ORC",
+            dependency_in_section(&local, "dependencies", "orc-rust"),
+        ),
+    ] {
+        let version = pin
+            .as_deref()
+            .and_then(|value| value.strip_prefix('='))
+            .filter(|version| {
+                version.split('.').count() == 3
+                    && version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .unwrap_or_else(|| panic!("the {name} adapter requires an exact version pin"));
+        println!(
+            "cargo:rustc-env=SHARDLOOM_{name}_ADAPTER_VERSION={}",
+            version.replace('.', "_")
+        );
+    }
 }
 
 fn workspace_dependency_version(manifest: &str, dependency: &str) -> Option<String> {
+    dependency_in_section(manifest, "workspace.dependencies", dependency)
+}
+
+fn dependency_in_section(manifest: &str, expected: &str, dependency: &str) -> Option<String> {
     let mut section = "";
     for line in manifest.lines() {
         let stripped = line.split('#').next().unwrap_or("").trim();
@@ -31,7 +72,7 @@ fn workspace_dependency_version(manifest: &str, dependency: &str) -> Option<Stri
             section = stripped.trim_matches(['[', ']']);
             continue;
         }
-        if section != "workspace.dependencies" {
+        if section != expected {
             continue;
         }
         let Some((key, raw_value)) = stripped.split_once('=') else {

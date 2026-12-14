@@ -132,6 +132,21 @@ def _native_fields(fields):
             for name, dtype in fields]
 
 
+def _range_declaration(reference, memory):
+    """Keep endpoints intact until the shared Rust declaration checks the range."""
+    if set(memory) - {"kind", "column", "start", "end", "step", "inclusive"}:
+        raise ValueError("unexpected field in range declaration")
+    inclusive = memory.get("inclusive", False)
+    if not isinstance(inclusive, bool):
+        raise TypeError("range inclusive must be a bool")
+    # A cached declaration must never treat a boolean as an integer endpoint.
+    from .query import _require_range_int
+
+    return (reference, memory["column"], _require_range_int("start", memory["start"]),
+            _require_range_int("end", memory["end"]), _require_range_int("step", memory["step"]),
+            inclusive)
+
+
 class NativePlanState:
     """Plan-local ownership; no result replay or process-global handle cache."""
 
@@ -328,7 +343,7 @@ class NativeBackend:
             raise ShardLoomCommandError(("shardloom._native", "route"), 2, report, "")
         return PublicWorkflowRoute(report)
 
-    def _plan(self, request, allocation, deadline=None, *, resources=None, inspect_only=False):
+    def _plan(self, request, allocation, *, resources=None, inspect_only=False):
         if request.get("fanout_outputs") and request.get("requested_output", "collect") == "collect":
             raise ValueError("native fanout requires an explicit primary output")
         operation_options = any(
@@ -377,7 +392,7 @@ class NativeBackend:
 
         inputs = request.get("input_batches") or {}
         validate_inputs(bindings, inputs)
-        files, tables, sources, declarations, batches = [], [], [], [], []
+        files, tables, sources, declarations, batches, ranges = [], [], [], [], [], []
         for reference, binding in bindings.items():
             table_format = binding.get("input_format")
             selection = binding.get("table_snapshot")
@@ -412,6 +427,8 @@ class NativeBackend:
                 raise ValueError("table sources cannot declare source_schema or memory_input")
             owner = binding.get("native_input")
             if owner is not None:
+                if "memory_input" in binding:
+                    raise ValueError("a native source cannot also declare memory_input")
                 sources.append((reference, owner))
                 declarations.append((reference, "native", id(owner)))
             elif "memory_input" in binding:
@@ -423,7 +440,9 @@ class NativeBackend:
                     batches.append((reference, producer, fields, streaming))
                     declarations.append((reference, "batches", id(producer), tuple(fields), streaming))
                 elif memory.get("kind") == "range":
-                    declarations.append((reference, "range", tuple(memory.items())))
+                    declared = _range_declaration(reference, memory)
+                    ranges.append(declared)
+                    declarations.append((reference, "range", declared))
                 else:
                     raise ValueError("native object input requires a native owner")
             else:
@@ -449,20 +468,9 @@ class NativeBackend:
         with state.lock:
             if state.key == key:
                 return state.plan
-            for reference, binding in bindings.items():
-                memory = binding.get("memory_input", {})
-                if memory.get("kind") == "range":
-                    start, end, step = memory["start"], memory["end"], memory["step"]
-                    if memory.get("inclusive"):
-                        end += 1 if step > 0 else -1
-                    owner = self.session.from_range(
-                        memory["column"], start, step, len(range(start, end, step)),
-                        resources=native_resources(self.module, allocation),
-                        timeout=_remaining(deadline),
-                    )
-                    sources.append((reference, owner))
             plan = self.session.sql(
-                statement, files=files, tables=tables, sources=sources, batches=batches, spill=spill,
+                statement, files=files, tables=tables, sources=sources,
+                batches=batches, ranges=ranges, spill=spill,
             )
             state.key, state.plan = key, plan
             return plan
@@ -533,7 +541,7 @@ class NativeBackend:
         try:
             resources = native_resources(self.module, allocation)
             output = request.get("requested_output", "collect").strip().lower().replace("-", "_")
-            plan = self._plan(dict(request, requested_output=output), allocation, deadline, resources=resources)
+            plan = self._plan(dict(request, requested_output=output), allocation, resources=resources)
             if output == "collect":
                 result = plan.collect(resources=resources, timeout=_remaining(deadline))
                 envelope = execution_envelope(result.report, result=result)
@@ -725,7 +733,7 @@ class NativeBatchIterator:
                 if self._backend.timeout is not None:
                     self._deadline = time.monotonic() + self._backend.timeout
                 resources = native_resources(self._backend.module, self._allocation)
-                plan = self._backend._plan(self._request, self._allocation, self._deadline, resources=resources)
+                plan = self._backend._plan(self._request, self._allocation, resources=resources)
                 stream_options = dict(
                     resources=resources,
                     timeout=_remaining(self._deadline),

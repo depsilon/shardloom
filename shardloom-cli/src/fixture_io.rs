@@ -449,18 +449,7 @@ mod tests {
     use super::*;
     use std::fmt::Write as _;
 
-    fn test_workspace(label: &str) -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-fixture-{label}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
+    use crate::test_dir::TestDir;
 
     #[test]
     fn fixed_fixture_workspace_competes_for_credit_and_reports_an_estimate() {
@@ -552,16 +541,13 @@ mod tests {
     #[test]
     fn denied_extent_precedes_file_open_and_retained_buffers_share_credit() {
         let pool = LiveMemoryPool::new(3).unwrap();
-        let absent =
-            std::env::temp_dir().join(format!("shardloom-fixture-unopened-{}", std::process::id()));
+        let root = TestDir::new("fixture-buffer-credit");
+        let absent = root.join("unopened");
         let error = read_bytes(&absent, None, 4, &pool).unwrap_err();
         assert!(error.to_string().contains("memory reservation denied"));
         assert_eq!(pool.snapshot().reserved_bytes, 0);
 
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-fixture-buffer-credit-{}",
-            std::process::id()
-        ));
+        let path = root.join("input");
         fs::write(&path, b"abcdef").unwrap();
         let bytes = read_bytes(&path, Some((1, 3)), 6, &pool).unwrap();
         assert_eq!(bytes.value(), b"bcd");
@@ -573,16 +559,13 @@ mod tests {
             read_bytes(&path, Some((4, 1)), 6, &pool).unwrap().value(),
             b"e"
         );
-        fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn size_changes_and_invalid_text_return_all_credit() {
         let pool = LiveMemoryPool::new(16).unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-fixture-buffer-shape-{}",
-            std::process::id()
-        ));
+        let root = TestDir::new("fixture-buffer-shape");
+        let path = root.join("input");
         fs::write(&path, b"abcd").unwrap();
         for old_size in [2, 6] {
             assert!(read_bytes(&path, None, old_size, &pool).is_err());
@@ -591,12 +574,11 @@ mod tests {
         fs::write(&path, [0xff]).unwrap();
         assert!(read_utf8(&path, 16, "fixture", &pool).is_err());
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn write_rejects_foreign_payload_before_filesystem_effects() {
-        let root = test_workspace("foreign-write");
+        let root = TestDir::new("foreign-write");
         let sentinel = root.join("sentinel.bin");
         fs::write(&sentinel, b"preserve me").unwrap();
         let absent = root.join("not-created").join("output.bin");
@@ -633,12 +615,11 @@ mod tests {
         assert_eq!(writer_pool.snapshot().reserved_bytes, 0);
         drop(payload);
         assert_eq!(payload_pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn write_rejects_vec_and_string_capacity_beyond_their_leases() {
-        let root = test_workspace("under-reserved-write");
+        let root = TestDir::new("under-reserved-write");
         let sentinel = root.join("sentinel.txt");
         fs::write(&sentinel, b"preserve me").unwrap();
         let pool = LiveMemoryPool::new(128 << 10).unwrap();
@@ -693,12 +674,11 @@ mod tests {
         assert_eq!(pool.snapshot().reserved_bytes, 4);
         drop(text);
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn write_staging_competes_with_retained_credit_and_static_text_is_unowned() {
-        let root = test_workspace("write-credit");
+        let root = TestDir::new("write-credit");
         let target = root.join("payload.bin");
         fs::write(&target, b"original").unwrap();
         let payload_bytes = b"exact payload";
@@ -749,7 +729,6 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read(&static_target).unwrap(), b"static fixture");
         assert_eq!(static_pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

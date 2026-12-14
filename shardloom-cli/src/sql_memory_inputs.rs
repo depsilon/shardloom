@@ -70,9 +70,32 @@ fn first_clause(statement: &str, keywords: &[&str]) -> Result<usize, ShardLoomEr
     Ok(end)
 }
 
+const SERIES: [(&str, bool); 2] = [("range", false), ("generate_series", true)];
+
+/// Exact SQL arguments after resolving the implicit step and function spelling.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Series {
+    start: i64,
+    end: i64,
+    step: i64,
+    inclusive: bool,
+}
+
+impl From<Series> for MemoryInput {
+    fn from(series: Series) -> Self {
+        Self::Range {
+            start: series.start,
+            end: series.end,
+            step: series.step,
+            column: "value".into(),
+            inclusive: series.inclusive,
+        }
+    }
+}
+
 pub(super) fn parse_range(raw: &str) -> Result<Option<MemoryInput>, ShardLoomError> {
     let raw = raw.trim();
-    for (name, inclusive) in [("range", false), ("generate_series", true)] {
+    for (name, inclusive) in SERIES {
         if !raw
             .get(..name.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
@@ -83,31 +106,67 @@ pub(super) fn parse_range(raw: &str) -> Result<Option<MemoryInput>, ShardLoomErr
         let args = raw[name.len()..].trim();
         if !args.starts_with('(') || matching_closing_parenthesis(args, 0)? != Some(args.len() - 1)
         {
-            return Err(unsupported_sql_error(
-                "range requires one parenthesized start, end and optional step",
-            ));
+            return Err(unsupported_sql_error(&format!(
+                "{name} requires one parenthesized start, end and optional step"
+            )));
         }
         let args = split_sql_csv(&args[1..args.len() - 1])?;
-        if !(2..=3).contains(&args.len()) {
-            return Err(unsupported_sql_error(
-                "range requires start, end and optional step",
-            ));
-        }
-        let integer = |raw: &str| {
-            raw.parse::<i64>()
-                .map_err(|_| unsupported_sql_error("range arguments must be int64 literals"))
-        };
-        let input = MemoryInput::Range {
-            start: integer(&args[0])?,
-            end: integer(&args[1])?,
-            step: args.get(2).map_or(Ok(1), |step| integer(step))?,
-            column: "value".into(),
-            inclusive,
-        };
-        input.validate()?;
-        return Ok(Some(input));
+        return range_input(name, inclusive, &args, |raw| raw.parse().ok())
+            .map(|series| Some(series.into()));
     }
     Ok(None)
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(super) fn range_function(name: &str) -> Option<(&'static str, bool)> {
+    SERIES
+        .into_iter()
+        .find(|(n, _)| name.eq_ignore_ascii_case(n))
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(super) fn bound_range(
+    function: &str,
+    args: &[shardloom_plan::sql_binder::LogicalTableArg],
+) -> Result<Series, ShardLoomError> {
+    use shardloom_plan::sql_binder::{LogicalExpr, LogicalTableArg};
+
+    let (name, inclusive) = range_function(function)
+        .ok_or_else(|| unsupported_sql_error("unrecognized native range function"))?;
+    range_input(name, inclusive, args, |arg| {
+        if let LogicalTableArg::Expr(expr) = arg
+            && let LogicalExpr::Literal(ScalarValue::Int64(value)) = expr.as_ref()
+        {
+            Some(*value)
+        } else {
+            None
+        }
+    })
+}
+
+fn range_input<T>(
+    name: &str,
+    inclusive: bool,
+    args: &[T],
+    integer: impl Fn(&T) -> Option<i64>,
+) -> Result<Series, ShardLoomError> {
+    if !(2..=3).contains(&args.len()) {
+        return Err(unsupported_sql_error(&format!(
+            "{name} requires start, end and optional step"
+        )));
+    }
+    let literal = |arg: &T| {
+        integer(arg).ok_or_else(|| {
+            unsupported_sql_error(&format!("{name} arguments must be int64 literals"))
+        })
+    };
+    // The ordinary memory leaf validates the bounds and owns the identity.
+    Ok(Series {
+        start: literal(&args[0])?,
+        end: literal(&args[1])?,
+        step: args.get(2).map_or(Ok(1), literal)?,
+        inclusive,
+    })
 }
 
 fn parse_values(raw: &str) -> Result<MemoryInput, ShardLoomError> {

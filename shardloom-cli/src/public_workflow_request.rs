@@ -5,9 +5,8 @@ use super::{
     DatasetUri, NativeOperatorOptions, NativeVortexOperationFamily, PublicVortexPrimitive,
     PublicWorkflowRouteRequest, ResourceArguments, ShardLoomError, SourceBindings,
     cli_unknown_arg_error, infer_native_vortex_sql_payload, is_local_file_format,
-    is_summary_identifier, normalized_vortex_primitive, parse_public_source_bindings,
-    positive_usize_arg, requested_writer, spill, sql_local_source_runtime, sql_string_literal,
-    vortex_primitive_execution,
+    normalized_vortex_primitive, parse_public_source_bindings, positive_usize_arg,
+    requested_writer, spill, sql_local_source_runtime, vortex_primitive_execution,
 };
 
 impl PublicWorkflowRouteRequest {
@@ -235,18 +234,19 @@ impl PublicWorkflowRouteRequest {
             .as_ref()
             .and_then(|sql| sql.syntax().single_source.as_ref())
             .ok_or_else(invalid)?;
+        let Some((uri, binding)) = self.source_bindings.first_key_value() else {
+            return Err(invalid());
+        };
         if self.source_bindings.len() != 1
-            || self
-                .input_uri
-                .as_ref()
-                .is_some_and(|uri| uri != &shape.source_ref)
+            || self.input_uri.as_ref().is_some_and(|input| input != uri)
+            || !super::declared_sql_source_matches(
+                &shape.source_ref,
+                shape.source_is_identifier,
+                uri,
+            )
         {
             return Err(invalid());
         }
-        let binding = self
-            .source_bindings
-            .get(&shape.source_ref)
-            .ok_or_else(invalid)?;
         if self
             .input_format
             .as_ref()
@@ -258,7 +258,7 @@ impl PublicWorkflowRouteRequest {
         {
             return Err(invalid());
         }
-        self.input_uri = Some(shape.source_ref.clone());
+        self.input_uri = Some(uri.clone());
         self.input_format = Some(binding.input_format.clone());
         self.source_schema.clone_from(&binding.source_schema);
         Ok(())
@@ -439,6 +439,14 @@ impl PublicWorkflowRouteRequest {
     }
 
     pub(super) fn infer_defaults(&mut self) {
+        // The explicit input scope is complete now. Bind it before any
+        // operation hints inspect the statement. No text substitution.
+        #[cfg(all(feature = "vortex-local-primitives", unix))]
+        if let Some(statement) = &self.sql_statement
+            && (self.input_uri.is_some() || !self.source_bindings.is_empty())
+        {
+            statement.bind_request(self);
+        }
         if self.sql_statement.is_none() && self.plan_summary.is_none() {
             self.plan_summary = Some(format!("{} workflow", self.surface));
         }
@@ -471,7 +479,6 @@ impl PublicWorkflowRouteRequest {
                     .or_else(|| infer_input_format_from_ref(uri).map(str::to_string))
             });
         }
-        self.bind_single_source_alias();
     }
 
     pub(super) fn infer_bounded(&mut self) {
@@ -489,36 +496,28 @@ impl PublicWorkflowRouteRequest {
         }
     }
 
-    /// Preserve the native single --input shorthand for an unquoted SQL table
-    /// name. Bind before selection so compatibility and extended-type providers
-    /// receive the same exact source; explicit binding maps remain authoritative.
-    fn bind_single_source_alias(&mut self) {
-        if !self.source_bindings.is_empty()
-            || self.native_vortex_right_input.is_some()
-            || !self
-                .input_format
-                .as_deref()
-                .is_some_and(|format| format == "vortex" || is_local_file_format(format))
-        {
-            return;
-        }
-        let (Some(input), Some(statement)) =
-            (self.input_uri.as_deref(), self.sql_statement.as_ref())
-        else {
-            return;
-        };
-        let [source] = statement.syntax().sources.as_slice() else {
-            return;
-        };
-        if source.quoted
-            || !is_summary_identifier(&source.value)
-            || statement.syntax().single_source.is_none()
-        {
-            return;
-        }
-        let mut rebound = statement.to_string();
-        rebound.replace_range(source.start..source.end, &sql_string_literal(input));
-        self.sql_statement = Some(rebound.into());
+    /// Only a single explicit --input may stand for an arbitrary ordinary
+    /// table name. An explicit registry always requires a real name match.
+    pub(super) fn single_input_shorthand(&self) -> Option<&str> {
+        let uri = self.input_uri.as_deref()?;
+        let format = self
+            .input_format
+            .as_deref()
+            .or_else(|| infer_input_format_from_ref(uri))?;
+        (self.source_bindings.is_empty()
+            && self.native_vortex_right_input.is_none()
+            && (format == "vortex" || is_local_file_format(format)))
+        .then_some(uri)
+    }
+
+    pub(super) fn matches_sql_source(&self, name: &str, identifier: bool, uri: &str) -> bool {
+        super::declared_sql_source_matches(name, identifier, uri)
+            || identifier
+                && self.single_input_shorthand() == Some(uri)
+                && self
+                    .sql_statement
+                    .as_ref()
+                    .is_some_and(|sql| super::single_sql_identifier(sql.syntax(), name))
     }
 }
 

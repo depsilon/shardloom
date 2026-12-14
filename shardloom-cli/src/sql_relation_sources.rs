@@ -92,6 +92,11 @@ pub(crate) struct ParsedRelationLeaf {
     pub(crate) memory_input: Option<crate::native_memory_input::MemoryInput>,
 }
 
+#[cfg(all(test, feature = "vortex-local-primitives", unix))]
+std::thread_local! {
+    pub(super) static MEMORY_IDENTITIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ParsedRelationLeaf {
     pub(super) fn parse(raw: &str) -> Result<Self, ShardLoomError> {
         if raw.trim_start().starts_with(':') {
@@ -111,6 +116,8 @@ impl ParsedRelationLeaf {
     ) -> Result<Self, ShardLoomError> {
         use sha2::{Digest as _, Sha256};
         input.validate()?;
+        #[cfg(all(test, feature = "vortex-local-primitives", unix))]
+        MEMORY_IDENTITIES.set(MEMORY_IDENTITIES.get() + 1);
         let declaration = serde_json::to_vec(&input)
             .map_err(|error| unsupported_sql_error(&error.to_string()))?;
         let mut uri = String::from("memory://sql-input/");

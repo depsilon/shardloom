@@ -120,6 +120,33 @@ fn unbounded_non_associative_arithmetic_is_rejected_during_binding() {
 }
 
 #[test]
+fn execution_binding_avoids_inspection_work_and_keeps_the_same_tree() {
+    let sql = "  WITH t AS (SELECT id FROM orders WHERE id > :n)
+               SELECT a.id FROM t AS a JOIN t AS b ON a.id = b.id
+               WHERE EXISTS (SELECT id FROM 'orders' AS c WHERE c.id = a.id);  ";
+    let mut route = SqlRoutingSyntax::default();
+    SOURCE_SUMMARY_VISITS.set(0);
+    let (bound, syntax) = bind_sql_declaration(sql, Some(&mut route)).unwrap();
+    assert_eq!(SOURCE_SUMMARY_VISITS.get(), 0);
+    assert!(std::ptr::eq(
+        bound.normalized_sql,
+        sql.trim().trim_end_matches(';')
+    ));
+
+    let (plan, public_syntax) = bind_sql_with_syntax(sql).unwrap();
+    assert!(SOURCE_SUMMARY_VISITS.get() >= 4);
+    assert_eq!(syntax, public_syntax);
+    assert_eq!(BoundSqlPlan::from(bound), plan);
+    assert_eq!(
+        plan.source_refs
+            .iter()
+            .map(|r| (r.reference.as_str(), r.quoted_path))
+            .collect::<Vec<_>>(),
+        [("orders", false), ("t", false), ("orders", true)]
+    );
+}
+
+#[test]
 fn route_syntax_reuses_ast_offsets_and_never_survives_rejection() {
     let mut route = SqlRoutingSyntax::default();
     for (sql, sources, limit) in [
@@ -310,6 +337,84 @@ fn binds_single_source_filter_aggregate_sort_limit_and_native_document() {
             .iter()
             .any(|n| n.kind == NativePlanNodeKind::Limit)
     );
+}
+
+#[test]
+fn native_v1_records_unrepresentable_operators_without_inventing_scans() {
+    use crate::plan_ir::PlanPortabilityReport;
+
+    for (sql, label, scans) in [
+        (
+            "SELECT id FROM a UNION ALL SELECT id FROM b",
+            "set:Union:distinct=false",
+            2,
+        ),
+        (
+            "SELECT id FROM a INTERSECT SELECT id FROM b",
+            "set:Intersect:distinct=true",
+            2,
+        ),
+        (
+            "SELECT id FROM a EXCEPT SELECT id FROM b",
+            "set:Except:distinct=true",
+            2,
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY id) AS n FROM a",
+            "window:specs=1",
+            1,
+        ),
+    ] {
+        let bound = bind_sql(sql).unwrap();
+        let doc = bound
+            .to_native_plan_document(PlanId::new("sql.unsupported").unwrap())
+            .unwrap();
+        let restored =
+            NativePlanDocument::from_native_serialized(&doc.to_native_serialized()).unwrap();
+        for mut document in [doc, restored] {
+            assert_eq!(
+                document
+                    .nodes
+                    .iter()
+                    .filter(|node| node.kind == NativePlanNodeKind::Scan)
+                    .count(),
+                scans,
+                "{sql}"
+            );
+            let node = document
+                .nodes
+                .iter()
+                .find(|node| node.label == label)
+                .expect("operator label");
+            assert_eq!(node.kind, NativePlanNodeKind::Unsupported, "{sql}");
+            let proof = PlanPortabilityReport::native_skeleton(&document);
+            assert_eq!(
+                proof.unsupported_nodes,
+                [format!("{}:unsupported", node.id.as_str())]
+            );
+            assert!(
+                !proof.runtime_execution
+                    && !proof.fallback_attempted
+                    && !proof.fallback_execution_allowed
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    document.validation.status,
+                    PlanValidationStatus::Unsupported
+                );
+                assert_eq!(document.validation.diagnostics.len(), 1);
+                assert!(document.has_errors());
+                assert!(!document.validation.fallback_execution_allowed);
+                document.validate_skeleton();
+            }
+            document
+                .nodes
+                .retain(|node| node.kind != NativePlanNodeKind::Unsupported);
+            document.validate_skeleton();
+            assert_eq!(document.validation.status, PlanValidationStatus::Valid);
+            assert!(!document.has_errors());
+        }
+    }
 }
 
 #[test]

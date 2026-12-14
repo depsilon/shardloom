@@ -2,6 +2,8 @@
 
 #![cfg(feature = "vortex-local-primitives")]
 
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use shardloom_core::{DatasetUri, ExecutionResourceOrigin, ExecutionResources};
 use shardloom_plan::ProjectionRequest;
 use shardloom_vortex::{
@@ -12,6 +14,7 @@ use shardloom_vortex::{
     execute_vortex_local_primitive_with_policy,
 };
 use std::{path::PathBuf, process::Command};
+use test_dir::TestDir;
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -73,11 +76,7 @@ fn non_unix_primitives_refuse_before_existing_or_missing_source_access() {
     ignore = "requires the non-Unix runtime branch; executed by Windows CI"
 )]
 fn non_unix_writer_refusal_preserves_existing_destination_and_creates_nothing() {
-    let directory = std::env::temp_dir().join(format!(
-        "shardloom-non-unix-admission-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&directory).unwrap();
+    let directory = TestDir::new("non-unix-admission");
     let existing = directory.join("existing.output");
     std::fs::write(&existing, b"caller-owned contents").unwrap();
     let missing = directory.join("absent-parent/new.output");
@@ -111,7 +110,6 @@ fn non_unix_writer_refusal_preserves_existing_destination_and_creates_nothing() 
     }
     assert_eq!(std::fs::read(existing).unwrap(), b"caller-owned contents");
     assert!(!missing.parent().unwrap().exists());
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

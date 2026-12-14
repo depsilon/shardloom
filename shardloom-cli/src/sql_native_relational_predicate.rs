@@ -226,7 +226,7 @@ impl Inner<'_> {
         }
         let mut sources = std::collections::BTreeMap::new();
         for leaf in leaves {
-            let source = declaration.sources.get(&leaf).ok_or_else(|| {
+            let source = declaration.source(&leaf).ok_or_else(|| {
                 unsupported_sql_error("dynamic subquery referenced an undeclared source")
             })?;
             for uri in source.uris.iter() {

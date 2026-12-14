@@ -103,9 +103,20 @@ fn inspect_sql_json(py: Python<'_>, sql: &str) -> PyResult<String> {
         .map_err(native_error)
 }
 
+fn native_error(error: shardloom_core::ShardLoomError) -> PyErr {
+    native_error_with(error, shardloom_core::ShardLoomError::to_diagnostic)
+}
+
+fn sql_admission_error(error: shardloom_core::ShardLoomError) -> PyErr {
+    native_error_with(error, shardloom_runtime::native::sql_admission_diagnostic)
+}
+
 // Result::map_err transfers the owned native failure into Python diagnostics.
 #[allow(clippy::needless_pass_by_value)]
-fn native_error(error: shardloom_core::ShardLoomError) -> PyErr {
+fn native_error_with(
+    error: shardloom_core::ShardLoomError,
+    diagnostic: fn(&shardloom_core::ShardLoomError) -> shardloom_core::Diagnostic,
+) -> PyErr {
     Python::attach(|py| {
         use std::error::Error as _;
         if let Some(original) = error
@@ -121,7 +132,7 @@ fn native_error(error: shardloom_core::ShardLoomError) -> PyErr {
             });
             return original.clone_ref(py);
         }
-        let diagnostic = error.to_diagnostic();
+        let diagnostic = diagnostic(&error);
         let message = format!("{}: {error}", diagnostic.code.as_str());
         let exception = if diagnostic.code == shardloom_core::DiagnosticCode::ConfigurationError {
             pyo3::exceptions::PyValueError::new_err(message)

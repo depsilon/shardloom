@@ -1,11 +1,11 @@
 //! Public SQL uses the same retained native relational plan for collect and sinks.
 
 use super::{
-    CommandStatus, Diagnostic, DiagnosticCode, ExitCode, OutputFormat, PublicWorkflowRoutePlan,
-    PublicWorkflowRouteRequest, ShardLoomError, WorkflowAction, admitted_route,
-    append_native_result_schema_fields, blocked_route, emit, emit_error,
-    execution_attachment_fields, is_write_request, native_vortex_materializing_policy,
-    sql_local_source_runtime::native_relational, vortex_primitive_execution,
+    CommandStatus, ExitCode, OutputFormat, PublicWorkflowRoutePlan, PublicWorkflowRouteRequest,
+    ShardLoomError, WorkflowAction, admitted_route, append_native_result_schema_fields,
+    blocked_route, emit, emit_error, execution_attachment_fields, is_write_request,
+    native_vortex_materializing_policy, sql_local_source_runtime::native_relational,
+    vortex_primitive_execution,
 };
 #[cfg(feature = "vortex-write")]
 use super::{
@@ -100,7 +100,7 @@ pub(super) fn route(
     }
     let kinds = match sources::declared_source_kinds(request) {
         Ok(kinds) => kinds,
-        Err(error) => return Some(denied(&error.to_string())),
+        Err(error) => return Some(denied_error(&error)),
     };
     Some(route_for_sources(request, kinds))
 }
@@ -176,15 +176,14 @@ fn route_for_sources(
 }
 
 fn denied(reason: &str) -> PublicWorkflowRoutePlan {
+    denied_error(&ShardLoomError::NotImplemented(reason.into()))
+}
+
+fn denied_error(error: &ShardLoomError) -> PublicWorkflowRoutePlan {
     blocked_route(
         "cg21.route.native_relational_not_admitted",
         "native relational SQL is not admitted",
-        Diagnostic::unsupported(
-            DiagnosticCode::UnsupportedSql,
-            "public_workflow_route.sql_statement",
-            reason.to_owned(),
-            Some("use an admitted local native SQL shape and materialization policy; no fallback execution is available".into()),
-        ),
+        crate::native::sql_admission_diagnostic(error),
     )
 }
 

@@ -283,15 +283,7 @@ fn worker_reuses_aggregate_lowering_with_complete_fresh_scalar_and_grouped_value
 
 #[test]
 fn worker_aggregate_source_replacement_fails_once_before_explicit_reprepare() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-aggregate-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker-aggregate");
     let path = root.join("source.vortex");
     std::fs::copy(fixture(), &path).unwrap();
     let mut worker = Worker::new();
@@ -318,7 +310,6 @@ fn worker_aggregate_source_replacement_fails_once_before_explicit_reprepare() {
         true,
     );
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -381,15 +372,7 @@ fn worker_reuses_transformed_aggregate_and_rebinds_changed_requests() {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_true_empty_source_aggregate_reuses_only_preparation_and_invalidates_changed_source() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-aggregate-empty-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker-aggregate-empty");
     let source = root.join("empty.vortex");
     write_empty_source(&root, &source);
     let mut worker = Worker::new();
@@ -429,7 +412,6 @@ fn worker_true_empty_source_aggregate_reuses_only_preparation_and_invalidates_ch
         true,
     );
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
@@ -464,15 +446,7 @@ fn write_empty_source(root: &Path, source: &Path) {
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[test]
 fn worker_reuses_noninteger_aggregate_with_complete_fresh_results() {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "shardloom-worker-aggregate-schema-{}-{stamp}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = TestDir::new("worker-aggregate-schema");
     let jsonl = root.join("input.jsonl");
     let source = root.join("source.vortex");
     std::fs::write(&jsonl, "{\"text_key\":\"a\",\"amount\":1.5}\n{\"text_key\":\"b\",\"amount\":2.0}\n{\"text_key\":\"a\",\"amount\":3.5}\n").unwrap();
@@ -508,5 +482,4 @@ fn worker_reuses_noninteger_aggregate_with_complete_fresh_results() {
         );
     }
     drop(worker);
-    std::fs::remove_dir_all(root).unwrap();
 }

@@ -396,6 +396,31 @@ pub enum LogicalRelation {
     },
 }
 
+/// An admitted statement borrows its spelling only while names are being
+/// resolved. Native declarations walk the tree with their lexical bindings.
+/// Convert to [`BoundSqlPlan`] to retain the text and inspect source spellings.
+#[derive(Debug)]
+pub struct BoundSqlDeclaration<'sql> {
+    pub normalized_sql: &'sql str,
+    pub root: LogicalRelation,
+    pub named_parameters: BTreeSet<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl From<BoundSqlDeclaration<'_>> for BoundSqlPlan {
+    fn from(declaration: BoundSqlDeclaration<'_>) -> Self {
+        let mut source_refs = Vec::new();
+        collect_bound_sources(&declaration.root, &mut source_refs);
+        Self {
+            normalized_sql: declaration.normalized_sql.to_owned(),
+            root: declaration.root,
+            named_parameters: declaration.named_parameters,
+            source_refs,
+            diagnostics: declaration.diagnostics,
+        }
+    }
+}
+
 /// Complete AST-bound logical plan and diagnostics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundSqlPlan {
@@ -409,6 +434,8 @@ pub struct BoundSqlPlan {
 impl BoundSqlPlan {
     /// Emits a `NativePlanDocument` (`PlanLayer::Logical`) summarizing the
     /// bound relational DAG with explicit no-fallback posture.
+    /// Native plan v1 has no set or window node kinds. Keep their labels and
+    /// report that representation limit independently of SQL execution.
     ///
     /// # Errors
     /// Returns [`ShardLoomError::InvalidOperation`] if any generated node id
@@ -481,7 +508,7 @@ fn emit_plan_nodes(
             push_node(
                 doc,
                 next_id,
-                NativePlanNodeKind::Projection,
+                NativePlanNodeKind::Unsupported,
                 format!("window:specs={}", windows.len()),
             )
         }
@@ -580,22 +607,11 @@ fn emit_binary_plan_node(
             push_node(
                 doc,
                 next_id,
-                NativePlanNodeKind::Union_label_compat(),
+                NativePlanNodeKind::Unsupported,
                 format!("set:{op:?}:distinct={distinct}"),
             )
         }
         _ => unreachable!("non-binary variant dispatched to emit_binary_plan_node"),
-    }
-}
-
-trait PlanNodeKindExt {
-    #[allow(non_snake_case)]
-    fn Union_label_compat() -> Self;
-}
-
-impl PlanNodeKindExt for NativePlanNodeKind {
-    fn Union_label_compat() -> Self {
-        Self::Scan
     }
 }
 
@@ -1959,8 +1975,21 @@ pub fn bind_sql_with_syntax(
 /// Reports the same syntax and policy errors as [`bind_sql_authoritative`].
 pub fn bind_sql_for_route(
     raw: &str,
-    mut route: Option<&mut SqlRoutingSyntax>,
+    route: Option<&mut SqlRoutingSyntax>,
 ) -> std::result::Result<(BoundSqlPlan, SqlProjectionSyntax), SqlBindErrorKind> {
+    let (declaration, syntax) = bind_sql_declaration(raw, route)?;
+    Ok((declaration.into(), syntax))
+}
+
+/// Bind an executable declaration through the same parser as [`bind_sql_for_route`].
+/// No unscoped source summary is needed to resolve a lexical binding.
+///
+/// # Errors
+/// Reports the same syntax and policy errors as [`bind_sql_authoritative`].
+pub fn bind_sql_declaration<'sql>(
+    raw: &'sql str,
+    mut route: Option<&mut SqlRoutingSyntax>,
+) -> std::result::Result<(BoundSqlDeclaration<'sql>, SqlProjectionSyntax), SqlBindErrorKind> {
     if let Some(route) = route.as_deref_mut() {
         *route = SqlRoutingSyntax::default();
     }
@@ -2010,8 +2039,6 @@ pub fn bind_sql_for_route(
     if !modifiers.tolerances.is_empty() {
         apply_asof_modifiers(&mut root, &modifiers, &mut 0);
     }
-    let mut source_refs = Vec::new();
-    collect_bound_sources(&root, &mut source_refs);
     if !context.projections.positional_names {
         for location in context.reduction_locations {
             let start = index.byte_offset(location).ok_or_else(|| {
@@ -2023,11 +2050,10 @@ pub fn bind_sql_for_route(
         }
     }
     Ok((
-        BoundSqlPlan {
-            normalized_sql: trimmed.to_string(),
+        BoundSqlDeclaration {
+            normalized_sql: trimmed,
             root,
             named_parameters,
-            source_refs,
             diagnostics,
         },
         context.projections,
@@ -2122,7 +2148,14 @@ fn apply_asof_modifiers(rel: &mut LogicalRelation, mods: &StatementModifiers, cu
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static SOURCE_SUMMARY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn collect_bound_sources(rel: &LogicalRelation, out: &mut Vec<SqlSourceRef>) {
+    #[cfg(test)]
+    SOURCE_SUMMARY_VISITS.set(SOURCE_SUMMARY_VISITS.get() + 1);
     match rel {
         LogicalRelation::Source {
             reference,
@@ -2264,6 +2297,9 @@ pub(crate) fn decode_wildcard_qualifier(name: &ast::ObjectName) -> Result<String
 }
 
 pub(crate) fn decode_object_name_value(name: &ast::ObjectName) -> String {
+    if let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() {
+        return ident.value.clone();
+    }
     name.0
         .iter()
         .map(|part| {
@@ -2286,8 +2322,11 @@ pub(crate) fn bind_ast_query(
         || !query.pipe_operators.is_empty()
     {
         let msg = "unsupported query-level modifier clause (FOR/LOCKS/SETTINGS/FORMAT/PIPE)";
-        diagnostics.push(expr::unsupported_diag("sql.query_modifier", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(
+            diagnostics,
+            "sql.query_modifier",
+            msg,
+        ));
     }
     let (mut plan, named_windows, select_handled_order) = match query.body.as_ref() {
         SetExpr::Select(select) => {
@@ -2350,8 +2389,7 @@ fn bind_order_by_keys(
 ) -> Result<Vec<LogicalSortKey>> {
     if order_by.interpolate.is_some() {
         let msg = "ORDER BY INTERPOLATE is not admitted";
-        diagnostics.push(expr::unsupported_diag("sql.order_by", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.order_by", msg));
     }
     let mut keys = match &order_by.kind {
         OrderByKind::Expressions(exprs) => exprs
@@ -2360,8 +2398,11 @@ fn bind_order_by_keys(
             .collect::<Result<Vec<_>>>()?,
         OrderByKind::All(_) => {
             let msg = "ORDER BY ALL is not admitted; list explicit ordering columns";
-            diagnostics.push(expr::unsupported_diag("sql.all_modifier", msg));
-            return Err(unsupported_sql_error(msg));
+            return Err(unavailable_sql_feature(
+                diagnostics,
+                "sql.all_modifier",
+                msg,
+            ));
         }
     };
     for key in &mut keys {
@@ -2431,8 +2472,7 @@ fn bind_limit_and_fetch(
         }) => {
             if !limit_by.is_empty() {
                 let msg = "LIMIT BY is not admitted";
-                diagnostics.push(expr::unsupported_diag("sql.limit_by", msg));
-                return Err(unsupported_sql_error(msg));
+                return Err(unavailable_sql_feature(diagnostics, "sql.limit_by", msg));
             }
             (
                 limit
@@ -2454,8 +2494,7 @@ fn bind_limit_and_fetch(
     if let Some(fetch) = &query.fetch {
         if fetch.with_ties || fetch.percent {
             let msg = "FETCH WITH TIES and FETCH PERCENT are not admitted; use FETCH FIRST <n> ROWS ONLY or LIMIT";
-            diagnostics.push(expr::unsupported_diag("sql.fetch", msg));
-            return Err(unsupported_sql_error(msg));
+            return Err(unavailable_sql_feature(diagnostics, "sql.fetch", msg));
         }
         if limit_expr.is_some() {
             return Err(unsupported_sql_error(
@@ -2510,8 +2549,11 @@ fn bind_set_expr(
                 SetOperator::Except => LogicalSetOp::Except,
                 SetOperator::Minus => {
                     let msg = "MINUS is not admitted; use EXCEPT";
-                    diagnostics.push(expr::unsupported_diag("sql.set_operation", msg));
-                    return Err(unsupported_sql_error(msg));
+                    return Err(unavailable_sql_feature(
+                        diagnostics,
+                        "sql.set_operation",
+                        msg,
+                    ));
                 }
             };
             let distinct = match set_quantifier {
@@ -2521,8 +2563,11 @@ fn bind_set_expr(
                 | SetQuantifier::AllByName
                 | SetQuantifier::DistinctByName => {
                     let msg = "set operations with BY NAME alignment are not admitted; align projected columns explicitly";
-                    diagnostics.push(expr::unsupported_diag("sql.set_operation", msg));
-                    return Err(unsupported_sql_error(msg));
+                    return Err(unavailable_sql_feature(
+                        diagnostics,
+                        "sql.set_operation",
+                        msg,
+                    ));
                 }
             };
             Ok((
@@ -2546,13 +2591,11 @@ fn bind_set_expr(
 fn validate_select_modifiers(select: &Select, diagnostics: &mut Vec<Diagnostic>) -> Result<()> {
     if select.qualify.is_some() {
         let msg = "SQL QUALIFY predicates are not admitted; filter window outputs with an enclosing subquery or CTE WHERE clause";
-        diagnostics.push(expr::unsupported_diag("sql.qualify", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.qualify", msg));
     }
     if matches!(select.distinct, Some(ast::Distinct::On(_))) {
         let msg = "SELECT DISTINCT ON is not admitted";
-        diagnostics.push(expr::unsupported_diag("sql.distinct_on", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.distinct_on", msg));
     }
     if select.top.is_some()
         || select.into.is_some()
@@ -2564,8 +2607,11 @@ fn validate_select_modifiers(select: &Select, diagnostics: &mut Vec<Diagnostic>)
         || !select.connect_by.is_empty()
     {
         let msg = "unsupported SELECT modifier clause (TOP/INTO/PREWHERE/LATERAL/CLUSTER/DISTRIBUTE/SORT BY/CONNECT BY)";
-        diagnostics.push(expr::unsupported_diag("sql.select_modifier", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(
+            diagnostics,
+            "sql.select_modifier",
+            msg,
+        ));
     }
     Ok(())
 }
@@ -2582,8 +2628,7 @@ pub(crate) fn validate_wildcard_options(
         || opts.opt_alias.is_some()
     {
         let msg = "unsupported SQL wildcard modifiers; use a single unqualified * EXCLUDE (...) or * RENAME (...) projection";
-        diagnostics.push(expr::unsupported_diag("sql.wildcard", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.wildcard", msg));
     }
     Ok(())
 }
@@ -2811,8 +2856,7 @@ fn bind_select(
             || !aggregates.is_empty())
     {
         let msg = "wildcard edits require a single non-aggregate projection";
-        diagnostics.push(expr::unsupported_diag("sql.wildcard", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.wildcard", msg));
     }
     if !group_by.is_empty() || grouping_sets.is_some() || having.is_some() || !aggregates.is_empty()
     {
@@ -2946,11 +2990,23 @@ fn bind_simple_table_alias(
     };
     if !a.columns.is_empty() || a.at.is_some() {
         let msg = "table alias column lists `AS t(c1, ...)` and `AT` modifiers are not admitted; alias columns in SELECT";
-        diagnostics.push(expr::unsupported_diag("sql.table_alias", msg));
-        return Err(unsupported_sql_error(msg));
+        return Err(unavailable_sql_feature(diagnostics, "sql.table_alias", msg));
     }
     context.projections.positional_names |= !a.explicit;
     Ok(Some(a.name.value.clone()))
+}
+
+fn bind_table_source(name: &ast::ObjectName, alias: Option<String>) -> LogicalRelation {
+    let quoted_path = name
+        .0
+        .first()
+        .and_then(ObjectNamePart::as_ident)
+        .is_some_and(|ident| ident.quote_style == Some('\''));
+    LogicalRelation::Source {
+        reference: decode_object_name_value(name),
+        quoted_path,
+        alias,
+    }
 }
 
 fn bind_table_factor(
@@ -2982,15 +3038,21 @@ fn bind_table_factor(
                 || inheritance.is_some()
             {
                 let msg = "unsupported FROM table modifier (TABLESAMPLE/VERSION/WITH ORDINALITY/PARTITION/HINTS/ONLY)";
-                diagnostics.push(expr::unsupported_diag("sql.table_modifier", msg));
-                return Err(unsupported_sql_error(msg));
+                return Err(unavailable_sql_feature(
+                    diagnostics,
+                    "sql.table_modifier",
+                    msg,
+                ));
             }
             let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics, context)?;
             if let Some(tf_args) = args {
                 if tf_args.settings.is_some() {
                     let msg = "table function SETTINGS clause is not admitted";
-                    diagnostics.push(expr::unsupported_diag("sql.table_modifier", msg));
-                    return Err(unsupported_sql_error(msg));
+                    return Err(unavailable_sql_feature(
+                        diagnostics,
+                        "sql.table_modifier",
+                        msg,
+                    ));
                 }
                 let mut bound_args = Vec::with_capacity(tf_args.args.len());
                 for arg in &tf_args.args {
@@ -3002,16 +3064,7 @@ fn bind_table_factor(
                     alias: alias_name,
                 })
             } else {
-                let quoted_path = name.0.first().is_some_and(|part| match part {
-                    ObjectNamePart::Identifier(ident) => ident.quote_style == Some('\''),
-                    ObjectNamePart::Function(_) => false,
-                });
-                let reference = decode_object_name_value(name);
-                Ok(LogicalRelation::Source {
-                    reference,
-                    quoted_path,
-                    alias: alias_name,
-                })
+                Ok(bind_table_source(name, alias_name))
             }
         }
         TableFactor::Derived {
@@ -3022,8 +3075,11 @@ fn bind_table_factor(
         } => {
             if *lateral || sample.is_some() {
                 let msg = "LATERAL derived subqueries and TABLESAMPLE are not admitted";
-                diagnostics.push(expr::unsupported_diag("sql.lateral_or_sample", msg));
-                return Err(unsupported_sql_error(msg));
+                return Err(unavailable_sql_feature(
+                    diagnostics,
+                    "sql.lateral_or_sample",
+                    msg,
+                ));
             }
             let alias_name = bind_simple_table_alias(alias.as_ref(), diagnostics, context)?;
             Ok(LogicalRelation::Subquery {
@@ -3080,8 +3136,11 @@ fn bind_group_by(
     match group_by {
         GroupByExpr::All(_) => {
             let msg = "GROUP BY ALL is not admitted; list explicit grouping columns";
-            diagnostics.push(expr::unsupported_diag("sql.all_modifier", msg));
-            Err(unsupported_sql_error(msg))
+            Err(unavailable_sql_feature(
+                diagnostics,
+                "sql.all_modifier",
+                msg,
+            ))
         }
         GroupByExpr::Expressions(exprs, modifiers) => {
             let mut keys = Vec::new();
@@ -3426,10 +3485,23 @@ fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
+fn sql_error_message(reason: &str) -> String {
+    format!("{reason}; no fallback execution was attempted and external_engine_invoked=false")
+}
+
+// Keep the binder's routing decision and the public error category together.
+// A malformed value or binding is still an invalid operation.
+fn unavailable_sql_feature(
+    diagnostics: &mut Vec<Diagnostic>,
+    feature: &str,
+    reason: &str,
+) -> ShardLoomError {
+    diagnostics.push(expr::unsupported_diag(feature, reason));
+    ShardLoomError::NotImplemented(sql_error_message(reason))
+}
+
 pub(crate) fn unsupported_sql_error(reason: &str) -> ShardLoomError {
-    ShardLoomError::InvalidOperation(format!(
-        "{reason}; no fallback execution was attempted and external_engine_invoked=false"
-    ))
+    ShardLoomError::InvalidOperation(sql_error_message(reason))
 }
 
 #[cfg(test)]

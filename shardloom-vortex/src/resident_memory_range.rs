@@ -128,6 +128,33 @@ fn encoded_values(start: i64, step: i64, rows: usize) -> Result<ArrayRef> {
     .map_err(native_error)
 }
 
+#[cfg(feature = "vortex-local-primitives")]
+impl ResidentMemorySource {
+    pub(crate) fn is_generated_range(&self) -> bool {
+        self.0.generated_range.is_some()
+    }
+
+    /// The declaration validates the entire non-null sequence, including
+    /// logical sequences represented by two Vortex chunks at signed extremes.
+    pub(crate) fn sequence_match_range(
+        &self,
+        predicate: &shardloom_core::PredicateExpr,
+    ) -> Option<Range<usize>> {
+        use shardloom_core::{EncodedValueBatch, StatValue};
+
+        let generated = self.0.generated_range.as_ref()?;
+        let fields = self.dtype().as_struct_fields_opt()?;
+        let sequence = EncodedValueBatch::ArithmeticSequence {
+            base: StatValue::Int64(generated.start),
+            multiplier: StatValue::Int64(generated.step),
+            row_count: u64::try_from(self.row_count()).ok()?,
+        };
+        let rows =
+            sequence.sequence_match_range(fields.names().iter().next()?.as_ref(), predicate)?;
+        Some(usize::try_from(rows.start).ok()?..usize::try_from(rows.end).ok()?)
+    }
+}
+
 impl GeneratedInt64Range {
     #[cfg(feature = "vortex-write")]
     pub(super) fn in_session(

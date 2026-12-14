@@ -1,24 +1,14 @@
 //! Collection, glob, manifest and schema-union public SQL regressions.
 use super::*;
+use crate::test_dir::TestDir;
 use shardloom_core::ScalarValue;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs, path::Path};
 
-struct Fixture(PathBuf);
+struct Fixture(TestDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-public-dataset-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(TestDir::new("public-dataset"))
     }
 
     fn extension(format: &str) -> &str {
@@ -153,12 +143,6 @@ impl Fixture {
             value["partitioning"] = partitioning.into();
         }
         fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

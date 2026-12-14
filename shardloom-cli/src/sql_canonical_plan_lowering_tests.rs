@@ -7,6 +7,7 @@ use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use serde_json::{Value, json};
 use std::fs::File;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 fn write_parquet_rows(path: &Path, batch: &RecordBatch, row_group_rows: usize) {
@@ -82,10 +83,10 @@ fn batch_i64_str(
 
 #[test]
 fn canonical_three_way_mixed_vortex_parquet_star_join_and_runtime_filter_pruning() {
-    let dir = TestDirectory::new();
+    let dir = TestDir::new("sql-composition");
     let vx = fixture(); // value: 1..=5, metric: 10..=50
-    let fact_pq = dir.0.join("fact.parquet");
-    let dim2_pq = dir.0.join("dim2.parquet");
+    let fact_pq = dir.join("fact.parquet");
+    let dim2_pq = dir.join("dim2.parquet");
 
     // 32 rows across 8 row groups (4 rows each): k1=0..32, k2=100..132.
     write_parquet_rows(
@@ -144,11 +145,11 @@ fn canonical_three_way_mixed_vortex_parquet_star_join_and_runtime_filter_pruning
 #[test]
 #[allow(clippy::too_many_lines)]
 fn canonical_four_way_chain_residual_on_and_join_variants() {
-    let dir = TestDirectory::new();
-    let a = dir.0.join("a.parquet");
-    let b = dir.0.join("b.parquet");
-    let c = dir.0.join("c.parquet");
-    let d = dir.0.join("d.parquet");
+    let dir = TestDir::new("sql-composition");
+    let a = dir.join("a.parquet");
+    let b = dir.join("b.parquet");
+    let c = dir.join("c.parquet");
+    let d = dir.join("d.parquet");
 
     write_parquet_rows(
         &a,
@@ -281,10 +282,10 @@ fn canonical_four_way_chain_residual_on_and_join_variants() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn canonical_grouping_having_only_agg_distinct_unprojected_sort_cte_and_expressions() {
-    let dir = TestDirectory::new();
+    let dir = TestDir::new("sql-composition");
     let vx = fixture(); // value 1..=5, metric 10..=50
-    let groups_pq = dir.0.join("groups.parquet");
-    let mult_pq = dir.0.join("mult.parquet");
+    let groups_pq = dir.join("groups.parquet");
+    let mult_pq = dir.join("mult.parquet");
 
     write_parquet_rows(
         &groups_pq,
@@ -400,35 +401,10 @@ fn canonical_grouping_having_only_agg_distinct_unprojected_sort_cte_and_expressi
     assert!(err.to_string().contains("ambiguous"), "{err}");
 }
 
-struct CanonicalTempDir(PathBuf);
-
-impl CanonicalTempDir {
-    fn new(prefix: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "shardloom-canon-{prefix}-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for CanonicalTempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn canonical_ast_bound_windows_frames_named_exclude_and_over_group_by() {
-    let dir = CanonicalTempDir::new("win");
-    let path = dir.path().join("events.parquet");
+    let dir = TestDir::new("win");
+    let path = dir.join("events.parquet");
     let batch = batch_i64_str(
         &[
             ("id", vec![Some(1), Some(2), Some(3), Some(4)]),
@@ -490,9 +466,9 @@ fn canonical_ast_bound_windows_frames_named_exclude_and_over_group_by() {
 
 #[test]
 fn canonical_uncapped_set_operations_above_10k_rows_and_distinct_ops() {
-    let dir = CanonicalTempDir::new("setops");
-    let a_path = dir.path().join("set_a.parquet");
-    let b_path = dir.path().join("set_b.parquet");
+    let dir = TestDir::new("setops");
+    let a_path = dir.join("set_a.parquet");
+    let b_path = dir.join("set_b.parquet");
     let a_ids: Vec<Option<i64>> = (0..6000).map(Some).collect();
     let b_ids: Vec<Option<i64>> = (5000..11000).map(Some).collect();
     write_parquet_rows(&a_path, &batch_i64(&[("id", a_ids)]), 2048);
@@ -507,8 +483,8 @@ fn canonical_uncapped_set_operations_above_10k_rows_and_distinct_ops() {
     let all_rows = collect_rows(&prepare_file_sql(&union_all_sql));
     assert_eq!(all_rows.len(), 12_000);
 
-    let s1_path = dir.path().join("s1.parquet");
-    let s2_path = dir.path().join("s2.parquet");
+    let s1_path = dir.join("s1.parquet");
+    let s2_path = dir.join("s2.parquet");
     write_parquet_rows(
         &s1_path,
         &batch_i64(&[("id", vec![Some(1), Some(2), Some(2), Some(3)])]),
@@ -542,8 +518,8 @@ fn canonical_uncapped_set_operations_above_10k_rows_and_distinct_ops() {
 
 #[test]
 fn canonical_multi_ref_cte_materializes_shared_plan_and_respects_not_materialized() {
-    let dir = CanonicalTempDir::new("cte");
-    let path = dir.path().join("cte_src.parquet");
+    let dir = TestDir::new("cte");
+    let path = dir.join("cte_src.parquet");
     write_parquet_rows(
         &path,
         &batch_i64(&[
@@ -600,9 +576,9 @@ fn canonical_multi_ref_cte_materializes_shared_plan_and_respects_not_materialize
     );
 }
 
-fn write_part_lineitem_subquery_fixtures(dir: &CanonicalTempDir) -> (PathBuf, PathBuf) {
-    let parts_path = dir.path().join("part.parquet");
-    let lines_path = dir.path().join("lineitem.parquet");
+fn write_part_lineitem_subquery_fixtures(dir: &Path) -> (PathBuf, PathBuf) {
+    let parts_path = dir.join("part.parquet");
+    let lines_path = dir.join("lineitem.parquet");
     write_parquet_rows(
         &parts_path,
         &batch_i64(&[
@@ -641,7 +617,7 @@ fn write_part_lineitem_subquery_fixtures(dir: &CanonicalTempDir) -> (PathBuf, Pa
 
 #[test]
 fn canonical_decorrelated_subqueries_exists_in_q17_and_correlated_scalar() {
-    let dir = CanonicalTempDir::new("subquery");
+    let dir = TestDir::new("subquery");
     let (parts_path, lines_path) = write_part_lineitem_subquery_fixtures(&dir);
 
     // 1. Decorrelated TPC-H Q17-style correlated scalar aggregate comparison.
@@ -729,9 +705,9 @@ fn canonical_decorrelated_subqueries_exists_in_q17_and_correlated_scalar() {
 
 #[test]
 fn canonical_fetch_qualify_is_true_and_having_in_subquery() {
-    let dir = CanonicalTempDir::new("truth_having");
-    let flags_path = dir.path().join("flags.parquet");
-    let allowed_path = dir.path().join("allowed.parquet");
+    let dir = TestDir::new("truth_having");
+    let flags_path = dir.join("flags.parquet");
+    let allowed_path = dir.join("allowed.parquet");
     let bool_schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("grp", DataType::Utf8, false),
@@ -802,8 +778,8 @@ fn canonical_fetch_qualify_is_true_and_having_in_subquery() {
 
 #[test]
 fn canonical_window_wildcards_and_rejected_sql_modifiers() {
-    let dir = CanonicalTempDir::new("win_wildcards");
-    let flags_path = dir.path().join("flags.parquet");
+    let dir = TestDir::new("win_wildcards");
+    let flags_path = dir.join("flags.parquet");
     let bool_schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("grp", DataType::Utf8, false),
@@ -871,9 +847,9 @@ fn canonical_window_wildcards_and_rejected_sql_modifiers() {
 
 #[test]
 fn canonical_order_by_ordinals_and_guarded_case_subqueries() {
-    let dir = CanonicalTempDir::new("ord_case");
-    let flags_path = dir.path().join("flags.parquet");
-    let two_row_path = dir.path().join("two_rows.parquet");
+    let dir = TestDir::new("ord_case");
+    let flags_path = dir.join("flags.parquet");
+    let two_row_path = dir.join("two_rows.parquet");
     let flags_batch = batch_i64_str(
         &[("id", vec![Some(1), Some(2), Some(3)])],
         &[("grp", vec![Some("a"), Some("a"), Some("b")])],
@@ -967,8 +943,8 @@ fn canonical_order_by_ordinals_and_guarded_case_subqueries() {
 
 #[test]
 fn canonical_order_by_named_windows_and_substring_for() {
-    let dir = CanonicalTempDir::new("win_substr");
-    let flags_path = dir.path().join("flags.parquet");
+    let dir = TestDir::new("win_substr");
+    let flags_path = dir.join("flags.parquet");
     let flags_batch = batch_i64_str(
         &[("id", vec![Some(1), Some(2), Some(3)])],
         &[("grp", vec![Some("a"), Some("a"), Some("b")])],
@@ -1017,7 +993,7 @@ fn canonical_order_by_named_windows_and_substring_for() {
     );
     assert_eq!(collect_rows(&prepare_file_sql(&ok_ts_prec_sql)).len(), 1);
 
-    let filter_path = dir.path().join("agg_filter.parquet");
+    let filter_path = dir.join("agg_filter.parquet");
     let filter_schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("v", DataType::Utf8, false),
@@ -1049,9 +1025,9 @@ fn canonical_order_by_named_windows_and_substring_for() {
 
 #[test]
 fn canonical_projected_correlated_subqueries_and_quoted_wildcards() {
-    let dir = CanonicalTempDir::new("corr_proj_quote");
-    let outer_path = dir.path().join("outer.parquet");
-    let inner_path = dir.path().join("inner.parquet");
+    let dir = TestDir::new("corr_proj_quote");
+    let outer_path = dir.join("outer.parquet");
+    let inner_path = dir.join("inner.parquet");
     write_parquet_rows(&outer_path, &batch_i64(&[("id", vec![Some(1)])]), 1);
     write_parquet_rows(&inner_path, &batch_i64(&[("id", vec![Some(1)])]), 1);
 
@@ -1090,8 +1066,8 @@ fn canonical_projected_correlated_subqueries_and_quoted_wildcards() {
 
 #[test]
 fn canonical_window_exclude_scopes_multi_def_and_subqueries() {
-    let dir = CanonicalTempDir::new("win_excl_scopes");
-    let data_path = dir.path().join("win.parquet");
+    let dir = TestDir::new("win_excl_scopes");
+    let data_path = dir.join("win.parquet");
     write_parquet_rows(
         &data_path,
         &batch_i64(&[
@@ -1186,8 +1162,8 @@ fn canonical_window_exclude_scopes_multi_def_and_subqueries() {
 
 #[test]
 fn canonical_aggregate_only_order_by_and_authoritative_rejections_compose_cleanly() {
-    let dir = CanonicalTempDir::new("agg_order_auth");
-    let data_path = dir.path().join("t.parquet");
+    let dir = TestDir::new("agg_order_auth");
+    let data_path = dir.join("t.parquet");
     write_parquet_rows(
         &data_path,
         &batch_i64(&[
@@ -1274,8 +1250,8 @@ fn canonical_aggregate_only_order_by_and_authoritative_rejections_compose_cleanl
 
 #[test]
 fn canonical_quantile_windows_and_cte_grouped_aggregates() {
-    let dir = CanonicalTempDir::new("canon_quantiles");
-    let data_path = dir.path().join("q.parquet");
+    let dir = TestDir::new("canon_quantiles");
+    let data_path = dir.join("q.parquet");
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
@@ -1337,8 +1313,8 @@ fn canonical_quantile_windows_and_cte_grouped_aggregates() {
 
 #[test]
 fn canonical_having_and_order_by_agg_preserve_input_column_shadowed_by_select_alias() {
-    let dir = CanonicalTempDir::new("agg_shadow_alias");
-    let data_path = dir.path().join("shadow.parquet");
+    let dir = TestDir::new("agg_shadow_alias");
+    let data_path = dir.join("shadow.parquet");
     let batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![
             Field::new("v", DataType::Int64, false),

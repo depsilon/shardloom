@@ -1,4 +1,7 @@
-use std::{fs, process::Command};
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use std::process::Command;
+use test_dir::TestDir;
 
 fn run_json(args: &[&str], success: bool) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_shardloom"));
@@ -354,11 +357,8 @@ fn live_hybrid_state_transition_smoke_emits_retry_cancellation_cleanup_evidence(
 #[test]
 #[allow(clippy::too_many_lines)]
 fn live_hybrid_durable_checkpoint_smoke_writes_and_restores_local_checkpoint() {
-    let checkpoint_dir = std::env::temp_dir().join(format!(
-        "shardloom-cg22-live-hybrid-checkpoint-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&checkpoint_dir);
+    let root = TestDir::new("cg22-live-hybrid");
+    let checkpoint_dir = root.join("checkpoint");
     let checkpoint_dir_text = checkpoint_dir.display().to_string();
     let output = run_json_owned(
         &[
@@ -489,8 +489,6 @@ fn live_hybrid_durable_checkpoint_smoke_writes_and_restores_local_checkpoint() {
             .join("cg22-live-hybrid-checkpoint.partial.json")
             .exists()
     );
-
-    fs::remove_dir_all(&checkpoint_dir).expect("cleanup checkpoint fixture directory");
 }
 
 #[test]

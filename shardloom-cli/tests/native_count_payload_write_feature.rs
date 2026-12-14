@@ -1,6 +1,9 @@
 #![cfg(feature = "vortex-write")]
 
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::process::Command;
+use test_dir::TestDir;
 
 fn field(key: &str, value: &str) -> String {
     format!("{{\"key\":\"{key}\",\"value\":\"{value}\"}}")
@@ -8,14 +11,7 @@ fn field(key: &str, value: &str) -> String {
 
 #[test]
 fn feature_enabled_cli_writes_native_count_payload() {
-    let unique = format!(
-        "shardloom-cli-vortex-write-feature-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    let root = std::env::temp_dir().join(unique);
+    let root = TestDir::new("native-count-payload");
     let workspace = root.join("stage");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace_arg = workspace.to_string_lossy().into_owned();
@@ -46,8 +42,4 @@ fn feature_enabled_cli_writes_native_count_payload() {
     assert!(stdout.contains(&field("fallback_execution_allowed", "false")));
     assert!(stdout.contains(&field("object_store_io", "false")));
     assert!(workspace.join("_shardloom_output_payload.vortex").exists());
-
-    let _ = std::fs::remove_file(workspace.join("_shardloom_output_payload.vortex"));
-    let _ = std::fs::remove_dir(&workspace);
-    let _ = std::fs::remove_dir(&root);
 }

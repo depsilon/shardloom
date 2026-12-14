@@ -13318,11 +13318,7 @@ mod tests {
 
     #[test]
     fn table_metadata_files_require_credit_before_reading_and_parsing() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-table-metadata-credit-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::test_dir::TestDir::new("table-metadata-credit");
         let path = root.join("metadata.json");
         fs::write(&path, "deliberately invalid metadata larger than one byte").unwrap();
         let tiny = LiveMemoryPool::new(1).unwrap();
@@ -13350,16 +13346,11 @@ mod tests {
             read_hudi_metadata_table_summary(Some(path.to_str().unwrap()), &pool).unwrap();
         assert_eq!(summary.partition_order, ["files"]);
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn hudi_directory_names_retain_credit_and_preserve_filename_semantics() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-hudi-listing-credit-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::test_dir::TestDir::new("hudi-listing-credit");
         for name in [
             "10.commit",
             "20.extra.deltacommit.inflight",
@@ -13386,7 +13377,6 @@ mod tests {
         assert!(pool.snapshot().reserved_bytes > 0);
         drop(names);
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

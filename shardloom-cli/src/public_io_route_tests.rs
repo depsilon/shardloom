@@ -1,24 +1,5 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "shardloom-public-io-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use crate::test_dir::TestDir;
 
 #[cfg(feature = "vortex-local-primitives")]
 fn qualified_column_inputs() -> Vec<(&'static str, Vec<u8>)> {
@@ -53,10 +34,10 @@ fn qualified_column_inputs() -> Vec<(&'static str, Vec<u8>)> {
 fn public_io_native_vortex_preparation_shares_resources_and_reports_admission() {
     use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
     use shardloom_exec::live_memory::LiveMemoryPool;
-    let fixture = Fixture::new();
-    let csv = fixture.0.join("input.csv");
-    let source = fixture.0.join("prepared.vortex");
-    let target = fixture.0.join("copied.vortex");
+    let fixture = TestDir::new("public-io");
+    let csv = fixture.join("input.csv");
+    let source = fixture.join("prepared.vortex");
+    let target = fixture.join("copied.vortex");
     let resources =
         |bytes| ExecutionResources::from_bytes(bytes, 3, ExecutionResourceOrigin::Context).unwrap();
     let error = prepare_local_source_as_vortex_for_public_workflow_with_schema(
@@ -142,11 +123,11 @@ fn public_io_native_vortex_preparation_shares_resources_and_reports_admission() 
 #[test]
 #[cfg(feature = "vortex-local-primitives")]
 fn public_io_qualified_column_names_prepare_preserves_native_schema_and_values() {
-    let fixture = Fixture::new();
+    let fixture = TestDir::new("public-io");
     for (format, bytes) in qualified_column_inputs() {
-        let source = fixture.0.join(format!("input.{format}"));
+        let source = fixture.join(format!("input.{format}"));
         fs::write(&source, bytes).unwrap();
-        let target = fixture.0.join(format!("prepared-{format}.vortex"));
+        let target = fixture.join(format!("prepared-{format}.vortex"));
         prepare_local_source_as_vortex_for_public_workflow(
             &source,
             &target,
@@ -196,12 +177,12 @@ fn public_io_qualified_column_names_prepare_preserves_native_schema_and_values()
 fn public_io_columnar_partition_preparation_preserves_order_values_and_generation() {
     use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
     use shardloom_exec::live_memory::LiveMemoryPool;
-    let fixture = Fixture::new();
+    let fixture = TestDir::new("public-io");
     let resources =
         ExecutionResources::from_bytes(256 << 20, 1, ExecutionResourceOrigin::ExecutionCall)
             .unwrap();
     for (format, extension) in [("parquet", "parquet"), ("arrow_ipc", "arrow")] {
-        let source = fixture.0.join(format!("partitions-{format}"));
+        let source = fixture.join(format!("partitions-{format}"));
         fs::create_dir(&source).unwrap();
         let columns = vec!["number".to_owned(), "text".to_owned()];
         // Creation order differs from the required lexical source order.
@@ -229,7 +210,7 @@ fn public_io_columnar_partition_preparation_preserves_order_values_and_generatio
             .unwrap();
             fs::write(source.join(format!("{index:02}.{extension}")), bytes).unwrap();
         }
-        let target = fixture.0.join(format!("partition-result-{format}.vortex"));
+        let target = fixture.join(format!("partition-result-{format}.vortex"));
         let pool = LiveMemoryPool::new(resources.memory_bytes()).unwrap();
         let prepare = || {
             prepare_local_source_as_vortex_for_public_workflow_with_schema(
@@ -296,9 +277,9 @@ fn public_io_columnar_partition_preparation_preserves_order_values_and_generatio
 
 #[test]
 fn public_io_declared_schema_is_bound_to_cold_warm_and_held_generations() {
-    let fixture = Fixture::new();
-    let source = fixture.0.join("labels.csv");
-    let target = fixture.0.join("prepared.vortex");
+    let fixture = TestDir::new("public-io");
+    let source = fixture.join("labels.csv");
+    let target = fixture.join("prepared.vortex");
     fs::write(&source, "label\n001\n010\n").unwrap();
     for policy in ["metadata_only", "content_digest"] {
         let prepare = |schema, overwrite| {
@@ -326,13 +307,13 @@ fn public_io_declared_schema_is_bound_to_cold_warm_and_held_generations() {
         warm.validate_generation().unwrap();
         assert!(prepare("label:int64", false).is_err());
         assert_eq!(fs::read(&target).unwrap(), original);
-        let replacement = fixture.0.join("replacement.vortex");
+        let replacement = fixture.join("replacement.vortex");
         fs::write(&replacement, &original).unwrap();
         fs::rename(&replacement, &target).unwrap();
         assert!(cold.validate_generation().is_err());
         assert!(warm.validate_generation().is_err());
     }
-    let absent = fixture.0.join("absent").join("artifact.vortex");
+    let absent = fixture.join("absent").join("artifact.vortex");
     assert!(
         prepare_local_source_as_vortex_for_public_workflow_with_schema(
             &source,
@@ -356,7 +337,7 @@ fn public_io_declared_schema_is_bound_to_cold_warm_and_held_generations() {
 
 #[test]
 fn public_io_repeated_preparation_reuses_embedded_binding_across_inputs() {
-    let fixture = Fixture::new();
+    let fixture = TestDir::new("public-io");
     let columns = vec!["id".to_string(), "text".to_string()];
     let rows = vec![vec![
         ("id".into(), ScalarValue::Int64(7)),
@@ -384,9 +365,9 @@ fn public_io_repeated_preparation_reuses_embedded_binding_across_inputs() {
         ),
     ];
     for (format, bytes) in inputs {
-        let source = fixture.0.join(format!("source.{format}"));
+        let source = fixture.join(format!("source.{format}"));
         fs::write(&source, bytes).unwrap();
-        let target = fixture.0.join(format!("prepared-{format}.vortex"));
+        let target = fixture.join(format!("prepared-{format}.vortex"));
         for policy in ["metadata_only", "content_digest"] {
             let first = prepare_local_source_as_vortex_for_public_workflow(
                 &source,
@@ -473,8 +454,8 @@ fn assert_reused_identity(
 
 #[test]
 fn public_io_preparation_generation_is_held_through_execution() {
-    let fixture = Fixture::new();
-    let stable_source = fixture.0.join("stable.csv");
+    let fixture = TestDir::new("public-io");
+    let stable_source = fixture.join("stable.csv");
     fs::write(&stable_source, "id,text\n7,hello\n").unwrap();
     let stable = prepare_local_source_as_vortex_for_public_workflow(
         &stable_source,
@@ -496,9 +477,7 @@ fn public_io_preparation_generation_is_held_through_execution() {
         (true, false, true),
         (true, true, true),
     ] {
-        let source = fixture
-            .0
-            .join(format!("source-{warm}-{change_source}-{right_input}.csv"));
+        let source = fixture.join(format!("source-{warm}-{change_source}-{right_input}.csv"));
         let target = source.with_extension("vortex");
         fs::write(&source, "id,text\n7,hello\n").unwrap();
         let cold = prepare_local_source_as_vortex_for_public_workflow(
@@ -563,7 +542,7 @@ fn public_io_preparation_generation_is_held_through_execution() {
 
 #[test]
 fn public_io_empty_binary_preparation_preserves_schema_and_reuses_binding() {
-    let fixture = Fixture::new();
+    let fixture = TestDir::new("public-io");
     let columns = vec!["id".to_string(), "text".to_string()];
     let dtypes = vec![Some(LogicalDType::Int64), Some(LogicalDType::Utf8)];
     let inputs = [
@@ -586,9 +565,9 @@ fn public_io_empty_binary_preparation_preserves_schema_and_reuses_binding() {
         ),
     ];
     for (format, bytes) in inputs {
-        let source = fixture.0.join(format!("empty.{format}"));
+        let source = fixture.join(format!("empty.{format}"));
         fs::write(&source, bytes).unwrap();
-        let target = fixture.0.join(format!("prepared-{format}.vortex"));
+        let target = fixture.join(format!("prepared-{format}.vortex"));
         prepare_local_source_as_vortex_for_public_workflow(
             &source,
             &target,
@@ -622,9 +601,9 @@ fn public_io_empty_binary_preparation_preserves_schema_and_reuses_binding() {
 
 #[test]
 fn public_io_preparation_rejects_unbound_files_and_changed_partition_membership() {
-    let fixture = Fixture::new();
-    let source = fixture.0.join("source.csv");
-    let target = fixture.0.join("existing.vortex");
+    let fixture = TestDir::new("public-io");
+    let source = fixture.join("source.csv");
+    let target = fixture.join("existing.vortex");
     fs::write(&source, b"id\n1\n").unwrap();
     fs::write(&target, b"unrelated user file").unwrap();
     assert!(
@@ -640,10 +619,10 @@ fn public_io_preparation_rejects_unbound_files_and_changed_partition_membership(
         .is_err()
     );
     assert_eq!(fs::read(&target).unwrap(), b"unrelated user file");
-    let partitions = fixture.0.join("parts");
+    let partitions = fixture.join("parts");
     fs::create_dir(&partitions).unwrap();
     fs::write(partitions.join("first.csv"), b"id\n1\n").unwrap();
-    let target = fixture.0.join("parts.vortex");
+    let target = fixture.join("parts.vortex");
     prepare_local_source_as_vortex_for_public_workflow(
         &partitions,
         &target,

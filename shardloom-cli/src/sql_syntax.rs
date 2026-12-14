@@ -1440,6 +1440,10 @@ fn simple_aggregate_name(
     }
 }
 
+fn unavailable_sql_feature(reason: &str) -> ShardLoomError {
+    ShardLoomError::NotImplemented(sql_error_message(reason))
+}
+
 impl AggregateFunction {
     fn native_name(self, distinct: bool) -> Result<&'static str, ShardLoomError> {
         if !distinct {
@@ -1449,7 +1453,7 @@ impl AggregateFunction {
             Self::Count => Ok("count_distinct"),
             Self::Sum => Ok("sum_distinct"),
             Self::Avg => Ok("avg_distinct"),
-            _ => Err(unsupported_sql_error(
+            _ => Err(unavailable_sql_feature(
                 "native DISTINCT aggregates admit COUNT, SUM and AVG",
             )),
         }
@@ -2749,7 +2753,7 @@ fn parse_sql_local_source_union_statement(
     }
     let mode = operators[0].mode;
     if operators.iter().any(|operator| operator.mode != mode) {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "Mixed SQL set-operation chains are not admitted in this scoped local-source runtime; use one set operator and mode per statement",
         ));
     }
@@ -2761,7 +2765,7 @@ fn parse_sql_local_source_union_statement(
         ));
     };
     if limit_indexes.iter().any(|index| *index < last_union_index) || limit_indexes.len() > 1 {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "SQL set-operation branch-local LIMIT clauses are not admitted; apply one global LIMIT after the set-operation chain",
         ));
     }
@@ -2771,7 +2775,7 @@ fn parse_sql_local_source_union_statement(
         .any(|index| *index < last_union_index)
         || order_by_indexes.len() > 1
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "SQL set-operation branch-local ORDER BY clauses are not admitted; apply one global ORDER BY after the set-operation chain",
         ));
     }
@@ -2826,7 +2830,7 @@ fn parse_sql_local_source_union_statement(
 
 fn validate_sql_cte_policy_boundary(statement: &str) -> Result<(), ShardLoomError> {
     if starts_with_keyword(statement.trim_start(), "with") {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "SQL common table expressions (WITH/RECURSIVE) are not admitted in this scoped local-source runtime; cte_plan_nodes, catalog scope, recursive policy, execution certificate, and no-fallback evidence are required before execution",
         ));
     }
@@ -3172,13 +3176,13 @@ const ARBITRARY_INTERVAL_ARITHMETIC_POLICY_MESSAGE: &str = "arbitrary ANSI INTER
 
 fn validate_advanced_scalar_policy_boundaries(statement: &str) -> Result<(), ShardLoomError> {
     if contains_timezone_database_policy_construct(statement)? {
-        return Err(unsupported_sql_error(TIMEZONE_DATABASE_POLICY_MESSAGE));
+        return Err(unavailable_sql_feature(TIMEZONE_DATABASE_POLICY_MESSAGE));
     }
     if contains_locale_collation_policy_construct(statement) {
-        return Err(unsupported_sql_error(LOCALE_COLLATION_POLICY_MESSAGE));
+        return Err(unavailable_sql_feature(LOCALE_COLLATION_POLICY_MESSAGE));
     }
     if contains_arbitrary_interval_literal_outside_scoped_temporal_helpers(statement)? {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             ARBITRARY_INTERVAL_ARITHMETIC_POLICY_MESSAGE,
         ));
     }
@@ -3351,7 +3355,7 @@ fn validate_complex_dtype_policy_boundaries_with_sql_union(
         || contains_cast_target_matching(statement, "cast", target_is_list_dtype)?
         || contains_cast_target_matching(statement, "try_cast", target_is_list_dtype)?
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "list and array accessors, function constructors, casts, and equality semantics are not admitted by the current complex dtype profile; scoped ARRAY[...] projection literals are admitted through the JSONL result boundary and CSV JSON-text output boundary",
         ));
     }
@@ -3359,7 +3363,7 @@ fn validate_complex_dtype_policy_boundaries_with_sql_union(
         || contains_cast_target_matching(statement, "cast", target_is_struct_dtype)?
         || contains_cast_target_matching(statement, "try_cast", target_is_struct_dtype)?
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "row constructors plus struct casts, equality, and access semantics are not admitted by the current complex dtype profile; scoped STRUCT(<source column>, ...) projection construction is admitted through the JSONL result boundary and CSV JSON-text output boundary",
         ));
     }
@@ -3367,19 +3371,19 @@ fn validate_complex_dtype_policy_boundaries_with_sql_union(
         || contains_cast_target_matching(statement, "cast", target_is_variant_dtype)?
         || contains_cast_target_matching(statement, "try_cast", target_is_variant_dtype)?
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "Variant constructors and casts are not admitted by the current complex dtype profile; native Variant field functions have separate binder admission",
         ));
     }
     if contains_cast_target_matching(statement, "cast", target_is_union_dtype)?
         || contains_cast_target_matching(statement, "try_cast", target_is_union_dtype)?
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "union dtype casts are not admitted by the current complex dtype profile",
         ));
     }
     if !allow_sql_union && !top_level_sql_union_operators(statement)?.is_empty() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "SQL set operations are not admitted in single SELECT branch parsing; use the scoped top-level set-operation runtime path",
         ));
     }
@@ -3767,13 +3771,11 @@ fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomErr
             .filter(|output| matches!(output, ParsedProjectionOutput::Raw(column) if column == "*"))
             .count();
         if star_count > 1 {
-            return Err(unsupported_sql_error(
-                "SELECT * may appear only once in this scoped smoke",
-            ));
+            return Err(unsupported_sql_error("SELECT * may appear only once"));
         }
         if !aggregates.is_empty() {
             return Err(unsupported_sql_error(
-                "SELECT * cannot be mixed with aggregate functions in this scoped smoke",
+                "SELECT * cannot be mixed with aggregate functions",
             ));
         }
         if projection_order
@@ -3781,7 +3783,7 @@ fn parse_projection_list(raw: &str) -> Result<ParsedProjectionList, ShardLoomErr
             .any(|output| matches!(output, ParsedProjectionOutput::Raw(column) if column != "*"))
         {
             return Err(unsupported_sql_error(
-                "SELECT * can be mixed only with computed, literal, or window projections in this scoped smoke",
+                "SELECT * can be mixed only with computed, literal, or window projections",
             ));
         }
     }
@@ -4616,7 +4618,7 @@ fn parse_conditional_projection(
         .trim()
         .eq_ignore_ascii_case("case")
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "CASE projections admit only one CASE WHEN expression",
         ));
     }
@@ -6380,13 +6382,13 @@ fn parse_aggregate_parts<T>(
         .transpose()?;
     let argument = if argument == "*" {
         if distinct {
-            return Err(unsupported_sql_error(
+            return Err(unavailable_sql_feature(
                 "COUNT(DISTINCT *) is not admitted; use COUNT(DISTINCT <column>)",
             ));
         }
         if function != AggregateFunction::Count {
-            return Err(unsupported_sql_error(
-                "only COUNT(*) is admitted in this scoped aggregate smoke",
+            return Err(unavailable_sql_feature(
+                "only COUNT accepts * as its argument",
             ));
         }
         all
@@ -6604,7 +6606,7 @@ fn parse_group_by_list(
         validate_sql_column_ref(&column)?;
         if parsed.iter().any(|existing| existing == &column) {
             return Err(unsupported_sql_error(
-                "GROUP BY duplicate columns are not admitted in this scoped smoke",
+                "GROUP BY duplicate columns are not admitted",
             ));
         }
         parsed.push(column);
@@ -6703,6 +6705,18 @@ fn parse_selected_order_by(
     parse_order_by(Some(&entries.join(",")))
 }
 
+fn check_order_column<'a>(
+    column: &str,
+    mut prior: impl Iterator<Item = &'a str>,
+) -> Result<(), ShardLoomError> {
+    if prior.any(|name| name == column) {
+        return Err(unsupported_sql_error(
+            "ORDER BY duplicate sort keys are not admitted",
+        ));
+    }
+    Ok(())
+}
+
 fn parse_order_by(raw: Option<&str>) -> Result<Option<ParsedOrderBy>, ShardLoomError> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -6751,19 +6765,15 @@ fn parse_order_by(raw: Option<&str>) -> Result<Option<ParsedOrderBy>, ShardLoomE
             }
             _ => {
                 return Err(unsupported_sql_error(
-                    "ORDER BY top-N smoke admits <column> [ASC|DESC] [NULLS FIRST|LAST] keys only",
+                    "ORDER BY admits <column> [ASC|DESC] [NULLS FIRST|LAST] keys only",
                 ));
             }
         };
         validate_sql_column_ref(column)?;
-        if keys
-            .iter()
-            .any(|existing: &ParsedOrderKey| existing.column == *column)
-        {
-            return Err(unsupported_sql_error(
-                "ORDER BY duplicate sort keys are not admitted in this scoped top-N smoke",
-            ));
-        }
+        check_order_column(
+            column,
+            keys.iter().map(|key: &ParsedOrderKey| key.column.as_str()),
+        )?;
         keys.push(ParsedOrderKey {
             column: column.clone(),
             direction,
@@ -6780,7 +6790,7 @@ fn parse_sort_null_ordering(raw: &str) -> Result<Option<SortNullOrdering>, Shard
         Ok(Some(SortNullOrdering::Last))
     } else {
         Err(unsupported_sql_error(
-            "ORDER BY NULLS clause must use FIRST or LAST in this scoped top-N smoke",
+            "ORDER BY NULLS clause must use FIRST or LAST",
         ))
     }
 }
@@ -9144,7 +9154,7 @@ fn projected_exists_subquery_projection(
         }
     }
     let output_columns = projected_subquery_output_columns(parsed).map_err(|_| {
-        unsupported_sql_error(
+        unavailable_sql_feature(
             "projected EXISTS subqueries admit SELECT *, a scalar literal, or explicit output columns",
         )
     })?;
@@ -9167,12 +9177,12 @@ fn projected_subquery_output_columns(
         .iter()
         .any(|output| matches!(output, ParsedProjectionOutput::Raw(column) if column == "*"))
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "projected IN subqueries require explicit output columns; SELECT * is not admitted for membership materialization",
         ));
     }
     if parsed.has_complex_projection() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "projected subqueries do not admit ARRAY or STRUCT projection outputs for membership materialization; scoped complex equality is limited to SELECT DISTINCT and UNION DISTINCT result-boundary rows",
         ));
     }
@@ -9419,19 +9429,19 @@ fn parse_projected_exists_subquery(raw: &str) -> Result<ParsedExistsSubquery, Sh
 fn validate_in_subquery_shape(raw: &str) -> Result<(), ShardLoomError> {
     validate_in_subquery_select_prefix(raw)?;
     if find_keyword_outside_quotes_and_parentheses(&raw["select".len()..], "select")?.is_some() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "nested IN subqueries are not admitted by the current advanced predicate profile",
         ));
     }
     if find_keyword_outside_quotes_and_parentheses(raw, "join")?.is_some() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "non-projected joined IN subqueries are not admitted by the current advanced predicate profile; use an explicit projected local-source SELECT with matching output arity",
         ));
     }
     if find_keyword_outside_quotes_and_parentheses(raw, "group by")?.is_some()
         || find_keyword_outside_quotes_and_parentheses(raw, "having")?.is_some()
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "non-projected grouped or HAVING IN subqueries are not admitted by the current advanced predicate profile; use an explicit projected local-source SELECT with matching output arity",
         ));
     }
@@ -9449,7 +9459,7 @@ fn validate_in_subquery_select_prefix(raw: &str) -> Result<(), ShardLoomError> {
         ));
     }
     if find_keyword_outside_quotes_and_parentheses(&raw["select".len()..], "select")?.is_some() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "top-level multiple SELECT subqueries are not admitted by the current advanced predicate profile",
         ));
     }
@@ -9467,19 +9477,19 @@ fn validate_exists_subquery_shape(raw: &str) -> Result<(), ShardLoomError> {
         ));
     }
     if find_keyword_outside_quotes_and_parentheses(&raw["select".len()..], "select")?.is_some() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "nested EXISTS subqueries are not admitted by the current advanced predicate profile",
         ));
     }
     if find_keyword_outside_quotes_and_parentheses(raw, "join")?.is_some() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "joined EXISTS subqueries are not admitted by the current advanced predicate profile; materialize the joined source explicitly before this scoped runtime path",
         ));
     }
     if find_keyword_outside_quotes_and_parentheses(raw, "group by")?.is_some()
         || find_keyword_outside_quotes_and_parentheses(raw, "having")?.is_some()
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "grouped and HAVING EXISTS subqueries are not admitted by the current advanced predicate profile; only bounded local projection subqueries are admitted",
         ));
     }
@@ -9545,7 +9555,7 @@ fn parse_in_subquery_selected_column(
 ) -> Result<String, ShardLoomError> {
     let columns = parse_in_subquery_selected_columns(raw, from_clause, source_qualifier)?;
     let [select_column] = columns.as_slice() else {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "multi-column IN subqueries require row-value source columns; scalar IN subqueries select exactly one source column",
         ));
     };
@@ -9598,7 +9608,7 @@ fn reject_complex_subquery_membership_projection(select_raw: &str) -> Result<(),
     if let Ok(projection_list) = parse_projection_list(select_raw)
         && !projection_list.complex_projections.is_empty()
     {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "projected subqueries do not admit ARRAY or STRUCT projection outputs for membership materialization; scoped complex equality is limited to SELECT DISTINCT and UNION DISTINCT result-boundary rows",
         ));
     }
@@ -9613,13 +9623,13 @@ fn parse_local_subquery_source_ref(
     let source_end = earliest_optional_clause_index_after(from_clause, optional_clauses, raw.len());
     let source_raw = raw[from_clause + "from".len()..source_end].trim();
     if source_raw.is_empty() || split_sql_csv(source_raw)?.len() != 1 {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "local subquery predicates admit exactly one local source path with optional AS <alias>",
         ));
     }
     let (source, explicit_alias) = relation_sources::parse_source(source_raw, false)?;
     let ParsedRelationSource::Local(leaf) = source else {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "derived subqueries require the shared projected relation parser",
         ));
     };
@@ -9670,7 +9680,7 @@ fn normalize_local_subquery_column_ref(
     } else {
         "the subquery source qualifier"
     };
-    Err(unsupported_sql_error(&format!(
+    Err(unavailable_sql_feature(&format!(
         "qualified {context} references admit only {admitted} in this scoped runtime slice; use FROM <local-source> AS <alias> or a SQL-identifier file stem for source-qualified local columns"
     )))
 }
@@ -9800,7 +9810,7 @@ fn validate_subquery_order_by_qualified_columns(
     };
     for key in &order_by.keys {
         if key.column.contains('.') {
-            return Err(unsupported_sql_error(
+            return Err(unavailable_sql_feature(
                 "qualified local subquery ORDER BY references admit only the subquery source qualifier in this scoped runtime slice",
             ));
         }
@@ -9939,7 +9949,7 @@ fn validate_exists_subquery_filter_predicate(
     predicate: &ParsedPredicate,
 ) -> Result<(), ShardLoomError> {
     if predicate.uses_generic_expression() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "EXISTS subquery WHERE predicates do not admit generic expression trees in this scoped runtime slice",
         ));
     }
@@ -9951,7 +9961,7 @@ fn validate_in_subquery_filter_predicate(
     predicate: &ParsedPredicate,
 ) -> Result<(), ShardLoomError> {
     if predicate.uses_generic_expression() {
-        return Err(unsupported_sql_error(
+        return Err(unavailable_sql_feature(
             "IN subquery WHERE predicates do not admit generic expression trees in this scoped runtime slice",
         ));
     }
@@ -9969,7 +9979,7 @@ fn validate_subquery_qualified_columns(
         }
         let qualified = parse_qualified_column_ref(column)?;
         if qualified.alias != OUTER_CORRELATION_ALIAS {
-            return Err(unsupported_sql_error(&format!(
+            return Err(unavailable_sql_feature(&format!(
                 "qualified {subquery_kind} subquery predicates admit only outer.<column> references or the subquery source qualifier in this scoped runtime slice"
             )));
         }
@@ -9990,7 +10000,7 @@ fn validate_outer_correlation_shapes(
             let left_outer = is_outer_correlation_ref(left_column);
             let right_outer = is_outer_correlation_ref(right_column);
             if left_outer && right_outer {
-                return Err(unsupported_sql_error(&format!(
+                return Err(unavailable_sql_feature(&format!(
                     "correlated {subquery_kind} subquery predicates require exactly one outer.<column> reference per column comparison"
                 )));
             }
@@ -10011,7 +10021,7 @@ fn validate_outer_correlation_shapes(
         ParsedPredicate::ExistsSubquery { subquery } => {
             validate_outer_correlation_shapes(&subquery.predicate, subquery_kind)
         }
-        _ if predicate.uses_outer_correlation() => Err(unsupported_sql_error(&format!(
+        _ if predicate.uses_outer_correlation() => Err(unavailable_sql_feature(&format!(
             "correlated {subquery_kind} subquery predicates admit outer.<column> references only in column-to-column comparisons"
         ))),
         _ => Ok(()),
@@ -10036,7 +10046,7 @@ fn parse_quantified_subquery_blocker(raw: &str) -> Result<(), ShardLoomError> {
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
                 && keyword_boundary(inner, 0, "select".len())
             {
-                return Err(unsupported_sql_error(
+                return Err(unavailable_sql_feature(
                     "ANY and ALL subquery predicates admit only <column> <comparison> ANY|ALL (SELECT <column> FROM <local-source> [WHERE <predicate>] [ORDER BY <column>] [LIMIT <n>]) in this scoped runtime slice",
                 ));
             }
@@ -10474,7 +10484,7 @@ fn top_level_sql_union_operators(raw: &str) -> Result<Vec<SqlUnionOperator>, Sha
                 }
                 shardloom_plan::sql_binder::SqlSetOpMode::IntersectAll
                 | shardloom_plan::sql_binder::SqlSetOpMode::ExceptAll => {
-                    return Err(unsupported_sql_error(
+                    return Err(unavailable_sql_feature(
                         "INTERSECT ALL and EXCEPT ALL are not admitted in this scoped local-source runtime; use distinct set semantics only",
                     ));
                 }

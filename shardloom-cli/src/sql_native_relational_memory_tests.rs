@@ -311,6 +311,49 @@ fn native_relational_sql_memory_literals_and_values_share_native_expressions() {
 }
 
 #[test]
+fn fixed_retention_does_not_recount_references_at_admission_or_lowering() {
+    use super::canonical::CTE_REFERENCE_WALKS;
+
+    for choice in ["", "NOT MATERIALIZED", "MATERIALIZED"] {
+        let statement = format!(
+            "WITH t AS {choice} (SELECT value AS n FROM range(0, 2))
+             SELECT n FROM t UNION ALL SELECT n FROM t"
+        );
+        CTE_REFERENCE_WALKS.set(0);
+        verify_memory(&statement, &json!([{"n":0},{"n":1},{"n":0},{"n":1}]));
+        // UNION already determines the output naming rule.
+        assert_eq!(CTE_REFERENCE_WALKS.get(), 0, "{choice}");
+    }
+    // Without a positional operator, output naming needs a count once.
+    CTE_REFERENCE_WALKS.set(0);
+    verify_memory(
+        "WITH t AS (SELECT value AS n FROM range(0, 2)) SELECT n FROM t",
+        &json!([{"n":0},{"n":1}]),
+    );
+    assert_eq!(CTE_REFERENCE_WALKS.get(), 1);
+}
+
+#[test]
+fn repeated_generated_inputs_derive_one_identity_per_distinct_declaration() {
+    use super::relation_sources::MEMORY_IDENTITIES;
+
+    MEMORY_IDENTITIES.set(0);
+    verify_memory(
+        "SELECT value FROM range(0, 2) AS a UNION ALL
+         SELECT value FROM RANGE(0, 2, 1) AS b UNION ALL
+         SELECT value FROM generate_series(0, 2) AS c",
+        &json!([{"value":0},{"value":1},{"value":0},{"value":1},
+                {"value":0},{"value":1},{"value":2}]),
+    );
+    assert_eq!(MEMORY_IDENTITIES.get(), 2);
+    verify_memory(
+        "SELECT * FROM range(2, 0, -1)",
+        &json!([{"value":2},{"value":1}]),
+    );
+    assert_eq!(MEMORY_IDENTITIES.get(), 3);
+}
+
+#[test]
 fn native_relational_sql_memory_ranges_compose_with_existing_operators() {
     verify_memory(
         "SELECT value * 2 AS doubled FROM range(1, 5) WHERE value > 1 ORDER BY doubled DESC LIMIT 2",

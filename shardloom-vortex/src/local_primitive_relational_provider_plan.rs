@@ -175,6 +175,7 @@ impl Value {
 
 struct Input {
     uri: DatasetUri,
+    prefix: Option<usize>,
     columns: BTreeMap<String, Value>,
     predicate: Option<PredicateExpr>,
     // Do not discard an unused computed expression that could fail at runtime.
@@ -309,7 +310,11 @@ fn lower_projection(
         Some(predicate) => Request::filter_and_project(input.uri, predicate, projection),
         None => Request::project(input.uri, projection),
     };
-    request.source_order_limit = limit.map(|(count, _)| count);
+    request.source_order_limit = match (limit, input.prefix) {
+        (Some((count, _)), Some(prefix)) => Some(count.min(prefix)),
+        (Some((count, _)), None) => Some(count),
+        (None, prefix) => prefix,
+    };
     Some(Lowered { request, output })
 }
 
@@ -382,6 +387,9 @@ fn lower_aggregate(
         return None;
     }
     let input = input(input_node, source)?;
+    if input.prefix.is_some() {
+        return None;
+    }
     // COUNT(*) needs no row carrier. Resolve the optional constant
     // anchor only when lowering a computed group expression.
     let anchor = constant_group_anchor(&input, aggregate, source);
@@ -492,6 +500,9 @@ fn lower_sort(
     (count, offset): (usize, usize),
 ) -> Option<Lowered> {
     let input = input(plan, source)?;
+    if input.prefix.is_some() {
+        return None;
+    }
     if !input.evaluated.is_empty() {
         return None;
     }
@@ -540,9 +551,10 @@ fn input(mut plan: View<'_>, source: &DType) -> Option<Input> {
                 source_uri,
                 predicate,
                 plan: scan,
-            } if scan.source_order_limit.is_none() => {
+            } if scan.source_order_offset == 0 && scan.source_order_limit != Some(0) => {
                 break Input {
                     uri: source_uri.clone(),
+                    prefix: scan.source_order_limit,
                     columns: plan
                         .fields()
                         .iter()

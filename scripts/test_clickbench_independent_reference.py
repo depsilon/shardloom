@@ -133,13 +133,14 @@ class IndependentSqlTests(unittest.TestCase):
 
     def test_integer_oracle_preserves_exact_64bit_sum_before_final_f64_rounding(self):
         self.connection.execute("CREATE TABLE hits (UserID UBIGINT)")
-        values = [2**64 - 1, -(2**53 + 3), 7, None]
-        # UBIGINT exact cancellation/sum path over >2^53 values without intermediate double rounding.
-        self.connection.execute("DELETE FROM hits")
-        values = [2**63 + 5, 2**53 + 3, 7, None]
+        # The exact sum lands halfway between adjacent doubles. Rounding
+        # the maximum unsigned input first puts it one unit above halfway.
+        values = [2**64 - 1, 2049, None]
         self.connection.executemany("INSERT INTO hits VALUES (?)", [(value,) for value in values])
-        expected = float(sum(value for value in values if value is not None)) / 3
+        expected = float((2**64 - 1) + 2049) / 2
         self.assertEqual(self.values(4), [{"avg_UserID_0": expected}])
+        rounded = self.connection.execute("SELECT AVG(CAST(UserID AS DOUBLE)) FROM hits").fetchone()[0]
+        self.assertNotEqual(rounded, expected)
 
     def test_raw_sort_source_ties_and_group_key_ties_are_distinct(self):
         self.connection.execute(f"CREATE TABLE hits (UserID BIGINT, SearchPhrase VARCHAR, "

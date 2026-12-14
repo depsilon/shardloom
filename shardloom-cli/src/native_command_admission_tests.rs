@@ -267,13 +267,8 @@ fn smaller_command_allocation_reports_its_own_peak_and_keeps_lifetime_history() 
 #[test]
 fn cancelled_and_expired_public_run_commands_reject_missing_sources_before_open() {
     let owner = owner();
-    let missing = std::env::temp_dir()
-        .join(format!(
-            "shardloom-command-admission-missing-{}",
-            std::process::id()
-        ))
-        .display()
-        .to_string();
+    let fixture = crate::test_dir::TestDir::new("command-admission");
+    let missing = fixture.join("missing").display().to_string();
     let args = run_primitive_args(&missing, "count", &[]);
     let before = owner.snapshot().expect("configured owner snapshot");
 

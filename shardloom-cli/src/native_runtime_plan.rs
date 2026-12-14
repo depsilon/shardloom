@@ -48,6 +48,26 @@ pub struct NativeRelationDeclaration {
     observation_names: std::collections::BTreeSet<String>,
 }
 
+struct SqlSourceScope<'a> {
+    candidates: Vec<&'a str>,
+    shorthand: Option<&'a str>,
+}
+
+impl<'a> SqlSourceScope<'a> {
+    fn resolve(
+        &self,
+        name: &str,
+        syntax: Option<&shardloom_plan::sql_binder::SqlRoutingSyntax>,
+    ) -> Result<&'a str> {
+        if let Some(uri) = self.shorthand
+            && syntax.is_some_and(|syntax| super::super::single_sql_identifier(syntax, name))
+        {
+            return Ok(uri);
+        }
+        super::resolve_sql_identifier(name, self.candidates.iter().copied())
+    }
+}
+
 impl NativeRelationDeclaration {
     /// Evidence counts distinct path spellings. Ordered leaves group the same
     /// path even when identifier, quoting and memory declarations differ.
@@ -173,14 +193,48 @@ impl NativeRelationDeclaration {
         relations: Vec<(String, Arc<Self>)>,
         parameters: BTreeMap<String, shardloom_core::Expression>,
     ) -> Result<Self> {
-        Self::bind_sql(raw, relations, parameters, None)
+        Self::bind_sql(raw, relations, parameters, None, None)
+    }
+
+    /// Bind explicit source names in this statement's lexical scope. A child
+    /// retains its own file identity when two plans use the same table name.
+    /// # Errors
+    /// Rejects unresolved or ambiguous names before opening files or producers,
+    /// in addition to the ordinary SQL and parameter admission checks.
+    pub fn sql_with_named_sources<'a>(
+        raw: &str,
+        relations: Vec<(String, Arc<Self>)>,
+        parameters: BTreeMap<String, shardloom_core::Expression>,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self> {
+        let names = SqlSourceScope {
+            candidates: names.into_iter().collect(),
+            shorthand: None,
+        };
+        Self::bind_sql(raw, relations, parameters, None, Some(&names))
     }
 
     pub(in crate::public_workflow_route) fn routed_sql(
         raw: &str,
         route: &mut shardloom_plan::sql_binder::SqlRoutingSyntax,
+        request: Option<&super::super::PublicWorkflowRouteRequest>,
     ) -> Result<Self> {
-        Self::bind_sql(raw, Vec::new(), BTreeMap::new(), Some(route))
+        let names = request.map(|request| SqlSourceScope {
+            candidates: request
+                .input_uri
+                .as_deref()
+                .into_iter()
+                .chain(request.source_bindings.keys().map(String::as_str))
+                .collect(),
+            shorthand: request.single_input_shorthand(),
+        });
+        Self::bind_sql(
+            raw,
+            Vec::new(),
+            BTreeMap::new(),
+            Some(route),
+            names.as_ref(),
+        )
     }
 
     fn bind_sql(
@@ -188,6 +242,7 @@ impl NativeRelationDeclaration {
         relations: Vec<(String, Arc<Self>)>,
         parameters: BTreeMap<String, shardloom_core::Expression>,
         route: Option<&mut shardloom_plan::sql_binder::SqlRoutingSyntax>,
+        source_names: Option<&SqlSourceScope<'_>>,
     ) -> Result<Self> {
         let has_parameters = !parameters.is_empty();
         // An embedded SQL declaration has no command to request route syntax.
@@ -202,7 +257,11 @@ impl NativeRelationDeclaration {
         }
         write!(&mut parameter_bytes, "{parameters:?}")
             .map_err(|_| failed("parameter metadata size overflow"))?;
-        let sql = NativeSqlDeclaration::bind(raw, &relations, parameters, route.as_deref_mut())?;
+        let mut sql =
+            NativeSqlDeclaration::bind(raw, &relations, parameters, route.as_deref_mut())?;
+        if let Some(names) = source_names {
+            sql.bind_sources(|name| names.resolve(name, route.as_deref()))?;
+        }
         // An unrelated catalog entry must not change output names or relax
         // the binding rules for a standalone statement.
         let standalone = sql.input_uses.is_empty() && !has_parameters;
@@ -891,21 +950,12 @@ impl NativeRelationDeclaration {
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Result<()> {
-        let names = names.into_iter().collect::<std::collections::BTreeSet<_>>();
-        for leaf in self.sources.keys().filter(|leaf| leaf.declared_identifier) {
-            if self
-                .inputs
-                .values()
-                .any(|child| child.sources.contains_key(leaf))
-            {
-                continue;
-            }
-            let name = leaf.path.to_string_lossy();
-            if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
-                return Err(failed(&format!(
-                    "unknown relation {name:?}; register a plan or supply an explicit relation binding"
-                )));
-            }
+        let Body::Sql(sql) = &self.body else {
+            return Ok(());
+        };
+        let names = names.into_iter().collect::<Vec<_>>();
+        for leaf in sql.sources.keys().filter(|leaf| leaf.declared_identifier) {
+            super::resolve_sql_identifier(&leaf.path.to_string_lossy(), names.iter().copied())?;
         }
         Ok(())
     }
@@ -1369,6 +1419,68 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn native_declaration_resolves_only_its_own_unquoted_identifiers() {
+        let first = "a/orders.parquet";
+        let other = "b/ORDERS.vortex";
+        let bind = |sql: &str, names: &[&str]| {
+            NativeRelationDeclaration::sql_with_named_sources(
+                sql,
+                Vec::new(),
+                BTreeMap::new(),
+                names.iter().copied(),
+            )
+        };
+        let sql = "SELECT id FROM orders";
+        let unresolved = NativeRelationDeclaration::sql(sql, vec![]).unwrap();
+        for (names, expected) in [
+            (vec![], "unknown relation"),
+            (vec![first, other], "ambiguous"),
+            (vec![other, first], "ambiguous"),
+        ] {
+            assert!(
+                unresolved
+                    .validate_named_sources(names.iter().copied())
+                    .is_err_and(|error| error.to_string().contains(expected))
+            );
+            assert!(bind(sql, &names).is_err_and(|error| error.to_string().contains(expected)));
+        }
+        let child = Arc::new(bind(sql, &[first, first]).unwrap());
+        assert_eq!(child.source_references().collect::<Vec<_>>(), [first]);
+        child.validate_named_sources([]).unwrap();
+        let parent = NativeRelationDeclaration::sql_with_named_sources(
+            "SELECT id FROM snapshot UNION ALL SELECT id FROM OrDeRs",
+            vec![("snapshot".into(), Arc::clone(&child))],
+            BTreeMap::new(),
+            [other],
+        )
+        .unwrap();
+        assert_eq!(
+            parent.source_references().collect::<Vec<_>>(),
+            [first, other]
+        );
+        assert!(
+            NativeRelationDeclaration::sql_with_named_sources(
+                "SELECT id FROM snapshot UNION ALL SELECT id FROM orders",
+                vec![("snapshot".into(), child)],
+                BTreeMap::new(),
+                [],
+            )
+            .is_err_and(|error| error.to_string().contains("unknown relation"))
+        );
+        let quoted = bind("SELECT id FROM 'orders'", &[first, other]).unwrap();
+        assert_eq!(quoted.source_references().collect::<Vec<_>>(), ["orders"]);
+        let cte = bind(
+            "WITH orders AS (SELECT 1 AS id) SELECT id FROM orders",
+            &[first, other],
+        )
+        .unwrap();
+        assert!(
+            cte.source_references()
+                .all(|uri| uri != first && uri != other)
+        );
     }
 
     #[test]

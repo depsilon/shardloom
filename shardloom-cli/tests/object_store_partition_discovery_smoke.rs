@@ -1,4 +1,7 @@
-use std::{fs, path::PathBuf, process::Command};
+#[path = "support/test_dir.rs"]
+mod test_dir;
+use std::{fs, process::Command};
+use test_dir::TestDir;
 
 fn run_partition_discovery_json(args: &[String]) -> (bool, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_shardloom"));
@@ -23,17 +26,9 @@ fn field(key: &str, value: &str) -> String {
     format!("{{\"key\":\"{key}\",\"value\":\"{value}\"}}")
 }
 
-fn temp_partition_root(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "shardloom-object-store-partition-discovery-{name}-{}",
-        std::process::id()
-    ))
-}
-
 #[test]
 fn local_emulator_partition_discovery_smoke_lists_key_value_directories() {
-    let root = temp_partition_root("success");
-    let _ = fs::remove_dir_all(&root);
+    let root = TestDir::new("success");
     fs::create_dir_all(root.join("region=us").join("date=2026-06-06"))
         .expect("create first partition");
     fs::create_dir_all(root.join("region=eu").join("date=2026-06-07"))
@@ -56,7 +51,6 @@ fn local_emulator_partition_discovery_smoke_lists_key_value_directories() {
     ];
     let (success, output, stderr) = run_partition_discovery_json(&args);
 
-    let _ = fs::remove_dir_all(&root);
     assert!(success, "stdout={output} stderr={stderr}");
     assert!(stderr.is_empty(), "stderr={stderr}");
     assert!(output.contains("\"command\":\"object-store-partition-discovery-smoke\""));
@@ -123,8 +117,7 @@ fn local_emulator_partition_discovery_smoke_lists_key_value_directories() {
 
 #[test]
 fn partition_discovery_blocks_requested_column_mismatch() {
-    let root = temp_partition_root("column-mismatch");
-    let _ = fs::remove_dir_all(&root);
+    let root = TestDir::new("column-mismatch");
     fs::create_dir_all(root.join("region=us").join("date=2026-06-06")).expect("create partition");
 
     let args = vec![
@@ -137,7 +130,6 @@ fn partition_discovery_blocks_requested_column_mismatch() {
     ];
     let (success, output, stderr) = run_partition_discovery_json(&args);
 
-    let _ = fs::remove_dir_all(&root);
     assert!(!success, "stdout={output} stderr={stderr}");
     assert!(stderr.is_empty(), "stderr={stderr}");
     assert!(output.contains("\"status\":\"unsupported\""));

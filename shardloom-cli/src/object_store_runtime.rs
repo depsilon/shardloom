@@ -5195,6 +5195,7 @@ fn push_bool_field(fields: &mut Vec<(String, String)>, key: &str, value: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::fs::File;
 
     fn execute_object_store_read_smoke(
@@ -5233,10 +5234,8 @@ mod tests {
 
     #[test]
     fn object_store_reads_enforce_the_same_exact_pool_for_both_profiles() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-shared-read-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-shared-read");
+        let fixture = root.join("fixture.bin");
         fs::write(&fixture, b"abcdef").unwrap();
         let path = fixture.to_str().unwrap();
         for (source, profile, fixture_path) in [
@@ -5294,16 +5293,11 @@ mod tests {
         );
         assert_eq!(denied.status, ObjectStoreReadSmokeStatus::BlockedReadError);
         assert_eq!(pool.snapshot().peak_reserved_bytes, 0);
-        fs::remove_file(fixture).unwrap();
     }
 
     #[test]
     fn object_store_write_denial_preserves_targets_and_recovery_has_its_own_admission() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-object-store-shared-write-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TestDir::new("object-store-shared-write");
         let source = root.join("source.bin");
         let target = root.join("target.bin");
         fs::write(&source, b"new-payload").unwrap();
@@ -5355,16 +5349,11 @@ mod tests {
         assert!(!recovered.has_errors());
         assert_eq!(fs::read(&target).unwrap(), b"new-payload");
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn generated_object_manifest_denial_restores_prior_objects_and_sidecars() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-object-manifest-admission-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TestDir::new("object-manifest-admission");
         let source = root.join("source.bin");
         fs::write(&source, b"x").unwrap();
         let limit = shardloom_core::WorkspaceSafeLocalStagingWriter::buffer_capacity_bytes() + 1;
@@ -5411,16 +5400,11 @@ mod tests {
                 assert!(!backup_object_path(&sidecar, key).exists());
             }
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn generated_object_manifest_reports_escaped_owned_capacity_and_recovers() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-object-manifest-accounted-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TestDir::new("object-manifest-accounted");
         let source = root.join("source.bin");
         let target = root.join("target.bin");
         fs::write(&source, b"x").unwrap();
@@ -5455,16 +5439,11 @@ mod tests {
         );
         assert!(!recovered.has_errors(), "{recovered:?}");
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn object_store_write_reuses_source_credits_for_readback() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-object-store-readback-credits-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = TestDir::new("object-store-readback-credits");
         let source = root.join("source.bin");
         let target = root.join("target.bin");
         let payload = vec![173_u8; 1 << 20];
@@ -5495,15 +5474,12 @@ mod tests {
         );
         assert!(!recovered.has_errors());
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn local_emulator_range_read_emits_source_state_and_no_fallback_fields() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-read-smoke-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-read-smoke");
+        let fixture = root.join("fixture.bin");
         fs::write(&fixture, b"abcdef").expect("fixture write");
 
         let report = execute_object_store_read_smoke(
@@ -5517,7 +5493,6 @@ mod tests {
             false,
         );
         let fields = object_store_read_smoke_fields(&report);
-        fs::remove_file(&fixture).expect("fixture cleanup");
 
         assert!(!report.has_errors());
         assert_eq!(report.bytes_read, 3);
@@ -5622,10 +5597,8 @@ mod tests {
 
     #[test]
     fn public_no_credential_fixture_reads_remote_uri_shape_without_network() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-public-fixture-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-public-fixture");
+        let fixture = root.join("fixture.bin");
         fs::write(&fixture, b"abcdef").expect("fixture write");
 
         let report = execute_object_store_read_smoke(
@@ -5639,7 +5612,6 @@ mod tests {
             true,
         );
         let fields = object_store_read_smoke_fields(&report);
-        fs::remove_file(&fixture).expect("fixture cleanup");
 
         assert!(!report.has_errors());
         assert_eq!(report.object_store_provider, "s3");
@@ -5695,10 +5667,8 @@ mod tests {
 
     #[test]
     fn public_fixture_accepts_adls_container_account_authority() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-public-adls-fixture-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-public-adls-fixture");
+        let fixture = root.join("fixture.bin");
         fs::write(&fixture, b"abcdef").expect("fixture write");
 
         let report = execute_object_store_read_smoke(
@@ -5709,7 +5679,6 @@ mod tests {
             false,
         );
         let fields = object_store_read_smoke_fields(&report);
-        fs::remove_file(&fixture).expect("fixture cleanup");
 
         assert!(!report.has_errors());
         assert_eq!(report.object_store_provider, "adls");
@@ -5726,10 +5695,8 @@ mod tests {
 
     #[test]
     fn local_emulator_full_object_read_emits_bounded_request_evidence() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-full-read-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-full-read");
+        let fixture = root.join("fixture.bin");
         fs::write(&fixture, b"abcdef").expect("fixture write");
 
         let report = execute_object_store_read_smoke(
@@ -5740,7 +5707,6 @@ mod tests {
             false,
         );
         let fields = object_store_read_smoke_fields(&report);
-        fs::remove_file(&fixture).expect("fixture cleanup");
 
         assert!(!report.has_errors());
         assert_eq!(
@@ -5796,10 +5762,8 @@ mod tests {
 
     #[test]
     fn read_source_location_redacts_credential_bearing_uri() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-redacted-public-fixture-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-redacted-public-fixture");
+        let fixture = root.join("fixture.bin");
         fs::write(&fixture, b"abcdef").expect("fixture write");
 
         let report = execute_object_store_read_smoke(
@@ -5810,7 +5774,6 @@ mod tests {
             false,
         );
         let fields = object_store_read_smoke_fields(&report);
-        fs::remove_file(&fixture).expect("fixture cleanup");
 
         assert_eq!(
             output_field(&fields, "requested_uri"),
@@ -5908,10 +5871,8 @@ mod tests {
 
     #[test]
     fn full_object_read_rejects_fixture_over_byte_budget() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-object-store-oversized-read-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-oversized-read");
+        let fixture = root.join("fixture.bin");
         let file = File::create(&fixture).expect("create sparse fixture");
         file.set_len(MAX_OBJECT_STORE_FIXTURE_BYTES + 1)
             .expect("set sparse fixture length");
@@ -5923,7 +5884,6 @@ mod tests {
             None,
             false,
         );
-        fs::remove_file(&fixture).expect("fixture cleanup");
 
         assert_eq!(report.status, ObjectStoreReadSmokeStatus::BlockedReadError);
         assert!(report.has_errors());
@@ -5940,14 +5900,9 @@ mod tests {
 
     #[test]
     fn write_smoke_rejects_source_over_byte_budget() {
-        let source = std::env::temp_dir().join(format!(
-            "shardloom-object-store-oversized-write-source-{}.bin",
-            std::process::id()
-        ));
-        let target = std::env::temp_dir().join(format!(
-            "shardloom-object-store-oversized-write-target-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-oversized-write-source");
+        let source = root.join("source.bin");
+        let target = root.join("target.bin");
         let file = File::create(&source).expect("create sparse write source");
         file.set_len(MAX_OBJECT_STORE_FIXTURE_BYTES + 1)
             .expect("set sparse write source length");
@@ -5960,8 +5915,6 @@ mod tests {
             false,
             false,
         );
-        let _ = fs::remove_file(&source);
-        let _ = fs::remove_file(&target);
 
         assert_eq!(
             report.status,
@@ -5981,10 +5934,8 @@ mod tests {
 
     #[test]
     fn recovery_smoke_rejects_object_over_byte_budget() {
-        let target = std::env::temp_dir().join(format!(
-            "shardloom-object-store-oversized-recovery-target-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("object-store-oversized-recovery-target");
+        let target = root.join("target.bin");
         let file = File::create(&target).expect("create sparse recovery target");
         file.set_len(MAX_OBJECT_STORE_FIXTURE_BYTES + 1)
             .expect("set sparse recovery target length");
@@ -5994,8 +5945,6 @@ mod tests {
             DEFAULT_PROFILE,
             None,
         );
-        let _ = fs::remove_file(&target);
-        let _ = fs::remove_file(commit_manifest_sidecar_path(&target));
 
         assert_eq!(
             report.status,
@@ -6015,11 +5964,8 @@ mod tests {
 
     #[test]
     fn partition_discovery_rejects_depth_over_budget() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-object-store-partition-depth-{}",
-            std::process::id()
-        ));
-        let mut current = root.clone();
+        let root = TestDir::new("object-store-partition-depth");
+        let mut current = root.to_path_buf();
         for index in 0..=MAX_OBJECT_STORE_PARTITION_DISCOVERY_DEPTH + 1 {
             current.push(format!("p{index}=v{index}"));
             fs::create_dir_all(&current).expect("create nested partition directory");
@@ -6033,7 +5979,6 @@ mod tests {
         )
         .unwrap();
         let report = report.value();
-        let _ = fs::remove_dir_all(&root);
 
         assert_eq!(
             report.status,
@@ -6053,10 +5998,7 @@ mod tests {
 
     #[test]
     fn partition_discovery_keeps_sorted_unique_names_with_their_credits() {
-        let root = std::env::temp_dir().join(format!(
-            "shardloom-partition-resources-{}",
-            std::process::id()
-        ));
+        let root = TestDir::new("partition-resources");
         for suffix in [
             "year=2025/country=US",
             "year=2026/country=US",
@@ -6094,7 +6036,6 @@ mod tests {
         assert!(pool.snapshot().reserved_bytes > 0);
         drop(report);
         assert_eq!(pool.snapshot().reserved_bytes, 0);
-        fs::remove_dir_all(root).unwrap();
     }
 
     fn output_field<'a>(fields: &'a [(String, String)], key: &str) -> &'a str {

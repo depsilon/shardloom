@@ -20,6 +20,14 @@ use std::{
 
 type TableSourceDeclaration = (String, String, Option<i64>, Option<u64>, Option<String>);
 
+// The low-level counted form predates bounded declarations. Both bind the
+// same inert source and only acquire native storage when the action starts.
+#[derive(FromPyObject)]
+enum RangeDeclaration {
+    Bounds(String, String, i64, i64, i64, bool),
+    Counted(String, String, i64, i64, usize),
+}
+
 struct Lifecycle {
     closed: bool,
     cancellation: CancellationToken,
@@ -435,7 +443,7 @@ impl NativeSession {
         tables: Vec<TableSourceDeclaration>,
         sources: Vec<(String, PyRef<'_, NativeSource>)>,
         batches: Vec<super::batch_input::BatchArgument>,
-        ranges: Vec<(String, String, i64, i64, usize)>,
+        ranges: Vec<RangeDeclaration>,
         relations: Vec<(String, PyRef<'_, NativePlan>)>,
         parameters: Vec<(String, PyRef<'_, super::expression::NativeExpression>)>,
         spill: Option<String>,
@@ -453,27 +461,23 @@ impl NativeSession {
                 ));
             }
         }
+        let bindings = source_bindings(files, tables, sources, ranges).map_err(native_error)?;
         let declaration = Arc::new(
-            shardloom_runtime::native::NativeRelationDeclaration::sql_with_bound_parameters(
+            shardloom_runtime::native::NativeRelationDeclaration::sql_with_named_sources(
                 &statement,
                 declarations,
                 values,
-            )
-            .map_err(native_error)?,
-        );
-        let parents = declaration
-            .input_indices()
-            .map(|index| &*relations[index].1)
-            .collect();
-        let bindings = source_bindings(files, tables, sources, ranges);
-        declaration
-            .validate_named_sources(
                 bindings
                     .iter()
                     .map(|binding| binding.reference.as_str())
                     .chain(batches.iter().map(|batch| batch.0.as_str())),
             )
-            .map_err(native_error)?;
+            .map_err(super::sql_admission_error)?,
+        );
+        let parents = declaration
+            .input_indices()
+            .map(|index| &*relations[index].1)
+            .collect();
         NativePlan::relation(
             Arc::clone(&self.owner),
             declaration,
@@ -495,7 +499,7 @@ impl NativeSession {
         tables: Vec<TableSourceDeclaration>,
         sources: Vec<(String, PyRef<'_, NativeSource>)>,
         batches: Vec<super::batch_input::BatchArgument>,
-        ranges: Vec<(String, String, i64, i64, usize)>,
+        ranges: Vec<RangeDeclaration>,
         inputs: Vec<PyRef<'_, NativePlan>>,
         spill: Option<String>,
     ) -> PyResult<NativePlan> {
@@ -506,7 +510,7 @@ impl NativeSession {
         NativePlan::relation(
             Arc::clone(&self.owner),
             Arc::clone(&relation.declaration),
-            source_bindings(files, tables, sources, ranges),
+            source_bindings(files, tables, sources, ranges).map_err(native_error)?,
             batches.into_iter().map(Into::into).collect(),
             inputs.iter().map(|input| &**input).collect(),
             spill,
@@ -821,9 +825,9 @@ fn source_bindings(
     files: Vec<(String, String, Option<String>)>,
     tables: Vec<TableSourceDeclaration>,
     sources: Vec<(String, PyRef<'_, NativeSource>)>,
-    ranges: Vec<(String, String, i64, i64, usize)>,
-) -> Vec<SqlSourceBinding> {
-    files
+    ranges: Vec<RangeDeclaration>,
+) -> Result<Vec<SqlSourceBinding>> {
+    let mut bindings: Vec<_> = files
         .into_iter()
         .map(|(reference, format, schema)| SqlSourceBinding {
             reference,
@@ -854,20 +858,26 @@ fn source_bindings(
                     source: SqlSource::Memory(source.source.clone()),
                 }),
         )
-        .chain(
-            ranges
-                .into_iter()
-                .map(|(reference, column, start, step, rows)| SqlSourceBinding {
-                    reference,
-                    source: SqlSource::Range {
-                        column,
-                        start,
-                        step,
-                        rows,
-                    },
-                }),
-        )
-        .collect()
+        .collect();
+    for range in ranges {
+        let (reference, source) = match range {
+            RangeDeclaration::Bounds(reference, column, start, end, step, inclusive) => (
+                reference,
+                SqlSource::range(column, start, end, step, inclusive)?,
+            ),
+            RangeDeclaration::Counted(reference, column, start, step, rows) => (
+                reference,
+                SqlSource::Range {
+                    column,
+                    start,
+                    step,
+                    rows,
+                },
+            ),
+        };
+        bindings.push(SqlSourceBinding { reference, source });
+    }
+    Ok(bindings)
 }
 
 pub(super) fn failed(message: &str) -> ShardLoomError {

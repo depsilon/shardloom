@@ -5282,6 +5282,11 @@ jobs:
         workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         doc = (REPO_ROOT / "docs/release/ci-gate-matrix.md").read_text(encoding="utf-8")
         self.assertEqual(module.lane_status(lane, workflow, doc)["status"], "passed")
+        core = next(item for item in module.REQUIRED_LANES if item.lane_id == "python_test_shards")
+        core_job = module.workflow_job_section(workflow, core.job_id)
+        self.assertEqual(module.lane_status(core, workflow, doc)["status"], "passed")
+        self.assertIn("if: matrix.shard == 'core'", core_job)
+        self.assertLess(core_job.index("ci-local-io-replay.txt"), core_job.index(" --shard "))
         runner = self._load_script_module("run_python_test_shard.py", "isolated_script_suites")
         suites = runner.script_test_files(REPO_ROOT)
         expected = {path.name for path in SCRIPTS_DIR.glob("test_*.py")}
@@ -5303,6 +5308,10 @@ jobs:
         self.assertEqual(len(commands), 3)
         install = next(command for command in commands if "ci-local-io-replay" in command)
         self.assertLess(job.index(install), job.index(" --script-tests"))
+        self.assertIn(install, core.commands)
+        for original in (install, "if: matrix.shard == 'core'"):
+            changed = workflow.replace(core_job, core_job.replace(original, "echo omitted"))
+            self.assertEqual(module.lane_status(core, changed, doc)["status"], "failed")
         # An inline unquoted colon followed by a space prevents Actions from creating any jobs.
         broken = workflow.replace(f"run: |\n          {install}", f"run: {install}")
         self.assertEqual(module.lane_status(lane, broken, doc)["status"], "failed")

@@ -53,6 +53,9 @@ mod sql_local_source_runtime;
 mod sqlite_local_runtime;
 mod status_capabilities;
 mod table_lakehouse_runtime;
+#[cfg(test)]
+#[path = "../tests/support/test_dir.rs"]
+mod test_dir;
 mod typed_envelope;
 mod vortex_output_commit;
 mod vortex_planning;
@@ -1665,6 +1668,7 @@ fn run_with_session_and_context(
 mod tests {
     use super::*;
     use crate::prepared_source_backed_execution::*;
+    use crate::test_dir::TestDir;
     use crate::vortex_planning::*;
     use crate::vortex_primitive_execution::*;
     use shardloom_core::*;
@@ -1747,25 +1751,18 @@ mod tests {
     }
 
     struct CliTempWorkspace {
-        root: std::path::PathBuf,
+        _root: TestDir,
         workspace: std::path::PathBuf,
     }
 
-    impl Drop for CliTempWorkspace {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
     fn cli_temp_workspace(label: &str) -> CliTempWorkspace {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("shardloom-cli-{label}-{nanos}"));
+        let root = TestDir::new(label);
         let workspace = root.join("stage");
-        std::fs::create_dir_all(&workspace).unwrap();
-        CliTempWorkspace { root, workspace }
+        std::fs::create_dir(&workspace).unwrap();
+        CliTempWorkspace {
+            _root: root,
+            workspace,
+        }
     }
 
     fn assert_fake_vortex_file_io_plan_code(code: ExitCode) {
@@ -2372,10 +2369,8 @@ mod tests {
 
     #[test]
     fn object_store_read_smoke_local_emulator_returns_success() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-cli-object-store-read-smoke-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("cli-object-store-read-smoke");
+        let fixture = root.join("fixture.bin");
         std::fs::write(&fixture, b"abcdef").expect("fixture write");
         let code = run_with_fixture_resources(vec![
             "object-store-read-smoke".to_string(),
@@ -2383,7 +2378,6 @@ mod tests {
             "--range".to_string(),
             "1:3".to_string(),
         ]);
-        std::fs::remove_file(&fixture).expect("fixture cleanup");
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
@@ -2398,10 +2392,8 @@ mod tests {
 
     #[test]
     fn object_store_read_smoke_public_fixture_profile_returns_success() {
-        let fixture = std::env::temp_dir().join(format!(
-            "shardloom-cli-object-store-public-fixture-{}.bin",
-            std::process::id()
-        ));
+        let root = TestDir::new("cli-object-store-public-fixture");
+        let fixture = root.join("fixture.bin");
         std::fs::write(&fixture, b"abcdef").expect("fixture write");
         let code = run_with_fixture_resources(vec![
             "object-store-read-smoke".to_string(),
@@ -2413,17 +2405,12 @@ mod tests {
             "--range".to_string(),
             "1:3".to_string(),
         ]);
-        std::fs::remove_file(&fixture).expect("fixture cleanup");
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
     #[test]
     fn object_store_write_smoke_local_emulator_returns_success() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "shardloom-cli-object-store-write-smoke-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&temp_dir).expect("temp dir");
+        let temp_dir = TestDir::new("cli-object-store-write-smoke");
         let source = temp_dir.join("source.bin");
         let target = temp_dir.join("target.bin");
         std::fs::write(&source, b"abcdef").expect("fixture write");
@@ -2434,17 +2421,12 @@ mod tests {
             "--idempotency-key".to_string(),
             "main-unit-write".to_string(),
         ]);
-        std::fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
     #[test]
     fn object_store_write_smoke_remote_provider_returns_non_zero() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "shardloom-cli-object-store-write-smoke-remote-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&temp_dir).expect("temp dir");
+        let temp_dir = TestDir::new("cli-object-store-write-smoke-remote");
         let source = temp_dir.join("source.bin");
         std::fs::write(&source, b"abcdef").expect("fixture write");
         let code = run_with_fixture_resources(vec![
@@ -2452,17 +2434,12 @@ mod tests {
             source.to_string_lossy().into_owned(),
             "s3://bucket/object.vortex".to_string(),
         ]);
-        std::fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
         assert_ne!(code, ExitCode::SUCCESS);
     }
 
     #[test]
     fn local_table_append_commit_rehearsal_smoke_returns_success() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "shardloom-cli-table-append-commit-smoke-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&temp_dir).expect("temp dir");
+        let temp_dir = TestDir::new("cli-table-append-commit-smoke");
         let target = temp_dir.join("committed-table-manifest.json");
         let code = run_with_fixture_resources(vec![
             "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -2471,7 +2448,6 @@ mod tests {
             "main-unit-table-commit".to_string(),
             "--rollback-after-commit".to_string(),
         ]);
-        std::fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
@@ -2486,11 +2462,7 @@ mod tests {
 
     #[test]
     fn local_table_commit_recovery_smoke_returns_success() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "shardloom-cli-table-commit-recovery-smoke-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&temp_dir).expect("temp dir");
+        let temp_dir = TestDir::new("cli-table-commit-recovery-smoke");
         let target = temp_dir.join("committed-table-manifest.json");
         let commit_code = run_with_fixture_resources(vec![
             "local-table-append-commit-rehearsal-smoke".to_string(),
@@ -2505,7 +2477,6 @@ mod tests {
             "--idempotency-key".to_string(),
             "main-unit-table-recovery".to_string(),
         ]);
-        std::fs::remove_dir_all(&temp_dir).expect("fixture cleanup");
         assert_eq!(recovery_code, ExitCode::SUCCESS);
     }
 
@@ -3096,16 +3067,8 @@ mod tests {
 
     #[test]
     fn vortex_native_count_payload_write_ready_returns_success() {
-        let unique = format!(
-            "shardloom-cli-native-count-payload-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        let workspace = root.join("stage");
-        std::fs::create_dir_all(&workspace).unwrap();
+        let temp = cli_temp_workspace("cli-native-count-payload");
+        let workspace = temp.workspace;
         let code = run(vec![
             "vortex-native-count-payload-write".to_string(),
             "file://tmp/out.vortex".to_string(),
@@ -3119,9 +3082,6 @@ mod tests {
             payload_path.exists(),
             vortex_native_output_payload_write_feature_enabled()
         );
-        let _ = std::fs::remove_file(payload_path);
-        let _ = std::fs::remove_dir(&workspace);
-        let _ = std::fs::remove_dir(&root);
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
@@ -3162,16 +3122,8 @@ mod tests {
 
     #[test]
     fn vortex_local_commit_execute_ready_returns_success() {
-        let unique = format!(
-            "shardloom-cli-local-commit-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        let workspace = root.join("stage");
-        std::fs::create_dir_all(&workspace).unwrap();
+        let temp = cli_temp_workspace("cli-local-commit");
+        let workspace = temp.workspace;
         std::fs::write(
             workspace.join("_shardloom_finalized_manifest.json"),
             b"{\"finalized\":true}",
@@ -3194,7 +3146,6 @@ mod tests {
             committed_path.exists(),
             vortex_local_commit_execution_feature_enabled()
         );
-        let _ = std::fs::remove_dir_all(root);
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
@@ -3260,16 +3211,8 @@ mod tests {
 
     #[test]
     fn vortex_local_commit_rollback_execute_ready_returns_success() {
-        let unique = format!(
-            "shardloom-cli-local-commit-rollback-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        let workspace = root.join("stage");
-        std::fs::create_dir_all(&workspace).unwrap();
+        let temp = cli_temp_workspace("cli-local-commit-rollback");
+        let workspace = temp.workspace;
         let committed_path = workspace.join("_shardloom_committed_manifest.json");
         std::fs::write(&committed_path, b"{\"committed\":true}").unwrap();
         let code = run(vec![
@@ -3283,7 +3226,6 @@ mod tests {
             committed_path.exists(),
             !shardloom_vortex::vortex_local_commit_rollback_execution_feature_enabled()
         );
-        let _ = std::fs::remove_dir_all(root);
         assert_eq!(code, ExitCode::SUCCESS);
     }
 
@@ -3637,17 +3579,13 @@ mod tests {
     }
     #[test]
     fn live_hybrid_durable_checkpoint_smoke_returns_success() {
-        let checkpoint_dir = std::env::temp_dir().join(format!(
-            "shardloom-cli-live-hybrid-checkpoint-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&checkpoint_dir);
+        let root = TestDir::new("cli-live-hybrid");
+        let checkpoint_dir = root.join("checkpoint");
         let code = run_with_fixture_resources(vec![
             "live-hybrid-durable-checkpoint-smoke".to_string(),
             checkpoint_dir.display().to_string(),
         ]);
         assert_eq!(code, ExitCode::SUCCESS);
-        std::fs::remove_dir_all(&checkpoint_dir).expect("cleanup checkpoint fixture directory");
     }
     #[test]
     fn distributed_local_fixture_run_returns_success() {
@@ -6210,13 +6148,7 @@ mod tests {
 
     #[test]
     fn vortex_count_local_encoded_evidence_rejects_suffix_match_outside_workspace() {
-        let outside_root = std::env::temp_dir().join(format!(
-            "shardloom-outside-fixture-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let outside_root = TestDir::new("outside-fixture");
         let outside_fixture = outside_root
             .join("shardloom-vortex")
             .join("tests")
@@ -6231,7 +6163,6 @@ mod tests {
         let fixture = local_encoded_count_correctness_fixture_for_target(&uri);
 
         assert!(fixture.is_none());
-        std::fs::remove_dir_all(outside_root).expect("outside fixture cleanup");
     }
 
     #[test]
@@ -6421,14 +6352,8 @@ mod tests {
             .join("tests")
             .join("fixtures")
             .join("local_primitive_struct_five.vortex");
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let temp_path = std::env::temp_dir().join(format!(
-            "shardloom-local-countall-non-fixture-{}-{nanos}.vortex",
-            std::process::id()
-        ));
+        let root = TestDir::new("local-countall-non-fixture");
+        let temp_path = root.join("example.vortex");
         std::fs::copy(&fixture_path, &temp_path).expect("copy fixture");
         let uri = DatasetUri::new(temp_path.to_string_lossy().to_string()).expect("uri");
 
@@ -6444,7 +6369,6 @@ mod tests {
         .expect("local count");
         let evidence =
             vortex_count_local_encoded_evidence(&encoded_report, &local_report).expect("evidence");
-        let _ = std::fs::remove_file(&temp_path);
 
         assert_eq!(encoded_report.count_result, Some(5));
         assert_eq!(
