@@ -351,6 +351,28 @@ force eviction and read the returned values after the store is gone. The
 cover masked parents, hidden nonfinite values, repeated positions, empty
 projections and refunds after denial.
 
+### Missing values and contiguous nested children
+
+An empty join side, a gap in a time grid or a missing scalar result can
+require a typed column of NULLs. The [payload copier](../../shardloom-vortex/src/local_primitives/native_payload.rs)
+carries a missing extent through the same traversal as a populated column.
+It still constructs every required child with its declared type. A
+nonnullable child under a null parent gets an unobservable default.
+
+[Generated coordinates](../../shardloom-vortex/src/local_primitives/native_payload_coordinates.rs)
+preserve one consecutive interval, including a nonzero start in a list
+view. A gap, overlap, reversal or mixture of missing and present positions
+requires explicit coordinates. Fixed-size lists keep the expansion grant
+and their full child count. Only variable lists need offset buffers.
+Retained one-row results are visited in order. An entirely missing set
+needs no array of source handles, and a complete set needs no identity
+index before the final copy.
+
+The [tests](../../shardloom-vortex/src/local_primitives/native_payload_missing_tests.rs)
+exercise narrow grants, real holes, late failures and cancelled visits.
+They also check hidden nonfinite elements, stable output ownership and
+the separate fixed-size expansion limit.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

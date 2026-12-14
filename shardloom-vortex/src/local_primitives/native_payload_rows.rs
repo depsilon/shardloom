@@ -159,6 +159,7 @@ fn check_null(nullable: bool) -> Result<()> {
 #[derive(Clone, Copy)]
 pub(in crate::local_primitives) enum Rows<'a> {
     All(usize),
+    Missing(usize),
     Native(&'a NativeNumericOwner),
     Indexed(&'a [Option<usize>]),
 }
@@ -166,7 +167,7 @@ pub(in crate::local_primitives) enum Rows<'a> {
 impl Rows<'_> {
     pub(in crate::local_primitives) fn len(self) -> usize {
         match self {
-            Self::All(n) => n,
+            Self::All(n) | Self::Missing(n) => n,
             Self::Native(owner) => owner.len(),
             Self::Indexed(rows) => rows.len(),
         }
@@ -175,6 +176,7 @@ impl Rows<'_> {
     pub(in crate::local_primitives) fn at(self, row: usize) -> Option<usize> {
         match self {
             Self::All(_) => Some(row),
+            Self::Missing(_) => None,
             Self::Native(owner) => owner.validity().value(row).then(|| {
                 usize::try_from(owner.primitive().as_slice::<u64>()[row])
                     .expect("checked coordinate")
@@ -190,6 +192,7 @@ impl Rows<'_> {
     pub(in crate::local_primitives) fn any_present(self) -> bool {
         match self {
             Self::All(n) => n != 0,
+            Self::Missing(_) => false,
             Self::Native(owner) => owner.validity().true_count() != 0,
             Self::Indexed(rows) => rows.iter().any(Option::is_some),
         }
@@ -198,6 +201,7 @@ impl Rows<'_> {
     pub(in crate::local_primitives) fn all_present(self) -> bool {
         match self {
             Self::All(_) => true,
+            Self::Missing(n) => n == 0,
             Self::Native(owner) => owner.all_valid(),
             Self::Indexed(rows) => rows.iter().all(Option::is_some),
         }
