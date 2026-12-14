@@ -241,6 +241,43 @@ fn every_native_join_kind_preserves_duplicates_nulls_order_and_integer_payload_w
 }
 
 #[test]
+fn retained_coordinates_charge_one_word_per_nullable_join_side() {
+    const ROWS: usize = 4097;
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let before = memory.snapshot().reserved_bytes;
+            let mut pairs = Pairs::new(ROWS, context.memory())?;
+            for row in 0..ROWS {
+                let left = (!row.is_multiple_of(3)).then_some(row);
+                let right = (!row.is_multiple_of(5) || left.is_none()).then_some(ROWS - row - 1);
+                pairs.push(left, right, context)?;
+            }
+            assert_eq!(pairs.len(), ROWS);
+            assert_eq!(
+                memory.snapshot().reserved_bytes - before,
+                (2 * ROWS * size_of::<usize>()) as u64
+            );
+            let indices = pairs.left_indices(ROWS, true, context)?.unwrap();
+            let mut execution = context.native_session().create_execution_ctx();
+            for row in 0..ROWS {
+                let actual = indices
+                    .execute_scalar(row, &mut execution)
+                    .map_err(vortex_error)?;
+                assert_eq!(
+                    actual.as_primitive().as_::<usize>(),
+                    (!row.is_multiple_of(3)).then_some(row)
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn outer_match_storage_charges_one_bit_per_build_row_rounded_to_words() {
     const ROWS: u32 = 4097;
     let session = ResidentVortexSession::new(16 << 20, 4).unwrap();

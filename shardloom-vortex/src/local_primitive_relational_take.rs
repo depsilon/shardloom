@@ -50,14 +50,42 @@ impl Take {
         if let Some(first) = consecutive_start(count, context, |row| Some(at(row)))? {
             return Self::interval(source_len, first, count);
         }
-        let indices = take_indices(source_len, count, false, context, |i| Ok(Some(at(i))))?;
+        Self::indexed(source_len, count, false, context, |i| Ok(Some(at(i))))
+    }
+
+    pub(in crate::local_primitives) fn indexed(
+        source_len: usize,
+        count: usize,
+        nullable: bool,
+        context: &NativeExecutionContext<'_>,
+        at: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<Self> {
+        let indices = take_indices(source_len, count, nullable, context, at)?;
         Ok(Self {
             source_len,
             positions: Positions::Indices(indices),
         })
     }
 
-    fn interval(source_len: usize, first: usize, len: usize) -> Result<Self> {
+    pub(in crate::local_primitives) fn len(&self) -> usize {
+        match &self.positions {
+            Positions::Slice(rows) => rows.len(),
+            Positions::Indices(indices) => indices.len(),
+        }
+    }
+
+    pub(in crate::local_primitives) fn indices(&self) -> Option<&ArrayRef> {
+        match &self.positions {
+            Positions::Slice(_) => None,
+            Positions::Indices(indices) => Some(indices),
+        }
+    }
+
+    pub(in crate::local_primitives) fn interval(
+        source_len: usize,
+        first: usize,
+        len: usize,
+    ) -> Result<Self> {
         let end = first
             .checked_add(len)
             .ok_or_else(|| failed("selection range overflow"))?;

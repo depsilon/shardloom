@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Stable row numbers and the physical work used to establish their order.
+
+use super::*;
+
+#[test]
+fn reverse_window_positions_keep_only_endpoints_after_domain_validation() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let spec = window_spec(true, true, true, Some(NullOrder::First));
+    let source = (0..4097_i64).collect::<Vec<_>>();
+    let partitions = vec![Some(0); source.len()];
+    let values = source.iter().copied().map(Some).collect::<Vec<_>>();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut window = Window::new(&spec, ctx.memory())?;
+            for span in [0..31, 31..2049, 2049..4097] {
+                window.build(
+                    nullable_input(
+                        &source[span.clone()],
+                        &partitions[span.clone()],
+                        &values[span],
+                    ),
+                    ctx,
+                )?;
+            }
+            let before = memory.snapshot().reserved_bytes;
+            let work = native_relational_observation::Session::start();
+            let order = super::super::order(&window, &spec.groups[0], true, ctx)?;
+            let counts = work.finish();
+            assert!(order.rows().iter().eq((0..source.len()).rev()));
+            assert!(
+                order
+                    .rows()
+                    .slice(3..100)
+                    .slice(4..10)
+                    .iter()
+                    .eq((4084..4090).rev())
+            );
+            assert_eq!(order.rows().slice(4097..4097).len(), 0);
+            assert_eq!(order.rows().get(4097), None);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            assert_eq!(counts.order_heap_sorts, 0);
+            assert_eq!(counts.order_check_comparisons, 4096);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn ordered_text_partitions_validate_without_hash_storage_or_lookups() {
+    use vortex::array::arrays::VarBinViewArray;
+    for reverse in [false, true] {
+        let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+        let memory = session.shared_memory_pool();
+        let mut spec = window_spec(false, false, reverse, None);
+        spec.columns.clear();
+        spec.fields.drain(..3);
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let input = StructArray::new(
+                    FieldNames::from(["g", "ord"]),
+                    vec![
+                        VarBinViewArray::from_iter_str(std::iter::repeat_n(
+                            "retained long group",
+                            2049,
+                        ))
+                        .into_array(),
+                        PrimitiveArray::from_iter(0..2049_i64).into_array(),
+                    ],
+                    2049,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                let mut window = Window::new(&spec, context.memory())?;
+                let observer = native_relational_observation::Session::start();
+                window.build(input, context)?;
+                let mut row = 0_u64;
+                window.finish(context, 157, &mut |batch| {
+                    let values = output_key(&batch, "rn", context)?;
+                    for i in 0..batch.len() {
+                        let expected = if reverse { 2049 - row } else { row + 1 };
+                        assert_eq!(values.raw_cell(i)?, Cell::NonnegativeInteger(expected));
+                        row += 1;
+                    }
+                    Ok(())
+                })?;
+                let work = observer.finish();
+                assert_eq!(row, 2049);
+                assert_eq!(work.strict_reverse_orders, u64::from(reverse));
+                assert_eq!(work.variable_hash_slot_bytes, 0);
+                assert_eq!(work.variable_hash_values, 0);
+                assert_eq!(work.row_index_lookups, 0);
+                assert!(work.window_boundary_comparisons < 24);
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn interleaved_window_positions_reuse_only_proved_batch_groups_under_pressure() {
+    const N: usize = 8193;
+    // Only one permutation and one group number per source row fit. The old
+    // duplicate links exhaust this grant before all rows have been observed.
+    for descending in [false, true] {
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.shared_memory_pool();
+        let spec = window_spec(true, true, descending, Some(NullOrder::Last));
+        let source = (0..8193_i64).collect::<Vec<_>>();
+        let partitions = source.iter().map(|&row| Some(row % 3)).collect::<Vec<_>>();
+        let values = source.iter().copied().map(Some).collect::<Vec<_>>();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let mut window = Window::new(&spec, ctx.memory())?;
+                for span in [0..4001, 4001..N] {
+                    window.build(
+                        nullable_input(
+                            &source[span.clone()],
+                            &partitions[span.clone()],
+                            &values[span],
+                        ),
+                        ctx,
+                    )?;
+                }
+                let before = memory.snapshot();
+                let headroom = (2 * N * size_of::<usize>() + 16_384) as u64;
+                let pressure =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - headroom)?;
+                let observation = native_relational_observation::Session::start();
+                let order = super::super::order(&window, &spec.groups[0], true, ctx)?;
+                let counts = observation.finish();
+                let mut expected = (0..N).collect::<Vec<_>>();
+                expected.sort_by_key(|&row| (row % 3, if descending { N - row } else { row }));
+                assert!(order.rows().iter().eq(expected));
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+                assert_eq!(counts.key_cache_batches, 2);
+                assert_eq!(counts.key_cache_hits, N as u64 - 6);
+                assert!(counts.row_index_lookups <= 6, "{counts:?}");
+                assert_eq!(counts.order_heap_sorts, 0);
+                drop((order, pressure));
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn reverse_window_positions_must_preserve_source_ties_and_cross_batch_errors() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let spec = window_spec(true, true, true, Some(NullOrder::First));
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut window = Window::new(&spec, ctx.memory())?;
+            window.build(
+                nullable_input(&[0, 1, 2], &[Some(0); 3], &[Some(0), Some(1), Some(2)]),
+                ctx,
+            )?;
+            window.build(
+                nullable_input(&[3, 4, 5], &[Some(0); 3], &[Some(2), Some(3), Some(4)]),
+                ctx,
+            )?;
+            let mut numbers = Vec::new();
+            window.finish(ctx, 2, &mut |batch| {
+                let key = output_key(&batch, "rn", ctx)?;
+                for row in 0..batch.len() {
+                    let Cell::NonnegativeInteger(value) = key.raw_cell(row)? else {
+                        panic!("invalid row number")
+                    };
+                    numbers.push(value);
+                }
+                Ok(())
+            })?;
+            assert_eq!(numbers, [6, 5, 3, 4, 2, 1]);
+            let spec = window_spec(true, true, true, None);
+            let mut window = Window::new(&spec, ctx.memory())?;
+            window.build(
+                nullable_input(&[0, 1, 2], &[Some(0); 3], &[Some(0), Some(1), Some(2)]),
+                ctx,
+            )?;
+            window.build(nullable_input(&[3], &[Some(0)], &[None]), ctx)?;
+            let error = window
+                .finish(ctx, 2, &mut |_| panic!("late NULL must precede delivery"))
+                .unwrap_err();
+            assert!(error.to_string().contains("NULLS FIRST or NULLS LAST"));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn checked_prefix_search_is_exact_and_does_not_skip_fallible_or_stored_comparisons() {
+    use super::super::super::peers::Domain;
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for width in 1..=128 {
+                let start = 197;
+                let limit = start + width;
+                for expected in start + 1..=limit {
+                    let actual =
+                        Domain::ValidatedResident.run_end(start, limit, context, |at| {
+                            assert!(at > start && at < limit);
+                            Ok(at < expected)
+                        })?;
+                    assert_eq!(actual, expected);
+                }
+            }
+            let limit = usize::MAX;
+            let end = Domain::ValidatedResident
+                .run_end(limit - 500, limit, context, |at| Ok(at < limit - 3))?;
+            assert_eq!(end, limit - 3);
+            for domain in [
+                Domain::Unproven,
+                #[cfg(feature = "vortex-write")]
+                Domain::ValidatedStored,
+            ] {
+                let mut calls = Vec::new();
+                let failure = domain
+                    .run_end(23, 128, context, |at| {
+                        calls.push(at);
+                        if at == 44 {
+                            return Err(super::super::failed("record validation failed"));
+                        }
+                        Ok(true)
+                    })
+                    .unwrap_err();
+                assert!(failure.to_string().contains("record validation failed"));
+                assert!(calls.into_iter().eq(24..=44));
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn projected_window_keys_skip_the_order_column_and_find_long_peer_runs() {
+    const N: usize = 8192;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let mut spec = window_spec(true, false, false, None);
+    spec.keys.push("region".into());
+    spec.ordering_keys = 3;
+    spec.groups[0].partition = vec![2, 0];
+    spec.functions[0] = Function::Rank;
+    spec.columns.clear();
+    spec.fields.drain(..3);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut window = Window::new(&spec, context.memory())?;
+            for span in [0..4091, 4091..N] {
+                let batch = StructArray::new(
+                    FieldNames::from(["g", "ord", "region"]),
+                    vec![
+                        PrimitiveArray::from_option_iter(
+                            span.clone().map(|row| (row % 2 == 0).then_some(8_i64)),
+                        )
+                        .into_array(),
+                        PrimitiveArray::from_iter(
+                            span.clone().map(|row| i64::try_from(row / 2048).unwrap()),
+                        )
+                        .into_array(),
+                        PrimitiveArray::from_iter(
+                            span.clone()
+                                .map(|row| i64::try_from((row / 2) % 2).unwrap()),
+                        )
+                        .into_array(),
+                    ],
+                    span.len(),
+                    Validity::NonNullable,
+                )
+                .into_array();
+                window.build(batch, context)?;
+            }
+            let observer = native_relational_observation::Session::start();
+            let mut received = 0;
+            window.finish(context, 237, &mut |batch| {
+                let ranks = output_key(&batch, "rn", context)?;
+                for pos in 0..batch.len() {
+                    let expected = 1 + 512 * (received / 2048);
+                    assert_eq!(
+                        ranks.raw_cell(pos)?,
+                        Cell::NonnegativeInteger(expected as u64)
+                    );
+                    received += 1;
+                }
+                Ok(())
+            })?;
+            let work = observer.finish();
+            assert_eq!(received, N);
+            assert_eq!(work.key_inline_cache_batches, 2);
+            assert!(work.key_cache_hits > 8000, "{work:?}");
+            assert!(work.window_boundary_comparisons < 100, "{work:?}");
+            assert!(work.window_peer_comparisons < 320, "{work:?}");
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn partition_directories_reset_for_new_dictionary_codes_and_merge_aliases() {
+    use vortex::array::arrays::{DictArray, VarBinViewArray};
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let mut spec = window_spec(true, false, false, None);
+    spec.columns.clear();
+    spec.fields.drain(..3);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let observer = native_relational_observation::Session::start();
+            let mut window = Window::new(&spec, context.memory())?;
+            let mut numbers = std::collections::BTreeMap::new();
+            let mut expected = Vec::new();
+            for domain in [
+                [Some("a"), Some("b"), Some("a"), None],
+                [Some("b"), None, Some("c"), Some("a")],
+            ] {
+                let codes = (0..1024_u16).map(|row| (row % 9 != 0).then_some(row % 4));
+                for code in codes.clone() {
+                    let value = code.and_then(|code| domain[usize::from(code)]);
+                    let next = numbers.entry(value).or_insert(0_u64);
+                    *next += 1;
+                    expected.push(*next);
+                }
+                let groups = DictArray::try_new(
+                    PrimitiveArray::from_option_iter(codes).into_array(),
+                    VarBinViewArray::from_iter_nullable_str(domain).into_array(),
+                )
+                .unwrap()
+                .into_array();
+                let batch = StructArray::new(
+                    FieldNames::from(["g", "ord"]),
+                    vec![
+                        groups,
+                        PrimitiveArray::from_iter([5_i64; 1024]).into_array(),
+                    ],
+                    1024,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                window.build(batch, context)?;
+            }
+            let mut seen = 0;
+            window.finish(context, 63, &mut |batch| {
+                let column = output_key(&batch, "rn", context)?;
+                for row in 0..batch.len() {
+                    assert_eq!(
+                        column.raw_cell(row)?,
+                        Cell::NonnegativeInteger(expected[seen])
+                    );
+                    seen += 1;
+                }
+                Ok(())
+            })?;
+            let work = observer.finish();
+            assert_eq!(seen, expected.len());
+            assert_eq!(work.key_cache_batches, 2);
+            assert_eq!(work.variable_hash_slot_bytes, 0);
+            // Only three non-null keys per dictionary miss the cache.
+            // Duplicate labels are checked against the same exact index.
+            assert_eq!(work.variable_hash_values, 6);
+            assert_eq!(work.variable_hash_on_demand_values, 6);
+            assert!(work.key_cache_hits >= 2038, "{work:?}");
+            assert!(work.row_index_lookups <= 10, "{work:?}");
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

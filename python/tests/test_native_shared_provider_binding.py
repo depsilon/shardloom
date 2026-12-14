@@ -106,6 +106,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_optimization_breadth_cases import check_cast_comparisons
         check_cast_comparisons(self)
 
+    def test_window_order_restores_source_rows_on_all_surfaces_and_formats(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_window_order
+        else:
+            from native_optimization_breadth_cases import check_window_order
+        check_window_order(self)
+
     def test_multi_window_compositions_match_all_surfaces_and_formats(self):
         if __package__:
             from .native_optimization_breadth_cases import check_multi_window_compositions

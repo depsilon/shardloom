@@ -449,10 +449,6 @@ impl<'a> RowSet<'a> {
             if let Some(probe) = probe
                 && let Some(group) = probe.group()
             {
-                #[cfg(all(test, debug_assertions))]
-                super::native_relational_observation::record(|counts| {
-                    counts.key_cache_hits += 1;
-                });
                 if let Some(mapping) = &mut mapping {
                     mapping.values.push(group);
                 }

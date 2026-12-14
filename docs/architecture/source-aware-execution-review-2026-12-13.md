@@ -504,9 +504,15 @@ after the comparison domain, null policy and every adjacent pair pass
 the [order check](../../shardloom-vortex/src/local_primitives/native_relational_order.rs).
 [Admission](../../shardloom-vortex/src/local_primitives/native_capacity.rs)
 still precedes the check. It reserves the original headroom before a
-fallible comparison. A preserved order returns the credit without filling
-a vector. An unproved domain keeps the original heap comparisons, including
-their error order. A genuine inversion uses the same charged permutation.
+fallible comparison. Either direction can return the credit without
+filling a vector. A reverse view requires a strict decrease at **every**
+pair under the full comparator, including stable tie order. It can borrow
+a range or an existing sparse selection. Owners that already hold a mutable
+ordinal buffer may reverse it in place. The existing-order report still
+declines reuse of the unchanged sequence when movement is required.
+
+A change in direction needs the ordinary charged permutation.
+An unproved domain keeps the original heap comparisons and error order.
 
 [Window frames](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_input.rs),
 [selector groups](../../shardloom-vortex/src/local_primitives/native_relational_selections.rs)
@@ -559,6 +565,38 @@ cover sliced blocks, aliases, low memory, cancellation, late invalid
 codes and a stored Vortex request. These checks measure avoided key
 construction. The December 14 timing pass predates this change.
 
+### Reusing exact partition membership
+
+A [window](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)
+checks the complete partition and order keys first. A single partition
+specification can defer text and binary hashing until an exact lookup
+needs the hash. Keys shared with a moving distinct aggregate or several
+partition specifications retain their prepared hashes. Validation still
+covers the whole key domain.
+
+When groups are interleaved, only partition columns enter the same
+[identity cache](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+used by grouping and duplicate selection. The exact index proves the
+first occurrence of each identity. Directory entries expire at the
+batch boundary, including changes of dictionary codes. Counts establish
+the output interval of each group. A stable scatter records each original
+row once, so the window can order each group without a linked list of
+duplicates. All temporary reservations precede changes to the original
+ordinals. A declined reservation leaves those ordinals available for the
+ordinary native sort.
+
+[Partition and peer boundaries](../../shardloom-vortex/src/local_primitives/native_relational_window_peers.rs)
+come from the sorted sequence. With validated resident keys the reader
+can check the extent of a long equal run by widening the interval, then
+searching only its last part. Stored runs and fallible comparisons keep
+their original sequential visits. The [operator controls](../../shardloom-vortex/src/local_primitives/native_relational_window_order_tests.rs)
+cover reversed and tied keys, nulls, dictionary aliases, pressure,
+nonadjacent partition columns and the last valid position.
+[Public requests](../../python/tests/native_optimization_breadth_cases.py)
+combine a reverse order with nullable partitions and long ties on Vortex,
+Parquet and Arrow IPC through all five surfaces. These checks concern
+work and correctness. The December 14 timing pass predates this change.
+
 ### Keeping window output in source order
 
 A resident window computes in partition order and returns rows in input
@@ -579,6 +617,25 @@ and work checks. They establish no engine-time result.
 
 ### Carrying the same rows through retained operators
 
+[Retained input](../../shardloom-vortex/src/local_primitives/native_relational_gather_segments.rs)
+can occupy consecutive batches even when the selected rows are out of
+order. Once each batch in a span has contributed a row, the
+[shared take](../../shardloom-vortex/src/local_primitive_relational_take.rs)
+can address the span relative to its first row. A jump over an untouched
+batch requires an explicit set of contributing batches. The smaller of
+the source batch count and the requested row count bounds that set.
+[Gather tests](../../shardloom-vortex/src/local_primitives/native_relational_gather_tests.rs)
+cover both shapes, including a skipped batch larger than 65,536 rows.
+
+Windows, scalar subqueries and both sides of a [join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+can keep a missing or present source position in one machine word. A
+present position is one-based in this mutable storage. Converting it back
+to the zero-based source coordinate precedes bounds checks. Persisted
+ordinals retain their declared widths and validity. Windows still reserve
+space for a possible sort before proving the input order. The navigation
+test checks retained state separately after a reverse view releases that
+reservation.
+
 A caller that already has a contiguous range lends a bounded Vortex view
 to the [payload copy](../../shardloom-vortex/src/local_primitives/native_payload.rs).
 The copy detaches the selected values before delivery or eviction. No list
@@ -594,7 +651,11 @@ read the same held blocks for both kinds of selection. A contiguous request
 can cross several blocks in source order. Explicit navigation requests can
 repeat rows, supply missing positions or reverse the order. Those requests
 group reads by block and restore the requested order before validating the
-values. A cached block still has to pass the storage checks.
+values. Positions already in storage order need no restoration indices.
+An [as-of join](../../shardloom-vortex/src/local_primitives/native_relational_asof_spill.rs)
+prepares the order at its first requested right field and reuses it for
+the remaining fields of that batch. A cached block still has to pass
+the storage checks.
 
 The [spill checks](../../shardloom-vortex/src/local_primitives/native_relational_spill_sizing_tests.rs)
 force eviction and read the returned values after the store is gone. The

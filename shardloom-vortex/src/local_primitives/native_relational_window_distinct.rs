@@ -4,7 +4,7 @@ use super::{
     Layout, NativeExecutionContext, Report, Result, State, StoredOrder, add,
     bounds::{Bounds, Inversion},
     failed, frame,
-    lookup::{Lookup, Partition, Selection},
+    lookup::{Lookup, Partition, Permutation, Selection},
     records::Values,
 };
 use crate::local_primitives::{
@@ -154,13 +154,15 @@ fn flush_intervals(
     columns.values.push(records::unsigned(rows, context, |row| {
         u64::try_from(buffer.values[row].1.end).map_err(vortex_error)
     })?);
-    let mut positions = ReservedVec::new(context.memory())?;
-    positions.reserve(rows)?;
-    for (position, _) in &buffer.values {
-        positions.values.push(Some(input.range.start + position));
-    }
     columns.values.push(input.lookup.gather(
-        Selection::Positions(&positions.values),
+        Selection::Positions(&Permutation::new(rows, context, |row| {
+            input
+                .range
+                .start
+                .checked_add(buffer.values[row].0)
+                .map(Some)
+                .ok_or_else(|| failed("stored window position overflow"))
+        })?),
         None,
         name,
         &spec.fields[2].1,

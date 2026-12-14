@@ -449,10 +449,6 @@ impl Selector {
                 let observed = if let Some(hit) = probe
                     && let Some(index) = hit.group()
                 {
-                    #[cfg(all(test, debug_assertions))]
-                    crate::local_primitives::native_relational_observation::record(|counts| {
-                        counts.key_cache_hits += 1;
-                    });
                     self.keys.repeat(index, self.ordinal)?
                 } else {
                     let key = if let Some((keys, _)) = precomputed.as_mut() {

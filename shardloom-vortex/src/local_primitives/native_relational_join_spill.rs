@@ -95,8 +95,7 @@ pub(in crate::local_primitives) fn run(
                     if let Some(matches) = &mut matches {
                         matches.push(candidates.positions.values[candidate], context)?;
                     }
-                    pairs.left.values.push(Some(row));
-                    pairs.right.values.push(Some(candidate));
+                    pairs.push(Some(row), Some(candidate), context)?;
                 }
                 spec.flush(
                     &candidates.table,
@@ -108,8 +107,7 @@ pub(in crate::local_primitives) fn run(
                 )?;
             }
             if spec.keep_unpaired_left(matched) {
-                pairs.left.values.push(Some(row));
-                pairs.right.values.push(None);
+                pairs.push(Some(row), None, context)?;
                 spec.flush(
                     &empty,
                     Some(&left.array),

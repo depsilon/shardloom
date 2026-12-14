@@ -4,7 +4,7 @@ use super::{Batch, NativeExecutionContext, Pairs, ReservedVec, Result, Spec, Tab
 use crate::{
     local_primitives::{
         native_relational_keys::Cell,
-        native_relational_order::{self, ExistingOrder, Ordinals, Rows},
+        native_relational_order::{self, Ordinals, Rows},
     },
     relational_query::{
         VortexRelationalAsOfDirection as Direction, VortexRelationalAsOfOptions as Options,
@@ -79,10 +79,10 @@ impl<'a> Join<'a> {
         )?;
         // Build admission is incremental. A failed earlier seal could have
         // touched the permutation, so verify source coordinates before release.
-        if checked == ExistingOrder::Preserved
-            && ordered.values.iter().copied().eq(0..self.right.rows())
+        if let Some(view) = Ordinals::view(Rows::all(self.right.rows()), checked)
+            && ordered.values.iter().copied().eq(view.rows().iter())
         {
-            self.ordered = Ordinals::Preserved(Rows::all(self.right.rows()));
+            self.ordered = view;
         }
         self.sealed = true;
         context.check_cancelled()
@@ -116,12 +116,12 @@ impl<'a> Join<'a> {
                 &mut search,
                 context,
             )?;
-            pairs.left.values.push(Some(row));
-            pairs
-                .right
-                .values
-                .push(selected.map(|position| search.ordered.at(position)));
-            if pairs.left.values.len() == pairs.limit {
+            pairs.push(
+                Some(row),
+                selected.map(|position| search.ordered.at(position)),
+                context,
+            )?;
+            if pairs.len() == pairs.limit {
                 self.spec.flush(
                     &self.right,
                     Some(&left.array),

@@ -11,7 +11,7 @@ use shardloom_exec::live_memory::MemoryLease;
 use std::{cmp::Ordering, ops::Range};
 #[path = "native_relational_window_gather.rs"]
 mod gather;
-pub(in crate::local_primitives) use gather::Selection;
+pub(in crate::local_primitives) use gather::{Permutation, Selection};
 
 struct Held {
     batch: Batch,

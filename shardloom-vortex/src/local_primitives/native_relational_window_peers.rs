@@ -6,6 +6,56 @@ use crate::relational_query::{
     VortexRelationalFrameExclusion as Exclusion, VortexRelationalFrameUnit as Unit,
 };
 
+/// Equality is a prefix of an ordered run. Seek only across already
+/// validated resident keys. Stored records keep their sequential access and
+/// unproven domains keep their original comparison and failure order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Domain {
+    Unproven,
+    ValidatedResident,
+    #[cfg(feature = "vortex-write")]
+    ValidatedStored,
+}
+
+impl Domain {
+    pub(super) fn run_end(
+        self,
+        start: usize,
+        limit: usize,
+        context: &NativeExecutionContext<'_>,
+        mut same: impl FnMut(usize) -> Result<bool>,
+    ) -> Result<usize> {
+        debug_assert!(start < limit);
+        let mut low = start + 1;
+        let mut step = 1usize;
+        while low < limit {
+            // Keep short runs sequential. Once a run is established, grow
+            // the search interval, then bisect only the final interval.
+            let probe = low.saturating_add(step - 1).min(limit - 1);
+            if !same(probe)? {
+                let mut high = probe;
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    if same(mid)? {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                break;
+            }
+            if probe.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            low = probe + 1;
+            if self == Self::ValidatedResident && low - start >= 5 {
+                step = step.saturating_mul(2);
+            }
+        }
+        Ok(low)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Peers {
     PositionsOnly,
@@ -16,18 +66,15 @@ enum Peers {
 #[derive(Clone, Copy)]
 pub(super) struct Evaluation {
     peers: Peers,
+    domain: Domain,
     pub(super) ranking: bool,
     pub(super) frames: bool,
 }
 
 impl Group {
-    pub(super) fn evaluation(
-        &self,
-        spec: &Spec,
-        comparisons_prevalidated: bool,
-    ) -> Result<Evaluation> {
+    pub(super) fn evaluation(&self, spec: &Spec, domain: Domain) -> Result<Evaluation> {
         // Preserve fallible comparisons even when no function reads ties.
-        let mut compare = !comparisons_prevalidated;
+        let mut compare = domain == Domain::Unproven;
         let mut index = false;
         let mut ranking = false;
         let mut frames = false;
@@ -70,6 +117,7 @@ impl Group {
         };
         Ok(Evaluation {
             peers,
+            domain,
             ranking,
             frames,
         })
@@ -99,20 +147,13 @@ impl Evaluation {
             context.check_cancelled()?;
             let mut end = rows;
             if self.peers != Peers::PositionsOnly {
-                end = start + 1;
-                while end < rows {
+                end = self.domain.run_end(start, rows, context, |at| {
                     #[cfg(all(test, debug_assertions))]
                     crate::local_primitives::native_relational_observation::record(|counts| {
                         counts.window_peer_comparisons += 1;
                     });
-                    if !same_order(start, end)? {
-                        break;
-                    }
-                    if end.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    end += 1;
-                }
+                    same_order(start, at)
+                })?;
             }
             if self.indexed() {
                 boundary(start)?;

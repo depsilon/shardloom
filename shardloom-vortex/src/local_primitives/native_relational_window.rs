@@ -10,8 +10,8 @@ use super::{
     native_capacity::ReservedVec,
     native_collection_ordinals,
     native_relational_aggregate::Function as Aggregate,
-    native_relational_batch::{Batch, RowPair, Table, failed},
-    native_relational_keys::KeyColumn,
+    native_relational_batch::{Batch, RowPair, SourceRow, Table, failed},
+    native_relational_keys::{KeyColumn, Preparation},
     native_relational_order, native_relational_window_frame as frame, result_batch, vortex_error,
 };
 use crate::{
@@ -115,15 +115,30 @@ pub(super) fn input_key(
 }
 
 impl Spec {
-    // Partition membership and moving DISTINCT are the only window
-    // operations that request hash keys. A column can serve both roles
-    // and also be used for ORDER BY in another group.
-    fn hashes_key(&self, key: usize) -> bool {
-        self.groups.iter().any(|group| group.partition.contains(&key))
-            || self.frames.iter().flatten().any(|frame| {
-                frame.key == Some(key)
-                    && matches!(frame.function, frame::Function::Aggregate(function) if function.is_distinct())
-            })
+    // Moving DISTINCT and repeated partitioning can hash the same value
+    // more than once. A single partition group needs a hash only when its
+    // input is disordered and the exact batch identity has not been seen.
+    fn key_preparation(&self, key: usize) -> Preparation {
+        if self.frames.iter().flatten().any(|frame| {
+            frame.key == Some(key)
+                && matches!(
+                    frame.function,
+                    frame::Function::Aggregate(function) if function.is_distinct()
+                )
+        }) {
+            return Preparation::Hash;
+        }
+        match self
+            .groups
+            .iter()
+            .filter(|group| group.partition.contains(&key))
+            .take(2)
+            .count()
+        {
+            0 => Preparation::Values,
+            1 => Preparation::HashOnDemand,
+            _ => Preparation::Hash,
+        }
     }
 }
 
@@ -138,16 +153,12 @@ pub(super) fn input_batch(
     for index in 0..spec.keys.len() {
         context.check_cancelled()?;
         let column = input_key(spec, &array, index, context)?;
-        let prepare = if spec.hashes_key(index) {
-            KeyColumn::new_with_float_policy
-        } else {
-            KeyColumn::values_with_float_policy
-        };
-        keys.values.push(prepare(
+        keys.values.push(KeyColumn::prepare(
             &column,
             &mut execution,
             context.memory(),
             context.cancellation(),
+            spec.key_preparation(index),
             context.float_policy(),
         )?);
     }
@@ -231,24 +242,29 @@ impl<'a> Window<'a> {
     ) -> Result<()> {
         let order = partition_order::order(self, group, comparison_domains_prevalidated, context)?;
         let ordinals = order.rows();
-        let evaluation = group.evaluation(self.spec, comparison_domains_prevalidated)?;
+        let domain = if comparison_domains_prevalidated {
+            peers::Domain::ValidatedResident
+        } else {
+            peers::Domain::Unproven
+        };
+        let evaluation = group.evaluation(self.spec, domain)?;
         let mut start = 0;
         while start < ordinals.len() {
             context.check_cancelled()?;
-            let mut end = if group.partition.is_empty() {
+            let end = if group.partition.is_empty() {
                 ordinals.len()
             } else {
-                start + 1
+                let first = ordinals.at(start);
+                domain.run_end(start, ordinals.len(), context, |at| {
+                    #[cfg(all(test, debug_assertions))]
+                    super::native_relational_observation::record(|counts| {
+                        counts.window_boundary_comparisons += 1;
+                    });
+                    Ok(self
+                        .compare_partition(group, first, ordinals.at(at))?
+                        .is_eq())
+                })?
             };
-            while end < ordinals.len()
-                && self.compare_partition(group, ordinals.at(start), ordinals.at(end))?
-                    == Ordering::Equal
-            {
-                if end.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                end += 1;
-            }
             self.evaluate_partition(
                 group,
                 evaluation,
@@ -548,7 +564,7 @@ impl<'a> Window<'a> {
 enum Values {
     Integer(ReservedVec<u64>),
     Fraction(ReservedVec<f64>),
-    Source(ReservedVec<Option<usize>>),
+    Source(ReservedVec<SourceRow>),
     Sources(native_collection_ordinals::Resident),
     Count(ReservedVec<u64>),
     NullableFraction(ReservedVec<Option<f64>>),
@@ -600,7 +616,7 @@ impl Values {
                         | Aggregate::Median
                         | Aggregate::QuantileCont,
                     ) => Self::NullableFraction(filled(rows, None, memory)?),
-                    _ => Self::Source(filled(rows, None, memory)?),
+                    _ => Self::Source(filled(rows, SourceRow::default(), memory)?),
                 }
             }
             Function::Fill {
@@ -608,7 +624,7 @@ impl Values {
                 ..
             } => Self::NullableFraction(filled(rows, None, memory)?),
             Function::Lag { .. } | Function::Lead { .. } | Function::Fill { .. } => {
-                Self::Source(filled(rows, None, memory)?)
+                Self::Source(filled(rows, SourceRow::default(), memory)?)
             }
             Function::PercentRank | Function::CumeDist => {
                 Self::Fraction(filled(rows, 0.0, memory)?)
@@ -628,7 +644,9 @@ impl Values {
                 values.values[row] = value;
             }
             (Self::Decimal(values), frame::Value::Decimal(value)) => values.values[row] = value,
-            (Self::Source(values), frame::Value::Source(value)) => values.values[row] = value,
+            (Self::Source(values), frame::Value::Source(value)) => {
+                values.values[row] = SourceRow::new(value)?;
+            }
             (Self::Sources(values), frame::Value::Sources(value)) => {
                 values.set(row, &value.values)?;
             }

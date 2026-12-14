@@ -19,7 +19,7 @@ def write_fixture(test, path, table, extension, *, row_group_size=3):
         parquet.write_table(table, path, row_group_size=row_group_size, use_dictionary=True)
     else:
         with test.pa.OSFile(str(path), "wb") as stream, test.pa.ipc.new_file(stream, table.schema) as writer:
-            writer.write_table(table, max_chunksize=3)
+            writer.write_table(table, max_chunksize=row_group_size)
 
 
 def assert_source_fields(test, get, extension, table, expected):
@@ -137,6 +137,83 @@ def check_cast_comparisons(test):
                 for table in test.all_surfaces(frame, relation, statement):
                     test.assertEqual(table.schema, expected.schema)
                     test.assertEqual(table.to_pylist(), expected.to_pylist())
+
+
+def check_window_order(test):
+    """A reverse order, interleaved nullable groups and long ties share one source."""
+    import shardloom as sl
+    from shardloom import functions as f
+
+    pa, native = test.pa, test.native
+    total = 1031
+    rows = list(range(total))
+    groups = [("west", None, "北", "west")[i % 4] for i in rows]
+    priorities = [None if i % 17 == 0 else i // 131 for i in rows]
+    labels = [None if i % 23 == 0 else ("東" if i % 5 == 0 else f"long label {i % 173:04d}") for i in rows]
+    data = pa.table({"id": rows, "region": groups, "priority": priorities, "label": labels,
+                     "unused": ["unrequested" * 512] * total})
+    positions, ranks, previous, following = ([None] * total for _ in range(4))
+    for group in set(groups):
+        members = (i for i in rows if groups[i] == group)
+        order = sorted(members, key=lambda i: (priorities[i] is None, -(priorities[i] or 0)))
+        first = {}
+        for position, row in enumerate(order, 1):
+            positions[row] = position
+            ranks[row] = first.setdefault(priorities[row], position)
+            if position > 3:
+                previous[row] = labels[order[position - 4]]
+            if position + 7 <= len(order):
+                following[row] = order[position + 6]
+    schema = pa.schema([data.schema.field("id"),
+                        *[pa.field(k, pa.int64(), False) for k in ("backward", "position", "ranking")],
+                        pa.field("prev_label", pa.string()), pa.field("next_id", pa.int64())])
+    expected = pa.Table.from_arrays(
+        [rows, list(range(total, 0, -1)), positions, ranks, previous, following], schema=schema)
+    client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
+    test.addCleanup(client.close)
+    with tempfile.TemporaryDirectory(prefix="shardloom-window-order-") as directory:
+        for extension in ("vortex", "parquet", "arrow"):
+            with test.subTest(format=extension):
+                path = Path(directory) / ("input." + extension)
+                write_fixture(test, path, data, extension, row_group_size=517)
+                source = public_source(path, extension, client)
+                reverse = sl.Window.order_by("id", descending=True, nulls="last")
+                by_region = sl.Window.partition_by("region").order_by(
+                    "priority", descending=True, nulls="last")
+                frame = source.select(
+                    "id", f.row_number().over(reverse).alias("backward"),
+                    f.row_number().over(by_region).alias("position"), f.rank().over(by_region).alias("ranking"),
+                    f.lag("label", 3).over(by_region).alias("prev_label"),
+                    f.lead("id", 7).over(by_region).alias("next_id"))
+                relation = native.Relation.scan(str(path)).window(["id"], [
+                    native.WindowExpression("row_number", "backward", order_by=[("id", True, "last")]),
+                    native.WindowExpression("row_number", "position", partition_by=["region"],
+                                            order_by=[("priority", True, "last")]),
+                    native.WindowExpression("rank", "ranking", partition_by=["region"],
+                                            order_by=[("priority", True, "last")]),
+                    native.WindowExpression("lag", "prev_label", source_column="label", argument=3,
+                                            partition_by=["region"], order_by=[("priority", True, "last")]),
+                    native.WindowExpression("lead", "next_id", source_column="id", argument=7,
+                                            partition_by=["region"], order_by=[("priority", True, "last")]),
+                ])
+                clause = "PARTITION BY region ORDER BY priority DESC NULLS LAST"
+                statement = ("SELECT id, ROW_NUMBER() OVER (ORDER BY id DESC NULLS LAST) AS backward, "
+                             f"ROW_NUMBER() OVER ({clause}) AS position, "
+                             f"RANK() OVER ({clause}) AS ranking, "
+                             f"LAG(label, 3) OVER ({clause}) AS prev_label, "
+                             f"LEAD(id, 7) OVER ({clause}) AS next_id FROM '{path}'")
+
+                def check(get):
+                    assert_source_fields(test, get, extension, data, ["id", "region", "priority", "label"])
+                    # A reverse view has to decline reuse of the unchanged input order.
+                    key = "local_primitive_native_io_decision_existing_order_"
+                    test.assertIn("observed_disorder", get(key + "decline_reasons").split(","))
+
+                binding = (path, "arrow-ipc" if extension == "arrow" else extension)
+                for actual in test.all_surfaces(frame, relation, statement, file_binding=binding,
+                                                report_check=check):
+                    test.assertTrue(actual.schema.equals(schema, check_metadata=True), actual.schema)
+                    test.assertTrue(actual.equals(expected), actual)
 
 
 def check_multi_window_compositions(test):

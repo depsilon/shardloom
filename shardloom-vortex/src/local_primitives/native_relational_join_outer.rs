@@ -197,8 +197,7 @@ pub(super) fn finish(
             context,
         )?)?;
         for row in 0..array.len() {
-            pairs.left.values.push(None);
-            pairs.right.values.push(Some(row));
+            pairs.push(None, Some(row), context)?;
         }
         spec.flush(&table, None, &mut pairs, written, context, consume)
     })

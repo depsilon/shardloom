@@ -352,7 +352,7 @@ impl LocalSelection {
     pub(super) fn run_bounds(&self) -> Option<Range<usize>> {
         match self.rows() {
             Rows::Range { first, len } => Some(first..first + len),
-            Rows::Compact(_) | Rows::Positions(_) => None,
+            Rows::Compact(_) | Rows::Positions(_) | Rows::Reversed { .. } => None,
         }
     }
 
