@@ -327,8 +327,8 @@ impl Recipe {
         )
     }
 
-    /// WHERE consumes only true bits; projected expressions retain both truth
-    /// words through `evaluate`. The session allocator owns the packed credit.
+    /// WHERE and CASE WHEN consume only true bits. Projected expressions retain
+    /// both truth words through `evaluate`. The session allocator owns the packed credit.
     pub(in crate::local_primitives) fn evaluate_mask(
         &self,
         input: &ArrayRef,

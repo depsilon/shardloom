@@ -153,6 +153,33 @@ drop a probe row.
    The same result now requires zero bytes for that index. Ranking keys,
    original positions and the retained result still need storage.
 
+   The same selection now reaches [lazy expressions](../../shardloom-vortex/src/local_primitives/native_relational_expression_selection.rs).
+   A filter and a `CASE WHEN` condition consume the same true rows. An
+   already materialized [Boolean column](../../shardloom-vortex/src/local_primitives/native_relational_expression.rs)
+   supplies its packed bits directly when every row is valid. Otherwise
+   validity masks the true bits at their original offset. A NULL condition
+   belongs to the false arm. Only live rows enter either arm,
+   and evaluation keeps the true arm first even when the false rows come
+   first in the output. Adjacent arms can be joined in source order.
+   Gaps need an explicit restoration map.
+
+   The same selection controls [subquery guards](../../shardloom-vortex/src/local_primitives/native_relational_subquery_ready.rs).
+   An unguarded batch needs no row list. Resident and spilled predicates
+   share the loop that visits selected rows and publishes three-valued
+   results. Correlated requests only bind parameters for those rows.
+
+   `COALESCE` carries original source coordinates across missing values.
+   A wholly missing operand can be released. A complete answer from one
+   operand or a sequence of adjacent prefixes needs no restore map. A
+   later gap keeps earlier positions intact and introduces one machine
+   word per destination row, including any final NULLs. The [selection tests](../../shardloom-vortex/src/local_primitives/native_relational_expression_selection_tests.rs)
+   check nullable and nested inputs, sparse masks across the U16 boundary,
+   fallible casts, cancellation and a constrained output grant. The
+   [public query](../../python/tests/native_lazy_expression_cases.py)
+   checks complete results and field demand through five interfaces on
+   Vortex, Parquet and Arrow IPC. It puts invalid text exclusively in
+   unselected casts and includes an unused wide field.
+
    In [set alignment](../../shardloom-vortex/src/local_primitive_prepared_relational.rs),
    `cast_batch` formerly built a U64 identity index before copying or casting
    any fields. At 8,192 rows the index payload alone was 64 KiB. The

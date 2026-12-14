@@ -39,6 +39,13 @@ mod reuse;
 #[path = "native_relational_expression_numeric.rs"]
 mod numeric;
 
+#[path = "native_relational_expression_selection.rs"]
+mod selection;
+
+#[cfg(test)]
+#[path = "native_relational_expression_selection_tests.rs"]
+mod selection_tests;
+
 #[path = "native_relational_expression_chunk.rs"]
 mod chunk;
 
@@ -355,10 +362,8 @@ impl Expression {
                 {
                     output
                 } else {
-                    let condition = keys(&condition.evaluate(input, context)?, context)?;
-                    self.select(input, context, yes, no, |row| {
-                        Ok(condition.cell(row)? == Cell::Boolean(true))
-                    })?
+                    let selected = condition.filter_rows(input, context)?;
+                    self.select(input, context, yes, no, selected)?
                 }
             }
             Kind::Coalesce(expressions) => {
@@ -806,136 +811,6 @@ impl Expression {
             },
         )
     }
-
-    // Only selected rows enter each branch. In particular, an unused divide by
-    // zero, invalid cast, or nested conditional cannot fail the selected branch.
-    fn select(
-        &self,
-        input: &ArrayRef,
-        context: &NativeExecutionContext<'_>,
-        yes: &Expression,
-        no: &Expression,
-        mut condition: impl FnMut(usize) -> Result<bool>,
-    ) -> Result<ArrayRef> {
-        let mut yes_rows = ReservedVec::new(context.memory())?;
-        let mut no_rows = ReservedVec::new(context.memory())?;
-        let mut output = ReservedVec::new(context.memory())?;
-        output.reserve(input.len())?;
-        for row in 0..input.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let selected = condition(row)?;
-            let rows = if selected {
-                &mut yes_rows
-            } else {
-                &mut no_rows
-            };
-            output.values.push((selected, rows.values.len()));
-            rows.push(row)?;
-        }
-        let mut arrays = ReservedVec::new(context.memory())?;
-        arrays.reserve(2)?;
-        for (expression, rows) in [(yes, &yes_rows.values), (no, &no_rows.values)] {
-            if rows.is_empty() {
-                continue;
-            }
-            let indices = index_array(rows.len(), false, context, |row| Ok(Some(rows[row])))?;
-            let selected = input.take(indices).map_err(vortex_error)?;
-            let result = expression.evaluate(&selected, context)?;
-            arrays.values.push(cast(&result, &self.dtype, context)?);
-        }
-        let (arrays, _ownership) = arrays.into_parts();
-        if arrays.is_empty() {
-            return self.build(0, context, |_| Ok(Value::Null));
-        }
-        let values = ChunkedArray::try_new(arrays, self.dtype.clone())
-            .map_err(vortex_error)?
-            .into_array();
-        let indices = index_array(input.len(), false, context, |row| {
-            let (selected, index) = output.values[row];
-            Ok(Some(if selected {
-                index
-            } else {
-                yes_rows.values.len() + index
-            }))
-        })?;
-        super::native_relational_batch::take_column(&values, &indices, &self.dtype, context)
-    }
-
-    fn coalesce(
-        &self,
-        input: &ArrayRef,
-        context: &NativeExecutionContext<'_>,
-        expressions: &[Expression],
-    ) -> Result<ArrayRef> {
-        let mut remaining = ReservedVec::new(context.memory())?;
-        remaining.reserve(input.len())?;
-        remaining.values.extend(0..input.len());
-        let mut arrays = ReservedVec::new(context.memory())?;
-        let mut positions = ReservedVec::new(context.memory())?;
-        positions.reserve(input.len())?;
-        positions.values.resize(input.len(), None);
-        let mut total = 0usize;
-        for expression in expressions {
-            if remaining.values.is_empty() {
-                break;
-            }
-            context.check_cancelled()?;
-            let indices = index_array(remaining.values.len(), false, context, |row| {
-                Ok(Some(remaining.values[row]))
-            })?;
-            let selected = input.take(indices).map_err(vortex_error)?;
-            let array = cast(
-                &expression.evaluate(&selected, context)?,
-                &self.dtype.as_nullable(),
-                context,
-            )?;
-            let nested = super::native_payload::is_nested(array.dtype());
-            let valid = nested
-                .then(|| parent_validity(&array, context))
-                .transpose()?;
-            let keys = (!nested).then(|| keys(&array, context)).transpose()?;
-            let mut next = ReservedVec::new(context.memory())?;
-            for (index, &row) in remaining.values.iter().enumerate() {
-                if index.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                let missing = if let Some(valid) = &valid {
-                    !valid.value(index)
-                } else {
-                    keys.as_ref()
-                        .ok_or_else(|| failed("coalesce validity owner absent"))?
-                        .is_null(index)?
-                };
-                if missing {
-                    next.push(row)?;
-                } else {
-                    positions.values[row] = Some(
-                        total
-                            .checked_add(index)
-                            .ok_or_else(|| failed("coalesce ordinal overflow"))?,
-                    );
-                }
-            }
-            total = total
-                .checked_add(array.len())
-                .ok_or_else(|| failed("coalesce cardinality overflow"))?;
-            arrays.push(array)?;
-            remaining = next;
-        }
-        if arrays.values.is_empty() {
-            return self.build(input.len(), context, |_| Ok(Value::Null));
-        }
-        let (arrays, _ownership) = arrays.into_parts();
-        let values = ChunkedArray::try_new(arrays, self.dtype.as_nullable())
-            .map_err(vortex_error)?
-            .into_array();
-        let indices = index_array(input.len(), self.dtype.is_nullable(), context, |row| {
-            Ok(positions.values[row])
-        })?;
-        super::native_relational_batch::take_column(&values, &indices, &self.dtype, context)
-    }
 }
 
 pub(super) fn keys(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<KeyColumn> {
@@ -946,6 +821,44 @@ pub(super) fn keys(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Re
         context.cancellation(),
         context.float_policy(),
     )
+}
+
+/// SQL predicates consume only valid true bits. A materialized Boolean column
+/// already has a packed buffer. Allocate only when validity must be applied.
+pub(super) fn true_mask(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<vortex::mask::Mask> {
+    use crate::native_mask::{mask_bit_word, pack, read_bit_word};
+    use vortex::{
+        array::arrays::bool::BoolArrayExt as _,
+        mask::{AllOr, Mask},
+    };
+
+    context.check_cancelled()?;
+    let mask = match keys(array, context)? {
+        KeyColumn::Null(rows) => Mask::new_false(rows),
+        KeyColumn::Boolean { values, valid } => match valid.bit_buffer() {
+            AllOr::None => Mask::new_false(values.len()),
+            AllOr::All => Mask::from_buffer(values.to_bit_buffer()),
+            AllOr::Some(_) => {
+                let bits = values.bit_buffer_view();
+                pack(
+                    values.len(),
+                    &context.native_session().host_allocator(),
+                    vortex_error,
+                    |start, end| {
+                        context.check_cancelled()?;
+                        Ok(read_bit_word(bits.inner(), bits.offset(), start, end)
+                            & mask_bit_word(&valid, start, end))
+                    },
+                )?
+            }
+        },
+        _ => return Err(failed("predicate requires a Boolean input column")),
+    };
+    context.check_cancelled()?;
+    Ok(mask)
 }
 
 /// Parent validity does not require preparing nested coordinates or child keys.

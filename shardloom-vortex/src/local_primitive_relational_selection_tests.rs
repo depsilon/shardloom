@@ -1,4 +1,106 @@
 use super::*;
+use crate::local_primitives::native_local_selection::{project_selected_batch, select_wide};
+#[cfg(debug_assertions)]
+use crate::local_primitives::native_relational_batch::index_array;
+
+fn select_batch(
+    input: &ArrayRef,
+    fields: &[(String, DType)],
+    rows: &[usize],
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    let selected = select_wide(input, rows, context)?;
+    project_selected_batch(&selected, fields, context)
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn compact_local_selection_typed_filter_uses_no_ordinal_storage_for_uniform_masks() {
+    use crate::local_primitives::{
+        logical_field_from_native_array,
+        native_relational_expression::{Expression, Kind, keys},
+        native_relational_keys::Cell,
+        native_relational_observation,
+    };
+    use vortex::array::arrays::BoolArray;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let extent = 8192;
+    let flag = || {
+        Expression::new(
+            DType::Bool(Nullability::NonNullable),
+            Kind::Column("keep".into()),
+        )
+    };
+    let negated = Expression::new(
+        DType::Bool(Nullability::NonNullable),
+        Kind::Unary(shardloom_core::UnaryOp::Not, Box::new(flag())),
+    );
+    assert!(negated.filter_recipe().is_some());
+    assert!(flag().filter_recipe().is_none());
+    let column = PrimitiveArray::from_option_iter(
+        (0..extent)
+            .map(|row: usize| (!row.is_multiple_of(11)).then(|| u64::try_from(row).unwrap())),
+    )
+    .into_array();
+    let schema = [("n".to_owned(), column.dtype().clone())];
+    let values = StructArray::from_fields(&[("n", column)])
+        .unwrap()
+        .into_array();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (predicate, invert) in [(flag(), false), (negated, true)] {
+                for step in [0, 1, 2] {
+                    let keep = BoolArray::from_iter(
+                        (0..extent).map(|i| (step > 0 && i.is_multiple_of(step)) != invert),
+                    )
+                    .into_array();
+                    let input = StructArray::from_fields(&[
+                        ("keep", keep),
+                        ("n", logical_field_from_native_array(&values, "n")?),
+                    ])
+                    .unwrap()
+                    .into_array();
+                    let observation = native_relational_observation::Session::start();
+                    let mut rows = 0;
+                    super::super::transform::apply_filter(
+                        &predicate,
+                        &schema,
+                        &input,
+                        context,
+                        &mut |batch| {
+                            assert_eq!(batch.dtype(), values.dtype());
+                            let selected =
+                                keys(&logical_field_from_native_array(&batch, "n")?, context)?;
+                            for offset in 0..batch.len() {
+                                let source = (rows + offset) * step;
+                                let value = if source.is_multiple_of(11) {
+                                    Cell::Null
+                                } else {
+                                    Cell::NonnegativeInteger(source as u64)
+                                };
+                                assert_eq!(selected.raw_cell(offset)?, value);
+                            }
+                            rows += batch.len();
+                            Ok(())
+                        },
+                    )?;
+                    let counts = observation.finish();
+                    let expected = extent.checked_div(step).unwrap_or(0);
+                    assert_eq!(rows, expected);
+                    // The alternating control needs both the local owner and a U16 take.
+                    let bytes = if step == 2 { (2 * expected) as u64 } else { 0 };
+                    // Both the stored Boolean and the compiled NOT now know
+                    // the exact number of true bits before the first gap.
+                    assert_eq!(counts.local_selection_capacity_bytes, bytes);
+                    assert_eq!(counts.take_index_bytes, bytes);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
 
 #[cfg(debug_assertions)]
 #[test]

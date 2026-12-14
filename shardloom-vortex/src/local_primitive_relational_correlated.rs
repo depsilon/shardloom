@@ -53,7 +53,7 @@ impl PreparedVortexRelational {
                     left.array.len(),
                     context.memory(),
                 )?;
-                for &row in &selected.values {
+                for row in selected.iter() {
                     context.check_cancelled()?;
                     let parameter = take_batch(&left.array, &input.fields, &[row], context)?;
                     let mut subquery = match relation {
@@ -141,13 +141,13 @@ impl PreparedVortexRelational {
                 parameter,
                 &mut |array| {
                     let selected = spec.selected_rows(&array, context)?;
-                    if !initialized && !selected.values.is_empty() {
+                    if !initialized && !selected.is_empty() {
                         subquery = self.complete_subquery(
                             spec, relation, context, metrics, batch_rows, parameter,
                         )?;
                         initialized = true;
                     }
-                    subquery.consume_selected(array, &selected.values, context, consume)
+                    subquery.consume_selected(array, &selected, context, consume)
                 },
             )?;
         } else {

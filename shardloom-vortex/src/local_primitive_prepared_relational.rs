@@ -8,9 +8,10 @@ use super::{
     LocalVortexScanPlan, MaterializedPredicateEvaluator, VortexLocalPrimitiveExecutionPolicy,
     VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest,
     native_capacity::ReservedVec,
+    native_local_selection::LocalSelection,
     native_payload::detach as detach_batch,
     native_relational_aggregate,
-    native_relational_batch::{failed, index_array, take_column},
+    native_relational_batch::{failed, take_column},
     native_relational_expression, native_relational_join, native_relational_probe_filter,
     native_relational_set::RowSet,
     native_relational_sort, native_relational_subquery, native_relational_window,
@@ -76,8 +77,13 @@ pub use dynamic::{
 mod correlated;
 #[path = "local_primitive_relational_cyclic_exists.rs"]
 mod cyclic_exists;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[path = "local_primitive_relational_metadata_count.rs"]
+mod metadata_count;
 #[path = "local_primitive_native_pipeline.rs"]
 mod native_pipeline;
+#[path = "local_primitive_relational_observation.rs"]
+mod observation;
 #[cfg(feature = "native-plan-observation")]
 #[path = "local_primitive_native_plan_observation.rs"]
 mod plan_observation;
@@ -85,6 +91,9 @@ mod plan_observation;
 mod provider;
 #[path = "local_primitive_relational_ranges.rs"]
 mod ranges;
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+#[path = "local_primitive_relational_ranked.rs"]
+mod ranked;
 #[path = "local_primitive_relational_report.rs"]
 mod report;
 #[path = "local_primitive_relational_sample_preparation.rs"]
@@ -93,19 +102,8 @@ mod sample_preparation;
 mod scan;
 #[path = "local_primitive_relational_scan_parallel.rs"]
 mod scan_parallel;
-#[path = "local_primitive_relational_selection.rs"]
-mod selection;
 #[path = "local_primitive_relational_source_path.rs"]
 mod source_path;
-use selection::LocalSelection;
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-#[path = "local_primitive_relational_metadata_count.rs"]
-mod metadata_count;
-#[path = "local_primitive_relational_observation.rs"]
-mod observation;
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-#[path = "local_primitive_relational_ranked.rs"]
-mod ranked;
 #[path = "local_primitive_relational_transform.rs"]
 mod transform;
 
@@ -137,9 +135,6 @@ pub use arrow::ExecutedVortexArrowRelational;
 mod credit_window;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 pub use credit_window::OutputCreditWindow;
-#[cfg(all(test, feature = "vortex-write"))]
-#[path = "local_primitives/native_local_selection_observation.rs"]
-mod selection_observation;
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "local_primitive_relational_tests.rs"]
 mod tests;
@@ -3046,64 +3041,6 @@ impl PreparedVortexRelational {
         sampling.complete();
         Ok(ExecutedOwnedVortexRelational { execution, result })
     }
-}
-
-fn select_batch(
-    array: &ArrayRef,
-    fields: &[(String, DType)],
-    rows: &[usize],
-    context: &NativeExecutionContext<'_>,
-) -> Result<ArrayRef> {
-    context.check_cancelled()?;
-    let start = rows.first().copied().unwrap_or(0);
-    let end = start.checked_add(rows.len());
-    let mut contiguous = end.is_some();
-    if contiguous {
-        for (offset, row) in rows.iter().enumerate() {
-            if offset.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if *row != start + offset {
-                contiguous = false;
-                break;
-            }
-        }
-    }
-    let selected = if let Some(end) = end.filter(|_| contiguous) {
-        // Ordered scan batches and consecutive filter matches need only a
-        // native view. A gather would retain one u64 index per selected row.
-        array.slice(start..end).map_err(vortex_error)?
-    } else {
-        let indices = index_array(rows.len(), false, context, |row| Ok(Some(rows[row])))?;
-        array.take(indices).map_err(vortex_error)?
-    };
-    project_selected_batch(&selected, fields, context)
-}
-
-pub(super) fn project_selected_batch(
-    selected: &ArrayRef,
-    fields: &[(String, DType)],
-    context: &NativeExecutionContext<'_>,
-) -> Result<ArrayRef> {
-    let mut columns = ReservedVec::new(context.memory())?;
-    columns.reserve(fields.len())?;
-    for (name, _) in fields {
-        columns
-            .values
-            .push(super::logical_field_from_native_array(selected, name)?);
-    }
-    let (columns, _ownership) = columns.into_parts();
-    StructArray::try_new(
-        fields
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<FieldNames>(),
-        columns,
-        selected.len(),
-        Validity::NonNullable,
-    )
-    .map_err(vortex_error)
-    .map(vortex::array::IntoArray::into_array)
 }
 
 fn cast_batch(

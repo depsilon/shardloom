@@ -180,6 +180,9 @@ mod native_collection_result;
 #[path = "local_primitives/native_collection_ordinals.rs"]
 mod native_collection_ordinals;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
+#[path = "local_primitive_relational_selection.rs"]
+mod native_local_selection;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_relational_aggregate.rs"]
 mod native_relational_aggregate;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -336,6 +339,14 @@ mod scalar_distinct_partitions;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/scalar_distinct_workers.rs"]
 mod scalar_distinct_workers;
+#[cfg(all(
+    test,
+    feature = "vortex-write",
+    feature = "vortex-local-primitives",
+    unix
+))]
+#[path = "local_primitives/native_local_selection_observation.rs"]
+mod selection_observation;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/source_order_candidate_filter.rs"]
 mod source_order_candidate_filter;

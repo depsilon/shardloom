@@ -1,8 +1,9 @@
 //! A completed inner relation, with scalar and predicate state kept distinct.
 
-#[cfg(feature = "vortex-write")]
-use super::Kind;
-use super::{ArrayRef, Batch, DType, NativeExecutionContext, Result, Results, Spec, Subquery};
+use super::{
+    ArrayRef, Batch, DType, Kind, LocalSelection, NativeExecutionContext, Result, Results, Spec,
+    Subquery,
+};
 
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_subquery_spill.rs"]
@@ -78,36 +79,46 @@ impl<'a> Ready<'a> {
         }
     }
 
+    fn spec(&self) -> &'a Spec {
+        match self {
+            Self::Resident(resident) => resident.spec,
+            #[cfg(feature = "vortex-write")]
+            Self::Ordered(ordered) => ordered.spec,
+        }
+    }
+
     pub(in crate::local_primitives) fn consume(
         &mut self,
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        match self {
-            Self::Resident(resident) => resident.consume(array, context, consume),
-            #[cfg(feature = "vortex-write")]
-            Self::Ordered(ordered) => {
-                let selected = ordered.spec.selected_rows(&array, context)?;
-                ordered.consume_selected(array, &selected.values, context, consume)
-            }
-        }
+        let selected = self.spec().selected_rows(&array, context)?;
+        self.consume_selected(array, &selected, context, consume)
     }
 
     pub(in crate::local_primitives) fn consume_selected(
         &mut self,
         array: ArrayRef,
-        selected: &[usize],
+        selected: &LocalSelection,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        match self {
-            Self::Resident(resident) => {
-                resident.consume_selected(array, selected, context, consume)
-            }
-            #[cfg(feature = "vortex-write")]
-            Self::Ordered(ordered) => ordered.consume_selected(array, selected, context, consume),
+        let spec = self.spec();
+        if let (Self::Resident(resident), Kind::Scalar { column }) = (&*self, &spec.kind) {
+            consume(resident.broadcast_scalar(column, &array, selected, context)?)?;
+            return context.check_cancelled();
         }
+        let left = Batch::new(array, &spec.left_keys, context)?;
+        let mut values = Results::new(spec, left.array.len(), context.memory())?;
+        for row in selected.iter() {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            self.push_result(&mut values, &left, row, context)?;
+        }
+        consume(values.finish(spec, &left.array, context)?)?;
+        context.check_cancelled()
     }
 
     pub(in crate::local_primitives) fn finish(
