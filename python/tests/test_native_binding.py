@@ -347,7 +347,7 @@ class NativeBindingTests(unittest.TestCase):
         with (
             patch("shardloom.client.subprocess.run", side_effect=AssertionError("process launch")),
             patch("shardloom.client.subprocess.Popen", side_effect=AssertionError("worker launch")),
-            patch("shardloom.query._arrow_table_like_records", side_effect=AssertionError("input rows")),
+            patch("shardloom._arrow_ipc.read_rows", side_effect=AssertionError("input rows")),
             patch("shardloom.query.arrow_table", side_effect=AssertionError("output row bridge")),
             patch("shardloom.query.python_rows", side_effect=AssertionError("Python row conversion")),
         ):
@@ -410,7 +410,7 @@ class NativeBindingTests(unittest.TestCase):
         with (
             patch("shardloom.client.subprocess.run", side_effect=AssertionError("process launch")),
             patch("shardloom.client.subprocess.Popen", side_effect=AssertionError("worker launch")),
-            patch("shardloom.query._arrow_table_like_records", side_effect=AssertionError("input rows")),
+            patch("shardloom._arrow_ipc.read_rows", side_effect=AssertionError("input rows")),
             patch("shardloom.query.arrow_table", side_effect=AssertionError("output row bridge")),
             patch("shardloom.query.python_rows", side_effect=AssertionError("Python row conversion")),
         ):

@@ -16,11 +16,14 @@ from . import _tensor
 from . import _variable_tensor
 from . import _vector
 from . import _spatial
-from ._temporal import parse_temporal_declaration, encode_temporal_dtype, temporal_parts, validate_temporal_ticks
+from ._temporal import (
+    TemporalTicks, parse_temporal_declaration, encode_temporal_dtype, temporal_parts, validate_temporal_ticks,
+)
 
 _ENCODING = "vortex.dtype.serde.v1"
 _BINARY_OBJECT_EXTENSION_ID = "shardloom.binary-object.v1"
 _BINARY_OBJECT_METADATA = b'{"version":1}'
+MAX_PROCESS_ROWS = 65_536
 _MAX_BYTES = 8 << 20
 _LEGACY = {"int64", "float64", "bool", "utf8"}
 _ALIASES = {"int": "int64", "integer": "int64", "float": "float64", "double": "float64",
@@ -42,6 +45,58 @@ def normalize_schema(schema: Mapping[str, object] | None) -> tuple[tuple[str, Re
     if len({name for name, _ in fields}) != len(fields):
         raise ValueError("native input field names must be distinct")
     return tuple(fields)
+
+
+def arrow_input_fields(schema, pa, declared) -> tuple[tuple[str, ResultType], ...]:
+    """Retain source types before an Arrow input is converted through Python values."""
+    from ._result_schema import _arrow_type
+    from ._temporal import arrow_temporal_name
+
+    plain = {_arrow_type(ResultType(name, True), pa): name for name in _PRIMITIVES | {"bool", "utf8", "binary"}}
+    plain.update({pa.large_string(): "utf8", pa.large_binary(): "binary"})
+
+    def children(fields, depth, targets):
+        declarations = {field.name: declaration(field, depth, targets.get(field.name)) for field in fields}
+        if len(declarations) != len(fields):
+            raise ValueError("Arrow input requires distinct field names")
+        return declarations
+
+    def declaration(field, depth, target):
+        if depth > 24:
+            raise ValueError("nested input schema exceeds depth 24")
+        kind = field.type
+        tagged = b"ARROW:extension:name" in (field.metadata or {}) or hasattr(kind, "extension_name")
+        if target is not None and (tagged or pa.types.is_null(kind)):
+            # The input edge has already checked the complete extension field.
+            return target
+        if tagged:
+            raise ValueError("Arrow extension input requires its explicit native representation")
+        if pa.types.is_dictionary(kind):
+            kind = kind.value_type
+        if target is not None and target.name in {"binary", "utf8"}:
+            # Explicit byte/string declarations can consume ordinary Python
+            # values from Arrow's fixed-width and view storage.
+            view = getattr(pa, "binary_view" if target.name == "binary" else "string_view", None)
+            if (target.name == "binary" and pa.types.is_fixed_size_binary(kind)) or (view and kind == view()):
+                return target
+        dtype = plain.get(kind) or arrow_temporal_name(kind, pa)
+        if dtype:
+            return {"type": dtype, "nullable": field.nullable}
+        if pa.types.is_decimal128(kind):
+            return {"type": f"decimal128({kind.precision},{kind.scale})", "nullable": field.nullable}
+        if pa.types.is_struct(kind):
+            targets = dict(target.parameters) if target and target.name == "struct" else {}
+            return {"type": "struct", "nullable": field.nullable, "fields": children(kind, depth + 1, targets)}
+        if pa.types.is_list(kind) or pa.types.is_large_list(kind) or pa.types.is_fixed_size_list(kind):
+            child = target.parameters[0] if target and target.name in {"list", "fixed_size_list"} else None
+            item = declaration(kind.value_field, depth + 1, child)
+            if pa.types.is_fixed_size_list(kind):
+                return {"type": "fixed_size_list", "item": item, "size": kind.list_size,
+                        "nullable": field.nullable}
+            return {"type": "list", "item": item, "nullable": field.nullable}
+        raise ValueError(f"Arrow type {kind} has no supported input conversion")
+
+    return normalize_schema(children(schema, 0, declared))
 
 
 def _result_type_parameters(dtype: ResultType) -> dict[str, object]:
@@ -509,6 +564,8 @@ def temporal_input_value(name: str, value: object) -> int:
     parts = temporal_parts(name)
     if parts is None:
         raise ValueError("unsupported temporal input type")
+    if isinstance(value, TemporalTicks):
+        return value.convert(parts)
     family, unit, zone = parts
     micros = None
     if family in {"date32", "date64"}:

@@ -836,13 +836,14 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
         class FakeArrowTable:
             def __init__(self, rows: list[dict[str, object]]) -> None:
                 self._rows = rows
+                self.num_rows = len(rows)
 
             def to_pylist(self) -> list[dict[str, object]]:
                 return self._rows
 
         class FakeArrowReader:
-            def read_all(self) -> FakeArrowTable:
-                return FakeArrowTable(
+            def __iter__(self):
+                yield FakeArrowTable(
                     [
                         {"id": 3, "label": "gamma"},
                         {"id": 4, "label": "delta"},
@@ -855,7 +856,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
                 return FakeArrowReader()
 
         class FakePyArrowModule:
-            BufferReader = bytes
+            from io import BytesIO as BufferReader
             ipc = FakeArrowIpc
 
         client = ShardLoomClient(binary=["definitely-missing-shardloom"], memory_gb=4, max_parallelism=2)
@@ -885,11 +886,17 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
 
     def test_from_arrow_ipc_falls_back_to_file_reader_for_file_payloads(self) -> None:
         class FakeArrowTable:
+            num_rows = 1
+
             def to_pylist(self) -> list[dict[str, object]]:
                 return [{"id": 5, "label": "file"}]
 
         class FakeArrowReader:
-            def read_all(self) -> FakeArrowTable:
+            num_record_batches = 1
+
+            def get_batch(self, index: int) -> FakeArrowTable:
+                if index != 0:
+                    raise IndexError(index)
                 return FakeArrowTable()
 
         class FakeArrowIpc:
@@ -902,7 +909,7 @@ class LazyWorkflowBuilderTests(unittest.TestCase):
                 return FakeArrowReader()
 
         class FakePyArrowModule:
-            BufferReader = bytes
+            from io import BytesIO as BufferReader
             ipc = FakeArrowIpc
 
         with mock.patch.dict(sys.modules, {"pyarrow": FakePyArrowModule}):

@@ -12,7 +12,7 @@ from decimal import Decimal
 import json
 import math
 import uuid
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .errors import ShardLoomProtocolError
 from ._embedding import EXTENSION_ID, decode_metadata, metadata_json
@@ -414,29 +414,36 @@ def _needs_arrow_custom_conversion(dtype: ResultType) -> bool:
     return False
 
 
-def _arrow_array_python_values(array: Any, dtype: ResultType, pyarrow: Any) -> list[Any]:
+_TemporalValue = Callable[[int, tuple[str, str | None, str | None]], Any]
+
+
+def _arrow_array_python_values(
+    array: Any, dtype: ResultType, pyarrow: Any, temporal_value: _TemporalValue,
+) -> list[Any]:
     if isinstance(array, pyarrow.ChunkedArray):
         values: list[Any] = []
         for chunk in array.chunks:
-            values.extend(_arrow_array_python_values(chunk, dtype, pyarrow))
+            values.extend(_arrow_array_python_values(chunk, dtype, pyarrow, temporal_value))
         return values
     if not _needs_arrow_custom_conversion(dtype):
         return array.to_pylist()
+    if pyarrow.types.is_dictionary(array.type):
+        array = array.dictionary_decode()
     if isinstance(array, pyarrow.ExtensionArray):
         array = array.storage
+    if pyarrow.types.is_null(array.type):
+        return [None] * len(array)
     if dtype.name in {"variable_shape_tensor", *_vector.KINDS, *_spatial.KINDS}:
-        return _arrow_array_python_values(array, dtype.parameters[0], pyarrow)
+        return _arrow_array_python_values(array, dtype.parameters[0], pyarrow, temporal_value)
     if dtype.name == "uuid":
         return [
             None if raw is None else (raw if isinstance(raw, uuid.UUID) else uuid.UUID(bytes=raw))
             for raw in array.to_pylist()
         ]
     if parts := temporal_parts(dtype.name):
-        if pyarrow.types.is_null(array.type):
-            return [None] * len(array)
         int_type = pyarrow.int32() if array.type.bit_width == 32 else pyarrow.int64()
         return [
-            None if raw is None else temporal_python_value(raw, parts)
+            None if raw is None else temporal_value(raw, parts)
             for raw in array.view(int_type).to_pylist()
         ]
     if dtype.name == "list":
@@ -446,7 +453,7 @@ def _arrow_array_python_values(array: Any, dtype: ResultType, pyarrow: Any) -> l
         offsets = array.offsets.to_pylist()
         base = offsets[0]
         child_slice = array.values.slice(base, offsets[-1] - base)
-        child_values = _arrow_array_python_values(child_slice, dtype.parameters[0], pyarrow)
+        child_values = _arrow_array_python_values(child_slice, dtype.parameters[0], pyarrow, temporal_value)
         valid = array.is_valid().to_pylist()
         return [
             None if not valid[idx] else child_values[offsets[idx] - base : offsets[idx + 1] - base]
@@ -461,7 +468,7 @@ def _arrow_array_python_values(array: Any, dtype: ResultType, pyarrow: Any) -> l
         if size == 0:
             return [[] if ok else None for ok in valid]
         child_slice = array.values.slice(array.offset * size, n * size)
-        child_values = _arrow_array_python_values(child_slice, dtype.parameters[0], pyarrow)
+        child_values = _arrow_array_python_values(child_slice, dtype.parameters[0], pyarrow, temporal_value)
         return [
             None if not valid[idx] else child_values[idx * size : (idx + 1) * size]
             for idx in range(n)
@@ -472,7 +479,7 @@ def _arrow_array_python_values(array: Any, dtype: ResultType, pyarrow: Any) -> l
             return []
         valid = array.is_valid().to_pylist()
         children = [
-            (name, _arrow_array_python_values(array.field(idx), child, pyarrow))
+            (name, _arrow_array_python_values(array.field(idx), child, pyarrow, temporal_value))
             for idx, (name, child) in enumerate(dtype.parameters)
         ]
         return [
@@ -486,11 +493,13 @@ def arrow_table_python_rows(
     table: Any,
     fields: Sequence[tuple[str, ResultType]],
     pyarrow: Any,
+    *,
+    temporal_value: _TemporalValue = temporal_python_value,
 ) -> list[dict[str, Any]]:
     if not any(_needs_arrow_custom_conversion(dtype) for _, dtype in fields):
         return table.to_pylist()
     columns = [
-        (name, _arrow_array_python_values(table.column(idx), dtype, pyarrow))
+        (name, _arrow_array_python_values(table.column(idx), dtype, pyarrow, temporal_value))
         for idx, (name, dtype) in enumerate(fields)
     ]
     return [

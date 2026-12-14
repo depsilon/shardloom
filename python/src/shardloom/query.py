@@ -7411,36 +7411,10 @@ def from_arrow_table(
     adapter; subprocess transport uses the explicit bounded row conversion.
     """
 
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-    if getattr(resolved_client, "transport", "subprocess") == "native":
-        owner = resolved_client._native_backend_for(resources).from_arrow(table, resources)
-        return _native_input_frame(
-            owner, schema=schema,
-            client=resolved_client, engine_mode=_normalize_engine_mode(engine_mode),
-            resources=resources, resource_limits=resource_limits,
-        )
-    workflow = _materialized_boundary_workflow(
-        "arrow_table",
-        _python_object_boundary_ref("arrow_table", table),
-        client=resolved_client,
-        engine_mode=engine_mode,
-        resources=resources,
-        resource_limits=resource_limits,
+    return _arrow_input_source(
+        table, ipc=False, schema=schema, client=client, engine_mode=engine_mode,
+        check=check, client_config=client_config,
     )
-    rows = _arrow_table_like_records(table)
-    if rows is None:
-        return workflow._unsupported_operation("from-arrow-table", workflow.uri, check=check)
-    try:
-        return _memory_rows_source(
-            rows,
-            client=resolved_client,
-            schema=schema,
-            engine_mode=engine_mode,
-            resources=resources,
-            resource_limits=resource_limits,
-        )
-    except (TypeError, ValueError):
-        return workflow._unsupported_operation("from-arrow-table", workflow.uri, check=check)
 
 
 def from_arrow_ipc(
@@ -7452,46 +7426,76 @@ def from_arrow_ipc(
     check: bool = False,
     **client_config: object,
 ) -> LazyFrame | UnsupportedWorkflowOperationReport:
-    """Create a scoped generated-row source from an Arrow IPC stream/file."""
+    """Import an Arrow IPC file or stream into a reusable memory source.
 
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-    target = (
-        str(source)
-        if isinstance(source, (str, os.PathLike))
-        else _python_object_boundary_ref("arrow_ipc", source)
+    Native transport copies decoded Arrow batches into the receiving allocation.
+    A declared type change requests checked input conversion. Process transport
+    uses the bounded row declaration. Use read_arrow_ipc for a lazy file scan.
+    """
+
+    return _arrow_input_source(
+        source, ipc=True, schema=schema, client=client, engine_mode=engine_mode,
+        check=check, client_config=client_config,
     )
-    workflow = _materialized_boundary_workflow(
-        "arrow_ipc",
-        target,
-        client=resolved_client,
-        engine_mode=engine_mode,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-    pyarrow = _optional_module("pyarrow")
-    if pyarrow is None:
+
+
+def _arrow_input_source(
+    source: object,
+    *,
+    ipc: bool,
+    schema: Mapping[str, object] | None,
+    client: ShardLoomClient | None,
+    engine_mode: str,
+    check: bool,
+    client_config: Mapping[str, object],
+) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    """Select the decoder at the input edge, then use the transport's memory owner."""
+    from contextlib import ExitStack
+
+    client, resources, limits = _source_configuration(client, client_config, required=True)
+    mode = _normalize_engine_mode(engine_mode)
+
+    def unsupported(reason: str | None = None) -> UnsupportedWorkflowOperationReport:
+        kind = "arrow_ipc" if ipc else "arrow_table"
+        target = (os.fsdecode(source) if ipc and isinstance(source, (str, os.PathLike))
+                  else _python_object_boundary_ref(kind, source))
+        workflow = _materialized_boundary_workflow(
+            kind, target, client=client, engine_mode=mode, resources=resources, resource_limits=limits,
+        )
         return workflow._unsupported_operation(
-            "from-arrow-ipc",
-            "missing optional dependency: pyarrow",
-            check=check,
+            "from-arrow-ipc" if ipc else "from-arrow-table", reason or workflow.uri, check=check,
         )
+
+    pa = _optional_module("pyarrow") if ipc else None
+    if ipc and pa is None:
+        return unsupported("missing optional dependency: pyarrow")
+    if getattr(client, "transport", "subprocess") == "native":
+        backend = client._native_backend_for(resources)
+        with ExitStack() as files:
+            producer = source
+            if ipc:
+                from ._arrow_ipc import IpcInput
+                producer = IpcInput(source, pa, files, schema)
+            try:
+                owner = backend.from_arrow(producer, resources)
+            except (OSError, TypeError, ValueError):
+                if ipc:
+                    return unsupported()
+                raise
+        return _native_input_frame(
+            owner, schema=schema, client=client, engine_mode=mode, resources=resources, resource_limits=limits,
+        )
+
+    from ._arrow_ipc import read_rows
+    if not ipc and getattr(source, "schema", None) is not None:
+        pa = _optional_module("pyarrow")
     try:
-        rows = _arrow_table_like_records(_read_arrow_ipc_table(source, pyarrow))
-    except Exception:
-        rows = None
-    if rows is None:
-        return workflow._unsupported_operation("from-arrow-ipc", workflow.uri, check=check)
-    try:
+        rows, schema = read_rows(source, pa, ipc=ipc, schema=schema)
         return _memory_rows_source(
-            rows,
-            client=resolved_client,
-            schema=schema,
-            engine_mode=engine_mode,
-            resources=resources,
-            resource_limits=resource_limits,
+            rows, client=client, schema=schema, engine_mode=mode, resources=resources, resource_limits=limits,
         )
-    except (TypeError, ValueError):
-        return workflow._unsupported_operation("from-arrow-ipc", workflow.uri, check=check)
+    except (OSError, TypeError, ValueError):
+        return unsupported()
 
 
 def _memory_rows_source(
@@ -7511,20 +7515,14 @@ def _memory_rows_source(
     limits = merge_resource_limits(limits, resources.limits)
     if getattr(client, "transport", "subprocess") == "native":
         owner = client._native_backend_for(resources).from_rows(rows, schema, resources)
-        from ._input_schema import schema_hints
-        from uuid import uuid4
-        fields = schema_fields(owner.schema_json, "vortex.dtype.serde.v1")
-        return LazyFrame(
-            source=WorkflowSource("memory", "memory://native/" + uuid4().hex,
-                                  schema_hints(fields), native_input=owner),
-            client=client, engine_mode=_normalize_engine_mode(engine_mode),
-            resources=resources, resource_limits=limits,
+        return _native_input_frame(
+            owner, client=client, engine_mode=engine_mode, resources=resources, resource_limits=limits,
         )
-    from ._input_schema import encode_cell, normalize_schema, schema_hints, wire_schema
+    from ._input_schema import MAX_PROCESS_ROWS, encode_cell, normalize_schema, schema_hints, wire_schema
     from ._result_schema import ResultType
     if isinstance(rows, (str, bytes, bytearray)) or not isinstance(rows, Sequence):
         raise TypeError("rows must be a sequence of mappings")
-    if len(rows) > 65_536:
+    if len(rows) > MAX_PROCESS_ROWS:
         raise ValueError("native row input exceeds 65,536 rows")
     declared = normalize_schema(schema)
     if declared:
@@ -11051,41 +11049,6 @@ def _pandas_like_records(dataframe: object) -> Sequence[Mapping[str, object]] | 
     except TypeError:
         rows = to_dict("records")
     return rows if _is_mapping_sequence(rows) else None
-
-
-def _arrow_table_like_records(table: object) -> Sequence[Mapping[str, object]] | None:
-    to_pylist = getattr(table, "to_pylist", None)
-    if not callable(to_pylist):
-        return None
-    rows = to_pylist()
-    return rows if _is_mapping_sequence(rows) else None
-
-
-def _read_arrow_ipc_table(source: object, pyarrow: object) -> object:
-    ipc = pyarrow.ipc
-    if isinstance(source, (str, os.PathLike)):
-        with open(source, "rb") as handle:
-            return _read_arrow_ipc_from_seekable(handle, ipc)
-    if isinstance(source, (bytes, bytearray, memoryview)):
-        reader = pyarrow.BufferReader(bytes(source))
-        return _read_arrow_ipc_from_seekable(reader, ipc)
-    return ipc.open_stream(source).read_all()
-
-
-def _read_arrow_ipc_from_seekable(source: object, ipc: object) -> object:
-    try:
-        return ipc.open_stream(source).read_all()
-    except Exception as stream_error:
-        seek = getattr(source, "seek", None)
-        if callable(seek):
-            seek(0)
-        open_file = getattr(ipc, "open_file", None)
-        if not callable(open_file):
-            raise stream_error
-        try:
-            return open_file(source).read_all()
-        except Exception:
-            raise stream_error
 
 
 def _is_mapping_sequence(value: object) -> bool:

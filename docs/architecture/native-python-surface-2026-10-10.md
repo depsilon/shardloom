@@ -302,13 +302,22 @@ observations.
 
 ## Object and factory intake
 
-The optional in-process adapter accepts the public `from_rows`, `from_arrow_table`
-and `from_batches` declarations. Schema metadata uses the shared exact type
+The optional in-process adapter accepts the public `from_rows`, `from_arrow_table`,
+`from_arrow_ipc` and `from_batches` declarations. Schema metadata uses the shared exact type
 interpretation. Native conversion builds typed column buffers for Python mappings;
 cell values do not pass through JSON. Columnar producers use the pinned Arrow
 stream provider, with imported values copied into admitted native ownership where
 borrowing would leave mutable or unaccounted buffers. Caller containers and
 producer allocations remain outside ShardLoom's reservation counter.
+
+The [IPC input adapter](../../python/src/shardloom/_arrow_ipc.py) opens an
+Arrow file or stream under that same admission. A failure after the stream
+header never retries a consumed producer. Explicit IPC type changes use the
+existing bounded batch validator on the changed columns. The process boundary
+recovers input types before generating rows. [Integration coverage](../../python/tests/test_native_arrow_ipc_binding.py)
+includes empty schemas, ownership after source deletion, denial before and
+after access, late corruption, column-specific conversion and SQL output
+reopened as Vortex in a fresh context.
 
 Batch factories are opened only inside operation admission. Resident factories
 build fresh native sources for each call. Streaming factories feed the existing
