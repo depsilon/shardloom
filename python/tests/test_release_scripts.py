@@ -55,7 +55,7 @@ WORKSPACE_VERSION_ENV = workspace_version_env(REPO_ROOT)
 
 
 class ReleaseScriptTests(unittest.TestCase):
-    def test_source_archive_preserves_build_inputs_and_excludes_benchmark_bundles(self) -> None:
+    def test_source_archive_preserves_build_inputs_and_excludes_historical_bundles(self) -> None:
         kept = {
             ".gitattributes": (REPO_ROOT / ".gitattributes").read_bytes(),
             "Cargo.toml": b"[workspace]\n",
@@ -70,6 +70,12 @@ class ReleaseScriptTests(unittest.TestCase):
             "docs/benchmarks/unrelated.json.gz": b"compressed fixture",
             "docs/benchmarks/fixtures/input.json.gz": b"nested compressed fixture",
             "docs/release/channel-proofs/proof.json": b"{}\n",
+            "docs/release/channel-proofs/fixture.json.gz": b"channel proof",
+            "docs/release/evidence/a/manifest.json": b"{}\n",
+            "docs/release/evidence/a/verify.py": b"print('verify')\n",
+            "docs/release/evidence/a/README.md": b"replay instructions\n",
+            "docs/release/evidence/a/fixture.xz.part-001.py": b"# replay helper\n",
+            "docs/release/evidence/a/notes.part-001": b"documentation",
             "vendor/vortex-file/tests/fixture.gz": b"vendored compressed fixture",
             "python/THIRD_PARTY_LICENSES/texts/notice.txt": b"upstream license\r\n",
         }
@@ -84,6 +90,10 @@ class ReleaseScriptTests(unittest.TestCase):
             "docs/benchmarks/evidence/a/b/nested.tar.xz": b"nested xz proof",
             "docs/benchmarks/evidence/a/b/nested.log.gz": b"nested gzip proof",
             "docs/benchmarks/evidence/a/b/packet.part-000": b"nested proof chunk",
+            "docs/release/evidence/observation.json.gz": b"gzip proof",
+            "docs/release/evidence/a/b/verification.tar.xz": b"nested xz proof",
+            "docs/release/evidence/a/b/archive.tar.xz.part-001": b"nested xz chunk",
+            "docs/release/evidence/a/run.gz.part-042": b"gzip chunk",
         }
         with tempfile.TemporaryDirectory(prefix="shardloom-source-archive-") as directory:
             root = Path(directory)
@@ -1441,7 +1451,8 @@ class ReleaseScriptTests(unittest.TestCase):
                 "kind": kind,
                 "path": path.relative_to(repo_root).as_posix(),
                 "exists": True,
-                "sha256": "0" * 64,
+                "size_bytes": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
 
         artifact_refs = [
@@ -1472,7 +1483,8 @@ class ReleaseScriptTests(unittest.TestCase):
                     "kind": row["kind"],
                     "path": staged_path.relative_to(repo_root).as_posix(),
                     "exists": True,
-                    "sha256": "1" * 64,
+                    "size_bytes": row["size_bytes"],
+                    "sha256": row["sha256"],
                     "source_path": row["path"],
                 }
             )
@@ -1541,6 +1553,36 @@ class ReleaseScriptTests(unittest.TestCase):
             "prepared_local_no_publication",
         )
         self.assertEqual(report["github_prerelease_asset_bundle"]["missing_asset_kinds"], [])
+
+    def test_package_channel_local_gate_checks_actual_asset_bytes_and_bindings(self) -> None:
+        module = self._load_script_module("check_package_channel_readiness.py", "package_assets_test")
+        for damage in ("source", "staged", "source_sha", "staged_size", "source_path", "duplicate"):
+            with self.subTest(damage=damage), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                proof = self._package_channel_provenance_fixture(module, root)
+                path = root / proof["github_prerelease_asset_manifest_ref"]
+                manifest = json.loads(path.read_bytes())
+                ref = manifest["staged_asset_refs"][0]
+                if damage in ("source", "staged"):
+                    file = root / ref["source_path" if damage == "source" else "path"]
+                    file.write_bytes(b"!" * file.stat().st_size)
+                elif damage == "source_sha":
+                    proof["artifact_refs"][0]["sha256"] = "0" * 64
+                elif damage == "staged_size":
+                    ref["size_bytes"] = True
+                elif damage == "source_path":
+                    ref["source_path"] = manifest["staged_asset_refs"][1]["source_path"]
+                else:
+                    manifest["staged_asset_refs"][-1] = dict(ref)
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                report = module.validate_local_gate_evidence(
+                    repo_root=root,
+                    dependency_audit_report=self._package_channel_dependency_audit_fixture(),
+                    release_dry_run_transcript=self._package_channel_release_dry_run_fixture(),
+                    provenance_report=proof,
+                )
+                self.assertEqual(report["status"], "blocked")
+                self.assertTrue(any("asset" in msg for msg in report["blockers"]), report)
 
     def test_package_channel_local_gate_blocks_incomplete_github_prerelease_bundle(self) -> None:
         module = self._load_script_module(
@@ -7494,6 +7536,28 @@ jobs:
             self.assertEqual(redacted[2], "target/release-dry-run-proof/venv")
             self.assertEqual(redacted[3], "external-path:python3")
             self.assertNotIn(str(repo_root), " ".join(redacted))
+
+    @unittest.skipIf(sys.platform == "win32", "symlink creation requires Windows privileges")
+    def test_release_dry_run_preserves_virtualenv_python_for_explicit_and_path_selection(self) -> None:
+        module = self._load_script_module(
+            "release_dry_run_proof.py", "release_dry_run_proof_venv_python_for_test"
+        )
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir).resolve()
+            python = root / "venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            seen = []
+
+            def check(command, **_kwargs):  # type: ignore[no-untyped-def]
+                seen.append(Path(command[0]))
+                return subprocess.CompletedProcess(command, 0, stdout="Python 3.11.5", stderr="")
+
+            with mock.patch.dict(os.environ, {"PATH": str(python.parent)}):
+                for candidate in (python, Path("python")):
+                    self.assertEqual(module.select_package_python([candidate], runner=check),
+                                     (python, "3.11.5"))
+            self.assertEqual(seen, [python] * 4)
 
     def test_release_dry_run_selects_package_python_satisfying_requires_python(self) -> None:
         module = self._load_script_module(

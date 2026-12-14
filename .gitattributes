@@ -34,6 +34,10 @@ vendor/parquet-variant/test/parquet-testing/variant/regen.py -whitespace
 /docs/benchmarks/evidence/**/*.xz export-ignore
 /docs/benchmarks/evidence/**/*.gz export-ignore
 /docs/benchmarks/evidence/**/*.part-* export-ignore
+/docs/release/evidence/**/*.xz export-ignore
+/docs/release/evidence/**/*.gz export-ignore
+/docs/release/evidence/**/*.xz.part-[0-9][0-9][0-9] export-ignore
+/docs/release/evidence/**/*.gz.part-[0-9][0-9][0-9] export-ignore
 /docs/benchmarks/compiler-profile-screen-2026-09-27.json.gz export-ignore
 /docs/benchmarks/json-typed-builder-screen-2026-09-27.json.gz export-ignore
 /docs/benchmarks/jsonl-typed-builder-screen-2026-09-27.json.gz export-ignore

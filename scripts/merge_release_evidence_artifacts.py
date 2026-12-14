@@ -20,6 +20,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from release_assets import sha256_file
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = "shardloom.release_evidence_artifact_merge.v1"
@@ -86,13 +88,13 @@ def artifact_tree_manifest(artifact_dir: Path) -> tuple[dict[str, Any], list[str
         if not path.is_file():
             blockers.append(f"artifact contains unsupported non-file entry: {relative_path}")
             continue
-        content = path.read_bytes()
-        total_bytes += len(content)
+        size = path.stat().st_size
+        total_bytes += size
         rows.append(
             {
                 "path": relative_path,
-                "size_bytes": len(content),
-                "sha256": hashlib.sha256(content).hexdigest(),
+                "size_bytes": size,
+                "sha256": sha256_file(path),
             }
         )
 

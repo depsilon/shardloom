@@ -31,19 +31,19 @@ parallel where possible, then the final `release-readiness` job downloads those 
 
 Producer evidence artifacts:
 
-- `release-local-smoke-evidence`: local package smoke proof from `python-package`, centered on
-  `target/release-dry-run-proof/transcript.json` plus the provenance-referenced wheel, sdist, and
-  local CLI binary. The package-stage venv and full local provenance directories are not uploaded
-  into downstream release aggregate jobs.
-- `dependency-security-evidence`: dependency audit, security posture, provenance dry run, and
-  release security gate from `dependency-security`.
+- `release-smoke-transcript` supplies only the installation transcript to the user-surface checks.
+- `release-local-smoke-evidence` carries the [same tested package](release-provenance-dry-run.md#the-package-tested-in-ci),
+  including the transcript, bundled CLI, wheel, sdist, archive and receipts. Both consumers
+  require the package producer's digest before restoring the staged copies.
+- `dependency-security-evidence` carries the independent dependency audit and security posture.
 - `release-runtime-core-evidence`: golden workflow, admitted semantics, and release architecture
   tracker reports. The tracker classifies unchecked global-review rows through the runtime
   gap-family burn-down map instead of treating mapped claim-boundary rows as raw blockers.
-- `release-package-governance-evidence`: contribution governance and package-channel readiness.
+- `release-package-governance-evidence` records the release security gate, contribution
+  governance, workspace version checks and package-channel readiness.
 - `release-user-surface-evidence`: Python user-surface, SQL/DataFrame parity, runtime-gap,
   graduation, burn-down, and route-capability reports; produced after reusing the local dry-run
-  transcript from `release-local-smoke-evidence`.
+  transcript from `release-smoke-transcript`.
 - Benchmark publication validators remain manual, intentional publication gates. They are not part
   of the default CI release-readiness artifact aggregate now that the public benchmark surface is a
   ClickBench handoff rather than a bundled ShardLoom benchmark dashboard.
