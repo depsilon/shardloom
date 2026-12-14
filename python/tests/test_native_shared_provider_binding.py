@@ -3171,6 +3171,20 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_adaptive_resource_cases import check_matrix
         check_matrix(self)
 
+    def test_text_projection_retains_hidden_predicates_across_public_surfaces(self):
+        if __package__:
+            from .native_text_projection_cases import check_text_projection
+        else:
+            from native_text_projection_cases import check_text_projection
+        check_text_projection(self)
+
+    def test_text_discovery_rejects_invalid_skipped_values_after_limit(self):
+        if __package__:
+            from .native_text_projection_cases import check_text_discovery_errors
+        else:
+            from native_text_projection_cases import check_text_discovery_errors
+        check_text_discovery_errors(self)
+
     def test_json_lines_aliases_and_compression_use_shared_direct_reads(self):
         import gzip
         import shardloom as sl

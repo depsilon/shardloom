@@ -17,7 +17,7 @@ use shardloom_exec::{
     live_memory::{Budgeted, LiveMemoryPool, MemoryLease},
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
@@ -42,6 +42,33 @@ pub type TextRecordDecoder = Arc<dyn Fn(&str) -> Result<Vec<(String, ScalarValue
 /// fields while still validating record framing and complete field widths.
 pub type TextProjectedDecoder =
     Arc<dyn Fn(&str, &[usize]) -> Result<Vec<(String, ScalarValue)>> + Send + Sync>;
+
+/// The selection and operation that own this one replay. The names borrow
+/// the reader's existing binding, including columns needed only by a predicate.
+pub struct TextReplay<'a> {
+    /// Complete schema discovered at the held generation.
+    pub source_schema: &'a Schema,
+    /// Selected source positions in output order.
+    pub indices: &'a [usize],
+    /// Output slots in source order for a reordered delimited projection.
+    pub source_order: Option<&'a [usize]>,
+    /// Cancellation belongs to the current reader, even on a reused source.
+    pub cancellation: &'a CancellationToken,
+    positions: &'a HashMap<String, Option<usize>>,
+}
+
+impl TextReplay<'_> {
+    /// Whether the bound consumer uses this name. A decoder must still
+    /// surface unexpected names to the reader for generation validation.
+    #[must_use]
+    pub fn requests(&self, name: &str) -> bool {
+        self.positions.get(name).is_some_and(Option::is_some)
+    }
+}
+
+/// Decode one validated record with the reader's binding and cancellation.
+pub type TextReplayDecoder =
+    Arc<dyn Fn(&str, TextReplay<'_>) -> Result<Vec<(String, ScalarValue)>> + Send + Sync>;
 
 /// Existing adapter inference/coercion rules, kept outside source ownership.
 #[derive(Clone, Copy)]
@@ -91,8 +118,7 @@ pub fn read_header(
 pub struct TextSource {
     identity: Arc<SourceIdentity>,
     schema: SchemaRef,
-    decoder: TextRecordDecoder,
-    projected_decoder: Option<TextProjectedDecoder>,
+    decoder: TextReplayDecoder,
     framing: TextFraming,
     skip_first: bool,
     max_rows: Option<usize>,
@@ -290,8 +316,7 @@ impl TextSource {
         Ok(Arc::new(Self {
             identity,
             schema,
-            decoder,
-            projected_decoder: None,
+            decoder: Arc::new(move |raw, _| decoder(raw)),
             framing,
             skip_first,
             max_rows,
@@ -342,9 +367,20 @@ impl TextSource {
         source: &mut Arc<Self>,
         projected_decoder: TextProjectedDecoder,
     ) -> Result<()> {
+        Self::set_replay_decoder(
+            source,
+            Arc::new(move |raw, replay| projected_decoder(raw, replay.indices)),
+        )
+    }
+
+    /// Bind the projection-aware record decoder before sharing the descriptor.
+    /// Both positional and named adapters share this callback on replay.
+    /// # Errors
+    /// Rejects a shared descriptor.
+    pub fn set_replay_decoder(source: &mut Arc<Self>, decoder: TextReplayDecoder) -> Result<()> {
         let source =
             Arc::get_mut(source).ok_or_else(|| failed("text descriptor is already shared"))?;
-        source.projected_decoder = Some(projected_decoder);
+        source.decoder = decoder;
         Ok(())
     }
     #[must_use]
@@ -436,9 +472,9 @@ pub struct TextReader {
     source: Arc<TextSource>,
     schema: SchemaRef,
     projection: Vec<usize>,
+    source_order: Option<Budgeted<Vec<usize>>>,
     names: Vec<String>,
-    projected_positions: HashMap<String, usize>,
-    known_fields: HashSet<String>,
+    positions: HashMap<String, Option<usize>>,
     frames: Frames,
     batch_rows: usize,
     sizing: AdaptiveWorkSizer,
@@ -468,24 +504,39 @@ impl TextReader {
             .iter()
             .map(|f| f.name().clone())
             .collect::<Vec<_>>();
-        let projected_positions = names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| (name.clone(), index))
-            .collect::<HashMap<_, _>>();
-        let known_fields = source
+        // A missing key is an unknown field. A known name without a slot is
+        // a validated, unrequested field. One map supports both decisions.
+        let mut positions = source
             .schema
             .fields()
             .iter()
-            .map(|field| field.name().clone())
-            .collect::<HashSet<_>>();
+            .map(|field| (field.name().clone(), None))
+            .collect::<HashMap<_, _>>();
+        for (slot, name) in names.iter().enumerate() {
+            *positions
+                .get_mut(name)
+                .ok_or_else(|| failed("text projection introduced an undiscovered field"))? =
+                Some(slot);
+        }
+        let source_order = if matches!(source.framing, TextFraming::Csv) && !projection.is_sorted()
+        {
+            let lease = source
+                .metadata
+                .pool()
+                .reserve(std::mem::size_of_val(projection) as u64)?;
+            let mut slots = (0..projection.len()).collect::<Vec<_>>();
+            slots.sort_unstable_by_key(|&slot| projection[slot]);
+            Some(Budgeted::new(slots, lease))
+        } else {
+            None
+        };
         Ok(Self {
             source,
             schema,
             projection: projection.to_vec(),
+            source_order,
             names,
-            projected_positions,
-            known_fields,
+            positions,
             frames,
             batch_rows: batch_rows.clamp(1, 8192),
             sizing: AdaptiveWorkSizer::default(),
@@ -571,18 +622,23 @@ impl TextReader {
 
     fn decode_row(&self, record: &[u8]) -> Result<Vec<ScalarValue>> {
         let raw = std::str::from_utf8(record).map_err(failed)?;
-        let decoded =
-            resolve_record_fields(if let Some(projected) = &self.source.projected_decoder {
-                projected(raw, &self.projection)?
-            } else {
-                (self.source.decoder)(raw)?
-            });
+        let replay = TextReplay {
+            source_schema: self.source.schema.as_ref(),
+            indices: &self.projection,
+            source_order: self
+                .source_order
+                .as_ref()
+                .map(|order| order.value().as_slice()),
+            cancellation: &self.frames.cancellation,
+            positions: &self.positions,
+        };
+        let decoded = resolve_record_fields((self.source.decoder)(raw, replay)?);
         let mut values = vec![ScalarValue::Null; self.names.len()];
         for (name, value) in decoded {
-            if !self.known_fields.contains(&name) {
+            let Some(&position) = self.positions.get(&name) else {
                 return Err(failed("text replay introduced an undiscovered field"));
-            }
-            if let Some(&index) = self.projected_positions.get(&name) {
+            };
+            if let Some(index) = position {
                 values[index] = if let Some(policy) = self.source.type_policy {
                     (policy.coerce)(value, self.schema.field(index).data_type(), &name)?
                 } else {
