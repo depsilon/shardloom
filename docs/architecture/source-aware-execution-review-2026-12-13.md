@@ -308,6 +308,24 @@ exercise a one-MiB field under a 512-KiB grant, a separate full-byte
 fingerprint, a malformed final header, and replacement after the scalar
 has been computed. A late generation failure invalidates the operation.
 
+### Keeping window output in source order
+
+A resident window computes in partition order and returns rows in input
+order. The [window operator](../../shardloom-vortex/src/local_primitives/native_relational_window.rs)
+uses explicit indices for nullable navigation and other selections that can
+change row order. A carried input field uses the bounds of its contiguous
+range. The [shared gather](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
+can keep an entire integer buffer under the same ownership check as a join
+probe. Partial ranges still copy and validate the selected values. A window
+returning only row numbers needs neither a source field nor a gather index.
+
+The [window tests](../../shardloom-vortex/src/local_primitives/native_relational_window_partition_tests.rs)
+check delivery under a fixed memory grant and distinguish ordinary projection
+from nullable navigation. The [two-stage public cases](../../python/tests/native_optimization_breadth_cases.py)
+check input detachment independently of output selections. Batch readers
+still release their input owners before advancing. These are correctness
+and work checks. They establish no engine-time result.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

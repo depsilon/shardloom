@@ -146,6 +146,23 @@ def check_multi_window_compositions(test):
                  "first_value", "last_value", "nth_value")
     client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
     test.addCleanup(client.close)
+
+    def check_retention(get):
+        # Both stages see the full input. Only the batch readers detach
+        # incoming owners. Output slicing must preserve this accounting.
+        proof = get("local_primitive_native_io_pushdown_proof_basis").split()
+        test.assertIn("delivered_scan_rows=10", proof)
+        if extension == "vortex":
+            rows = batches = 0
+        else:
+            rows = int(get("native_input_window_rows_detached"))
+            batches = int(get("native_input_window_batches_detached"))
+            test.assertEqual(rows, 20)
+            test.assertLessEqual(2, batches)
+            test.assertLessEqual(batches, rows)
+        test.assertIn(f"streaming_window_rows_detached={rows}", proof)
+        test.assertIn(f"streaming_window_batches_detached={batches}", proof)
+
     matrix = list(declarations())
     test.assertEqual(len(matrix), 48)
     with tempfile.TemporaryDirectory(prefix="shardloom-multi-window-breadth-") as directory:
@@ -182,7 +199,7 @@ def check_multi_window_compositions(test):
                 wanted_rows = [dict(row, position=10 - row["id"]) for row in reversed(expected) if row["count_all"] > 0][:7]
                 wanted = pa.Table.from_pylist(wanted_rows, schema=wanted_schema)
                 with test.subTest(format=extension, frame=name):
-                    results = test.all_surfaces(declaration, relation, statement,
+                    results = test.all_surfaces(declaration, relation, statement, report_check=check_retention,
                         file_binding=(path, "arrow-ipc" if extension == "arrow" else extension))
                     for table in results:
                         test.assertTrue(table.schema.equals(wanted.schema, check_metadata=True), (table.schema, wanted.schema))

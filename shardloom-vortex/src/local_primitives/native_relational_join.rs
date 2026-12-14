@@ -621,28 +621,17 @@ impl Spec {
     }
 }
 
-/// Only the complete in-order probe mapping reaches this function without an
-/// index. Rebuild the primitive around its credited value buffer so the result
-/// cannot pin the parent, its statistics, or other columns. A separate validity
-/// allocation, cast or fallible leaf still uses the checked copy.
+/// Only the complete in-order probe mapping arrives without indices.
 fn probe_column(
     source: &ArrayRef,
     indices: Option<&ArrayRef>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    use vortex::array::arrays::{Primitive, PrimitiveArray, primitive::PrimitiveArrayExt};
     context.check_cancelled()?;
     if indices.is_none()
-        && source.dtype() == dtype
-        && let DType::Primitive(ptype, _) = dtype
-        && ptype.is_int()
-        && let Some(leaf) = source.as_opt::<Primitive>()
-        && let validity @ (Validity::NonNullable | Validity::AllValid) =
-            PrimitiveArrayExt::validity(&leaf)
-        && let Some(buffer) = leaf.buffer_handle().as_host_opt()
-        && source.len().checked_mul(ptype.byte_width()) == Some(buffer.len())
-        && let Some(capacity) = crate::owned_buffers::whole_allocation(buffer, context.memory())
+        && let Some((column, capacity)) =
+            super::native_relational_batch::whole_integer(source, dtype, context)
     {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
@@ -650,7 +639,7 @@ fn probe_column(
             counts.join_forwarded_capacity += capacity;
         });
         let _ = capacity;
-        return Ok(PrimitiveArray::from_byte_buffer(buffer.clone(), *ptype, validity).into_array());
+        return Ok(column);
     }
     take_column(source, indices, dtype, context)
 }

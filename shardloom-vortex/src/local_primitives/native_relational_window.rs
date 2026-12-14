@@ -465,14 +465,15 @@ impl<'a> Window<'a> {
         values: &[Values],
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(range.len())?;
-        rows.values.extend(range.clone().map(Some));
-        let gather = self.table.gather(&rows.values, false, context)?;
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.spec.fields.len())?;
-        for (name, (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
-            columns.values.push(gather.column(name, dtype, context)?);
+        if !self.spec.columns.is_empty() {
+            // Window calculations use partition order, but the carried input
+            // fields are always delivered in their original row order.
+            let input = self.table.source_range(range.clone())?;
+            for (name, (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
+                columns.values.push(input.column(name, dtype, context)?);
+            }
         }
         for (index, (function, values)) in self.spec.functions.iter().zip(values).enumerate() {
             context.check_cancelled()?;
@@ -492,11 +493,8 @@ impl<'a> Window<'a> {
                             .ok_or_else(|| failed("framed value selection has no source column"))?,
                         _ => return Err(failed("window selection storage has no source function")),
                     };
-                    rows.values.clear();
-                    rows.values
-                        .extend(range.clone().map(|row| source.values[row]));
                     self.table
-                        .gather(&rows.values, true, context)?
+                        .gather(&source.values[range.clone()], true, context)?
                         .column(column, dtype, context)?
                 }
                 (_, Values::Integer(values)) => result_batch::build_column_with_float_policy(
