@@ -37,6 +37,65 @@ fn collection(descending: bool) -> Measure {
 }
 
 #[test]
+fn ordered_collection_uses_the_checked_range_and_keeps_late_replacements() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    for (last, expected) in [(4, "a,b,c,d"), (0, "d,a,b,c")] {
+        let spec = Spec {
+            fields: vec![("values".into(), DType::Utf8(Nullability::Nullable))],
+            groups: vec![].into(),
+            group_names: vec![].into(),
+            measures: vec![collection(false)],
+        };
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut state = collections::Table::new(&spec, context.memory(), false)?.unwrap();
+                let array = StructArray::new(
+                    FieldNames::from(["key", "text"]),
+                    vec![
+                        PrimitiveArray::from_iter([1u64, 2, 2, last]).into_array(),
+                        VarBinViewArray::from_iter_str(["a", "b", "c", "d"]).into_array(),
+                    ],
+                    4,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                for range in [0..1, 1..3, 3..4] {
+                    state.consume(
+                        0,
+                        &spec.measures[0],
+                        &GroupOrdinals::Scalar(range.len()),
+                        &array.slice(range).unwrap(),
+                        context,
+                    )?;
+                }
+                let proven = state.order_domains_prevalidated(&spec, context)?;
+                assert!(proven);
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                let column = state.finish(0, &spec.measures[0], 0..1, proven, context)?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = observation.finish();
+                    assert_eq!(work.ordered_input_sorts, u64::from(last == 4));
+                    assert_eq!(work.order_heap_sorts, u64::from(last == 0));
+                    if last == 4 {
+                        // At most one retained result position. No input take.
+                        assert!(work.take_index_bytes <= 8, "{work:?}");
+                    }
+                }
+                assert_eq!(
+                    keys(&column, context)?.raw_cell(0)?,
+                    Cell::Utf8(ByteBuffer::from(expected.as_bytes().to_vec()))
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn ordered_input_collection_domain_proof_is_once_per_state_across_output_chunks() {
     for output_rows in [1, 7, 33] {
         let session = ResidentVortexSession::new(16 << 20, 1).unwrap();

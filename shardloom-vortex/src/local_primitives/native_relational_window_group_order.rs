@@ -1,6 +1,6 @@
 //! Stable native partition membership before partition-local ordering.
 
-use super::{Group, Window, native_relational_order};
+use super::{Group, Window, failed, native_relational_order};
 use crate::{
     local_primitives::{native_capacity::ReservedVec, native_relational_index::RowIndex},
     resident_session::NativeExecutionContext,
@@ -23,9 +23,45 @@ struct Partitions {
     groups: ReservedVec<Partition>,
 }
 
-/// The caller has validated all keys and this group's complete NULL policy.
-/// Temporary membership is retired before the caller starts frame evaluation.
 pub(super) fn order(
+    window: &Window<'_>,
+    group: &Group,
+    comparison_domains_prevalidated: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<native_relational_order::Ordinals<'static>> {
+    // build() already checked the key domain. Preserve the full per-group
+    // NULL check before inspecting source order, including late failures.
+    native_relational_order::order_source(
+        native_relational_order::Rows::all(window.table.rows()),
+        context,
+        || {
+            if group.order.iter().any(|key| key.nulls.is_none()) {
+                for (start, batch) in window.table.batches() {
+                    for row in 0..batch.array.len() {
+                        let ordinal = start + row;
+                        if ordinal.is_multiple_of(1024) {
+                            context.check_cancelled()?;
+                        }
+                        for key in &group.order {
+                            if key.nulls.is_none() && batch.key_is_null(row, key.key)? {
+                                return Err(failed(
+                                    "window ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(comparison_domains_prevalidated)
+        },
+        |left, right| window.compare_row(group, left, right),
+        |ordinals| reorder(window, group, ordinals, context),
+    )
+}
+
+/// Keys and NULLs are validated. The complete source order check found disorder.
+/// Temporary membership is retired before the caller starts frame evaluation.
+fn reorder(
     window: &Window<'_>,
     group: &Group,
     ordinals: &mut ReservedVec<usize>,
@@ -33,13 +69,6 @@ pub(super) fn order(
 ) -> Result<bool> {
     if group.partition.is_empty() || ordinals.values.len() < 2 {
         return Ok(false);
-    }
-    if native_relational_order::preserve_order_with_evidence(
-        &ordinals.values,
-        context,
-        |left, right| window.compare_row(group, left, right),
-    )? {
-        return Ok(true);
     }
     let denied_before = context.memory().snapshot().denied_reservations;
     let mut partitions = match collect(window, group, &ordinals.values, context) {

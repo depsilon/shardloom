@@ -541,7 +541,7 @@ fn partition_membership_denial_preserves_original_ordinals_and_releases_temporar
             }
             let before = memory.snapshot();
             let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
-            assert!(!super::order(
+            assert!(!super::reorder(
                 &window,
                 &spec.groups[0],
                 &mut ordinals,
@@ -552,7 +552,7 @@ fn partition_membership_denial_preserves_original_ordinals_and_releases_temporar
             assert!(memory.snapshot().denied_reservations > before.denied_reservations);
             drop(pressure);
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
-            assert!(super::order(
+            assert!(super::reorder(
                 &window,
                 &spec.groups[0],
                 &mut ordinals,
@@ -586,7 +586,7 @@ fn partition_membership_preserves_lexicographic_visitation_for_every_distinct_gr
                 ordinals.push(row)?;
             }
             let before = memory.snapshot().reserved_bytes;
-            assert!(super::order(
+            assert!(super::reorder(
                 &window,
                 &spec.groups[0],
                 &mut ordinals,
@@ -673,25 +673,36 @@ fn globally_ordered_partitions_require_no_membership_reservations() {
                 ),
                 context,
             )?;
-            let mut ordinals = ReservedVec::new(context.memory())?;
+            let baseline = memory.snapshot().reserved_bytes;
+            let mut ordinals = ReservedVec::<usize>::new(context.memory())?;
             for row in 0..4 {
                 ordinals.push(row)?;
             }
             let before = memory.snapshot();
             let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
-            assert!(super::order(
-                &window,
-                &spec.groups[0],
-                &mut ordinals,
-                context
-            )?);
-            assert_eq!(ordinals.values, [0, 1, 2, 3]);
+            // Preserve admission headroom for exactly the original vector.
+            // A verified source order must return that headroom before evaluation.
+            drop(ordinals);
+            let admitted = memory.snapshot().reserved_bytes;
+            let order = super::order(&window, &spec.groups[0], true, context)?;
+            assert!(matches!(
+                order,
+                super::native_relational_order::Ordinals::Preserved(
+                    super::native_relational_order::Rows::Range { first: 0, len: 4 }
+                )
+            ));
+            assert_eq!(memory.snapshot().reserved_bytes, admitted);
+            let middle = order.rows().slice(1..3);
+            assert_eq!(
+                [middle.get(0), middle.get(1), middle.get(2)],
+                [Some(1), Some(2), None]
+            );
             assert_eq!(
                 memory.snapshot().denied_reservations,
                 before.denied_reservations
             );
             drop(pressure);
-            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert_eq!(memory.snapshot().reserved_bytes, baseline);
             Ok(())
         })
         .unwrap();

@@ -8,7 +8,7 @@ use crate::{
         native_collection_result, native_payload,
         native_relational_batch::{Batch, Table as Batches, take_batch},
         native_relational_expression::parent_validity,
-        native_relational_order,
+        native_relational_order::{self, Ordinals, Rows},
     },
     resident_session::NativeExecutionContext,
 };
@@ -211,15 +211,23 @@ impl Table {
         // caller proved immutable domains once before producing any output chunk.
         for group in groups {
             context.check_cancelled()?;
-            let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(state.groups.values[group].values.len())?;
-            rows.values
-                .extend_from_slice(&state.groups.values[group].values);
-            if !self.ordered && !spec.order.is_empty() {
-                native_relational_order::sort_with_order_evidence(
-                    &mut rows.values,
+            let positions = &state.groups.values[group].values;
+            // consume appends strictly increasing retained coordinates. Equal
+            // endpoint distance therefore proves every row in between is here.
+            let input = match (positions.first(), positions.last()) {
+                (Some(&first), Some(&last)) if last - first == positions.len() - 1 => Rows::Range {
+                    first,
+                    len: positions.len(),
+                },
+                _ => Rows::Positions(positions),
+            };
+            let order = if self.ordered || spec.order.is_empty() {
+                Ordinals::Preserved(input)
+            } else {
+                native_relational_order::order_source(
+                    input,
                     context,
-                    comparisons_prevalidated,
+                    || Ok(comparisons_prevalidated),
                     |left, right| {
                         let pair = state.batches.pair(left, right)?;
                         for (key, order) in spec.order.iter().enumerate() {
@@ -230,16 +238,12 @@ impl Table {
                         }
                         Ok(left.cmp(&right))
                     },
-                )?;
-            }
-            let mut selection = ReservedVec::new(context.memory())?;
-            selection.reserve(rows.values.len())?;
-            selection
-                .values
-                .extend(rows.values.iter().copied().map(Some));
+                    |_| Ok(false),
+                )?
+            };
             let values = state
                 .batches
-                .gather(&selection.values, false, context)?
+                .gather_ordered(order.rows(), context)?
                 .column(column, source_dtype, context)?;
             results.values.push(native_collection_result::build(
                 values,

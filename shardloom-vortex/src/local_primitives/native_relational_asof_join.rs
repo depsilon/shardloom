@@ -2,7 +2,10 @@
 
 use super::{Batch, NativeExecutionContext, Pairs, ReservedVec, Result, Spec, Table, failed};
 use crate::{
-    local_primitives::{native_relational_keys::Cell, native_relational_order},
+    local_primitives::{
+        native_relational_keys::Cell,
+        native_relational_order::{self, ExistingOrder, Ordinals, Rows},
+    },
     relational_query::{
         VortexRelationalAsOfDirection as Direction, VortexRelationalAsOfOptions as Options,
     },
@@ -18,7 +21,7 @@ pub(in crate::local_primitives) mod spill;
 pub(in crate::local_primitives) struct Join<'a> {
     spec: &'a Spec,
     right: Table,
-    ordered: ReservedVec<usize>,
+    ordered: Ordinals<'static>,
     sealed: bool,
 }
 
@@ -31,7 +34,7 @@ impl<'a> Join<'a> {
         Ok(Self {
             spec,
             right: Table::new(memory)?,
-            ordered: ReservedVec::new(memory)?,
+            ordered: Ordinals::Permutation(ReservedVec::new(memory)?),
             sealed: false,
         })
     }
@@ -41,14 +44,14 @@ impl<'a> Join<'a> {
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if self.sealed {
+        let (false, Ordinals::Permutation(ordered)) = (self.sealed, &mut self.ordered) else {
             return Err(failed("as-of build is already sealed"));
-        }
+        };
         let batch = Batch::for_ordering(array, &self.spec.right_keys, context)?;
         validate(&batch, context)?;
-        self.ordered.reserve(batch.array.len())?;
+        ordered.reserve(batch.array.len())?;
         let rows = self.right.push(batch)?;
-        self.ordered.values.extend(rows);
+        ordered.values.extend(rows);
         context.check_cancelled()
     }
 
@@ -56,10 +59,16 @@ impl<'a> Join<'a> {
         &mut self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        if self.sealed {
+            return context.check_cancelled();
+        }
+        let Ordinals::Permutation(ordered) = &mut self.ordered else {
+            return Err(failed("as-of build lost its source coordinates"));
+        };
         let keys = self.spec.right_keys.len();
         // build() validated all keys before retaining each immutable batch.
-        native_relational_order::sort_with_order_evidence(
-            &mut self.ordered.values,
+        let checked = native_relational_order::sort_with_order_evidence(
+            &mut ordered.values,
             context,
             self.right.has_uniform_order_domain(keys, context)?,
             |a, b| {
@@ -68,6 +77,13 @@ impl<'a> Join<'a> {
                 Ok(compare(left, left_row, right, right_row, keys)?.then_with(|| a.cmp(&b)))
             },
         )?;
+        // Build admission is incremental. A failed earlier seal could have
+        // touched the permutation, so verify source coordinates before release.
+        if checked == ExistingOrder::Preserved
+            && ordered.values.iter().copied().eq(0..self.right.rows())
+        {
+            self.ordered = Ordinals::Preserved(Rows::all(self.right.rows()));
+        }
         self.sealed = true;
         context.check_cancelled()
     }
@@ -88,7 +104,7 @@ impl<'a> Join<'a> {
         let mut written = 0;
         let mut search = ResidentSearch {
             table: &self.right,
-            ordered: &self.ordered.values,
+            ordered: self.ordered.rows(),
         };
         for row in 0..left.array.len() {
             context.check_cancelled()?;
@@ -104,7 +120,7 @@ impl<'a> Join<'a> {
             pairs
                 .right
                 .values
-                .push(selected.map(|position| self.ordered.values[position]));
+                .push(selected.map(|position| search.ordered.at(position)));
             if pairs.left.values.len() == pairs.limit {
                 self.spec.flush(
                     &self.right,
@@ -213,7 +229,7 @@ trait Search {
 
 struct ResidentSearch<'a> {
     table: &'a Table,
-    ordered: &'a [usize],
+    ordered: Rows<'a>,
 }
 impl Search for ResidentSearch<'_> {
     fn rows(&self) -> Result<usize> {
@@ -227,7 +243,7 @@ impl Search for ResidentSearch<'_> {
         keys: usize,
         _: &NativeExecutionContext<'_>,
     ) -> Result<Ordering> {
-        let (right, local) = self.table.locate_batch(self.ordered[position])?;
+        let (right, local) = self.table.locate_batch(self.ordered.at(position))?;
         compare(right, local, left, row, keys)
     }
     fn candidate(
@@ -238,7 +254,7 @@ impl Search for ResidentSearch<'_> {
         keys: usize,
         _: &NativeExecutionContext<'_>,
     ) -> Result<Option<i128>> {
-        let (right, local) = self.table.locate_batch(self.ordered[position])?;
+        let (right, local) = self.table.locate_batch(self.ordered.at(position))?;
         candidate(right, local, left, row, keys)
     }
 }

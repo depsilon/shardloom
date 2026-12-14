@@ -9,7 +9,7 @@ use crate::{
         native_payload,
         native_relational_batch::{Batch, RowPair, take_batch_with_policy},
         native_relational_expression::parent_validity,
-        native_relational_order,
+        native_relational_order::{self, Ordinals, Rows},
     },
     relational_query::VortexRelationalOrderKey,
     resident_session::NativeExecutionContext,
@@ -26,35 +26,18 @@ pub(in crate::local_primitives) struct Spec {
     pub(in crate::local_primitives) order: Vec<VortexRelationalOrderKey>,
 }
 
+#[cfg(test)]
+#[path = "native_relational_selections_tests.rs"]
+mod tests;
+
 /// Group only the current batch's ordinals, preserving source order per group.
 /// A scalar reduction allocates no row-to-group map.
 pub(super) enum Groups<'a> {
     Scalar(usize),
     Grouped {
-        rows: ReservedVec<usize>,
+        rows: Ordinals<'static>,
         groups: &'a GroupOrdinals,
     },
-}
-
-enum Rows<'a> {
-    Scalar(usize),
-    Grouped(&'a [usize]),
-}
-
-impl Rows<'_> {
-    fn len(&self) -> usize {
-        match self {
-            Self::Scalar(rows) => *rows,
-            Self::Grouped(rows) => rows.len(),
-        }
-    }
-
-    fn at(&self, index: usize) -> usize {
-        match self {
-            Self::Scalar(_) => index,
-            Self::Grouped(rows) => rows[index],
-        }
-    }
 }
 
 impl<'a> Groups<'a> {
@@ -65,42 +48,36 @@ impl<'a> Groups<'a> {
         if let GroupOrdinals::Scalar(rows) = groups {
             return Ok(Self::Scalar(*rows));
         }
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(groups.len())?;
-        for row in 0..groups.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            rows.values.push(row);
-        }
-        // Both group indexes and source ordinals are already in bounds; this
-        // comparator has no fallible value lookup or user-type dispatch.
-        native_relational_order::sort_with_order_evidence(
-            &mut rows.values,
+        // Both coordinates are in bounds, so this comparator never needs a
+        // fallible user value lookup. Keep source order within each group.
+        let rows = native_relational_order::order_source(
+            Rows::all(groups.len()),
             context,
-            true,
+            || Ok(true),
             |left, right| {
                 Ok(groups
                     .at(left)
                     .cmp(&groups.at(right))
                     .then_with(|| left.cmp(&right)))
             },
+            |_| Ok(false),
         )?;
         Ok(Self::Grouped { rows, groups })
     }
 
     fn visit(&self, mut consume: impl FnMut(usize, Rows<'_>) -> Result<()>) -> Result<()> {
         match self {
-            Self::Scalar(rows) => consume(0, Rows::Scalar(*rows)),
+            Self::Scalar(rows) => consume(0, Rows::all(*rows)),
             Self::Grouped { rows, groups } => {
+                let rows = rows.rows();
                 let mut start = 0;
-                while start < rows.values.len() {
-                    let group = groups.at(rows.values[start]);
+                while start < rows.len() {
+                    let group = groups.at(rows.at(start));
                     let mut end = start + 1;
-                    while end < rows.values.len() && groups.at(rows.values[end]) == group {
+                    while end < rows.len() && groups.at(rows.at(end)) == group {
                         end += 1;
                     }
-                    consume(group, Rows::Grouped(&rows.values[start..end]))?;
+                    consume(group, rows.slice(start..end))?;
                     start = end;
                 }
                 Ok(())

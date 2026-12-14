@@ -44,12 +44,43 @@ impl<T> ReservedVec<T> {
         let Some(lease) = memory.try_reserve(bytes::<T>(capacity)?)? else {
             return Ok(None);
         };
+        Self::from_admitted(lease, capacity).map(Some)
+    }
+
+    /// Admit the same capacity as an initial reserve before inspecting input.
+    /// When no permutation is needed, release the credit without allocating.
+    pub(crate) fn with_capacity_if(
+        memory: &LiveMemoryPool,
+        count: usize,
+        needed: impl FnOnce() -> Result<bool>,
+    ) -> Result<Option<Self>> {
+        let capacity = if count == 0 {
+            0
+        } else {
+            Self::growth(0, count)?
+        };
+        let lease = memory.reserve(bytes::<T>(capacity)?)?;
+        if !needed()? {
+            return Ok(None);
+        }
+        Self::from_admitted(lease, capacity).map(Some)
+    }
+
+    fn from_admitted(lease: MemoryLease, capacity: usize) -> Result<Self> {
         let mut values = Vec::new();
         values.try_reserve_exact(capacity).map_err(vortex_error)?;
         if values.capacity() > capacity {
             return Err(failed());
         }
-        Ok(Some(Self { values, lease }))
+        Ok(Self { values, lease })
+    }
+
+    fn growth(current: usize, needed: usize) -> Result<usize> {
+        Ok(current
+            .max(4)
+            .checked_mul(2)
+            .ok_or_else(failed)?
+            .max(needed))
     }
 
     pub(crate) fn reserve_one(&mut self) -> Result<()> {
@@ -65,13 +96,7 @@ impl<T> ReservedVec<T> {
         if needed <= self.values.capacity() {
             return Ok(());
         }
-        let capacity = self
-            .values
-            .capacity()
-            .max(4)
-            .checked_mul(2)
-            .ok_or_else(failed)?
-            .max(needed);
+        let capacity = Self::growth(self.values.capacity(), needed)?;
         let new_bytes = bytes::<T>(capacity)?;
         self.lease.resize(
             self.lease

@@ -4,6 +4,7 @@ use crate::{
     local_primitives::{
         native_relational_batch::{Batch, Table, failed},
         native_relational_keys::Cell,
+        native_relational_order::Rows,
     },
     resident_session::NativeExecutionContext,
 };
@@ -69,14 +70,13 @@ pub(in super::super) trait Input {
 
 pub(in super::super) struct Resident<'a> {
     pub(in super::super) table: &'a Table,
-    pub(in super::super) rows: &'a [usize],
+    pub(in super::super) rows: Rows<'a>,
 }
 
 impl Resident<'_> {
     fn row(&self, position: usize) -> Result<usize> {
         self.rows
             .get(position)
-            .copied()
             .ok_or_else(|| failed("window position exceeds its partition"))
     }
 }

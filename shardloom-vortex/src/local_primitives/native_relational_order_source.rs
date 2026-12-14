@@ -1,0 +1,103 @@
+//! Borrow checked input positions or an interval. Only a changed order
+//! needs a new permutation of the source rows.
+
+use super::{ExistingOrder, classify_order, record_order, sort};
+use crate::{
+    local_primitives::native_capacity::ReservedVec, resident_session::NativeExecutionContext,
+};
+use shardloom_core::Result;
+use std::{cmp::Ordering, ops::Range};
+
+pub(in crate::local_primitives) enum Ordinals<'a> {
+    Preserved(Rows<'a>),
+    Permutation(ReservedVec<usize>),
+}
+
+impl Ordinals<'_> {
+    pub(in crate::local_primitives) fn rows(&self) -> Rows<'_> {
+        match self {
+            Self::Preserved(rows) => *rows,
+            Self::Permutation(indices) => Rows::Positions(&indices.values),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::local_primitives) enum Rows<'a> {
+    Range { first: usize, len: usize },
+    Positions(&'a [usize]),
+}
+
+impl Rows<'_> {
+    pub(in crate::local_primitives) fn all(len: usize) -> Self {
+        Self::Range { first: 0, len }
+    }
+
+    pub(in crate::local_primitives) fn len(self) -> usize {
+        match self {
+            Self::Range { len, .. } => len,
+            Self::Positions(rows) => rows.len(),
+        }
+    }
+
+    pub(in crate::local_primitives) fn slice(self, range: Range<usize>) -> Self {
+        assert!(range.start <= range.end && range.end <= self.len());
+        match self {
+            Self::Range { first, .. } => Self::Range {
+                first: first + range.start,
+                len: range.len(),
+            },
+            Self::Positions(rows) => Self::Positions(&rows[range]),
+        }
+    }
+
+    pub(in crate::local_primitives) fn get(self, position: usize) -> Option<usize> {
+        match self {
+            Self::Range { first, len } => (position < len).then(|| first + position),
+            Self::Positions(rows) => rows.get(position).copied(),
+        }
+    }
+
+    pub(in crate::local_primitives) fn at(self, position: usize) -> usize {
+        self.get(position)
+            .expect("position inside admitted row order")
+    }
+}
+
+/// Admission precedes validation. An unproved comparison domain retains the
+/// original heap's comparison and failure order. The optional partition step
+/// applies only to a proven, disordered domain and cannot change the row set.
+pub(in crate::local_primitives) fn order_source<'a>(
+    input: Rows<'a>,
+    context: &NativeExecutionContext<'_>,
+    validate_domain: impl FnOnce() -> Result<bool>,
+    mut compare: impl FnMut(usize, usize) -> Result<Ordering>,
+    partition: impl FnOnce(&mut ReservedVec<usize>) -> Result<bool>,
+) -> Result<Ordinals<'a>> {
+    let count = input.len();
+    let mut outcome = ExistingOrder::UnprovenDomain;
+    let ordinals = ReservedVec::with_capacity_if(context.memory(), count, || {
+        outcome = classify_order(
+            (0..count).map(|position| input.at(position)),
+            context.cancellation(),
+            validate_domain()?,
+            &mut compare,
+        )?;
+        Ok(outcome != ExistingOrder::Preserved)
+    })?;
+    let Some(mut ordinals) = ordinals else {
+        record_order(context, ExistingOrder::Preserved, count)?;
+        return Ok(Ordinals::Preserved(input));
+    };
+    for row in 0..count {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        ordinals.values.push(input.at(row));
+    }
+    if outcome == ExistingOrder::UnprovenDomain || !partition(&mut ordinals)? {
+        sort(&mut ordinals.values, context.cancellation(), compare)?;
+    }
+    record_order(context, outcome, count)?;
+    Ok(Ordinals::Permutation(ordinals))
+}

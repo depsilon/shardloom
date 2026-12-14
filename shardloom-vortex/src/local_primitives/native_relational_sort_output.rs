@@ -1,18 +1,18 @@
 //! Physical gather continuation for a completely validated native relation.
 //! Unvalidated output keeps its original field-major error/validation windows.
 
-use super::{ArrayRef, DType, NativeExecutionContext, Result, Sort, failed};
+use super::{ArrayRef, DType, NativeExecutionContext, Result, Rows, Sort, failed};
 use crate::{local_primitives::native_payload, native_work_sizing::Owner};
 use shardloom_exec::adaptive_work::{AdaptiveWorkSizer, WorkCost, WorkLimits};
 
 pub(super) fn finish(
     sort: &Sort<'_>,
-    ordinals: &[usize],
+    ordinals: Rows<'_>,
     maximum: usize,
     context: &NativeExecutionContext<'_>,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    if ordinals.is_empty() {
+    if ordinals.len() == 0 {
         return context.check_cancelled();
     }
     let cost = cost(&sort.spec.fields, context)?;
@@ -31,7 +31,7 @@ pub(super) fn finish(
             },
         )?;
         let rows = usize::try_from(shape.units()).map_err(|_| overflow())?;
-        let output = sort.gather_rows(&ordinals[start..start + rows], context)?;
+        let output = sort.gather_rows(ordinals.slice(start..start + rows), context)?;
         let bytes = output.nbytes();
         #[cfg(all(test, debug_assertions))]
         super::super::native_relational_observation::record(|counts| {
@@ -50,8 +50,9 @@ pub(super) fn finish(
 fn cost(fields: &[(String, DType)], context: &NativeExecutionContext<'_>) -> Result<WorkCost> {
     let mut cost = crate::native_work_sizing::fields_cost(fields, 2, context)?;
     // Selected ordinals, touched segments, offsets, chunk references and their
-    // replacement overlap are new work. The full sorted ordinal vector and
-    // retained source payloads already have credits in the live snapshot.
+    // replacement overlap remain a conservative bound for permutations.
+    // Source ranges need fewer of these buffers. Every retained allocation
+    // already has credit in the live snapshot.
     let scratch = fields.iter().try_fold(128_u64, |bytes, (_, dtype)| {
         bytes
             .checked_add(native_payload::gather_scratch_per_row(

@@ -103,7 +103,7 @@ fn check(
                             #[cfg(debug_assertions)]
                             let observation = crate::local_primitives::native_relational_observation::Session::start();
                             let baseline = memory.snapshot().reserved_bytes;
-                            let actual = sort.ordered_prefix(context, Some(cap))?;
+                            let actual = sort.ordered_prefix(context, cap)?;
                             assert_eq!(actual.values, expected[..cap.min(input.len())]);
                             #[cfg(debug_assertions)]
                             {
@@ -310,7 +310,7 @@ fn numeric_prefix_declines_mixed_domains_and_text_without_changing_general_error
                     context.cancellation(),
                     |a, b| sort.compare_rows(a, b),
                 );
-                let actual = sort.ordered_prefix(context, Some(2));
+                let actual = sort.ordered_prefix(context, 2);
                 assert_eq!(
                     actual.as_ref().err().map(ToString::to_string),
                     reference.as_ref().err().map(ToString::to_string)
@@ -342,7 +342,7 @@ fn numeric_prefix_optional_memory_decline_and_cancel_preserve_state_and_credits(
             #[cfg(debug_assertions)]
             let observation =
                 crate::local_primitives::native_relational_observation::Session::start();
-            let actual = sort.ordered_prefix(context, Some(7))?;
+            let actual = sort.ordered_prefix(context, 7)?;
             assert_eq!(actual.values, (124..131).rev().collect::<Vec<_>>());
             #[cfg(debug_assertions)]
             {
@@ -397,7 +397,7 @@ fn numeric_prefix_uses_parent_validity_and_avoids_generic_row_locations() {
             #[cfg(debug_assertions)]
             let observation =
                 crate::local_primitives::native_relational_observation::Session::start();
-            let actual = sort.ordered_prefix(context, Some(4))?;
+            let actual = sort.ordered_prefix(context, 4)?;
             assert_eq!(actual.values, [0, 2, 3, 4]);
             #[cfg(debug_assertions)]
             {
