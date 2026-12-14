@@ -17,6 +17,16 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Source-aware public request comparison, December 14**
+  — All 489 requests passed on [local integration `a8aa9697b`](../benchmarks/native-requests-source-2026-12-14/README.md).
+  Compared with #1745, engine time fell from 43.081628 s to 40.107093 s
+  for the 318 matched calls and from 49.801373 s to 49.532997 s for
+  159 prepared Vortex calls. The comparison retains 83 and 95 individual
+  increases, respectively, and keeps 12 interface controls separate.
+  It records projected IPC reads, filter-key and payload counts, ranked
+  read accounting and the original two failures. The 318 archived Polars
+  measurements cover public collection only.
+
 - [x] **Integrated public request comparison, December 13**
   — On [#1745](../benchmarks/native-requests-integrated-2026-12-13/README.md), all 489 requests
   returned complete answers. Engine totals fell from 55.920738 s to
