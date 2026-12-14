@@ -76,20 +76,21 @@ class WheelReuseTests(unittest.TestCase):
             return proof.prove(self.root, self.root / "output", self.library, self.binary,
                                self.wheelhouse, **kwargs)
 
-    def simulate_step_work(self, slow_step: str, seconds: int):
+    def simulate_step_work(self, slow_step: str = "", seconds: int = 0, *, fail=(), integration=None):
         """Exercise real proof control flow with deterministic subprocess work."""
         def run(command, **kwargs):
             name = Path(kwargs["stdout"].name).stem
             if name == slow_step and seconds > kwargs["timeout"]:
                 kwargs["stdout"].write(b"fixture step exceeded its bounded budget\n")
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-            if name == "load":
+            if name == "load" and name not in fail:
                 kwargs["stdout"].write(json.dumps({"native_library": str(self.library),
                     "cli": str(self.binary), "isolated_install": True}).encode())
             elif name == "integration":
-                Path(command[-1]).write_text(json.dumps({"tests": 1, "failures": 0,
-                    "errors": 0, "skipped": 0, "status": "passed"}))
-            return subprocess.CompletedProcess(command, 0)
+                counts = {"tests": 1, "failures": int(name in fail), "errors": 0,
+                          "skipped": 0, "status": "failed" if name in fail else "passed"}
+                Path(command[-1]).write_text(json.dumps(counts) if integration is None else integration)
+            return subprocess.CompletedProcess(command, int(name in fail))
 
         with patch.object(proof.subprocess, "run", side_effect=run):
             return self.invoke(existing_wheel=self.wheel, build_report=self.report)
@@ -108,13 +109,79 @@ class WheelReuseTests(unittest.TestCase):
         self.assertEqual(failure.exception.timeout, 1200)
         saved = json.loads((self.root / "output/report.json").read_text())
         self.assertEqual(saved["status"], "failed")
-        self.assertFalse(saved["installation_performed"])
+        self.assertTrue(saved["installation_performed"])
+        self.assertTrue(saved["installed_load"]["isolated_install"])
         self.assertNotIn("integration", saved)
-        self.assertNotIn("uninstall_status", saved)
-        step = saved["steps"][-1]
+        self.assertEqual(saved["uninstall_status"], "passed")
+        self.assertEqual([row["name"] for row in saved["steps"][-2:]], ["uninstall", "verify_uninstalled"])
+        step = saved["steps"][-3]
         self.assertEqual((step["name"], step["timeout_seconds"]), ("integration", 1200))
         self.assertNotIn("returncode", step)
         self.assertEqual(step["log_sha256"], proof.sha(self.root / "output/integration.log"))
+
+    def test_failed_test_keeps_install_and_failure_evidence_after_removal(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "integration failed"):
+            self.simulate_step_work(fail={"integration"})
+        output = self.root / "output"
+        saved = json.loads((output / "report.json").read_text())
+        self.assertEqual(saved["status"], "failed")
+        self.assertTrue(saved["installation_performed"])
+        self.assertEqual(saved["installed_load"], json.loads((output / "load.log").read_text()))
+        self.assertEqual(saved["integration"], json.loads((output / "integration.json").read_text()))
+        self.assertEqual(saved["integration"]["failures"], 1)
+        self.assertEqual(saved["uninstall_status"], "passed")
+        self.assertEqual([(step["name"], step["returncode"]) for step in saved["steps"][-3:]],
+                         [("integration", 1), ("uninstall", 0), ("verify_uninstalled", 0)])
+        self.assertEqual(saved["steps"][-1]["command"][-2:], [str(self.library), str(self.binary)])
+
+    def test_partial_counts_do_not_mask_integration_failure(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "^integration failed"):
+            self.simulate_step_work(fail={"integration"}, integration='{"tests":')
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertNotIn("integration", saved)
+        self.assertEqual(saved["uninstall_status"], "passed")
+        self.assertEqual(saved["status"], "failed")
+        self.assertIn("integration failed", saved["error"])
+
+    def test_successful_subprocess_cannot_pass_skipped_coverage(self) -> None:
+        counts = {"tests": 2, "failures": 0, "errors": 0, "skipped": 1, "status": "passed"}
+        with self.assertRaisesRegex(ValueError, "zero-skip"):
+            self.simulate_step_work(integration=json.dumps(counts))
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertEqual(saved["integration"], counts)
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["uninstall_status"], "passed")
+
+    def test_load_error_survives_failed_cleanup(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "^load failed"):
+            self.simulate_step_work(fail={"load", "uninstall"})
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertTrue(saved["installation_performed"])
+        self.assertNotIn("installed_load", saved)
+        self.assertNotIn("integration", saved)
+        self.assertEqual(saved["status"], "failed")
+        self.assertIn("load failed", saved["error"])
+        self.assertEqual(saved["uninstall_status"], "failed")
+        self.assertIn("uninstall failed", saved["uninstall_error"])
+        self.assertEqual([step["name"] for step in saved["steps"][-2:]], ["load", "uninstall"])
+
+    def test_failed_post_install_verification_prevents_acceptance(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "^verify_uninstalled failed"):
+            self.simulate_step_work(fail={"verify_uninstalled"})
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertEqual(saved["integration"]["status"], "passed")
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["uninstall_status"], "failed")
+        self.assertEqual([step["name"] for step in saved["steps"]].count("uninstall"), 1)
+        self.assertEqual(saved["steps"][-1]["name"], "verify_uninstalled")
+
+    def test_install_failure_never_uninstalls_an_unverified_environment(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "^install failed"):
+            self.simulate_step_work(fail={"install"})
+        saved = json.loads((self.root / "output/report.json").read_text())
+        self.assertFalse(saved["installation_performed"])
+        self.assertNotIn("uninstall_status", saved)
+        self.assertEqual(saved["steps"][-1]["name"], "install")
 
     def test_setup_keeps_its_shorter_deadline(self) -> None:
         with self.assertRaises(subprocess.TimeoutExpired) as failure:

@@ -3,6 +3,10 @@
 Supply already built native/CLI artifacts and a hash-verified optional dependency
 wheelhouse. All generated files go into a new explicit local directory. On a
 developer workstation run this under the existing workload/storage supervisor.
+
+In v1 reports, installation_performed records a successful pip install. A later
+failure retains the observations already made, including the cleanup outcome.
+A complete test and verified uninstall are both required for passed status.
 """
 
 from __future__ import annotations
@@ -75,6 +79,16 @@ raise SystemExit(0 if passed else 1)
 """
 
 
+def complete_test_coverage(counts: object, *, expected: int | None = None) -> bool:
+    """Require observed integer counts for a complete, zero-skip test run."""
+    if not isinstance(counts, dict) or counts.get("status") != "passed":
+        return False
+    tests = counts.get("tests")
+    return (type(tests) is int and tests > 0 and (expected is None or tests == expected)
+            and all(type(counts.get(key)) is int and counts[key] == 0
+                    for key in ("failures", "errors", "skipped")))
+
+
 def prove(root: Path, output: Path, library: Path, binary: Path, wheelhouse: Path, *,
           audit_linux: bool = False, build_only: bool = False,
           existing_wheel: Path | None = None, build_report: Path | None = None) -> dict:
@@ -133,6 +147,19 @@ def prove(root: Path, output: Path, library: Path, binary: Path, wheelhouse: Pat
             if log.exists():
                 entry["log_sha256"] = sha(log)
 
+    def uninstall(python: Path) -> None:
+        # Record the attempt before either command so a failed verification
+        # cannot trigger a second uninstall or count as a clean removal.
+        report["uninstall_status"] = "failed"
+        run("uninstall", [python, "-I", "-m", "pip", "uninstall", "--yes", "shardloom"])
+        loaded = report.get("installed_load")
+        paths = [loaded["native_library"], loaded["cli"]] if loaded else []
+        run("verify_uninstalled", [python, "-I", "-c",
+            "import importlib.util, pathlib, sys; "
+            "assert importlib.util.find_spec('shardloom') is None; "
+            "assert all(not pathlib.Path(path).exists() for path in sys.argv[1:])", *paths])
+        report["uninstall_status"] = "passed"
+
     try:
         needs_linux_audit = audit_linux and sys.platform == "linux"
         if existing_wheel is not None:
@@ -181,25 +208,42 @@ def prove(root: Path, output: Path, library: Path, binary: Path, wheelhouse: Pat
             "--find-links", wheelhouse, "--only-binary=:all:", "--require-hashes", "-r",
             root / ".github/requirements/ci-native-python.txt"])
         run("install", [python, "-I", "-m", "pip", "install", "--no-index", "--no-deps", wheel])
+        report["installation_performed"] = True
         run("load", [python, "-I", "-c", IMPORT_CHECK,
                      report["integrity"]["native_library_sha256"], report["integrity"]["cli_sha256"]])
-        run("integration", [python, "-I", "-c", RUN_TESTS, root / "python/tests",
-                            output / "integration.json"])
-        report["integration"] = json.loads((output / "integration.json").read_text())
-        report["installed_load"] = json.loads((output / "load.log").read_text())
-        report["installation_performed"] = True
+        loaded = json.loads((output / "load.log").read_text())
+        if (not isinstance(loaded, dict) or loaded.get("isolated_install") is not True
+                or not all(isinstance(loaded.get(key), str) and loaded[key] for key in ("native_library", "cli"))):
+            raise ValueError("native wheel load evidence is incomplete")
+        report["installed_load"] = loaded
+        outcome = output / "integration.json"
+        try:
+            run("integration", [python, "-I", "-c", RUN_TESTS, root / "python/tests", outcome])
+        except RuntimeError:
+            # A test failure writes counts. A crashed worker might leave a
+            # partial file. Preserve the command error in either case.
+            if outcome.is_file() and not outcome.is_symlink():
+                try:
+                    failed = json.loads(outcome.read_text())
+                except (OSError, ValueError):
+                    failed = None
+                if isinstance(failed, dict) and failed.get("status") == "failed":
+                    report["integration"] = failed
+            raise
+        report["integration"] = json.loads(outcome.read_text())
+        if not complete_test_coverage(report["integration"]):
+            raise ValueError("native wheel integration lacks complete zero-skip results")
         if sha(wheel) != report["integrity"]["wheel_sha256"]:
             raise ValueError("native wheel changed during installation proof")
-        run("uninstall", [python, "-I", "-m", "pip", "uninstall", "--yes", "shardloom"])
-        run("verify_uninstalled", [python, "-I", "-c",
-            "import importlib.util, pathlib, sys; "
-            "assert importlib.util.find_spec('shardloom') is None; "
-            "assert all(not pathlib.Path(path).exists() for path in sys.argv[1:])",
-            report["installed_load"]["native_library"], report["installed_load"]["cli"]])
-        report["uninstall_status"] = "passed"
+        uninstall(python)
         report["status"] = "passed"
     except BaseException as error:
         report.update(status="failed", error=f"{type(error).__name__}: {error}")
+        if report["installation_performed"] and "uninstall_status" not in report:
+            try:
+                uninstall(python)
+            except BaseException as cleanup_error:
+                report["uninstall_error"] = f"{type(cleanup_error).__name__}: {cleanup_error}"
         raise
     finally:
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
