@@ -74,6 +74,11 @@ Contiguous and range inputs share the same record batch decoder, projection,
 structural reservations, codec controls and validation. A stream still
 consumes complete messages and an IPC file still processes its dictionary
 index in order. The physical row count of each record batch stays fixed.
+An owned batch checks every top-level field length against the record count
+before requesting any buffers, even for an empty projection. Nested fields
+retain their own lengths. The existing schema admission walk counts dictionary
+fields at every depth. File eligibility and decoder reservations share this
+count without having to walk the schema again.
 
 The root lock owns shipped dependencies. The separate reviewed
 `.github/provider-locks/arrow-ipc.lock` fixes standalone tests at Arrow 59.3.2.

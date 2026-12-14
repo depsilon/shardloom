@@ -105,6 +105,14 @@ pub(super) struct File {
     table: Option<table::FileMapping>,
 }
 
+impl File {
+    pub(super) fn ipc_metadata(&self) -> Result<&Arc<super::ipc::Metadata>> {
+        self.ipc
+            .as_ref()
+            .ok_or_else(|| failed("IPC metadata owner missing"))
+    }
+}
+
 impl LocalColumnarSource {
     /// Bind a local table snapshot through its format-specific visibility rules.
     /// Declaration remains inert; this method is called under action admission.
@@ -976,10 +984,7 @@ impl Reader {
                 }
                 "arrow-ipc" => Decoder::Ipc(super::ipc::Reader::new(
                     input,
-                    file.ipc
-                        .as_ref()
-                        .ok_or_else(|| failed("IPC metadata owner missing"))?
-                        .clone(),
+                    Arc::clone(file.ipc_metadata()?),
                     &projection,
                     memory,
                     cancellation,

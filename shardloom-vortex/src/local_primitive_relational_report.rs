@@ -411,7 +411,7 @@ pub(super) fn certificate(
     if metadata_counts > 0 {
         use std::fmt::Write as _;
         let rows = input.map_or(0, |input| input.metadata_count_rows);
-        write!(proof, " metadata_count_sources={metadata_counts} metadata_count_rows={rows};exact_nonnegative_file_and_row_group_counts;orc_requires_present_file_and_stripe_counts_with_checked_agreement;checked_u64_accumulation;complete_held_source_inventory;unfiltered_scalar_count_all;metadata_validation_only_no_page_or_value_validation;no_payload_reader;metadata_and_fingerprint_admission_reads_separate;held_generation_checked_through_final_consumer")
+        write!(proof, " metadata_count_sources={metadata_counts} metadata_count_rows={rows};exact_nonnegative_file_and_row_group_counts;orc_requires_present_file_and_stripe_counts_with_checked_agreement;ipc_requires_dictionary_free_files_and_checked_batch_headers_without_body_reads;checked_u64_accumulation;complete_held_source_inventory;unfiltered_scalar_count_all;metadata_validation_only_no_page_or_value_validation;no_payload_reader;metadata_and_fingerprint_admission_reads_separate;held_generation_checked_through_final_consumer")
             .expect("String writes cannot fail");
         certificate
             .source_capability_report

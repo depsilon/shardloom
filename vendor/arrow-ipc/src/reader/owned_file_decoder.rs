@@ -78,12 +78,7 @@ impl OwnedFileDecoder {
         }) {
             return Err(invalid("IPC projection index is out of range"));
         }
-        let mut count = 0_usize;
-        for input in schema.schema().fields() {
-            field(input, &mut |f| {
-                count += usize::from(matches!(f.data_type(), DataType::Dictionary(_, _)));
-            });
-        }
+        let count = schema.dictionary_field_count();
         let bytes = add(
             size_of::<Self>(),
             add(

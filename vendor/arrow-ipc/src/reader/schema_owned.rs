@@ -16,6 +16,7 @@ mod tests;
 #[derive(Clone, Debug)]
 pub struct OwnedSchema {
     schema: SchemaRef,
+    dictionary_fields: usize,
     credit: Arc<dyn DecoderMemoryReservation>,
 }
 
@@ -23,6 +24,11 @@ impl OwnedSchema {
     /// Borrow the decoded schema without detaching its owner.
     pub fn schema(&self) -> &SchemaRef {
         &self.schema
+    }
+
+    /// Number of dictionary fields, including nested fields, counted during admission.
+    pub fn dictionary_field_count(&self) -> usize {
+        self.dictionary_fields
     }
 
     /// Share the metadata owner when retaining a schema or derived field.
@@ -41,10 +47,15 @@ pub fn read_schema_with_memory(
     schema: crate::Schema<'_>,
     memory: &dyn DecoderMemory,
 ) -> Result<OwnedSchema, ArrowError> {
-    let capacity = schema_capacity(schema)?;
+    let mut dictionary_fields = 0;
+    let capacity = schema_capacity(schema, &mut dictionary_fields)?;
     let credit = Arc::from(memory.reserve(capacity)?);
     let schema = Arc::new(crate::convert::fb_to_schema(schema));
-    Ok(OwnedSchema { schema, credit })
+    Ok(OwnedSchema {
+        schema,
+        dictionary_fields,
+        credit,
+    })
 }
 
 pub(super) fn add(left: usize, right: usize) -> Result<usize, ArrowError> {
@@ -81,7 +92,10 @@ fn metadata(
     Ok(bytes)
 }
 
-fn schema_capacity(schema: crate::Schema<'_>) -> Result<usize, ArrowError> {
+fn schema_capacity(
+    schema: crate::Schema<'_>,
+    dictionaries: &mut usize,
+) -> Result<usize, ArrowError> {
     if !schema.endianness().equals_to_target_endianness() {
         return Err(invalid(
             "IPC schema endianness differs from the native provider",
@@ -95,16 +109,23 @@ fn schema_capacity(schema: crate::Schema<'_>) -> Result<usize, ArrowError> {
         metadata(schema.custom_metadata())?,
     )?;
     for field in fields {
-        capacity = add(capacity, field_capacity(field, 1)?)?;
+        capacity = add(capacity, field_capacity(field, 1, dictionaries)?)?;
     }
     Ok(capacity)
 }
 
-fn field_capacity(field: crate::Field<'_>, depth: usize) -> Result<usize, ArrowError> {
+fn field_capacity(
+    field: crate::Field<'_>,
+    depth: usize,
+    dictionaries: &mut usize,
+) -> Result<usize, ArrowError> {
     if depth > 128 {
         return Err(invalid("IPC schema nesting exceeds controlled depth 128"));
     }
     validate_type(field)?;
+    if field.dictionary().is_some() {
+        *dictionaries = add(*dictionaries, 1)?;
+    }
     // Vec<Field> growth and its conversion into Arc<Field>/Fields can overlap.
     // Dictionary wrappers add two boxed DataTypes. Union fields carry an id.
     let mut bytes = 4 * size_of::<Field>()
@@ -118,7 +139,7 @@ fn field_capacity(field: crate::Field<'_>, depth: usize) -> Result<usize, ArrowE
     }
     if let Some(children) = field.children() {
         for child in children {
-            bytes = add(bytes, field_capacity(child, depth + 1)?)?;
+            bytes = add(bytes, field_capacity(child, depth + 1, dictionaries)?)?;
         }
     }
     Ok(bytes)

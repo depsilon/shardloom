@@ -16,6 +16,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[path = "ipc_count_tests.rs"]
+mod count_tests;
 #[path = "ipc_transfer_tests.rs"]
 mod transfer_tests;
 
@@ -72,6 +74,15 @@ fn batches() -> Vec<RecordBatch> {
             .unwrap()
         })
         .to_vec()
+}
+
+// The decoder fixture also has a bufferless Null field. Native source
+// admission requires each field to have a supported logical data type.
+fn native_batches() -> Vec<RecordBatch> {
+    batches()
+        .iter()
+        .map(|batch| batch.project(&[0, 1]).unwrap())
+        .collect()
 }
 
 fn encode(
@@ -311,6 +322,7 @@ fn native_owned_ipc_denial_cancellation_and_source_change_are_terminal_and_refun
     let compressed = Some(CompressionType::ZSTD);
     for (stream, projection, compression) in [
         (false, all, compressed),
+        (false, &[][..], compressed),
         (false, &[1][..], compressed),
         (false, &[1][..], None),
         (true, all, compressed),
@@ -400,10 +412,7 @@ fn native_owned_ipc_discovery_and_truncated_message_fail_without_leaked_credits(
 
 #[test]
 fn native_owned_ipc_complete_ingestion_keeps_schema_and_payload_through_prefetch() {
-    let expected = batches()
-        .iter()
-        .map(|batch| batch.project(&[0, 1]).unwrap())
-        .collect::<Vec<_>>();
+    let expected = native_batches();
     for stream in [false, true] {
         let fixture = Fixture::new(&encode(
             &expected,
@@ -444,10 +453,7 @@ fn native_owned_ipc_complete_ingestion_keeps_schema_and_payload_through_prefetch
 
 #[test]
 fn native_owned_ipc_prefix_reports_full_physical_decode_and_zero_prefix_does_no_read() {
-    let expected = batches()
-        .iter()
-        .map(|batch| batch.project(&[0, 1]).unwrap())
-        .collect::<Vec<_>>();
+    let expected = native_batches();
     for stream in [false, true] {
         let fixture = Fixture::new(&encode(&expected, stream, None, false));
         for limit in [0, 2] {

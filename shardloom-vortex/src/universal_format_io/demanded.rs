@@ -528,12 +528,14 @@ pub struct ColumnarReadReport {
     /// Full-byte identity work during admission, separate from demanded reads.
     pub fingerprint_read_bytes: u64,
     pub content_fingerprints: Vec<String>,
-    /// Initial source-admission reads, before execution. Repeated executions of
-    /// the same descriptor repeat this fact, not a claim of new metadata I/O.
+    /// Initial source-admission reads plus any IPC headers read to prove
+    /// metadata-only cardinality. Reusing a descriptor repeats its original
+    /// admission measurement. Only the batch headers are read again.
     pub metadata_read_bytes: u64,
     /// Explicit complete text schema-discovery work; never metadata-only I/O.
     pub schema_discovery_read_bytes: u64,
-    /// Positional execution reads, excluding separately reported binding reads.
+    /// Positional execution reads, excluding separately reported admission and
+    /// metadata-only count reads.
     pub data_read_bytes: u64,
     pub data_read_requests: u64,
     pub key_filter_rows_decoded: u64,

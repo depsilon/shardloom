@@ -262,6 +262,51 @@ the first 32 integers and copying them cost the same capacity. Retaining
 31 would exceed the copy charge. The tests check both decisions and
 verify release when the final child drops on another thread.
 
+### Counting IPC file rows from checked message headers
+
+The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests
+at positions 127, 280 and 545. Together they decoded 1,104,100 rows and
+read 577,404,208 data bytes. Projection can remove sibling columns, but a
+carrier column still reads values that cannot affect this answer.
+
+The [shared count operation](../../shardloom-vortex/src/local_primitive_relational_metadata_count.rs)
+already owns the eligibility of an independent, complete, unfiltered
+scalar count. The file adapter can supply one more fact to that operation.
+IPC footers index batches without giving their row counts. Keep the
+general planning hint unknown. Only on an eligible count, check the entire
+held collection for file framing and absence of dictionaries before any
+batch reads. Use the same IPC file decoder with an empty projection.
+Admit and check each encapsulated header, the declared body extent, the
+node and buffer directories and the agreement of all top-level field
+lengths with the batch length. Children can have different lengths.
+Forbid body requests and add the batch counts with checked arithmetic.
+Charge header reads as metadata alongside the initial footer reads and
+report fingerprint work separately. Recheck the held generation through
+completion. This validates cardinality, without certifying payload values.
+
+Streams, dictionary inputs and incomplete source domains keep the existing
+decline and strict `zero_decode` behavior. Filters, nullable column counts,
+mixed measures and input limits keep their ordinary semantics. No file
+format branch belongs in the aggregate or in a user interface. Verify the
+exact read ranges, disagreement errors, empty inputs, multi-file grants,
+cancellation, and identical results and decisions across all five surfaces.
+
+The [five-interface control](../../python/tests/native_metadata_count_cases.py)
+counts ten rows twice under separate aliases. A directory contains an
+empty file and two three-batch files, one compressed with Zstandard. With
+field projection alone the reader requested one column and reported
+764 metadata bytes, 1,511 data bytes and ten decoded rows. The count now
+reads the same 764 metadata bytes plus 1,320 bytes of batch headers.
+That is 2,084 bytes in total, down from 2,275. It reads no buffers from
+the batch bodies and decodes no rows. An independent PyArrow framing
+check accounts for every header. Ordinary stream, dictionary and mixed
+file/stream counts still decode their rows.
+
+The [native controls](../../shardloom-vortex/src/universal_format_io/demanded/ipc_count_tests.rs)
+exercise a one-MiB field under a 512-KiB grant, a separate full-byte
+fingerprint, a malformed final header, and replacement after the scalar
+has been computed. A late generation failure invalidates the operation.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

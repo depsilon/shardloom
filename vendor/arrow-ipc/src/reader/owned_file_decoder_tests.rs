@@ -47,6 +47,7 @@ fn owned_dictionary_delta_replacement_and_decoder_drop_keep_complete_prior_batch
     let header = crate::root_as_message(&encoded.ipc_message).unwrap();
     let memory = Memory::new(1 << 20);
     let schema = read_schema_with_memory(header.header_as_schema().unwrap(), &memory).unwrap();
+    assert_eq!(schema.dictionary_field_count(), 1);
     let mut decoder = OwnedFileDecoder::new(
         schema,
         header.version(),
@@ -258,6 +259,7 @@ fn projected_file(memory: &Memory) -> (OwnedFileDecoder, crate::Block, Buffer, R
     );
     let schema = crate::root_as_message(&encoded_schema.ipc_message).unwrap();
     let owned = read_schema_with_memory(schema.header_as_schema().unwrap(), memory).unwrap();
+    assert_eq!(owned.dictionary_field_count(), 0);
     let projection = [1, 0, 1];
     let decoder = OwnedFileDecoder::new(
         owned,
@@ -343,9 +345,24 @@ fn file_ranges_validate_skipped_extents_and_message_framing_before_body_reads() 
             .is_err()
     );
 
-    // Corrupt the offset of the final, unprojected column's data buffer.
     let meta = super::super::parse_message(&header).unwrap();
-    let buffers = meta.header_as_record_batch().unwrap().buffers().unwrap();
+    // The last root is never projected. Its length still has to agree
+    // with the record count. The nested list's child has a different
+    // length, which the positive test above must continue to accept.
+    let batch = meta.header_as_record_batch().unwrap();
+    let nodes = batch.nodes().unwrap();
+    let root = nodes.get(nodes.len() - 1);
+    let offset = root.0.as_ptr().addr() - header.as_ptr().addr();
+    let mut malformed = header.as_slice().to_vec();
+    malformed[offset..offset + 8].copy_from_slice(&(batch.length() + 1).to_le_bytes());
+    let err = decoder
+        .read_record_batch_ranges(&block, &Buffer::from_vec(malformed), never)
+        .unwrap_err();
+    assert!(err.to_string().contains("IPC top-level field length"));
+    assert_eq!(memory.current(), held);
+
+    // Check the unprojected data buffer separately.
+    let buffers = batch.buffers().unwrap();
     let last = buffers.get(buffers.len() - 1);
     let offset = last.0.as_ptr().addr() - header.as_ptr().addr();
     let mut malformed = header.as_slice().to_vec();
