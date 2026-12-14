@@ -81,6 +81,23 @@ impl HostAllocator for CreditAllocator {
     }
 }
 
+/// Give an existing immutable allocation the same lifetime obligations
+/// as a freshly frozen output. Without proof of the receiving allocator's
+/// credits the caller must go through normal allocation.
+pub(crate) fn retain_allocator_credit(
+    buffer: ByteBuffer,
+    allocator: &HostAllocatorRef,
+) -> Option<ByteBuffer> {
+    let owner = (allocator.as_ref() as &dyn Any).downcast_ref::<CreditAllocator>()?;
+    Some(owner.credits.clone().attach(buffer))
+}
+
+impl Credits {
+    fn attach(self, buffer: ByteBuffer) -> ByteBuffer {
+        buffer.with_retained_owner(Arc::new(self))
+    }
+}
+
 struct CreditBuffer {
     buffer: WritableHostBuffer,
     credits: Credits,
@@ -101,7 +118,7 @@ impl HostBufferMut for CreditBuffer {
 
     fn freeze(self: Box<Self>) -> ByteBuffer {
         let Self { buffer, credits } = *self;
-        buffer.freeze().with_retained_owner(Arc::new(credits))
+        credits.attach(buffer.freeze())
     }
 }
 

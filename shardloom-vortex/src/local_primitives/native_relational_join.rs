@@ -631,7 +631,7 @@ fn probe_column(
     context.check_cancelled()?;
     if indices.is_none()
         && let Some((column, capacity)) =
-            super::native_relational_batch::whole_integer(source, dtype, context)
+            super::native_payload::whole_integer(source, dtype, context, None)
     {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {

@@ -127,7 +127,22 @@ fn computed_only_window_delivers_under_the_same_grant_as_ordering() {
                 memory.reserve(before.limit_bytes - before.reserved_bytes - 20 * ROWS as u64)?;
             let mut delivered = None;
             window.finish(context, ROWS, &mut |batch| {
-                assert!(delivered.replace(batch).is_none());
+                // Streaming delivery detaches the record. The window's complete
+                // row-number buffer has no input owner and already pays for storage.
+                let output = crate::local_primitives::native_payload::detach(&batch, context)?;
+                let original = logical_field_from_native_array(&batch, "rn")?;
+                let carried = logical_field_from_native_array(&output, "rn")?;
+                let address = |column: &vortex::array::ArrayRef| {
+                    use vortex::array::arrays::{Primitive, primitive::PrimitiveArrayExt as _};
+                    column
+                        .as_opt::<Primitive>()
+                        .unwrap()
+                        .buffer_handle()
+                        .as_host()
+                        .as_ptr()
+                };
+                assert_eq!(address(&carried), address(&original));
+                assert!(delivered.replace(output).is_none());
                 Ok(())
             })?;
             assert_eq!(
