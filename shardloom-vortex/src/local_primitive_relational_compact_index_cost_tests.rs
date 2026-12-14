@@ -183,7 +183,7 @@ fn workflow(
     let expected_witness = witness(root, &expected);
     let expected_dtype = spec.output_dtype();
     let schema_witness = witness(root, &serde_json::to_value(&expected_dtype).unwrap());
-    let observer = super::super::selection_observation::Session::start();
+    let observer = crate::local_primitives::selection_observation::Session::start();
     let started = Instant::now();
     let uri = DatasetUri::new("memory://compact-local-indices").unwrap();
     let plan = spec.plan(uri.clone());

@@ -102,27 +102,6 @@ impl Predicate<'_> {
         })
     }
 
-    pub(super) fn consume_selected(
-        &mut self,
-        array: ArrayRef,
-        selected: &[usize],
-        context: &NativeExecutionContext<'_>,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<()> {
-        let left = Batch::new(array, &self.spec.left_keys, context)?;
-        let mut values =
-            crate::local_primitives::native_capacity::ReservedVec::new(context.memory())?;
-        values.reserve(left.array.len())?;
-        values
-            .values
-            .resize(left.array.len(), self.spec.inactive_value());
-        for &row in selected {
-            values.values[row] = self.result(&left, row, context)?;
-        }
-        consume(self.spec.output(&left.array, &values.values, context)?)?;
-        context.check_cancelled()
-    }
-
     pub(super) fn finish(mut self, context: &NativeExecutionContext<'_>) -> Result<Report> {
         self.report.candidate_rows = self.search.candidates;
         self.report.lookup_blocks = self.search.blocks;

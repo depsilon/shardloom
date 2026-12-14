@@ -2,10 +2,10 @@
 
 use super::{
     native_capacity::ReservedVec,
+    native_local_selection::LocalSelection,
     native_relational_batch::{Batch, Table, copy_columns, failed},
-    native_relational_expression::{Expression, keys},
+    native_relational_expression::Expression,
     native_relational_index::RowIndex,
-    native_relational_keys::Cell,
     result_batch, vortex_error,
 };
 use crate::{
@@ -180,55 +180,27 @@ impl<'a> Subquery<'a> {
         context.check_cancelled()
     }
 
-    pub(super) fn consume(
+    fn broadcast_scalar(
         &self,
-        array: ArrayRef,
+        column: &str,
+        array: &ArrayRef,
+        selected: &LocalSelection,
         context: &NativeExecutionContext<'_>,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<()> {
-        let selected = self.spec.selected_rows(&array, context)?;
-        self.consume_selected(array, &selected.values, context, consume)
-    }
-
-    pub(super) fn consume_selected(
-        &self,
-        array: ArrayRef,
-        selected: &[usize],
-        context: &NativeExecutionContext<'_>,
-        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<()> {
-        if let Kind::Scalar { column } = &self.spec.kind {
-            let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(array.len())?;
-            rows.values.resize(array.len(), None);
-            if self.right.rows() == 1 {
-                for &row in selected {
-                    rows.values[row] = Some(0);
-                }
+    ) -> Result<ArrayRef> {
+        let mut rows = ReservedVec::new(context.memory())?;
+        rows.reserve(array.len())?;
+        rows.values.resize(array.len(), None);
+        if self.right.rows() == 1 {
+            for row in selected.iter() {
+                rows.values[row] = Some(0);
             }
-            let value = self.right.gather(&rows.values, true, context)?.column(
-                column,
-                self.spec.output_dtype()?,
-                context,
-            )?;
-            consume(self.spec.append(&array, value, context)?)?;
-            return context.check_cancelled();
         }
-        let left = Batch::new(array, &self.spec.left_keys, context)?;
-        let mut values = ReservedVec::new(context.memory())?;
-        values.reserve(left.array.len())?;
-        values
-            .values
-            .resize(left.array.len(), self.spec.inactive_value());
-        for &row in selected {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            values.values[row] = self.result(&left, row, context)?;
-        }
-        let output = self.spec.output(&left.array, &values.values, context)?;
-        consume(output)?;
-        context.check_cancelled()
+        let value = self.right.gather(&rows.values, true, context)?.column(
+            column,
+            self.spec.output_dtype()?,
+            context,
+        )?;
+        self.spec.append(array, value, context)
     }
 
     /// Compact a selected scalar into an owned one-value native column so its
@@ -417,28 +389,13 @@ impl Spec {
         &self,
         array: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<ReservedVec<usize>> {
-        let guard = self
-            .guard
-            .as_ref()
-            .map(|guard| keys(&guard.evaluate(array, context)?, context))
-            .transpose()?;
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(array.len())?;
-        for row in 0..array.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if guard
-                .as_ref()
-                .map(|guard| guard.cell(row))
-                .transpose()?
-                .is_none_or(|value| value == Cell::Boolean(true))
-            {
-                selected.values.push(row);
-            }
+    ) -> Result<LocalSelection> {
+        if let Some(guard) = &self.guard {
+            guard.filter_rows(array, context)
+        } else {
+            context.check_cancelled()?;
+            Ok(LocalSelection::all(array.len()))
         }
-        Ok(selected)
     }
 
     pub(super) fn inactive_value(&self) -> Option<bool> {

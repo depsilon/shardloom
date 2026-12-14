@@ -1,11 +1,10 @@
 //! Streaming expression/projection/filter/range and retained native ordering.
 
-use super::super::native_relational_keys::Cell as KeyCell;
 use super::source_path::{self, Step};
 use super::{
-    ArrayRef, FieldNames, LocalSelection, Metrics, NativeExecutionContext, Node, NodeKind,
-    PipelineKind, PipelineStage, PreparedVortexRelational, ReservedVec, Result, StructArray,
-    Validity, add, failed, native_relational_expression, native_relational_sort, vortex_error,
+    ArrayRef, FieldNames, Metrics, NativeExecutionContext, Node, NodeKind, PipelineKind,
+    PipelineStage, PreparedVortexRelational, ReservedVec, Result, StructArray, Validity, add,
+    failed, native_relational_expression, native_relational_sort, vortex_error,
 };
 
 #[cfg(all(test, debug_assertions, feature = "vortex-write"))]
@@ -128,7 +127,6 @@ impl PreparedVortexRelational {
                 )
             }
             NodeKind::Filter { input, predicate } => {
-                let recipe = predicate.filter_recipe();
                 let child_filters = Step::Filter(fields, predicate).probes(probe_filters);
                 if let NodeKind::Retained(binding) = input.semantic_kind()
                     && !binding.definition.recursive()
@@ -152,7 +150,7 @@ impl PreparedVortexRelational {
                     parameter,
                     &child_filters,
                     &mut |array| {
-                        let rows = filter_rows(predicate, recipe, &array, context)?;
+                        let rows = predicate.filter_rows(&array, context)?;
                         rows.for_each_batch(&array, fields, array.len().max(1), context, consume)
                     },
                 )
@@ -485,7 +483,7 @@ pub(super) fn apply_filter(
     context: &NativeExecutionContext<'_>,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
-    let rows = filter_rows(predicate, predicate.filter_recipe(), array, context)?;
+    let rows = predicate.filter_rows(array, context)?;
     rows.for_each_batch(array, fields, array.len().max(1), context, consume)
 }
 
@@ -532,23 +530,4 @@ pub(super) fn project_array(
     )
     .map_err(vortex_error)?;
     Ok(vortex::array::IntoArray::into_array(output))
-}
-
-fn filter_rows(
-    predicate: &native_relational_expression::Expression,
-    recipe: Option<&native_relational_expression::FilterRecipe>,
-    array: &ArrayRef,
-    context: &NativeExecutionContext<'_>,
-) -> Result<LocalSelection> {
-    if let Some(recipe) = recipe {
-        let mask = recipe.evaluate_mask(array, context)?;
-        return LocalSelection::from_mask(&mask, context);
-    }
-    // Keep the existing evaluation and ownership of unadmitted expressions,
-    // including lazy/fallible branches and nullable Boolean projections.
-    let predicate =
-        native_relational_expression::keys(&predicate.evaluate(array, context)?, context)?;
-    LocalSelection::from_predicate(array.len(), context, |row| {
-        Ok(predicate.cell(row)? == KeyCell::Boolean(true))
-    })
 }

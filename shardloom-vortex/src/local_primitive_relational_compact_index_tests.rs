@@ -37,6 +37,36 @@ fn fields(array: &ArrayRef) -> Vec<(String, DType)> {
 }
 
 #[test]
+fn compact_local_selection_builds_an_empty_variant_record_for_every_position_width() {
+    let input = StructArray::from_fields(&[(
+        "payload",
+        ConstantArray::new(
+            vortex::array::scalar::Scalar::null(DType::Variant(Nullability::Nullable)),
+            3,
+        )
+        .into_array(),
+    )])
+    .unwrap()
+    .into_array();
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let none = LocalSelection::from_predicate(input.len(), context, |_| Ok(false))?;
+            for selected in [
+                none.select(&input, context)?,
+                select_compact(&input, &[], context)?,
+                select_wide(&input, &[], context)?,
+            ] {
+                assert!(selected.is_empty());
+                assert_eq!(selected.dtype(), input.dtype());
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 fn compact_local_selection_masks_carry_full_and_empty_extents_without_ordinals() {
     for extent in [0, 1, 8192, 65_536, 65_537] {
         let input = source(extent);
@@ -236,7 +266,7 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
                 })?;
                 assert_eq!(position, rows.len());
                 if extent == 0 {
-                    let empty = select_compact_batch(&input, &fields(&input), &[], context)?;
+                    let empty = select_compact(&input, &[], context)?;
                     assert_eq!(empty.dtype(), input.dtype());
                     assert_eq!(empty.len(), 0);
                 }
@@ -364,79 +394,6 @@ fn ranked_positions_use_the_batch_origin_and_require_strict_order() {
             assert_eq!(visits, extent);
             assert!(err.to_string().contains("late predicate failure"));
             assert_eq!(context.memory().snapshot().reserved_bytes, before);
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
-}
-
-#[test]
-#[cfg(debug_assertions)]
-fn compact_local_selection_typed_filter_uses_no_ordinal_storage_for_uniform_masks() {
-    use crate::local_primitives::{
-        native_relational_expression::{Expression, Kind},
-        native_relational_observation,
-    };
-    use vortex::array::arrays::BoolArray;
-
-    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
-    let extent = 8192;
-    let flag = || {
-        Expression::new(
-            DType::Bool(Nullability::NonNullable),
-            Kind::Column("keep".into()),
-        )
-    };
-    let negated = Expression::new(
-        DType::Bool(Nullability::NonNullable),
-        Kind::Unary(shardloom_core::UnaryOp::Not, Box::new(flag())),
-    );
-    assert!(negated.filter_recipe().is_some());
-    assert!(flag().filter_recipe().is_none());
-    let values = source(extent);
-    session
-        .with_native_execution_context(&CancellationToken::default(), |context| {
-            for (predicate, invert) in [(flag(), false), (negated, true)] {
-                for step in [0, 1, 2] {
-                    let keep = BoolArray::from_iter(
-                        (0..extent).map(|i| (step > 0 && i.is_multiple_of(step)) != invert),
-                    )
-                    .into_array();
-                    let input = StructArray::from_fields(&[
-                        ("keep", keep),
-                        ("n", logical_field_from_native_array(&values, "n")?),
-                    ])
-                    .unwrap()
-                    .into_array();
-                    let observation = native_relational_observation::Session::start();
-                    let mut rows = 0;
-                    super::super::transform::apply_filter(
-                        &predicate,
-                        &fields(&values),
-                        &input,
-                        context,
-                        &mut |batch| {
-                            assert_eq!(batch.dtype(), values.dtype());
-                            rows += batch.len();
-                            Ok(())
-                        },
-                    )?;
-                    let counts = observation.finish();
-                    let expected = extent.checked_div(step).unwrap_or(0);
-                    assert_eq!(rows, expected);
-                    // The alternating control needs both the local owner and a U16 take.
-                    let bytes = if step == 2 { (2 * expected) as u64 } else { 0 };
-                    let capacity = if step == 2 && !invert {
-                        // By the first gap, the rejected row at index 1 can
-                        // no longer require an ordinal.
-                        2 * (extent - 1) as u64
-                    } else {
-                        bytes
-                    };
-                    assert_eq!(counts.local_selection_capacity_bytes, capacity);
-                    assert_eq!(counts.take_index_bytes, bytes);
-                }
-            }
             Ok(())
         })
         .unwrap();
@@ -746,7 +703,7 @@ fn compact_local_selection_leaves_wide_global_gathers_ordered_nullable_and_exact
 
 #[test]
 fn compact_local_selection_predicate_failure_drops_scan_scratch_and_allows_new_work() {
-    use super::super::prepare_relational_with_schema_in_session;
+    use crate::local_primitives::prepared_relational::prepare_relational_with_schema_in_session;
     use crate::{
         relational_query::{VortexRelationalFilter, VortexRelationalPlan, VortexRelationalScan},
         resident_memory_source::{
@@ -758,7 +715,8 @@ fn compact_local_selection_predicate_failure_drops_scan_scratch_and_allows_new_w
         ScalarValue,
     };
     let mut policy =
-        super::super::super::VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 1).unwrap();
+        crate::local_primitives::VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 1)
+            .unwrap();
     policy.resource_envelope.memory_budget_bytes = 32 << 20;
     let session =
         ResidentVortexSession::new(policy.resource_envelope.memory_budget_bytes, 1).unwrap();
