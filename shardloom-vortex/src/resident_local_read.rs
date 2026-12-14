@@ -138,6 +138,14 @@ impl OwnedLocalRead {
     }
 
     pub(crate) fn bytes(&self, start: u64, length: usize) -> Result<Bytes> {
+        Ok(Bytes::from_owner(OwnedBytes(
+            self.allocation(start, length)?,
+        )))
+    }
+
+    /// The private reader may keep this exact allocation and its lease in a
+    /// sealed batch until native admission instead of obscuring its capacity.
+    pub(crate) fn allocation(&self, start: u64, length: usize) -> Result<Budgeted<Vec<u8>>> {
         if start
             .checked_add(length as u64)
             .is_none_or(|end| end > self.len())
@@ -162,7 +170,7 @@ impl OwnedLocalRead {
             }
             offset += read;
         }
-        Ok(Bytes::from_owner(OwnedBytes(Budgeted::new(bytes, credit))))
+        Ok(Budgeted::new(bytes, credit))
     }
 }
 

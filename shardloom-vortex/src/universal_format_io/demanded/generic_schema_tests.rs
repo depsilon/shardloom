@@ -62,7 +62,7 @@ fn columnar_adaptive_alignment_keeps_existing_credit_without_charging_payload_tw
     let before = memory.snapshot().reserved_bytes;
     let held_column = input.column(0).clone();
     let schema = input.schema();
-    let output = align(input, schema, &[], &memory, true).unwrap();
+    let output = align(input, schema, &[], &memory, Handoff::CreditedArrow).unwrap();
     let added = memory.snapshot().reserved_bytes - before;
     assert!(
         added < 4096,
@@ -97,7 +97,7 @@ fn columnar_adaptive_alignment_credits_new_null_and_partition_buffers_and_retain
         target,
         &[("part".into(), Some("東京/λ".into()))],
         &memory,
-        true,
+        Handoff::CreditedArrow,
     )
     .unwrap();
     assert!(memory.snapshot().reserved_bytes > before);
@@ -136,7 +136,7 @@ fn columnar_adaptive_alignment_does_not_spend_existing_credit_on_a_new_partition
         target,
         &[("part".into(), Some("x".repeat(1024)))],
         &memory,
-        true,
+        Handoff::CreditedArrow,
     )
     .unwrap_err();
     assert!(error.to_string().contains("memory reservation denied"));
@@ -162,8 +162,14 @@ fn align_owned_parquet_accepts_dictionary_utf8_for_utf8_and_utf8_view_targets() 
     let memory = LiveMemoryPool::new(2 << 20).unwrap();
     for target_type in [DataType::Utf8, DataType::Utf8View] {
         let target = Arc::new(Schema::new(vec![Field::new("s", target_type, true)]));
-        let aligned =
-            align_owned_parquet(OwnedBatch::from(batch.clone()), target, &[], &memory).unwrap();
+        let aligned = align(
+            OwnedBatch::from(batch.clone()),
+            target,
+            &[],
+            &memory,
+            Handoff::PrivateParquet,
+        )
+        .unwrap();
         assert_eq!(aligned.schema().field(0).data_type(), &dict_dtype);
         assert_eq!(aligned.num_rows(), 4);
     }
@@ -173,11 +179,12 @@ fn align_owned_parquet_accepts_dictionary_utf8_for_utf8_and_utf8_view_targets() 
         DataType::LargeUtf8,
         true,
     )]));
-    let large_err = align_owned_parquet(
+    let large_err = align(
         OwnedBatch::from(batch.clone()),
         wrong_utf8_target,
         &[],
         &memory,
+        Handoff::PrivateParquet,
     )
     .unwrap_err();
     assert!(
@@ -188,13 +195,25 @@ fn align_owned_parquet_accepts_dictionary_utf8_for_utf8_and_utf8_view_targets() 
     );
 
     let view_target = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
-    let non_owned_err =
-        align(OwnedBatch::from(batch), view_target, &[], &memory, false).unwrap_err();
-    assert!(
-        non_owned_err
-            .to_string()
-            .contains("decoded field type changed after source schema admission"),
-        "{non_owned_err}"
-    );
+    for handoff in [
+        Handoff::Arrow,
+        Handoff::CreditedArrow,
+        Handoff::PrivateRanges,
+    ] {
+        let error = align(
+            OwnedBatch::from(batch.clone()),
+            view_target.clone(),
+            &[],
+            &memory,
+            handoff,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("decoded field type changed after source schema admission"),
+            "{error}"
+        );
+    }
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

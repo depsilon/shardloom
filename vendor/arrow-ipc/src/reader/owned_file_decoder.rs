@@ -213,8 +213,9 @@ impl OwnedFileDecoder {
 
     /// Decode one file batch using its complete encapsulated metadata and a
     /// body reader. The callback receives a checked byte offset relative to
-    /// the body and a nonzero length. It must return exactly that range of
-    /// the same held file, retaining its payload owner after this call.
+    /// the body, a nonzero length and whether the batch uses compression
+    /// framing. It must return exactly that range of the same held file.
+    /// The caller retains the payload owner through the last use of its data.
     ///
     /// All buffer extents are checked, including those of skipped fields.
     /// Projection is applied by the same decoder as for contiguous messages.
@@ -222,7 +223,7 @@ impl OwnedFileDecoder {
         &self,
         block: &crate::Block,
         metadata: &Buffer,
-        read: impl Fn(usize, usize) -> Result<Buffer, ArrowError> + Sync,
+        mut read: impl FnMut(usize, usize, bool) -> Result<Buffer, ArrowError> + Send + Sync,
     ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
         let (header, length) = block_directory(block, metadata)?;
         if header != metadata.len() {
@@ -233,7 +234,7 @@ impl OwnedFileDecoder {
             &message,
             MessageBody::Ranges {
                 length,
-                read: &read,
+                read: &mut read,
             },
         )
     }
@@ -249,10 +250,10 @@ impl OwnedFileDecoder {
         self.decode_batch(message, MessageBody::Contiguous(body))
     }
 
-    fn decode_batch(
-        &self,
-        message: &crate::Message<'_>,
-        body: MessageBody<'_>,
+    fn decode_batch<'a>(
+        &'a self,
+        message: &crate::Message<'a>,
+        body: MessageBody<'a>,
     ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
         self.validate_message(message, body.len())?;
         if message.header_type() == crate::MessageHeader::NONE {

@@ -1,6 +1,7 @@
 //! Admission at the Arrow-to-native ingest boundary. External buffers keep
-//! validated native copies. A privately retained `ShardLoom` Parquet reader may
-//! transfer a unique standard allocation after complete capacity/alignment proof.
+//! validated native copies. A private decoder can transfer a unique standard
+//! allocation only after complete capacity and alignment proof. This includes
+//! Parquet and admitted independent buffers from projected IPC files.
 //! Custom owners' reported capacity never proves retained allocation size.
 //! Reader internals and provider allocations bypassing this boundary remain
 //! outside this scope. Admitted buffers own credits for their full lifetime.
@@ -402,7 +403,7 @@ fn admit_buffer(
     } else {
         match buffer.into_mutable() {
             Ok(mutable) => {
-                // Arrow 59.3.1 succeeds only for Arc-unique Standard(Layout)
+                // Arrow 59.3.2 succeeds only for Arc-unique Standard(Layout)
                 // owners. MutableBuffer capacity is that complete Layout size;
                 // opaque allocations never reach this branch.
                 let capacity = mutable.capacity();

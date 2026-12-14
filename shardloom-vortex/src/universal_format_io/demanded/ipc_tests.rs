@@ -16,6 +16,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[path = "ipc_transfer_tests.rs"]
+mod transfer_tests;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(bytes: &[u8]) -> Self {
@@ -112,7 +115,7 @@ fn open(
 ) -> Reader {
     let input = fixture.open(pool, token);
     let metadata = discover(&input, pool, token).unwrap();
-    Reader::new(input, metadata, projection, pool, token).unwrap()
+    Reader::new(input, metadata, projection, pool, token, true).unwrap()
 }
 
 #[test]
@@ -305,14 +308,15 @@ fn native_owned_ipc_dictionary_replacement_and_deltas_survive_reader_drop() {
 fn native_owned_ipc_denial_cancellation_and_source_change_are_terminal_and_refund() {
     let expected = batches();
     let all = &[0, 1, 2][..];
-    for (stream, projection) in [(false, all), (false, &[1][..]), (true, all)] {
+    let compressed = Some(CompressionType::ZSTD);
+    for (stream, projection, compression) in [
+        (false, all, compressed),
+        (false, &[1][..], compressed),
+        (false, &[1][..], None),
+        (true, all, compressed),
+    ] {
         for cause in ["denial", "cancellation", "mutation"] {
-            let fixture = Fixture::new(&encode(
-                &expected,
-                stream,
-                Some(CompressionType::ZSTD),
-                false,
-            ));
+            let fixture = Fixture::new(&encode(&expected, stream, compression, false));
             let pool = LiveMemoryPool::new(8 << 20).unwrap();
             let token = CancellationToken::default();
             let mut reader = open(&fixture, &pool, &token, projection);
@@ -376,7 +380,7 @@ fn native_owned_ipc_discovery_and_truncated_message_fail_without_leaked_credits(
         let truncated = Fixture::new(&bytes[..length]);
         let input = truncated.open(&pool, &token);
         if let Ok(metadata) = discover(&input, &pool, &token) {
-            let mut reader = Reader::new(input, metadata, &[0], &pool, &token).unwrap();
+            let mut reader = Reader::new(input, metadata, &[0], &pool, &token, false).unwrap();
             assert!(reader.next().is_err());
             assert!(reader.next().unwrap().is_none());
         } else {

@@ -283,7 +283,7 @@ fn file_ranges_keep_nested_and_variadic_values_and_reject_inexact_reads() {
     let held = memory.current();
     for extra in [false, true] {
         let err = decoder
-            .read_record_batch_ranges(&block, &header, |_, len| {
+            .read_record_batch_ranges(&block, &header, |_, len, _| {
                 assert_ne!(len, 0);
                 Ok(Buffer::from_vec(vec![
                     0_u8;
@@ -295,12 +295,13 @@ fn file_ranges_keep_nested_and_variadic_values_and_reject_inexact_reads() {
         assert_eq!(memory.current(), held);
     }
     let err = decoder
-        .read_record_batch_ranges(&block, &header, |_, _| Err(invalid("range denied")))
+        .read_record_batch_ranges(&block, &header, |_, _, _| Err(invalid("range denied")))
         .unwrap_err();
     assert!(err.to_string().contains("range denied"));
     assert_eq!(memory.current(), held);
     let batch = decoder
-        .read_record_batch_ranges(&block, &header, |offset, len| {
+        .read_record_batch_ranges(&block, &header, |offset, len, framed| {
+            assert!(!framed);
             assert_ne!(len, 0);
             Ok(data.slice_with_length(size + offset, len))
         })
@@ -322,7 +323,7 @@ fn file_ranges_validate_skipped_extents_and_message_framing_before_body_reads() 
     let size = usize::try_from(block.metaDataLength()).unwrap();
     let header = data.slice_with_length(0, size);
     let held = memory.current();
-    let never = |_, _| panic!("invalid metadata requested a body buffer");
+    let never = |_, _, _| panic!("invalid metadata requested a body buffer");
     for extent in [0, size - 1, size + 1] {
         let bad = data.slice_with_length(0, extent);
         assert!(

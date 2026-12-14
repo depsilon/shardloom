@@ -1,5 +1,5 @@
 //! IPC physical messages keep independent byte, schema and decoder owners.
-//! Messages remain indivisible; output slicing never changes provider work.
+//! A projection may omit file buffers. A row slice never shrinks a decode unit.
 
 use super::{OwnedLocalRead, Result, failed, generic::decoder::source_error};
 use crate::universal_format_io::owned_batch::OwnedBatch;
@@ -85,6 +85,36 @@ impl AsRef<[u8]> for OwnedBytes {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// Keep the exact physical allocation visible to the native intake. The sealed
+/// batch owns its credit until the shared import has either reserved the full
+/// allocation or copied the buffer. The caller cannot supply an Arrow owner.
+fn private_range(
+    input: &OwnedLocalRead,
+    start: u64,
+    length: usize,
+    credit: &mut MemoryLease,
+) -> Result<Buffer> {
+    // Cover the Arrow Bytes record and Arc header before constructing it.
+    let control = size_of::<Buffer>()
+        + 12 * size_of::<usize>()
+        + if credit.bytes() == 0 {
+            // Shared tuple retaining the decoder's owner and this lease.
+            size_of::<Arc<dyn Send + Sync>>() + size_of::<MemoryLease>() + 2 * size_of::<usize>()
+        } else {
+            0
+        };
+    credit.resize(add(
+        credit.bytes(),
+        u64::try_from(control).map_err(failed)?,
+    )?)?;
+    let (data, mut payload) = input.allocation(start, length)?.into_parts();
+    if let Err(error) = credit.absorb(&mut payload) {
+        drop(data);
+        return Err(error);
+    }
+    Ok(Buffer::from_vec(data))
 }
 
 /// Return the metadata start/length and body start, without heap allocation.
@@ -234,6 +264,7 @@ pub(super) struct Reader {
     batch: usize,
     position: u64,
     projected: bool,
+    private_ranges: bool,
     _credit: MemoryLease,
 }
 
@@ -244,6 +275,7 @@ impl Reader {
         projection: &[usize],
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
+        native_query: bool,
     ) -> Result<Self> {
         cancellation.check()?;
         let credit = memory.reserve(size_of::<Self>() as u64)?;
@@ -264,6 +296,9 @@ impl Reader {
             .eq(0..metadata.schema.schema().fields().len());
         Ok(Self {
             projected,
+            private_ranges: native_query
+                && projected
+                && matches!(metadata.layout, Layout::File { .. }),
             decoder: Some(decoder),
             input,
             metadata,
@@ -274,6 +309,10 @@ impl Reader {
             position,
             _credit: credit,
         })
+    }
+
+    pub(super) const fn retains_ranges(&self) -> bool {
+        self.private_ranges
     }
 
     pub(super) fn next(&mut self) -> Result<Option<OwnedBatch>> {
@@ -290,6 +329,10 @@ impl Reader {
     fn read_next(&mut self) -> Result<Option<OwnedBatch>> {
         loop {
             self.cancellation.check()?;
+            let mut ranges = self
+                .private_ranges
+                .then(|| self.memory.reserve(0))
+                .transpose()?;
             let decoder = self
                 .decoder
                 .as_mut()
@@ -317,11 +360,21 @@ impl Reader {
                         let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
                         let metadata = wire(&self.input, start, size, &self.memory)?;
                         let body = add(start, size as u64)?;
-                        decoder.read_record_batch_ranges(block, &metadata, |offset, bytes| {
-                            add(body, offset as u64)
-                                .and_then(|start| wire(&self.input, start, bytes, &self.memory))
+                        decoder.read_record_batch_ranges(
+                            block,
+                            &metadata,
+                            |offset, bytes, framed| {
+                                let start = add(body, offset as u64).map_err(memory::external)?;
+                                // Compression framing can produce temporary wire inputs.
+                                // Their credits must end with the individual buffers.
+                                if let Some(credit) = ranges.as_mut().filter(|_| !framed) {
+                                    private_range(&self.input, start, bytes, credit)
+                                } else {
+                                    wire(&self.input, start, bytes, &self.memory)
+                                }
                                 .map_err(memory::external)
-                        })
+                            },
+                        )
                     } else {
                         let input = wire(&self.input, start, length, &self.memory)?;
                         decoder.read_record_batch(block, &input)
@@ -365,6 +418,10 @@ impl Reader {
             };
             self.cancellation.check()?;
             let (batch, owner) = output.into_parts();
+            let owner: Arc<dyn Send + Sync> = match ranges {
+                Some(credit) if credit.bytes() != 0 => Arc::new((owner, credit)),
+                _ => owner,
+            };
             return Ok(Some(OwnedBatch::with_owner(batch, owner)));
         }
     }

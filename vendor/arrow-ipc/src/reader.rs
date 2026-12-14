@@ -77,7 +77,7 @@ use DataType::*;
 /// compression does not yield appreciable savings.
 fn read_buffer(
     buf: &crate::Buffer,
-    body: &MessageBody<'_>,
+    body: &mut MessageBody<'_>,
     compression_codec: Option<CompressionCodec>,
     decompression_context: &mut DecompressionContext,
 ) -> Result<Buffer, ArrowError> {
@@ -86,7 +86,7 @@ fn read_buffer(
         MessageBody::Contiguous(bytes) => bytes.slice_with_length(start, length),
         MessageBody::Ranges { .. } if length == 0 => Buffer::default(),
         MessageBody::Ranges { read, .. } => {
-            let bytes = read(start, length)?;
+            let bytes = read(start, length, compression_codec.is_some())?;
             if bytes.len() != length {
                 return Err(decoder_memory::invalid("IPC range length mismatch"));
             }
@@ -557,7 +557,7 @@ enum MessageBody<'a> {
     Contiguous(&'a Buffer),
     Ranges {
         length: usize,
-        read: &'a (dyn Fn(usize, usize) -> Result<Buffer, ArrowError> + Sync),
+        read: &'a mut (dyn FnMut(usize, usize, bool) -> Result<Buffer, ArrowError> + Send + Sync),
     },
 }
 
@@ -631,7 +631,7 @@ impl<'a> RecordBatchDecoder<'a> {
         batch: crate::RecordBatch<'a>,
         schema: SchemaRef,
         dictionaries_by_id: &'a HashMap<i64, ArrayRef>,
-        metadata: &'a MetadataVersion,
+        metadata: &MetadataVersion,
     ) -> Result<Self, ArrowError> {
         let buffers = batch.buffers().ok_or_else(|| {
             ArrowError::IpcError("Unable to get buffers from IPC RecordBatch".to_string())
@@ -822,7 +822,7 @@ impl<'a> RecordBatchDecoder<'a> {
         })?;
         read_buffer(
             buffer,
-            &self.body,
+            &mut self.body,
             self.compression,
             &mut self.decompression_context,
         )

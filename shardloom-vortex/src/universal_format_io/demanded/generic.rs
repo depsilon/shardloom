@@ -696,6 +696,7 @@ impl Reader {
     ) -> Result<Option<(OwnedBatch, u64)>> {
         self.next_with(
             prepared,
+            true,
             context.memory(),
             context.cancellation(),
             &mut |identity| context.local_source_reader(identity, Arc::clone(metrics)),
@@ -715,6 +716,7 @@ impl Reader {
     ) -> Result<Option<(OwnedBatch, u64)>> {
         self.next_with(
             prepared,
+            false,
             memory,
             cancellation,
             &mut |identity| {
@@ -728,6 +730,7 @@ impl Reader {
     fn next_with(
         &mut self,
         prepared: &PreparedColumnarSource,
+        native_query: bool,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
         open: &mut impl FnMut(Arc<SourceIdentity>) -> Result<OwnedLocalRead>,
@@ -758,7 +761,7 @@ impl Reader {
             }
             if let Some(active) = &mut self.active {
                 let block_rows = active.prepare_rows()?;
-                let credited_input = active.credited_input();
+                let handoff = active.handoff(self.owned_parquet_handoff)?;
                 if active.can_resize()
                     && let Some(limit) = prepared.max_rows
                 {
@@ -843,15 +846,8 @@ impl Reader {
                             memory,
                             cancellation,
                         )?
-                    } else if self.owned_parquet_handoff {
-                        if source.format != "parquet" {
-                            return Err(failed(
-                                "owned Parquet handoff requires its physical provider",
-                            ));
-                        }
-                        schema::align_owned_parquet(batch, target, partitions, memory)?
                     } else {
-                        schema::align(batch, target, partitions, memory, credited_input)?
+                        schema::align(batch, target, partitions, memory, handoff)?
                     };
                     let batch = if source.table.is_some() {
                         if let Some(limit) = prepared.max_rows {
@@ -987,6 +983,7 @@ impl Reader {
                     &projection,
                     memory,
                     cancellation,
+                    native_query && source.table.is_none(),
                 )?),
                 "avro" => {
                     // A full physical projection needs no generated reader

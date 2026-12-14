@@ -66,7 +66,9 @@ The decoder checks the prefix, metadata extent, version, declared body length
 and the extents of **all** buffers before the first body request. The existing
 field traversal requests only the nonempty buffers it consumes. A repeated
 projection reuses the decoded array. Short, overlong or failed reads are
-errors. The caller retains each selected buffer's byte credit with its owner.
+errors. The callback receives the batch compression flag so a caller can
+keep temporary framed bytes distinct from uncompressed array storage. The
+caller retains each selected buffer's byte credit with its owner.
 
 Contiguous and range inputs share the same record batch decoder, projection,
 structural reservations, codec controls and validation. A stream still
