@@ -41,7 +41,7 @@ fn native_streaming_replay_dynamic_sql_counts_aliases_by_resolved_source_uri() {
                 schemas.register_batch_source(uri.clone(), |session| batch_source(session, &[]))
             },
             |leaf, _| {
-                resolved.push(leaf.path.clone());
+                resolved.push(leaf.reference.clone());
                 Ok(vec![uri.clone()])
             },
         )

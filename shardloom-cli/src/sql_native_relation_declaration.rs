@@ -214,14 +214,14 @@ impl NativeSqlDeclaration {
         let mut names = dynamic::SourceNames::new();
         for (mut leaf, uses) in std::mem::take(&mut self.sources) {
             if leaf.declared_identifier {
-                let uri = resolve(&leaf.path.to_string_lossy())?;
+                let uri = resolve(&leaf.reference)?;
                 self.metadata_bytes = uri
                     .len()
                     .checked_mul(8)
                     .and_then(|n| n.checked_add(512))
                     .and_then(|n| self.metadata_bytes.checked_add(n))
                     .ok_or_else(|| unsupported_sql_error("bound source metadata overflow"))?;
-                let name = std::mem::replace(&mut leaf.path, uri.into());
+                let name = std::mem::replace(&mut leaf.reference, uri.into());
                 leaf.declared_identifier = false;
                 names.insert(name, leaf.clone());
             }
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(declared.sources.len(), 1);
         let path = declared.sources.keys().next().unwrap();
         assert!(!path.declared_identifier);
-        assert_eq!(path.path, std::path::Path::new("orders"));
+        assert_eq!(path.reference, "orders");
         assert_eq!(super::super::source_count(statement).unwrap(), 1);
 
         let statement = "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM 'orders'";

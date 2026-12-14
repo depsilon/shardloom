@@ -14,7 +14,7 @@ use crate::sql_local_source_runtime::native_relational::{
 use shardloom_vortex::relational_query::{
     NATIVE_RECURSION_LIMIT, VortexRelationalPlan as Plan, VortexRelationalScan,
 };
-use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path, sync::Arc};
 
 #[path = "native_runtime_plan_expressions.rs"]
 mod expressions;
@@ -69,15 +69,14 @@ impl<'a> SqlSourceScope<'a> {
 }
 
 impl NativeRelationDeclaration {
-    /// Evidence counts distinct path spellings. Ordered leaves group the same
-    /// path even when identifier, quoting and memory declarations differ.
+    /// Evidence counts distinct source references, regardless of quoting.
     pub(crate) fn source_count(&self) -> usize {
         let mut previous = None;
         let mut count = 0;
         for leaf in self.sources.keys() {
-            if previous != Some(&leaf.path) {
+            if previous != Some(&leaf.reference) {
                 count += 1;
-                previous = Some(&leaf.path);
+                previous = Some(&leaf.reference);
             }
         }
         count
@@ -824,7 +823,7 @@ impl NativeRelationDeclaration {
             if leaf.memory_input.is_some() {
                 continue;
             }
-            let reference = leaf.path.to_string_lossy();
+            let reference = leaf.reference.as_str();
             let binding = bindings
                 .iter()
                 .find(|binding| binding.reference == reference);
@@ -835,7 +834,9 @@ impl NativeRelationDeclaration {
                 }
                 Some(_) => true,
                 None => matches!(
-                    leaf.path.extension().and_then(|value| value.to_str()),
+                    Path::new(reference)
+                        .extension()
+                        .and_then(|value| value.to_str()),
                     Some("vortex" | "parquet" | "arrow" | "ipc" | "feather")
                 ),
             };
@@ -864,6 +865,11 @@ impl NativeRelationDeclaration {
         admission: shardloom_exec::live_memory::MemoryLease,
     ) -> Result<shardloom_exec::live_memory::Budgeted<String>> {
         self.validate_schema_inspection(bindings)?;
+        validate_sql_spill(spill, resources)?;
+        // Check the original declarations before reading a footer. The aliases
+        // below only substitute schemas while lowering the admitted plan.
+        let request = sql_request("", resources, bindings, spill)?;
+        resident_relational::source_kinds(self, &request)?;
         let mut bindings = bindings.to_vec();
         let mut metadata = Vec::new();
         let mut aliases = BTreeMap::new();
@@ -874,14 +880,17 @@ impl NativeRelationDeclaration {
             .filter(|leaf| leaf.memory_input.is_none())
         {
             cancellation.check()?;
-            let reference = leaf.path.to_string_lossy();
+            let reference = leaf.reference.as_str();
             let index = bindings
                 .iter()
                 .position(|binding| binding.reference == reference);
             let format = match index.map(|index| &bindings[index].source) {
                 Some(super::SqlSource::File { format, .. }) => format.as_str(),
                 Some(_) => continue,
-                None => match leaf.path.extension().and_then(|value| value.to_str()) {
+                None => match Path::new(reference)
+                    .extension()
+                    .and_then(|value| value.to_str())
+                {
                     Some("parquet") => "parquet",
                     Some("arrow" | "ipc" | "feather") => "arrow-ipc",
                     _ => continue,
@@ -891,7 +900,7 @@ impl NativeRelationDeclaration {
                 continue;
             }
             let schema = shardloom_vortex::universal_format_io::inspect_local_columnar_schema(
-                &leaf.path,
+                Path::new(reference),
                 format,
                 session,
                 cancellation,
@@ -901,11 +910,7 @@ impl NativeRelationDeclaration {
             let alias = loop {
                 let name = format!("memory://schema-inspection/{serial}");
                 serial += 1;
-                if !self
-                    .sources
-                    .keys()
-                    .any(|source| source.path.to_string_lossy() == name)
-                {
+                if !self.sources.keys().any(|source| source.reference == name) {
                     break DatasetUri::new(name)?;
                 }
             };
@@ -914,13 +919,11 @@ impl NativeRelationDeclaration {
                 bindings[index].source = source;
             } else {
                 bindings.push(SqlSourceBinding {
-                    reference: reference.into_owned(),
+                    reference: reference.to_owned(),
                     source,
                 });
             }
         }
-        validate_sql_spill(spill, resources)?;
-        let request = sql_request("", resources, &bindings, spill)?;
         let (prepared, _) = resident_relational::prepare_native_in_session(
             self,
             &request,
@@ -955,7 +958,7 @@ impl NativeRelationDeclaration {
         };
         let names = names.into_iter().collect::<Vec<_>>();
         for leaf in sql.sources.keys().filter(|leaf| leaf.declared_identifier) {
-            super::resolve_sql_identifier(&leaf.path.to_string_lossy(), names.iter().copied())?;
+            super::resolve_sql_identifier(&leaf.reference, names.iter().copied())?;
         }
         Ok(())
     }
@@ -963,9 +966,7 @@ impl NativeRelationDeclaration {
     /// Exact source references retained by the bound declaration. Unused
     /// catalog snapshots are excluded before any owner or producer is opened.
     pub fn source_references(&self) -> impl Iterator<Item = String> + '_ {
-        self.sources
-            .keys()
-            .map(|leaf| leaf.path.to_string_lossy().into_owned())
+        self.sources.keys().map(|leaf| leaf.reference.clone())
     }
 
     /// Prepare using an admission retained while input adapters were opened.

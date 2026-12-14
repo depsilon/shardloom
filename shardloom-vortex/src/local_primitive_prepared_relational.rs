@@ -61,6 +61,7 @@ mod retained;
 pub use batch_input::{
     ExecutedVortexBatchInput, TableSnapshotReadReport, VortexRelationalBatchInput,
 };
+pub use bind::validate_memory_source_uri;
 pub(super) use bind::{
     arithmetic_dtype as scalar_arithmetic_dtype, literal_dtype as scalar_literal_dtype,
 };

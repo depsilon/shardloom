@@ -515,7 +515,15 @@ fn add_source_bindings<'a>(
             }
             SqlSource::Memory(_) | SqlSource::Range { .. } => ("memory".into(), None, None),
             #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-            SqlSource::ColumnarStream(_) => ("memory".into(), None, None),
+            SqlSource::ColumnarStream(_) => {
+                // The inert binding below retains the format, not a reader.
+                // Preserve the stream diagnostic before erasing its kind.
+                shardloom_vortex::local_primitives::prepared_relational::validate_memory_source_uri(
+                    &binding.reference,
+                    true,
+                )?;
+                ("memory".into(), None, None)
+            }
         };
         if request
             .source_bindings_mut()
@@ -573,7 +581,7 @@ impl BoundSourceKinds {
                 return Err(failed("source reference is declared more than once"));
             }
         }
-        resident_relational::source_kinds(relation.sources.keys(), &request)
+        resident_relational::source_kinds(relation, &request)
     }
 }
 

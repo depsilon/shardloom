@@ -15,7 +15,7 @@ use shardloom_vortex::{
 
 pub(super) fn leaf(uri: &DatasetUri) -> ParsedRelationLeaf {
     ParsedRelationLeaf {
-        path: uri.as_str().into(),
+        reference: uri.as_str().into(),
         declared_identifier: false,
         memory_input: None,
     }

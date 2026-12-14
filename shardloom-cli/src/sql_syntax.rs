@@ -6829,19 +6829,17 @@ fn find_join_keyword(raw: &str) -> Result<Option<(usize, usize, ParsedJoinType)>
     Ok(best)
 }
 
-fn parse_source_path(raw: &str) -> Result<PathBuf, ShardLoomError> {
-    let path = if raw.starts_with('\'') {
-        parse_sql_string_literal(raw)?
+fn parse_source_reference(raw: &str) -> Result<String, ShardLoomError> {
+    if raw.starts_with('\'') {
+        parse_sql_string_literal(raw)
     } else {
         if raw.split_whitespace().count() != 1 {
             return Err(unsupported_sql_error(
                 "FROM source must be a single local CSV/JSONL/JSON/Parquet/Arrow IPC/Avro/ORC path or single-quoted path",
             ));
         }
-        raw.to_string()
-    };
-    let path = PathBuf::from(path);
-    Ok(path)
+        Ok(raw.to_string())
+    }
 }
 
 fn parse_predicate(raw: &str) -> Result<ParsedPredicate, ShardLoomError> {
@@ -9636,7 +9634,7 @@ fn parse_local_subquery_source_ref(
     let qualifier = if let Some(alias) = explicit_alias {
         Some(alias)
     } else if leaf.memory_input.is_none() {
-        inferred_local_source_qualifier(&leaf.path)?
+        inferred_local_source_qualifier(Path::new(&leaf.reference))?
     } else {
         None
     };

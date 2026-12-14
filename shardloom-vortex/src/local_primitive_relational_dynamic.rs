@@ -154,7 +154,7 @@ pub fn prepare_relational_with_dynamic_inputs_in_session_controlled(
 }
 
 fn validate_sources(sources: &[DatasetUri]) -> Result<()> {
-    if sources.is_empty() || sources.len() > 128 {
+    if sources.is_empty() || sources.len() > crate::relational_query::NATIVE_SOURCE_LIMIT {
         return Err(failed(
             "dynamic preparation requires between 1 and 128 declared sources",
         ));

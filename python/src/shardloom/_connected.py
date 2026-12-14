@@ -44,8 +44,18 @@ def normalize_relations(relations, client):
     return tuple(values.items())
 
 
-def normalize_parameters(parameters):
+_PLAIN_SCALARS = (type(None), bool, int, float, str, bytes, date, datetime, Decimal)
+
+
+def _is_typed_parameter(value):
+    # Plain SQL parameters and DataFrame literals need no schema constructors.
+    if type(value) in _PLAIN_SCALARS:
+        return False
     from .types import _ScalarParameter
+    return type(value) is _ScalarParameter
+
+
+def normalize_parameters(parameters):
     if parameters is None:
         return ()
     if not isinstance(parameters, Mapping):
@@ -53,9 +63,10 @@ def normalize_parameters(parameters):
     values = []
     for name, value in parameters.items():
         identifier(name, label="parameter name")
-        scalar = value.value if type(value) is _ScalarParameter else value
-        temporal_parameter = type(value) is _ScalarParameter and temporal_parts(value.dtype.name) is not None
-        if type(scalar) not in (type(None), bool, int, float, str, bytes, date, datetime, Decimal) and not (temporal_parameter and type(scalar) in (time, timedelta)):
+        typed = _is_typed_parameter(value)
+        scalar = value.value if typed else value
+        temporal_parameter = typed and temporal_parts(value.dtype.name) is not None
+        if type(scalar) not in _PLAIN_SCALARS and not (temporal_parameter and type(scalar) in (time, timedelta)):
             raise TypeError(f"parameter {name!r} requires a supported scalar value")
         if type(scalar) is datetime and scalar.tzinfo is not None and not temporal_parameter:
             raise ValueError("timestamp parameters currently require a naive microsecond timestamp; timezone conversion is explicit")
@@ -66,9 +77,8 @@ def normalize_parameters(parameters):
 
 
 def native_parameter(module, value):
-    from .types import _ScalarParameter
     expression = module.Expression
-    if type(value) is _ScalarParameter:
+    if _is_typed_parameter(value):
         dtype = value.dtype
         name = f"decimal128({dtype.parameters[0]},{dtype.parameters[1]})" if dtype.name == "decimal128" else dtype.name
         if value.value is not None and temporal_parts(name) is not None:
@@ -285,7 +295,6 @@ class _Binding(NamedTuple):
 def _bind_stages(backend, current, binding, binding_for, spill):
     """Lower this frame's operations over its already-bound source."""
     from ._native_backend import _checked_native_call
-    from ._relational_sql import _render_group
 
     plan, references = binding.plan, set(binding.references)
     columns = input_columns(current.source)
@@ -311,6 +320,7 @@ def _bind_stages(backend, current, binding, binding_for, spill):
             plan = _checked_native_call(plan.map_batches, function._for_client(current.client))
             columns = output_columns(operation, columns)
             continue
+        from ._relational_sql import _render_group
         relations = [("__sl_input", plan)]
         if operation.right_frame is not None:
             child = binding_for(operation.right_frame)

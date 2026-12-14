@@ -16,7 +16,7 @@ impl Binder<'_> {
         &mut self,
         sources: &[DatasetUri],
     ) -> Result<DeclaredSources> {
-        if sources.len() > 128 {
+        if sources.len() > crate::relational_query::NATIVE_SOURCE_LIMIT {
             return Err(failed("dynamic subquery exceeds 128 declared sources"));
         }
         let bytes = sources

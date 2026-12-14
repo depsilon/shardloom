@@ -84,10 +84,11 @@ pub(super) struct ParsedRelationUnary {
     pub(super) request: shardloom_vortex::VortexQueryPrimitiveRequest,
 }
 
-/// Keep a declared table identifier distinct from an exact quoted file path.
+/// Logical source names compare exactly. Path comparison would merge distinct
+/// URI spellings before the provider can decide what they mean.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ParsedRelationLeaf {
-    pub(crate) path: PathBuf,
+    pub(crate) reference: String,
     pub(crate) declared_identifier: bool,
     pub(crate) memory_input: Option<crate::native_memory_input::MemoryInput>,
 }
@@ -105,7 +106,7 @@ impl ParsedRelationLeaf {
             ));
         }
         Ok(Self {
-            path: parse_source_path(raw)?,
+            reference: parse_source_reference(raw)?,
             declared_identifier: validate_sql_identifier(raw).is_ok(),
             memory_input: None,
         })
@@ -125,7 +126,7 @@ impl ParsedRelationLeaf {
             write!(&mut uri, "{byte:02x}").expect("String writes cannot fail");
         }
         Ok(Self {
-            path: PathBuf::from(uri),
+            reference: uri,
             declared_identifier: false,
             memory_input: Some(input),
         })
@@ -171,7 +172,7 @@ impl ParsedRelationSource {
     /// Inspect a file leaf in parser tests without executing the declaration.
     pub(super) fn local_path(&self) -> Result<&Path, ShardLoomError> {
         match self {
-            Self::Local(leaf) if leaf.memory_input.is_none() => Ok(&leaf.path),
+            Self::Local(leaf) if leaf.memory_input.is_none() => Ok(Path::new(&leaf.reference)),
             Self::Local(_) | Self::Derived(_) | Self::Unary(_) | Self::GapFill(_) => Err(
                 unsupported_sql_error("expected a file leaf in the parsed relation"),
             ),
@@ -182,7 +183,7 @@ impl ParsedRelationSource {
 impl std::fmt::Display for ParsedRelationSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Local(leaf) => leaf.path.display().fmt(formatter),
+            Self::Local(leaf) => formatter.write_str(&leaf.reference),
             Self::Derived(query) => write!(formatter, "derived({})", query.statement()),
             Self::GapFill(fill) => write!(
                 formatter,

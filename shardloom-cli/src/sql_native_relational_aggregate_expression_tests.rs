@@ -43,7 +43,7 @@ fn native_cast_comparisons_retain_decimal_precision_and_binary_bytes() {
         let error = prepare(
             &sql,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .err()
         .expect("an expression must not be rewritten as a literal");
@@ -118,7 +118,7 @@ fn native_decimal_output_sql_scalar_composition_and_empty_admission() {
             prepare(
                 &sql,
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
-                |path| DatasetUri::new(path.path.to_string_lossy().into_owned())
+                fixture_uri
             )
             .is_err(),
             "{sql}"
@@ -211,7 +211,7 @@ fn native_typed_reductions_sql_outer_ranges_stop_before_unused_rolling_errors() 
         &format!("SELECT value FROM {rolling}"),
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+        fixture_uri,
     )
     .unwrap();
     let error = prepared
@@ -224,7 +224,7 @@ fn native_typed_reductions_sql_outer_ranges_stop_before_unused_rolling_errors() 
             &format!("SELECT absent FROM {rolling} LIMIT 0"),
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .is_err()
     );
@@ -302,7 +302,7 @@ fn native_typed_reductions_sql_grouped_projection_preserves_aliases_order_and_hi
             &statement,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .unwrap();
         let output = prepared
@@ -313,7 +313,7 @@ fn native_typed_reductions_sql_grouped_projection_preserves_aliases_order_and_hi
             &format!("{statement} LIMIT 0"),
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .unwrap()
         .collect_jsonl(&CancellationToken::default())
@@ -337,7 +337,7 @@ fn native_typed_reductions_sql_grouped_projection_preserves_aliases_order_and_hi
                 &format!("SELECT metric,SUM(value) AS total FROM '{source}' GROUP BY value{tail}"),
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                     .expect("explicit fixture allocation"),
-                |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+                fixture_uri,
             )
             .is_err(),
             "ungrouped fields must bind-fail even for empty output"
@@ -377,7 +377,7 @@ fn native_typed_reductions_sql_denies_invalid_empty_bindings_and_ambiguous_scope
                 &statement,
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                     .expect("explicit fixture allocation"),
-                |path| DatasetUri::new(path.path.to_string_lossy().into_owned())
+                fixture_uri
             )
             .is_err(),
             "{statement}"

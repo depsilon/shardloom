@@ -30,7 +30,6 @@ use shardloom_plan::sql_binder::{
     expr::parse_core_dtype_label, is_sql_agg_name as is_agg_name,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Metadata summary extracted from an AST-bound canonical plan before execution.
@@ -1152,7 +1151,7 @@ fn make_relation_leaf(reference: &str, quoted_path: bool) -> NativeResult<Parsed
         ));
     }
     Ok(ParsedRelationLeaf {
-        path: PathBuf::from(reference),
+        reference: reference.to_owned(),
         declared_identifier: !quoted_path && validate_sql_identifier(reference).is_ok(),
         memory_input: None,
     })

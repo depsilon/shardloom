@@ -280,6 +280,54 @@ the pinned Vortex reader. The correction and its tests live at the provider
 boundary. The review also records operator-level checks for seven changes
 inside the same binder, scan, join and aggregate owners.
 
+### What the Python plan retains before an action
+
+[SQL and DataFrame declarations](../../python/src/shardloom/_connected.py)
+hand the same native plan its sources. An ordinary scalar literal needs
+no schema constructor. A typed filter, projection, sort or limit loads
+the SQL renderer only if a stage actually needs SQL syntax. Explicit
+types and SQL fragments still use their existing binders.
+
+At composition the [input owner](../../shardloom-python/src/plan_inputs.rs)
+checks duplicate references, keeps each distinct leaf once and orders
+producers by reference. Unary stages borrow the same set. Combining two
+sets retains references to their leaf owners. Releasing a parent plan
+therefore releases its preparation without invalidating its children.
+A shared producer must have the same callable, fields and streaming
+setting. Memory inputs must refer to the same snapshot, even if their
+values happen to match.
+
+[Inspection and execution](../../shardloom-python/src/plan.rs) borrow
+those declarations directly. The old implementation built temporary maps
+from the parent graph at each step. A prepared operation, a live reader
+and completed rows have separate lifetimes. Each action still checks
+cancellation and its grant, admits producer state and opens fresh readers
+as required. A new memory grant can require a new preparation. Schema
+inspection cannot pull data from a producer.
+
+Source names stay exact through [SQL and typed binding](../../shardloom-cli/src/sql_relation_sources.rs)
+and [source resolution](../../shardloom-cli/src/public_relational_sources.rs).
+For example, a caller can register different rows under `memory://a` and
+`memory://a/`. File path comparison used to collapse them, causing a union
+to read the first input twice. File providers still check physical identity
+when opening an actual file. An ordinary unquoted SQL identifier still
+resolves against the declared names in its scope.
+
+Before opening a producer, the action checks explicit inputs against the
+bound leaves. An unused catalog entry is inert. An extra explicit input or
+a name claimed by an inline SQL expression fails admission. The [batch reader](../../shardloom-python/src/batch_input.rs)
+then reserves all reader slots and checks every schema under the action’s
+grant. This keeps a malformed second declaration from consuming a one-shot
+first input. A producer can still fail when it supplies actual data. Schema
+inspection holds the same schema credits without invoking a producer.
+
+The [ownership tests](../../python/tests/test_native_input_ownership_binding.py)
+combine the same input through two branches, drop the parents, inspect
+the schema and collect twice. Conflicting formats, schemas, snapshots,
+ranges and producers fail before intake. The [file checks](../../python/tests/test_native_analytical_workflows_binding.py)
+exercise typed and SQL stages against actual Parquet data. These checks
+establish which work occurs. They do not measure latency.
+
 ### One collection, one prepared action
 
 A directory or manifest is one declared input. The [source resolver](../../shardloom-cli/src/public_relational_sources.rs)

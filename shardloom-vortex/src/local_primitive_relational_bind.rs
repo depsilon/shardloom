@@ -8,9 +8,9 @@ use super::{
 };
 use crate::native_payload_schema::Scope as SchemaScope;
 use crate::relational_query::{
-    VortexRelationalAsOfJoin, VortexRelationalJoin, VortexRelationalJoinColumn,
-    VortexRelationalJoinKey, VortexRelationalJoinKind as JoinKind, VortexRelationalScan,
-    VortexRelationalSet, VortexRelationalSide as Side,
+    NATIVE_SOURCE_LIMIT, NATIVE_SOURCE_URI_BYTES, VortexRelationalAsOfJoin, VortexRelationalJoin,
+    VortexRelationalJoinColumn, VortexRelationalJoinKey, VortexRelationalJoinKind as JoinKind,
+    VortexRelationalScan, VortexRelationalSet, VortexRelationalSide as Side, is_memory_source_uri,
 };
 use shardloom_core::{PredicateExpr, StatValue};
 use vortex::array::dtype::PType;
@@ -73,6 +73,30 @@ pub(super) struct Binder<'a> {
     deferred: ReservedVec<Option<super::DeferredRelation>>,
     retained: ReservedVec<super::retained::Binding>,
     recursion: Option<retained::Scope>,
+}
+
+/// Check a declaration before opening any producer. Use the registration
+/// diagnostic for its input kind even when checking the URI in isolation.
+///
+/// # Errors
+/// Rejects missing names and non-memory references. The shared source limits
+/// apply independently to all formats. Registration also checks uniqueness
+/// and the execution state.
+pub fn validate_memory_source_uri(reference: &str, streaming: bool) -> Result<()> {
+    if !is_memory_source_uri(reference) {
+        return Err(invalid_memory_source(streaming));
+    }
+    Ok(())
+}
+
+fn invalid_memory_source(streaming: bool) -> shardloom_core::ShardLoomError {
+    if streaming {
+        super::batch_input::failed(
+            "streaming input requires a unique bounded memory URI before execution",
+        )
+    } else {
+        failed("memory source requires a unique bounded memory URI before execution")
+    }
 }
 
 pub(super) struct BoundSources {
@@ -266,16 +290,13 @@ impl<'a> Binder<'a> {
 
     fn accepts_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
         self.execution.is_none()
-            && self.source_count() < 128
-            && uri.as_str().len() <= 16_384
+            && self.source_count() < NATIVE_SOURCE_LIMIT
+            && uri.as_str().len() <= NATIVE_SOURCE_URI_BYTES
             && self.registered_input(uri).is_none()
     }
 
     fn accepts_memory_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
-        uri.as_str()
-            .strip_prefix("memory://")
-            .is_some_and(|name| !name.is_empty())
-            && self.accepts_source(uri)
+        is_memory_source_uri(uri.as_str()) && self.accepts_source(uri)
     }
 
     pub(super) fn register_memory_source(
@@ -284,9 +305,7 @@ impl<'a> Binder<'a> {
         build: impl FnOnce(&ResidentVortexSession) -> Result<ResidentMemorySource>,
     ) -> Result<()> {
         if !self.accepts_memory_source(&uri) {
-            return Err(failed(
-                "memory source requires a unique bounded memory URI before execution",
-            ));
+            return Err(invalid_memory_source(false));
         }
         self.charge(uri.as_str().len() * 8 + 4096)?;
         self.memory_sources.reserve_one()?;
@@ -326,9 +345,7 @@ impl<'a> Binder<'a> {
         build_schema: impl FnOnce(&ResidentVortexSession) -> Result<ResidentMemorySource>,
     ) -> Result<()> {
         if !self.accepts_memory_source(&uri) {
-            return Err(super::batch_input::failed(
-                "streaming input requires a unique bounded memory URI before execution",
-            ));
+            return Err(invalid_memory_source(true));
         }
         self.charge(uri.as_str().len() * 8 + 4096)?;
         self.batch_sources.reserve_one()?;
@@ -565,7 +582,7 @@ impl<'a> Binder<'a> {
         source: PreparedVortexSource,
     ) -> Result<()> {
         self.cancellation.check()?;
-        if uri.as_str().len() > 16_384 {
+        if uri.as_str().len() > NATIVE_SOURCE_URI_BYTES {
             return Err(failed("source URI exceeds 16384 bytes"));
         }
         if !source.same_session_owner(self.session) {
@@ -590,7 +607,7 @@ impl<'a> Binder<'a> {
 
     pub(super) fn source(&mut self, uri: &shardloom_core::DatasetUri) -> Result<usize> {
         self.cancellation.check()?;
-        if uri.as_str().len() > 16_384 {
+        if uri.as_str().len() > NATIVE_SOURCE_URI_BYTES {
             return Err(failed("source URI exceeds 16384 bytes"));
         }
         self.charge(uri.as_str().len() * 8)?;
