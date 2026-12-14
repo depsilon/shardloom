@@ -26,6 +26,40 @@ use vortex::{
     encodings::decimal_byte_parts::{DecimalByteParts, DecimalBytePartsArraySlotsExt as _},
 };
 
+/// Rebuild only a complete, mask-free integer leaf paid for by this grant.
+/// A record receiver adds its own schema credit to the immutable buffer.
+/// A join probe or a table projection has no separate record to admit here.
+pub(in crate::local_primitives) fn whole_integer(
+    source: &ArrayRef,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+    receiver: Option<&HostAllocatorRef>,
+) -> Option<(ArrayRef, u64)> {
+    use vortex::array::arrays::primitive::PrimitiveArrayExt;
+    if source.dtype() == dtype
+        && let DType::Primitive(ptype, _) = dtype
+        && ptype.is_int()
+        && let Some(leaf) = source.as_opt::<Primitive>()
+        && let validity @ (Validity::NonNullable | Validity::AllValid) =
+            PrimitiveArrayExt::validity(&leaf)
+        && let Some(buffer) = leaf.buffer_handle().as_host_opt()
+        && source.len().checked_mul(ptype.byte_width()) == Some(buffer.len())
+        && let Some(capacity) = crate::owned_buffers::whole_allocation(buffer, context.memory())
+    {
+        let buffer = match receiver {
+            Some(allocator) => {
+                crate::owned_buffers::retain_allocator_credit(buffer.clone(), allocator)?
+            }
+            None => buffer.clone(),
+        };
+        return Some((
+            PrimitiveArray::from_byte_buffer(buffer, *ptype, validity).into_array(),
+            capacity,
+        ));
+    }
+    None
+}
+
 pub(super) fn copy(
     source: &ArrayRef,
     rows: super::Rows<'_>,

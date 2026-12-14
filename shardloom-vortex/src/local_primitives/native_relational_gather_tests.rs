@@ -6,8 +6,11 @@ use crate::{
 };
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
-    arrays::{DictArray, StructArray, VarBinViewArray},
+    arrays::{
+        DictArray, Primitive, StructArray, VarBinViewArray, primitive::PrimitiveArrayExt as _,
+    },
     dtype::{FieldNames, Nullability, PType},
+    validity::Validity,
 };
 
 fn push(table: &mut Table, column: ArrayRef, context: &NativeExecutionContext<'_>) -> Result<()> {

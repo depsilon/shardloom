@@ -263,6 +263,31 @@ the first 32 integers and copying them cost the same capacity. Retaining
 31 would exceed the copy charge. The tests check both decisions and
 verify release when the final child drops on another thread.
 
+### Keeping a paid-for integer buffer across a record boundary
+
+A calculated window field can already occupy an entire Vortex integer
+buffer allocated by the current execution. Rebuilding that field row by
+row can exceed the grant during delivery. The [native payload owner](../../shardloom-vortex/src/local_primitives/native_payload_storage.rs)
+checks the same physical facts as a whole join probe and a window
+projection. The field must keep its exact type, cover the entire immutable
+host allocation and need no separate validity buffer. The
+[allocation proof](../../shardloom-vortex/src/owned_buffers.rs) checks
+capacity, live grant and any additional lifetime obligations.
+
+A record still admits its own schema. The [receiving allocator](../../shardloom-vortex/src/owned_buffers_credit.rs)
+attaches that credit to the returned buffer, so a surviving child or slice
+keeps both charges. This also prevents a later consumer from carrying
+the receiver's extra credit into another result. Producer-owned inputs,
+partial views, foreign allocations and masked values keep the checked
+copy. An explicit selection must still apply its own coordinates.
+
+The [ownership tests](../../shardloom-vortex/src/local_primitives/native_payload_integer_tests.rs)
+check all integer widths, pointer identity, exact reserved capacity,
+mixed fields and release after the last buffer slice. The
+[computed window test](../../shardloom-vortex/src/local_primitives/native_relational_window_partition_tests.rs)
+includes record delivery in its original grant. The producer release
+checks still apply to every batch.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests

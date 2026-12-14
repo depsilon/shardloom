@@ -11,10 +11,9 @@ use shardloom_core::Result;
 use std::ops::Range;
 use vortex::array::{
     ArrayRef, IntoArray as _, VortexSessionExecute as _,
-    arrays::{ChunkedArray, Primitive, PrimitiveArray, primitive::PrimitiveArrayExt},
+    arrays::{ChunkedArray, PrimitiveArray},
     dtype::DType,
     memory::HostMemorySessionExt as _,
-    validity::Validity,
 };
 
 #[cfg(test)]
@@ -252,7 +251,8 @@ impl SourceRange<'_> {
         let source = if let [segment] = self.segments {
             let source = logical_field_from_native_array(&segment.batch.array, name)?;
             if self.rows == (0..source.len())
-                && let Some((column, _)) = whole_integer(&source, dtype, context)
+                && let Some((column, _)) =
+                    native_payload::whole_integer(&source, dtype, context, None)
             {
                 return Ok(column);
             }
@@ -290,29 +290,4 @@ fn chunked_column<'a>(
     Ok(ChunkedArray::try_new(chunks, source_dtype)
         .map_err(vortex_error)?
         .into_array())
-}
-
-/// Caller proves complete identity. Keep only the independently charged
-/// integer buffer, never parent metadata, slices or a separate validity mask.
-pub(in crate::local_primitives) fn whole_integer(
-    source: &ArrayRef,
-    dtype: &DType,
-    context: &NativeExecutionContext<'_>,
-) -> Option<(ArrayRef, u64)> {
-    if source.dtype() == dtype
-        && let DType::Primitive(ptype, _) = dtype
-        && ptype.is_int()
-        && let Some(leaf) = source.as_opt::<Primitive>()
-        && let validity @ (Validity::NonNullable | Validity::AllValid) =
-            PrimitiveArrayExt::validity(&leaf)
-        && let Some(buffer) = leaf.buffer_handle().as_host_opt()
-        && source.len().checked_mul(ptype.byte_width()) == Some(buffer.len())
-        && let Some(capacity) = crate::owned_buffers::whole_allocation(buffer, context.memory())
-    {
-        return Some((
-            PrimitiveArray::from_byte_buffer(buffer.clone(), *ptype, validity).into_array(),
-            capacity,
-        ));
-    }
-    None
 }

@@ -16,6 +16,8 @@ use vortex::{
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "owned_buffers_credit.rs"]
 mod credit;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) use credit::retain_allocator_credit;
 
 /// Array builders that only hold owned buffers need the built-in Vortex
 /// validation kernels. Reuse their registry, never a session's mutable

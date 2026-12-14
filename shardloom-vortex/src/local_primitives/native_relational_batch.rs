@@ -33,7 +33,7 @@ mod dictionary_gather;
 
 #[path = "native_relational_gather.rs"]
 mod gather;
-pub(super) use gather::{Gather, whole_integer};
+pub(super) use gather::Gather;
 
 pub(super) fn failed(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(

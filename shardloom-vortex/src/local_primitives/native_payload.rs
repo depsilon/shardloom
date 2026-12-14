@@ -40,6 +40,7 @@ pub(super) use rows::{Positions, Rows, primitive_leaf};
 #[path = "native_payload_storage.rs"]
 mod storage;
 pub(super) use storage::decimal_key;
+pub(super) use storage::whole_integer;
 
 #[path = "native_payload_tensor.rs"]
 mod tensor;
@@ -70,6 +71,10 @@ mod decimal_tests;
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_storage_tests.rs"]
 mod storage_tests;
+
+#[cfg(all(test, feature = "vortex-write"))]
+#[path = "native_payload_integer_tests.rs"]
+mod integer_tests;
 
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_numeric_tests.rs"]
@@ -479,6 +484,18 @@ fn copy_leaf<const RETAIN: bool>(
     allocator: &HostAllocatorRef,
     execution: &mut vortex::array::ExecutionCtx,
 ) -> Result<ArrayRef> {
+    // Only a complete integer domain has no scalar work left.
+    // A source with extra lifetime obligations, a slice, a mask or a foreign
+    // allocation must still cross the ordinary checked copy boundary.
+    if RETAIN
+        && let Rows::All(len) = rows
+        && let Some(source) = &selected
+        && len == source.len()
+        && let Some((integer, _)) = whole_integer(source, dtype, context, Some(allocator))
+    {
+        context.check_cancelled()?;
+        return Ok(integer);
+    }
     // Selection precedes leaf canonicalization: hidden or unselected
     // strings never become an owned part of the returned payload.
     let selected = selected
