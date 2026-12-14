@@ -1,7 +1,7 @@
 //! Exact spilled right-match tracking and original-order outer completion.
 
 use super::{
-    Batch, Kind, NativeExecutionContext, Pairs, ReservedVec, Result, Spec, Table, failed,
+    Batch, NativeExecutionContext, Pairs, ReservedVec, Result, Spec, Table, failed,
     records::{DATA, Layout},
 };
 use crate::local_primitives::{
@@ -30,7 +30,7 @@ impl<'a> Matches<'a> {
         batch_rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
-        if !matches!(spec.kind, Kind::Right | Kind::Full) {
+        if !spec.tracks_build_matches() {
             return Ok(None);
         }
         let mut rows = ReservedVec::new(context.memory())?;

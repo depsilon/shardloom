@@ -317,7 +317,7 @@ fn navigation_only_gathers_nullable_neighbors_in_partition_order() {
                 #[cfg(debug_assertions)]
                 assert_eq!(
                     observation.finish().take_index_bytes,
-                    2 * source.len() as u64 * 8
+                    2 * source.len() as u64 * 2
                 );
             }
             Ok(())

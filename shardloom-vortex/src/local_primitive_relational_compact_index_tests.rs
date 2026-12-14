@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    local_primitives::{logical_field_from_native_array, native_relational_batch},
+    local_primitives::{logical_field_from_native_array, native_relational_batch, result_batch},
     resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
@@ -9,6 +9,8 @@ use vortex::{
     array::{
         IntoArray as _, VortexSessionExecute as _,
         arrays::{ConstantArray, ListViewArray, PrimitiveArray, StructArray},
+        dtype::Nullability,
+        memory::HostMemorySessionExt as _,
         validity::Validity,
     },
     session::VortexSession,
@@ -54,8 +56,8 @@ fn compact_local_selection_builds_an_empty_variant_record_for_every_position_wid
             let none = LocalSelection::from_predicate(input.len(), context, |_| Ok(false))?;
             for selected in [
                 none.select(&input, context)?,
-                select_compact(&input, &[], context)?,
-                select_wide(&input, &[], context)?,
+                view_rows(&input, Rows::Compact(&[]), context)?,
+                view_rows(&input, Rows::Positions(&[]), context)?,
             ] {
                 assert!(selected.is_empty());
                 assert_eq!(selected.dtype(), input.dtype());
@@ -266,7 +268,7 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
                 })?;
                 assert_eq!(position, rows.len());
                 if extent == 0 {
-                    let empty = select_compact(&input, &[], context)?;
+                    let empty = view_rows(&input, Rows::Compact(&[]), context)?;
                     assert_eq!(empty.dtype(), input.dtype());
                     assert_eq!(empty.len(), 0);
                 }

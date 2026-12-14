@@ -134,8 +134,8 @@ fn lazy_case_uses_only_gapped_coordinates_and_restores_nullable_condition_order(
                 let output = expr.evaluate(&input, context)?;
                 #[cfg(debug_assertions)]
                 {
-                    // Only the alternating case needs two compact takes and a
-                    // final source-order gather. Both single runs can be sliced.
+                    // Alternating branches take n positions in total, then restore
+                    // n more. Both operate on a source small enough for u16.
                     let gaps = flags
                         .windows(2)
                         .filter(|pair| (pair[0] == Some(true)) != (pair[1] == Some(true)))
@@ -143,7 +143,7 @@ fn lazy_case_uses_only_gapped_coordinates_and_restores_nullable_condition_order(
                     let work = work.finish();
                     assert_eq!(
                         work.take_index_bytes,
-                        if gaps > 1 { 10 * n as u64 } else { 0 },
+                        if gaps > 1 { 4 * n as u64 } else { 0 },
                         "{flags:?}"
                     );
                     if gaps <= 1 {
@@ -466,7 +466,8 @@ fn lazy_coalesce_concatenates_source_prefixes_and_can_still_restore_late_gaps() 
                         assert_eq!(
                             work.take_index_bytes,
                             if scattered {
-                                row_count as u64 * 8 + 3 * 2
+                                // One three-row take, then restore the twelve rows.
+                                (row_count as u64 + 3) * 2
                             } else {
                                 0
                             }
@@ -494,8 +495,10 @@ fn lazy_coalesce_concatenates_source_prefixes_and_can_still_restore_late_gaps() 
 }
 
 #[test]
-fn lazy_coalesce_restores_gaps_in_the_original_coordinate_width() {
-    for n in [65_536usize, 65_537] {
+fn lazy_coalesce_uses_the_source_extent_of_each_take_and_restoration() {
+    // The first two sizes straddle the width boundary for the concatenated
+    // branches. The original input crosses it only at the final size.
+    for n in [49_152usize, 49_153, 65_536, 65_537] {
         let first = PrimitiveArray::from_option_iter(
             (0..n).map(|i| (!i.is_multiple_of(3)).then_some(i as u64)),
         )
@@ -520,10 +523,14 @@ fn lazy_coalesce_restores_gaps_in_the_original_coordinate_width() {
                 let result = expr.evaluate(&input, context)?;
                 #[cfg(debug_assertions)]
                 {
-                    let index_width = if n <= 65_536 { 2 } else { 8 };
+                    let missing = n.div_ceil(3);
+                    let source_width = if n <= 65_536 { 2 } else { 8 };
+                    let restore_width = if n + missing <= 65_536 { 2 } else { 8 };
                     assert_eq!(
                         work.finish().take_index_bytes,
-                        (n * 8 + n.div_ceil(3) * index_width) as u64
+                        (n * restore_width + missing * source_width) as u64,
+                        "source {n}, concatenated {}",
+                        n + missing,
                     );
                 }
                 let mut execution = context.native_session().create_execution_ctx();

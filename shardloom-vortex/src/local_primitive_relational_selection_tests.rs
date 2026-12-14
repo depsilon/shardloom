@@ -1,7 +1,10 @@
 use super::*;
-use crate::local_primitives::native_local_selection::{project_selected_batch, select_wide};
 #[cfg(debug_assertions)]
 use crate::local_primitives::native_relational_batch::index_array;
+use crate::local_primitives::{
+    native_local_selection::{project_selected_batch, view_rows},
+    native_relational_order::Rows,
+};
 
 fn select_batch(
     input: &ArrayRef,
@@ -9,7 +12,7 @@ fn select_batch(
     rows: &[usize],
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let selected = select_wide(input, rows, context)?;
+    let selected = view_rows(input, Rows::Positions(rows), context)?;
     project_selected_batch(&selected, fields, context)
 }
 
@@ -227,7 +230,7 @@ fn set_alignment_keeps_nested_identity_until_a_parent_masks_a_child() {
                     } else {
                         cast_batch(&input, &fields, &fields, context)?
                     };
-                    assert_eq!(obs.finish().take_index_bytes, if hidden { 24 } else { 0 });
+                    assert_eq!(obs.finish().take_index_bytes, if hidden { 6 } else { 0 });
                     assert_eq!(input.dtype(), output.dtype());
                     for row in 0..input.len() {
                         assert_eq!(

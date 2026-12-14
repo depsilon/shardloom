@@ -2,8 +2,11 @@
 //! Strings remain borrowed native buffers until retained state needs a copy.
 
 use super::super::{
-    native_capacity::ReservedVec, native_payload, native_relational_batch,
-    native_relational_keys::KeyColumn, result_batch,
+    native_capacity::ReservedVec,
+    native_local_selection::Take,
+    native_payload, native_relational_batch,
+    native_relational_keys::{BatchIdentities, KeyColumn, KeyLookupCache},
+    result_batch,
 };
 use super::{Result, StatValue, Value, failed, vortex_error};
 use crate::resident_session::NativeExecutionContext;
@@ -193,6 +196,7 @@ fn resolve_field(
 }
 
 pub(in crate::local_primitives) struct NativeBatch {
+    pub(super) source_rows: usize,
     columns: Vec<ArrayRef>,
     context: ExecutionCtx,
     memory: LiveMemoryPool,
@@ -246,6 +250,7 @@ impl NativeBatch {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
+            source_rows: array.len(),
             columns: values,
             context: execution,
             memory: memory.clone(),
@@ -330,14 +335,9 @@ impl NativeBatch {
         };
         for (position, &column) in columns.iter().enumerate() {
             if native_payload::is_nested(self.column(column)?.dtype()) {
-                let indices =
-                    native_relational_batch::index_array(1, false, context, |_| Ok(Some(row)))?;
-                let selected = native_payload::take(
-                    &self.columns[column],
-                    &indices,
-                    self.columns[column].dtype(),
-                    context,
-                )?;
+                let array = &self.columns[column];
+                let selected =
+                    native_payload::take_range(array, row..row + 1, array.dtype(), context)?;
                 native
                     .as_mut()
                     .ok_or_else(|| failed("nested row storage absent"))?
@@ -379,6 +379,24 @@ impl NativeBatch {
         let value = self.value(column, row)?;
         let value = owned_scalar(value, self.columns[column].dtype(), &mut lease)?;
         Ok(OwnedScalar(Budgeted::new(value, lease)))
+    }
+
+    /// Any declined lookup (including a low-hit sample) must return all
+    /// optional credits before the exact index or its payload grows.
+    pub(in crate::local_primitives) fn with_key_cache<T>(
+        &mut self,
+        projection: Option<&[usize]>,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+        consume: impl FnOnce(&mut Self, Option<KeyLookupCache<'_>>) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(projection) = projection
+            && let Some(keys) = BatchIdentities::bind(&self.columns, projection, rows, context)?
+            && let Some(cache) = keys.cache(context)?
+        {
+            return consume(self, Some(cache));
+        }
+        consume(self, None)
     }
 
     pub(super) fn key(&mut self, columns: &[usize], row: usize) -> Result<Budgeted<String>> {
@@ -488,17 +506,13 @@ impl NativeBatch {
         if fields.len() != columns.len() {
             return Err(failed("native projection width changed"));
         }
-        let indices = native_relational_batch::index_array(rows, false, context, |index| {
-            Ok(Some(row(index)))
-        })?;
+        let selection = Take::generated(self.source_rows, rows, context, row)?;
         let mut arrays = ReservedVec::new(context.memory())?;
         arrays.reserve(columns.len())?;
         for ((_, dtype), &column) in fields.iter().zip(columns) {
+            let (array, indices) = selection.parts(&self.column(column)?, context)?;
             arrays.values.push(native_relational_batch::take_column(
-                &self.column(column)?,
-                &indices,
-                dtype,
-                context,
+                &array, indices, dtype, context,
             )?);
         }
         native_struct(fields, rows, arrays)

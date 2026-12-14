@@ -2,7 +2,7 @@
 
 use super::{
     ArrayRef, ChunkedArray, Expression, IntoArray, NativeExecutionContext, ReservedVec, Result,
-    Value, cast, failed, index_array, keys, parent_validity, vortex_error,
+    Value, cast, failed, keys, parent_validity, take_indices, vortex_error,
 };
 use crate::local_primitives::{
     native_local_selection::LocalSelection, native_payload, native_relational_batch::take_column,
@@ -14,7 +14,23 @@ impl Expression {
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<LocalSelection> {
+        self.filter_matches(input, context, false)
+    }
+
+    /// Existence still evaluates the full admitted expression. Even a late
+    /// error must propagate before we select only the first matching row.
+    pub(in crate::local_primitives) fn filter_matches(
+        &self,
+        input: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        first_only: bool,
+    ) -> Result<LocalSelection> {
         let mask = self.filter_mask(input, context)?;
+        if first_only {
+            context.check_cancelled()?;
+            let range = mask.first().map_or(0..0, |row| row..row + 1);
+            return Ok(LocalSelection::run(mask.len(), range));
+        }
         LocalSelection::from_mask(&mask, context)
     }
 
@@ -69,18 +85,21 @@ impl Expression {
             // Branches are in source order internally. Count preceding
             // true rows once instead of saving (branch, offset) per row.
             let mut accepted = 0;
-            Some(index_array(input.len(), false, context, |row| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                let index = if selected.get(accepted) == Some(row) {
-                    accepted += 1;
-                    accepted - 1
-                } else {
-                    selected.len() + (row - accepted)
-                };
-                Ok(Some(index))
-            })?)
+            Some(take_indices(
+                input.len(),
+                input.len(),
+                false,
+                context,
+                |row| {
+                    let index = if selected.get(accepted) == Some(row) {
+                        accepted += 1;
+                        accepted - 1
+                    } else {
+                        selected.len() + (row - accepted)
+                    };
+                    Ok(Some(index))
+                },
+            )?)
         };
         drop((selected, remaining));
         let (arrays, _ownership) = arrays.into_parts();
@@ -166,13 +185,16 @@ impl Expression {
         if positions.values.is_empty() {
             return take_column(&values, None, &self.dtype, context);
         }
-        let indices = index_array(input.len(), self.dtype.is_nullable(), context, |row| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let index = positions.values[row];
-            Ok((index != MISSING).then_some(index))
-        })?;
+        let indices = take_indices(
+            values.len(),
+            input.len(),
+            self.dtype.is_nullable(),
+            context,
+            |row| {
+                let index = positions.values[row];
+                Ok((index != MISSING).then_some(index))
+            },
+        )?;
         drop(positions);
         take_column(&values, &indices, &self.dtype, context)
     }

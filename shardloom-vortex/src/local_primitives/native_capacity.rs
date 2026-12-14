@@ -54,16 +54,38 @@ impl<T> ReservedVec<T> {
         count: usize,
         needed: impl FnOnce() -> Result<bool>,
     ) -> Result<Option<Self>> {
-        let capacity = if count == 0 {
-            0
-        } else {
-            Self::growth(0, count)?
-        };
-        let lease = memory.reserve(bytes::<T>(capacity)?)?;
+        let lease = Self::hold_initial(memory, count)?;
         if !needed()? {
             return Ok(None);
         }
-        Self::from_admitted(lease, capacity).map(Some)
+        Self::from_initial(lease, count).map(Some)
+    }
+
+    fn initial_capacity(count: usize) -> Result<usize> {
+        if count == 0 {
+            Ok(0)
+        } else {
+            Self::growth(0, count)
+        }
+    }
+
+    /// Required headroom takes priority over an optional cache, even if an
+    /// interval proof ultimately makes the allocation unnecessary.
+    pub(crate) fn hold_initial(memory: &LiveMemoryPool, count: usize) -> Result<MemoryLease> {
+        memory.reserve(bytes::<T>(Self::initial_capacity(count)?)?)
+    }
+
+    /// The actual bound can shrink once earlier inputs have been excluded.
+    pub(crate) fn from_initial(mut lease: MemoryLease, count: usize) -> Result<Self> {
+        let capacity = Self::initial_capacity(count)?;
+        let required = bytes::<T>(capacity)?;
+        if required > lease.bytes() {
+            return Err(failed());
+        }
+        if required != lease.bytes() {
+            lease.resize(required)?;
+        }
+        Self::from_admitted(lease, capacity)
     }
 
     fn from_admitted(lease: MemoryLease, capacity: usize) -> Result<Self> {
@@ -81,6 +103,19 @@ impl<T> ReservedVec<T> {
             .checked_mul(2)
             .ok_or_else(failed)?
             .max(needed))
+    }
+
+    /// Predict the retained credit of the ordinary next push before
+    /// choosing between range storage and the native selection bitmap.
+    #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+    pub(crate) fn bytes_after_push(&self) -> Result<u64> {
+        let current = self.values.capacity();
+        let capacity = if self.values.len() == current {
+            Self::growth(current, current.checked_add(1).ok_or_else(failed)?)?
+        } else {
+            current
+        };
+        bytes::<T>(capacity)
     }
 
     pub(crate) fn reserve_one(&mut self) -> Result<()> {

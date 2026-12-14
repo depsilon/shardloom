@@ -2,20 +2,25 @@
 
 use super::{
     native_capacity::ReservedVec,
-    native_relational_batch::{failed, mask_run, row_indices},
-    result_batch, vortex_error,
+    native_relational_batch::{failed, index_type, mask_run},
+    native_relational_order::Rows,
+    vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
+use shardloom_exec::live_memory::MemoryLease;
 use std::ops::Range;
 use vortex::array::{
     ArrayRef,
     arrays::StructArray,
-    dtype::{DType, FieldNames, Nullability, PType},
-    memory::HostMemorySessionExt as _,
+    dtype::{DType, FieldNames, PType},
     validity::Validity,
 };
 use vortex::mask::{AllOr, Mask};
+
+#[path = "local_primitive_relational_take.rs"]
+mod take;
+pub(super) use take::Take;
 
 enum Indices {
     Run(Range<usize>),
@@ -30,31 +35,145 @@ pub(super) struct LocalSelection {
     source_rows: usize,
 }
 
+/// Ordered candidates can reference prior accepted rows during exact key
+/// comparison. Keep a single run until a later accepted row proves a gap.
+pub(super) struct OrderedSelection {
+    source_rows: usize,
+    run: Range<usize>,
+    next: usize,
+    positions: Option<LocalSelection>,
+    admission: Option<MemoryLease>,
+}
+
+impl OrderedSelection {
+    fn new(source_rows: usize) -> Self {
+        Self {
+            source_rows,
+            run: 0..0,
+            next: 0,
+            positions: None,
+            admission: None,
+        }
+    }
+
+    /// Seal the worst possible coordinate credit before any optional key
+    /// cache or index mutation. A full or shifted run never allocates it.
+    pub(super) fn admitted(
+        source_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        context.check_cancelled()?;
+        let admission = Some(LocalSelection::hold(source_rows, source_rows, context)?);
+        Ok(Self {
+            admission,
+            ..Self::new(source_rows)
+        })
+    }
+
+    pub(super) fn rows(&self) -> Rows<'_> {
+        self.positions.as_ref().map_or_else(
+            || Rows::Range {
+                first: self.run.start,
+                len: self.run.len(),
+            },
+            LocalSelection::rows,
+        )
+    }
+
+    /// `remaining` includes this candidate, so rejected earlier rows need
+    /// no space. Do not alter pending coordinates on admission failure.
+    pub(super) fn append(
+        &mut self,
+        row: usize,
+        remaining: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        if row < self.next || row >= self.source_rows {
+            return Err(failed(
+                "selection positions must increase within the source batch",
+            ));
+        }
+        if let Some(positions) = &mut self.positions {
+            positions.push(row)?;
+        } else if self.next == 0 {
+            self.run = row..row + 1;
+        } else if row == self.next {
+            self.run.end = row + 1;
+        } else {
+            let capacity = self
+                .run
+                .len()
+                .checked_add(remaining)
+                .filter(|count| *count <= self.source_rows)
+                .ok_or_else(|| failed("selection exceeds its source extent"))?;
+            let mut positions = LocalSelection::with_capacity(
+                self.source_rows,
+                capacity,
+                self.admission.take(),
+                context,
+            )?;
+            for prior in self.run.clone() {
+                if prior.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                positions.push(prior)?;
+            }
+            positions.push(row)?;
+            self.positions = Some(positions);
+        }
+        self.next = row + 1;
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> LocalSelection {
+        self.positions
+            .unwrap_or_else(|| LocalSelection::run(self.source_rows, self.run))
+    }
+}
+
 impl LocalSelection {
     #[cfg(all(test, feature = "vortex-write"))]
     fn new(source_rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
-        Self::with_capacity(source_rows, source_rows, context)
+        Self::with_capacity(source_rows, source_rows, None, context)
+    }
+
+    fn compact(source_rows: usize) -> bool {
+        index_type(source_rows) == PType::U16
+    }
+
+    fn hold(
+        source_rows: usize,
+        count: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<MemoryLease> {
+        if Self::compact(source_rows) {
+            ReservedVec::<u16>::hold_initial(context.memory(), count)
+        } else {
+            ReservedVec::<usize>::hold_initial(context.memory(), count)
+        }
     }
 
     fn with_capacity(
         source_rows: usize,
         selected_rows: usize,
+        admission: Option<MemoryLease>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         context.check_cancelled()?;
+        let admission = match admission {
+            Some(held) => held,
+            None => Self::hold(source_rows, selected_rows, context)?,
+        };
         // Ordinal width depends on the original extent, never on density.
-        let rows = if source_rows <= usize::from(u16::MAX) + 1 {
-            let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(selected_rows)?;
+        let rows = if Self::compact(source_rows) {
+            let rows = ReservedVec::from_initial(admission, selected_rows)?;
             #[cfg(all(test, feature = "vortex-write"))]
             if source_rows != 0 {
                 super::selection_observation::owner(source_rows);
             }
             Indices::Compact(rows)
         } else {
-            let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(selected_rows)?;
-            Indices::Wide(rows)
+            Indices::Wide(ReservedVec::from_initial(admission, selected_rows)?)
         };
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
@@ -70,7 +189,7 @@ impl LocalSelection {
         })
     }
 
-    fn run(source_rows: usize, range: Range<usize>) -> Self {
+    pub(super) fn run(source_rows: usize, range: Range<usize>) -> Self {
         debug_assert!(range.end <= source_rows);
         let rows = if range.is_empty() {
             AllOr::None
@@ -129,54 +248,58 @@ impl LocalSelection {
         })
     }
 
-    /// A single run needs only its endpoints. The first gap establishes
-    /// an upper bound from the kept prefix and the unvisited candidates.
+    /// Consume no more than the current output batch. The index can remain
+    /// on a hot key for the next batch or stop after a semi/anti decision.
+    pub(super) fn from_increasing(
+        source_rows: usize,
+        limit: usize,
+        context: &NativeExecutionContext<'_>,
+        mut next: impl FnMut() -> Result<Option<usize>>,
+    ) -> Result<Self> {
+        let positions = std::iter::from_fn(|| next().transpose()).map(|row| row.map(Some));
+        Self::collect_ordered(source_rows, limit.min(source_rows), context, positions)
+    }
+
     fn from_ordered(
         source_rows: usize,
         candidates: usize,
         context: &NativeExecutionContext<'_>,
-        mut position: impl FnMut(usize) -> Result<Option<usize>>,
+        position: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<Self> {
+        Self::collect_ordered(
+            source_rows,
+            candidates,
+            context,
+            (0..candidates).map(position),
+        )
+    }
+
+    /// A single run needs only its endpoints. The first gap establishes
+    /// an upper bound from the kept prefix and the unvisited candidates.
+    fn collect_ordered(
+        source_rows: usize,
+        candidates: usize,
+        context: &NativeExecutionContext<'_>,
+        mut positions: impl Iterator<Item = Result<Option<usize>>>,
     ) -> Result<Self> {
         context.check_cancelled()?;
         if candidates > source_rows {
             return Err(failed("selection exceeds its source extent"));
         }
-        let mut start = 0;
-        let mut next = 0;
-        let mut mixed = None;
+        let mut selected = OrderedSelection::new(source_rows);
         for index in 0..candidates {
             if index.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            let Some(row) = position(index)? else {
-                continue;
+            let Some(position) = positions.next() else {
+                break;
             };
-            if row < next || row >= source_rows {
-                return Err(failed(
-                    "selection positions must increase within the source batch",
-                ));
+            if let Some(row) = position? {
+                selected.append(row, candidates - index, context)?;
             }
-            if next == 0 {
-                start = row;
-            } else if row != next && mixed.is_none() {
-                // Every previous kept row came from one earlier candidate.
-                let capacity = (next - start) + (candidates - index);
-                let mut positions = Self::with_capacity(source_rows, capacity, context)?;
-                for prior in start..next {
-                    if prior.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    positions.push(prior)?;
-                }
-                mixed = Some(positions);
-            }
-            if let Some(positions) = &mut mixed {
-                positions.push(row)?;
-            }
-            next = row + 1;
         }
         context.check_cancelled()?;
-        Ok(mixed.unwrap_or_else(|| Self::run(source_rows, start..next)))
+        Ok(selected.finish())
     }
 
     fn push(&mut self, row: usize) -> Result<()> {
@@ -198,46 +321,38 @@ impl LocalSelection {
         Self::run(source_rows, 0..source_rows)
     }
 
-    pub(super) fn len(&self) -> usize {
+    /// Selection owns any gapped index. Consumers can borrow its exact
+    /// width and source order without first widening it into another vector.
+    pub(super) fn rows(&self) -> Rows<'_> {
         match &self.rows {
-            AllOr::None => 0,
-            AllOr::All => self.source_rows,
-            AllOr::Some(Indices::Run(rows)) => rows.len(),
-            AllOr::Some(Indices::Compact(rows)) => rows.values.len(),
-            AllOr::Some(Indices::Wide(rows)) => rows.values.len(),
+            AllOr::None => Rows::all(0),
+            AllOr::All => Rows::all(self.source_rows),
+            AllOr::Some(Indices::Run(range)) => Rows::Range {
+                first: range.start,
+                len: range.len(),
+            },
+            AllOr::Some(Indices::Compact(rows)) => Rows::Compact(&rows.values),
+            AllOr::Some(Indices::Wide(rows)) => Rows::Positions(&rows.values),
         }
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.rows().len()
+    }
     pub(super) fn is_empty(&self) -> bool {
         self.len() == 0
     }
-
-    /// Return source coordinates, including when a later expression operates
-    /// only on the rows still missing after earlier operands.
     pub(super) fn get(&self, position: usize) -> Option<usize> {
-        match &self.rows {
-            AllOr::None => None,
-            AllOr::All => (position < self.source_rows).then_some(position),
-            AllOr::Some(Indices::Run(rows)) => {
-                (position < rows.len()).then(|| rows.start + position)
-            }
-            AllOr::Some(Indices::Compact(rows)) => {
-                rows.values.get(position).copied().map(usize::from)
-            }
-            AllOr::Some(Indices::Wide(rows)) => rows.values.get(position).copied(),
-        }
+        self.rows().get(position)
     }
-
     pub(super) fn iter(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
-        (0..self.len()).map(|index| self.get(index).expect("position within this selection"))
+        self.rows().iter()
     }
 
     pub(super) fn run_bounds(&self) -> Option<Range<usize>> {
-        match &self.rows {
-            AllOr::None => Some(0..0),
-            AllOr::All => Some(0..self.source_rows),
-            AllOr::Some(Indices::Run(rows)) => Some(rows.clone()),
-            AllOr::Some(Indices::Compact(_) | Indices::Wide(_)) => None,
+        match self.rows() {
+            Rows::Range { first, len } => Some(first..first + len),
+            Rows::Compact(_) | Rows::Positions(_) => None,
         }
     }
 
@@ -293,20 +408,7 @@ impl LocalSelection {
         range: Range<usize>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        context.check_cancelled()?;
-        debug_assert!(range.end <= self.len());
-        let slice = match &self.rows {
-            AllOr::None => 0..0,
-            AllOr::All => range,
-            AllOr::Some(Indices::Run(rows)) => rows.start + range.start..rows.start + range.end,
-            AllOr::Some(Indices::Compact(rows)) => {
-                return select_compact(array, &rows.values[range], context);
-            }
-            AllOr::Some(Indices::Wide(rows)) => {
-                return select_wide(array, &rows.values[range], context);
-            }
-        };
-        selected_range(array, slice, context)
+        view_rows(array, self.rows().slice(range), context)
     }
 
     pub(super) fn for_each_batch(
@@ -333,6 +435,16 @@ impl LocalSelection {
     }
 }
 
+/// Borrow a proven run or apply one batch-local selection at its original
+/// coordinate width. Every consumer still owns its result copy.
+pub(super) fn view_rows(
+    array: &ArrayRef,
+    rows: Rows<'_>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    Take::bind(array.len(), rows, context)?.apply(array, context)
+}
+
 fn selected_range(
     input: &ArrayRef,
     range: Range<usize>,
@@ -346,68 +458,6 @@ fn selected_range(
         return super::native_payload::empty_record(input.dtype(), context);
     }
     input.slice(range).map_err(vortex_error)
-}
-
-fn consecutive<T: Copy + Into<usize>>(
-    rows: &[T],
-    context: &NativeExecutionContext<'_>,
-) -> Result<Option<Range<usize>>> {
-    context.check_cancelled()?;
-    let start = rows.first().copied().map_or(0, Into::into);
-    let Some(end) = start.checked_add(rows.len()) else {
-        return Ok(None);
-    };
-    for (offset, row) in rows.iter().copied().enumerate() {
-        if offset.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if row.into() != start + offset {
-            return Ok(None);
-        }
-    }
-    Ok(Some(start..end))
-}
-
-pub(super) fn select_wide(
-    array: &ArrayRef,
-    rows: &[usize],
-    context: &NativeExecutionContext<'_>,
-) -> Result<ArrayRef> {
-    if let Some(range) = consecutive(rows, context)? {
-        return selected_range(array, range, context);
-    }
-    array
-        .take(row_indices(rows, context)?)
-        .map_err(vortex_error)
-}
-
-fn select_compact(
-    array: &ArrayRef,
-    rows: &[u16],
-    context: &NativeExecutionContext<'_>,
-) -> Result<ArrayRef> {
-    if let Some(range) = consecutive(rows, context)? {
-        return selected_range(array, range, context);
-    }
-    let dtype = DType::Primitive(PType::U16, Nullability::NonNullable);
-    let indices = result_batch::build_column(
-        &dtype,
-        rows.len(),
-        &context.native_session().host_allocator(),
-        |row| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            Ok(result_batch::Value::UInt(u64::from(rows[row])))
-        },
-    )?;
-    #[cfg(all(test, feature = "vortex-write"))]
-    super::selection_observation::take(rows.len());
-    #[cfg(all(test, debug_assertions))]
-    crate::local_primitives::native_relational_observation::record(|counts| {
-        counts.take_index_bytes += std::mem::size_of_val(rows) as u64;
-    });
-    array.take(indices).map_err(vortex_error)
 }
 
 pub(super) fn project_selected_batch(

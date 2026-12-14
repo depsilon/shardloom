@@ -201,6 +201,41 @@ fn source_range_validates_only_selected_floats_and_never_reorders_explicit_indic
                 );
                 assert_eq!(memory.snapshot().reserved_bytes, before);
             }
+            // These batches come from a larger, disordered permutation.
+            // The exact consecutive middle can use a range across segments.
+            for positions in [Rows::Positions(&[1, 2, 3, 4]), Rows::Compact(&[1, 2, 3, 4])] {
+                let ordered = table.gather_ordered(positions, context)?;
+                assert!(ordered.indices().is_none());
+                let selected = ordered.column("value", &dtype, context)?;
+                assert_eq!(
+                    selected.as_opt::<Primitive>().unwrap().as_slice::<f64>(),
+                    &[2.0, 3.0, 4.0, 5.0]
+                );
+            }
+            for (positions, expected) in [
+                ([1, 3, 2, 4], [2.0, 4.0, 3.0, 5.0]),
+                ([1, 2, 2, 4], [2.0, 3.0, 3.0, 5.0]),
+            ] {
+                let ordered = table.gather_ordered(Rows::Positions(&positions), context)?;
+                assert!(ordered.indices().is_some());
+                let selected = ordered.column("value", &dtype, context)?;
+                assert_eq!(
+                    selected.as_opt::<Primitive>().unwrap().as_slice::<f64>(),
+                    &expected
+                );
+            }
+            assert!(
+                table
+                    .gather(&[Some(1), None, Some(3)], true, context)?
+                    .indices()
+                    .is_some()
+            );
+            assert!(
+                table
+                    .gather(&[Some(1), Some(2)], false, context)?
+                    .indices()
+                    .is_none()
+            );
             let explicit = table
                 .gather(&[Some(3), Some(1), Some(3), Some(4)], false, context)?
                 .column("value", &dtype, context)?;

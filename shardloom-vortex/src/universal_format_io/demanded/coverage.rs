@@ -341,12 +341,7 @@ impl ColumnarReader {
         &mut self,
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<(ResidentMemorySource, u64)>> {
-        self.last_batch_filter_satisfaction = super::SourceFilterSatisfaction::default();
-        self.last_batch_selection = super::BatchRowSelection::Contiguous {
-            first_row: 0,
-            rows: 0,
-        };
+    ) -> Result<Option<super::OwnedSourceBatch>> {
         loop {
             context.check_cancelled()?;
             if let Some((index, _)) = &self.input {
@@ -359,11 +354,7 @@ impl ColumnarReader {
                 }
             }
             if let Some((source, first_row)) = self.next_covered(session, context)? {
-                self.last_batch_selection = super::BatchRowSelection::Contiguous {
-                    first_row,
-                    rows: source.row_count() as u64,
-                };
-                return Ok(Some((source, first_row)));
+                return Ok(Some(super::OwnedSourceBatch::contiguous(source, first_row)));
             }
             if let Some(active) = &mut self.active {
                 if active.staged.is_some() && self.coverage.is_some() {
@@ -371,10 +362,8 @@ impl ColumnarReader {
                         "staged payload cannot publish complete column coverage",
                     ));
                 }
-                if let Some((batch, first_row, selection)) =
-                    active.next(&mut self.sizing, context)?
-                {
-                    self.last_batch_selection = selection;
+                if let Some((batch, selection)) = active.next(&mut self.sizing, context)? {
+                    let first_row = selection.first_row();
                     if let Some(staged) = active.staged.as_mut() {
                         let rows = batch.num_rows();
                         self.rows = self
@@ -389,7 +378,6 @@ impl ColumnarReader {
                             .served_rows
                             .checked_add(rows as u64)
                             .ok_or_else(|| failed("served source rows overflow"))?;
-                        self.last_batch_filter_satisfaction = staged.filter_satisfaction;
                         let payload_source = ResidentMemorySource::from_local_arrow_with_ownership(
                             session,
                             batch,
@@ -398,7 +386,11 @@ impl ColumnarReader {
                         )?;
                         let source =
                             staged.compose_batch(&payload_source, rows, session, context)?;
-                        return Ok(Some((source, first_row)));
+                        return Ok(Some(super::OwnedSourceBatch {
+                            source,
+                            selection,
+                            filter_status: staged.filter_satisfaction,
+                        }));
                     }
                     let rows = batch.num_rows();
                     self.rows = self
@@ -420,7 +412,11 @@ impl ColumnarReader {
                     } else {
                         self.accept_decoded(batch, first_row, session, context)?
                     };
-                    return Ok(Some((source, first_row)));
+                    return Ok(Some(super::OwnedSourceBatch {
+                        source,
+                        selection,
+                        filter_status: super::SourceFilterSatisfaction::default(),
+                    }));
                 }
                 self.active.take();
             }
@@ -504,7 +500,7 @@ impl ColumnarReader {
                     .ok_or_else(|| failed("key filter decoded rows overflow"))?;
                 self.key_filter_rows_selected = self
                     .key_filter_rows_selected
-                    .checked_add(stage1.survivors)
+                    .checked_add(stage1.positions.count())
                     .ok_or_else(|| failed("key filter selected rows overflow"))?;
                 self.early_filter_groups_evaluated += 1;
                 if self.early_filter_groups_evaluated >= 2
@@ -514,7 +510,7 @@ impl ColumnarReader {
                 {
                     self.early_filter_disabled = true;
                 }
-                if stage1.survivors == 0 {
+                if stage1.positions.count() == 0 {
                     self.decoded_groups += 1;
                     self.payload_columns_skipped_row_groups = self
                         .payload_columns_skipped_row_groups

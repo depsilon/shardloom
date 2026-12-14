@@ -116,6 +116,9 @@ mod lazy_layout_metadata_tests;
 mod mixed_distinct_partial;
 #[cfg(feature = "vortex-local-primitives")]
 mod mixed_distinct_workers;
+#[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
+#[path = "local_primitives/native_bitpacked.rs"]
+mod native_bitpacked;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_capacity.rs"]
 pub(crate) mod native_capacity;
@@ -13651,26 +13654,17 @@ fn bitpacked_kernel_input_from_vortex_array(
 ) -> Result<Option<VortexReaderGeneratedEncodedKernelInput>> {
     use vortex::array::dtype::PType;
     use vortex::array::validity::Validity;
-    use vortex::encodings::fastlanes::BitPackedArrayExt as _;
 
     let Some(bitpacked_array) = array.as_opt::<vortex::encodings::fastlanes::BitPacked>() else {
         return Ok(None);
     };
-    if !bitpacked_array.packed().is_on_host() {
+    let Some(bit_width) = native_bitpacked::global_width(&bitpacked_array) else {
         return Ok(None);
-    }
+    };
     match bitpacked_array.validity().map_err(vortex_error)? {
         Validity::NonNullable | Validity::AllValid => {}
         Validity::AllInvalid | Validity::Array(_) => return Ok(None),
     }
-    if bitpacked_array.patches().is_some() {
-        return Ok(None);
-    }
-    let vortex::encodings::fastlanes::BitWidthsView::Global(bit_width) =
-        bitpacked_array.bit_widths()
-    else {
-        return Ok(None);
-    };
 
     let values = match array.dtype() {
         vortex::array::dtype::DType::Primitive(PType::U8, _) => {
@@ -13724,26 +13718,11 @@ fn collect_bitpacked_unsigned_values<T>(
 where
     T: vortex::encodings::fastlanes::unpack_iter::BitPacked + Copy + Into<u64>,
 {
-    use lending_iterator::prelude::LendingIterator as _;
-    use vortex::encodings::fastlanes::BitPackedArrayExt as _;
-
-    let mut scratch = [std::mem::MaybeUninit::uninit(); 1024];
-    let mut chunks = bitpacked_array
-        .unpacked_chunks::<T>(&mut scratch)
-        .map_err(vortex_error)?;
     let mut values = Vec::with_capacity(bitpacked_array.as_ref().len());
-    if let Some(initial) = chunks.initial() {
-        values.extend(initial.iter().copied().map(Into::into));
-    }
-    {
-        let mut full_chunks = chunks.full_chunks();
-        while let Some(chunk) = full_chunks.next() {
-            values.extend(chunk.iter().copied().map(Into::into));
-        }
-    }
-    if let Some(trailer) = chunks.trailer() {
-        values.extend(trailer.iter().copied().map(Into::into));
-    }
+    native_bitpacked::visit::<T>(bitpacked_array, |chunk| {
+        values.extend(chunk.iter().copied().map(Into::into));
+        Ok(())
+    })?;
     Ok(values)
 }
 

@@ -15,6 +15,10 @@ const MIN_ROWS: usize = 512;
 const SAMPLE_ROWS: usize = 256;
 const MIN_SAMPLE_HITS: usize = 32;
 
+pub(super) fn candidate(rows: usize, columns: usize) -> bool {
+    (1..=2).contains(&columns) && rows >= MIN_ROWS
+}
+
 #[derive(Clone, Copy)]
 struct Entry {
     exact: [u128; 2],
@@ -38,7 +42,8 @@ impl<'a> Cache<'a> {
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>> {
         cancellation.check()?;
-        if !(1..=2).contains(&keys.len()) || keys[0].len() < MIN_ROWS || !keys.iter().all(eligible)
+        if !candidate(keys.first().map_or(0, KeyColumn::len), keys.len())
+            || !keys.iter().all(eligible)
         {
             return Ok(None);
         }
@@ -46,12 +51,12 @@ impl<'a> Cache<'a> {
             return Err(failed("inline key cache domains changed row count"));
         }
         let required = bytes::<Entry>(SLOTS)?;
-        let snapshot = memory.snapshot();
-        if required > snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes) / 16 {
+        if !super::has_headroom(memory, required) {
             return Ok(None);
         }
-        let mut entries = ReservedVec::new(memory)?;
-        entries.reserve(SLOTS)?;
+        let Some(mut entries) = ReservedVec::try_with_capacity(memory, SLOTS)? else {
+            return Ok(None);
+        };
         entries.values.resize(SLOTS, VACANT);
         let mut cache = Self { keys, entries };
         let mut hits = 0;
@@ -131,7 +136,7 @@ fn eligible(key: &KeyColumn) -> bool {
         // A dictionary code domain is not a raw value identity. Its existing
         // single-column directory remains authoritative; composite dictionaries
         // retain exact ordinary lookup, including late invalid-code failures.
-        KeyColumn::Variable(values) => values.codes.is_none() && values.values.views().is_some(),
+        KeyColumn::Variable(values) => values.codes.is_none(),
         _ => false,
     }
 }
@@ -158,11 +163,15 @@ fn identity(key: &KeyColumn, row: usize) -> Result<Option<u128>> {
                 // This marker cannot alias empty or embedded-NUL text/binary.
                 return Ok(Some(1_u128 << 31));
             }
-            let view = &values
-                .values
-                .views()
-                .ok_or_else(|| failed("inline key cache requires native views"))?
-                .views()[row];
+            let Some(views) = values.values.views() else {
+                // Borrow offset-backed text and binary without allocating a
+                // view array. Use Vortex's identical length + inline bytes.
+                let bytes = values.values.borrowed_bytes(row)?;
+                return Ok((bytes.len() <= 12).then(|| {
+                    vortex::array::arrays::varbinview::BinaryView::new_inlined(bytes).as_u128()
+                }));
+            };
+            let view = &views.views()[row];
             if !view.is_inlined() {
                 return Ok(None);
             }

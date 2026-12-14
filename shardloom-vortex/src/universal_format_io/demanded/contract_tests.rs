@@ -187,6 +187,112 @@ fn worker_execution_scope_shares_policy_merges_delta_and_preserves_chrysalis_cov
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[test]
+fn fragmented_filter_storage_follows_source_rows_and_releases_before_reuse() {
+    use shardloom_core::{ComparisonOp, StatValue};
+    // Multiple adaptive key windows end inside a byte. A range per
+    // survivor would need over a quarter of a MiB for this one group.
+    const GROUP: usize = 32_771;
+    let fixture =
+        ParquetFixture::with_keys("alternating", GROUP, GROUP, |row| i64::from(row % 2 == 1));
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    session
+        .with_native_execution_context(&token, |ctx| {
+            let source = LocalColumnarSource::admit(&fixture.path, "parquet", &memory, &token)?;
+            let prepared = source.prepare(
+                &SourceDemand {
+                    projection: ProjectionRequest::Columns(vec![ColumnRef::new("v")?]),
+                    ..SourceDemand::default()
+                },
+                &session,
+                &token,
+            )?;
+            let matches = PredicateExpr::Compare {
+                column: ColumnRef::new("k")?,
+                op: ComparisonOp::Eq,
+                value: StatValue::Int64(1),
+            };
+            let group = prepared.row_groups[0];
+            let file = prepared.source.parquet_file(group.file);
+            let plan = early_filter::plan(
+                &prepared,
+                file,
+                group.rows,
+                None,
+                Some(&matches),
+                &[],
+                false,
+                ctx.float_policy(),
+            )
+            .expect("infallible payload with a predicate-only key");
+            let mut reader =
+                prepared.open_row_group_range(0..1, Some(matches.clone()), false, true, ctx)?;
+            reader.input = Some((
+                group.file,
+                ctx.local_source_reader(Arc::clone(file.identity), Arc::clone(&reader.metrics))?,
+            ));
+            let reserved = memory.snapshot().reserved_bytes;
+            let staged = early_filter::run_stage1(&mut reader, plan, group, &session, ctx)?;
+            assert_eq!(staged.positions.count(), (GROUP / 2) as u64);
+            let kept = memory.snapshot().reserved_bytes - reserved;
+            // Bound the live group mask plus the small list of key windows.
+            assert!(
+                kept <= (GROUP.div_ceil(8) + 4096) as u64,
+                "{kept} retained bytes for {GROUP} source rows"
+            );
+            drop(staged);
+            assert_eq!(memory.snapshot().reserved_bytes, reserved);
+            drop(reader);
+
+            let mut reader =
+                prepared.open_row_group_range(0..1, Some(matches), false, true, ctx)?;
+            let mut next = 1;
+            let mut exec = ctx.native_session().create_execution_ctx();
+            while let Some(OwnedSourceBatch {
+                source: batch,
+                selection,
+                ..
+            }) = reader.next_native_batch(&session, ctx)?
+            {
+                let array = batch.batch_array(ctx)?;
+                assert_eq!(selection.first_row(), next as u64);
+                assert_eq!(
+                    selection.positions(),
+                    (next as u64..)
+                        .step_by(2)
+                        .take(array.len())
+                        .collect::<Vec<_>>()
+                );
+                let values = crate::local_primitives::logical_field_from_native_array(array, "v")?;
+                for row in 0..array.len() {
+                    assert_eq!(
+                        values
+                            .execute_scalar(row, &mut exec)
+                            .unwrap()
+                            .as_utf8()
+                            .value()
+                            .unwrap()
+                            .as_str(),
+                        format!("row-{next:06}-{}", "x".repeat(32))
+                    );
+                    next += 2;
+                }
+            }
+            assert_eq!(next, GROUP);
+            let report = reader.report()?;
+            assert_eq!(report.key_filter_rows_decoded, GROUP as u64);
+            assert_eq!(report.payload_rows_decoded, (GROUP / 2) as u64);
+            assert_eq!(report.selected_chunk_bytes_read, report.data_read_bytes);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[test]
 fn early_filter_keeps_original_positions_and_reads_only_surviving_parquet_groups() {
     use shardloom_core::{ComparisonOp, StatValue};
     // The range at 8191..8194 crosses a key batch boundary. The middle
@@ -245,16 +351,17 @@ fn early_filter_keeps_original_positions_and_reads_only_surviving_parquet_groups
             let mut positions = Vec::new();
             let mut keys = Vec::new();
             let mut exec = ctx.native_session().create_execution_ctx();
-            while let Some((batch, selection, satisfaction)) =
-                reader.next_native_with_selection(&session, ctx)?
+            while let Some(OwnedSourceBatch {
+                source: batch,
+                selection,
+                filter_status: satisfaction,
+            }) = reader.next_native_batch(&session, ctx)?
             {
                 assert!(satisfaction.mandatory_predicate_satisfied);
                 let array = batch.batch_array(ctx)?;
-                let BatchRowSelection::Sparse { ranges, rows } = selection else {
-                    panic!("lost sparse coordinates")
-                };
-                assert_eq!(rows, array.len() as u64);
-                positions.extend(ranges.iter().cloned().flatten());
+                let indices = selection.positions();
+                assert_eq!(indices.len(), array.len());
+                positions.extend(indices);
                 let key = crate::local_primitives::logical_field_from_native_array(array, "k")?;
                 let payload = crate::local_primitives::logical_field_from_native_array(array, "v")?;
                 for i in 0..array.len() {
@@ -430,16 +537,16 @@ fn sparse_selection_preserves_chrysalis_integrity_and_zero_survivors() {
             )?;
             let mut exec = ctx.native_session().create_execution_ctx();
             let mut keys = Vec::new();
-            while let Some((batch, selection, satisfaction)) =
-                reader.next_native_with_selection(&session, ctx)?
+            while let Some(OwnedSourceBatch {
+                source: batch,
+                selection,
+                filter_status: satisfaction,
+            }) = reader.next_native_batch(&session, ctx)?
             {
                 assert!(satisfaction.mandatory_predicate_satisfied);
-                let BatchRowSelection::Sparse { ranges, .. } = selection else {
-                    panic!("expected original sparse positions")
-                };
                 let arr = batch.batch_array(ctx)?;
                 let key = crate::local_primitives::logical_field_from_native_array(arr, "k")?;
-                let indices = ranges.iter().cloned().flatten().collect::<Vec<_>>();
+                let indices = selection.positions();
                 assert_eq!(indices.len(), arr.len());
                 for (i, position) in indices.into_iter().enumerate() {
                     let k = key

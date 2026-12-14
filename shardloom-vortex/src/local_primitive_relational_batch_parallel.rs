@@ -3,14 +3,13 @@
 //! The operator, worker admission and scheduling are shared with native scans.
 
 use super::super::{PreparedMemoryProjection, ranges, scan};
-use super::{
-    Consumption, Execution, OwnedSourceBatch, Source, SourceState, checked_add, failed,
-    verify_released,
-};
+use super::{Consumption, Execution, Source, SourceState, checked_add, failed, verify_released};
 use crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter;
 use crate::native_work_sizing::{Owner, Rows};
 use crate::resident_session::{NativeExecutionContext, ResidentVortexSession};
-use crate::universal_format_io::demanded::{ColumnarReadReport, PreparedColumnarSource};
+use crate::universal_format_io::demanded::{
+    ColumnarReadReport, OwnedSourceBatch, PreparedColumnarSource,
+};
 use crate::vortex_ingest::ArrowCopyReasons;
 use shardloom_core::{PredicateExpr, Result};
 use std::{ops::Range, sync::Arc};
@@ -195,15 +194,8 @@ impl RowGroups {
             false,
             context,
         )?;
-        while let Some((source, selection, satisfaction)) =
-            reader.next_native_with_selection(&self.session, context)?
-        {
-            consume(OwnedSourceBatch {
-                source,
-                transport_bounds: false,
-                first_row: selection.first_row(),
-                filter_status: satisfaction,
-            })?;
+        while let Some(batch) = reader.next_native_batch(&self.session, context)? {
+            consume(batch)?;
         }
         reader.report()
     }
@@ -278,17 +270,12 @@ pub(super) fn run_streaming_ranges(
             })?;
             let OwnedSourceBatch {
                 source,
-                transport_bounds,
-                first_row,
+                selection,
                 filter_status,
             } = batch;
-            if first_row < min_first_row {
-                return Err(failed(
-                    "parallel range stream violated monotonic source row coordinates",
-                ));
-            }
-            min_first_row = first_row;
-            execution.validate_input(declaration, &source, transport_bounds)?;
+            selection.advance(source.row_count(), &mut min_first_row)?;
+            drop(selection);
+            execution.validate_input(declaration, &source, false)?;
             let released = source.batch_release_witness()?;
             execution.record_input(&source, context)?;
             let result = consume(filter_status, source.batch_array(context)?);

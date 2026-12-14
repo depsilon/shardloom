@@ -9,6 +9,41 @@ use vortex::array::{
 };
 
 #[test]
+fn bound_gather_compact_payload_coordinates_never_expand_and_preserve_error_order() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let positions =
+                PrimitiveArray::from_option_iter([Some(65535_u16), None, Some(0), Some(65535)])
+                    .into_array();
+            let selection = Positions::payload(Some(&positions), 65536, true, context)?;
+            assert!(matches!(selection, Positions::Native(_)));
+            assert_eq!(
+                selection.rows().iter().collect::<Vec<_>>(),
+                [Some(65535), None, Some(0), Some(65535)]
+            );
+            let identity = PrimitiveArray::from_iter([0_u16, 1, 2]).into_array();
+            assert!(matches!(
+                Positions::payload(Some(&identity), 3, false, context)?,
+                Positions::All(3)
+            ));
+            for (len, message) in [
+                (65535, "index exceeds native input"),
+                (65536, "requires a nullable output"),
+            ] {
+                let error = Positions::payload(Some(&positions), len, false, context)
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains(message), "{error}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn missing_payload_defaults_need_no_position_per_parent_or_child() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();

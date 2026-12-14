@@ -3,7 +3,7 @@
 use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, Table, failed, index_array, take_column},
+    native_relational_batch::{Batch, Table, failed, take_column, take_indices},
     native_relational_expression::Expression,
     native_relational_index::RowIndex,
     native_relational_set::{RowSet, SharedRef},
@@ -76,7 +76,8 @@ impl<'a> Join<'a> {
             spec: SharedRef::Borrowed(spec),
             right: Table::new(memory)?,
             index: RowIndex::new(memory)?,
-            matched: matches!(spec.kind, Kind::Right | Kind::Full)
+            matched: spec
+                .tracks_build_matches()
                 .then(|| MatchedRows::new(memory))
                 .transpose()?,
             build_finished: false,
@@ -446,6 +447,10 @@ impl Spec {
             .is_none_or(|retained| retained[index])
     }
 
+    fn tracks_build_matches(&self) -> bool {
+        matches!(self.kind, Kind::Right | Kind::Full)
+    }
+
     fn keep_unpaired_left(&self, matched: bool) -> bool {
         match self.kind {
             Kind::LeftSemi => matched,
@@ -692,7 +697,7 @@ impl Pairs {
         }
         let rows = self.len();
         let prefix = self.probe_prefix == Some(rows);
-        index_array(rows, nullable, context, |row| {
+        take_indices(source_rows, rows, nullable, context, |row| {
             Ok(if prefix {
                 Some(row)
             } else {

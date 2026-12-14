@@ -172,6 +172,31 @@ still reserve it under the same memory policy. Predicate-only consumers
 keep the bounds without requesting a Bloom filter. Scan decisions and
 post-validation index probes remain separate observations.
 
+### Keeping candidate coordinates through an ON predicate
+
+A negative source filter can rule a row out. A surviving probe still
+needs an exact key comparison and any remaining `ON` expression before
+it can mark a matched row. Both the resident index and the ordered
+run owner now pass the same [candidate batch](../../shardloom-vortex/src/local_primitives/native_relational_join_condition.rs)
+to the native predicate evaluator. It receives only the fields bound
+by the condition. A right-only test needs no repeated left indices.
+
+A run of source positions is an interval. Gaps retain their original
+16-bit or machine-width coordinates until a consumer actually requests
+a gather. [Stored runs](../../shardloom-vortex/src/local_primitives/native_relational_join_lookup.rs)
+pack exact matches across blocks and keep global match positions only
+for right or full outer delivery. An accepted local position still maps
+back to its own build row, including repeated keys and hash collisions.
+
+Semi and anti joins evaluate the entire current expression batch before
+stopping on a match. This keeps a late invalid cast observable and leaves
+later candidate batches untouched. A NULL condition never matches.
+The [native checks](../../shardloom-vortex/src/local_primitives/native_relational_join_condition_tests.rs)
+cover that boundary and an alternating predicate under a small grant.
+The [public checks](../../python/tests/native_join_selection_cases.py)
+compare results, schema and source field demand through five interfaces
+on Vortex, Arrow IPC and Parquet.
+
 ### Applying field demand to Arrow IPC files
 
 The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)
@@ -371,6 +396,36 @@ read prove when coverage becomes available. The
 [public matrix](../../python/tests/native_adaptive_resource_cases.py)
 checks nullable keys and payloads on all five surfaces.
 
+### Sharing physical positions across decoder windows
+
+The [source reader](../../shardloom-vortex/src/universal_format_io/demanded.rs)
+delivers the native source, its original row coordinates and the exact
+filters already satisfied together. A reader cannot replace the coordinates
+or filter evidence of a previous batch. A serial reader and an ordered
+worker handoff check the row count and advance past the last selected
+position. An overlap is an error even when the second batch starts later
+than the first. A ranked input that needs consecutive rows rejects gaps.
+
+For a key-first read, the [selection](../../shardloom-vortex/src/universal_format_io/demanded/selection.rs)
+uses the Vortex bitmap directly for a single mixed key window covering a group.
+Across multiple windows it merges adjacent runs. When the next reservation
+for ranges would cost at least one bit per input row, it carries the runs
+into a charged bitmap and copies subsequent masks at their original bit
+offsets. An empty mask still advances the source position. The Parquet
+decoder receives the same coordinates. Batches borrow portions of the
+selection through their last consumer. A predicate-only key needs one
+survivor count across the group and no retained key fragments.
+
+[Window boundary checks](../../shardloom-vortex/src/universal_format_io/demanded/selection_tests.rs)
+cover run and bitmap ownership, unaligned slices, denied memory, missing
+keys, overflow and overlapping reads. The [stored-file test](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests.rs)
+selects every other row in a group of 32,771. The original range list and
+staged keys held 524,736 bytes. The new check allows 4,097 bytes for the
+bitmap plus 4,096 for descriptors. It verifies every selected text value
+and physical position and the release of the credit. This limit covers
+the retained selection at the handoff. Page decoding, transient allocation
+overlap and the payload have their own resource checks.
+
 ### Accounting for rank keys and winning payload together
 
 A bounded sort can inspect one projection to choose positions and reopen
@@ -470,6 +525,40 @@ share column validation and ownership across contiguous and reordered output.
 A bounded top-k still keeps its winners. Nothing here asserts global order
 across source generations or authorizes early group retirement.
 
+### Reusing exact keys during duplicate selection
+
+An ordinary DataFrame `distinct()` can enter the [relational unary
+selector](../../shardloom-vortex/src/local_primitive_unary_select.rs).
+First and last row retention and duplicate masks use the same selector.
+A SQL group or a union has a different equality contract. All of them
+can reuse the same [batch key cache](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+while retaining their own exact comparison.
+
+The [key reader](../../shardloom-vortex/src/local_primitives/native_relational_borrowed_keys.rs)
+can borrow integers, booleans, nulls and short text or binary values
+from views or offsets. A dictionary position stays local to its
+immutable input batch. Different positions can name the same value.
+A cache miss still builds the selector's exact key and checks the index.
+Only the resulting entry can serve a repeat. Each hit updates the last
+ordinal and count and applies the requested payload or mask policy.
+
+The prepared files store both a grouping number and a text dictionary
+position in Vortex bit-packed blocks. For resident, unpatched integer
+blocks of one width from one to eight bits, the [Vortex block iterator](../../shardloom-vortex/src/local_primitives/native_bitpacked.rs)
+can supply a one-byte identity per row. It preserves validity and sliced
+coordinates without expanding dictionary values. Mixed widths, wider
+values and patched blocks keep ordinary scalar observation. A failed
+sample releases temporary memory before the exact index grows. Neither
+a sample nor a hash match supplies a result.
+
+Predicates, source-order limits, explicit spill and precomputed keys
+keep their existing observation order. [Selector checks](../../shardloom-vortex/src/local_primitive_relational_unary_key_tests.rs)
+cover all keep policies, signed zero, dictionary changes and output
+ownership. [Encoded controls](../../shardloom-vortex/src/local_primitive_relational_unary_packed_tests.rs)
+cover sliced blocks, aliases, low memory, cancellation, late invalid
+codes and a stored Vortex request. These checks measure avoided key
+construction. The December 14 timing pass predates this change.
+
 ### Keeping window output in source order
 
 A resident window computes in partition order and returns rows in input
@@ -534,6 +623,35 @@ The [tests](../../shardloom-vortex/src/local_primitives/native_payload_missing_t
 exercise narrow grants, real holes, late failures and cancelled visits.
 They also check hidden nonfinite elements, stable output ownership and
 the separate fixed-size expansion limit.
+
+### Keeping selected coordinates through the output copy
+
+A request may use the same rows for several columns. The [native take](../../shardloom-vortex/src/local_primitive_relational_take.rs)
+records the source extent, proves a consecutive run or builds a single
+checked gather. A slice borrows the source until the ordinary result
+owner has copied the selected values. Original order, repeated positions
+and missing values still matter. A three-row output can refer to the
+last row of a million-row input.
+
+The [truth mask](../../shardloom-vortex/src/native_mask.rs) used by the
+source reader also serves the [expression evaluator](../../shardloom-vortex/src/local_primitives/native_relational_expression.rs).
+Both can keep a valid Boolean buffer and apply nulls or an earlier
+selection during a single credited pass.
+
+The [coordinate builder](../../shardloom-vortex/src/local_primitives/native_relational_batch.rs)
+uses 16-bit physical positions through 65,536 source rows and 64-bit
+positions above that boundary. Logical ordinals, list lengths and offsets
+keep their declared widths. Numeric, text dictionary and nested gathers
+read the same admitted [host positions](../../shardloom-vortex/src/local_primitives/native_payload_rows.rs)
+without expanding them into a second index. Deferred positions still
+require validation before reading source values.
+
+[Native controls](../../shardloom-vortex/src/local_primitives/native_relational_position_tests.rs)
+check byte counts, values and ownership across the width boundary and
+a streamed result split into three deliveries. The [Parquet control](../../shardloom-vortex/src/universal_format_io/demanded/early_filter_tests.rs)
+pairs two batches of selected keys with three different payload boundaries.
+A complete sequence of staged keys needs no identity index. A mask with
+gaps still needs exact survivor coordinates.
 
 ## History and limits of the evidence
 

@@ -8,6 +8,10 @@ mod fault_tests;
 #[path = "local_primitive_relational_batch_unary_pressure_tests.rs"]
 mod pressure_tests;
 
+#[cfg(debug_assertions)]
+#[path = "local_primitive_relational_unary_key_tests.rs"]
+mod key_tests;
+
 #[path = "local_primitive_relational_unary_membership_tests.rs"]
 pub(in crate::local_primitives) mod membership_tests;
 use crate::query_primitive::{

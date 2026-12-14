@@ -46,7 +46,9 @@ mod parquet_decoder;
 use parquet_decoder::Decoder;
 mod orc;
 mod ranked;
+mod selection;
 pub(crate) use ranked::Ranking;
+use selection::BatchRowSelection;
 mod source;
 mod statistics;
 #[cfg(test)]
@@ -342,11 +344,7 @@ impl PreparedColumnarSource {
             residual_present,
             early_filter_disabled: false,
             early_filter_groups_evaluated: 0,
-            last_batch_selection: BatchRowSelection::Contiguous {
-                first_row: 0,
-                rows: 0,
-            },
-            last_batch_filter_satisfaction: SourceFilterSatisfaction::default(),
+            next_position: 0,
         })
     }
 
@@ -464,24 +462,21 @@ pub struct ColumnarReadReport {
     pub adaptive_decode: shardloom_exec::adaptive_work::AdaptiveWorkReport,
 }
 
-/// Exact physical row coordinates covered by a delivered columnar batch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum BatchRowSelection {
-    Contiguous {
-        first_row: u64,
-        rows: u64,
-    },
-    Sparse {
-        ranges: Arc<[std::ops::Range<u64>]>,
-        rows: u64,
-    },
+/// Ownership, original coordinates and validated filters travel together
+/// through both the local reader and an ordered row-group handoff.
+pub(crate) struct OwnedSourceBatch {
+    pub(crate) source: ResidentMemorySource,
+    pub(crate) selection: BatchRowSelection,
+    pub(crate) filter_status: SourceFilterSatisfaction,
 }
 
-impl BatchRowSelection {
-    pub(crate) fn first_row(&self) -> u64 {
-        match self {
-            Self::Contiguous { first_row, .. } => *first_row,
-            Self::Sparse { ranges, .. } => ranges.first().map_or(0, |range| range.start),
+impl OwnedSourceBatch {
+    fn contiguous(source: ResidentMemorySource, first: u64) -> Self {
+        let selection = BatchRowSelection::contiguous(first, source.row_count());
+        Self {
+            source,
+            selection,
+            filter_status: SourceFilterSatisfaction::default(),
         }
     }
 }
@@ -522,18 +517,13 @@ pub(crate) struct ColumnarReader {
     residual_present: bool,
     early_filter_disabled: bool,
     early_filter_groups_evaluated: usize,
-    last_batch_selection: BatchRowSelection,
-    last_batch_filter_satisfaction: SourceFilterSatisfaction,
+    next_position: u64,
 }
 
 struct WrappedAlignment {
     target: generic::schema::Projected,
     file_index: usize,
 }
-
-// One owner follows the original group coordinates from key filtering to
-// the last decoded payload batch. Never duplicate the backing vector.
-type GroupRanges = shardloom_exec::live_memory::Budgeted<Vec<std::ops::Range<usize>>>;
 
 impl ColumnarReader {
     /// Consume private reader output before it can escape or be replaced by a
@@ -544,8 +534,8 @@ impl ColumnarReader {
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<ResidentMemorySource>> {
-        self.next_native_located(session, context)
-            .map(|next| next.map(|(source, _)| source))
+        self.next_native_batch(session, context)
+            .map(|next| next.map(|batch| batch.source))
     }
 
     pub(crate) fn next_native_located(
@@ -553,22 +543,16 @@ impl ColumnarReader {
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(ResidentMemorySource, u64)>> {
-        self.next_native_with_selection(session, context)
-            .map(|next| next.map(|(source, selection, _)| (source, selection.first_row())))
+        self.next_native_batch(session, context)?
+            .map(|batch| Ok((batch.source, batch.selection.contiguous_first()?)))
+            .transpose()
     }
 
-    pub(crate) fn next_native_with_selection(
+    pub(crate) fn next_native_batch(
         &mut self,
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<
-        Option<(
-            ResidentMemorySource,
-            BatchRowSelection,
-            SourceFilterSatisfaction,
-        )>,
-    > {
-        self.last_batch_filter_satisfaction = SourceFilterSatisfaction::default();
+    ) -> Result<Option<OwnedSourceBatch>> {
         if self.empty_short_circuit {
             self.prepared
                 .source
@@ -585,40 +569,27 @@ impl ColumnarReader {
             }
             return Ok(None);
         }
-        if self.is_parquet_native_path() {
-            return self.next_parquet_native(session, context).map(|next| {
-                next.map(|(source, _)| {
-                    (
-                        source,
-                        self.last_batch_selection.clone(),
-                        self.last_batch_filter_satisfaction,
-                    )
-                })
-            });
-        }
-        self.next(context)?
-            .map(|(batch, first_row)| {
-                let rows = batch.num_rows() as u64;
-                let (batch, owner) = batch.into_parts();
-                let result = ResidentMemorySource::from_local_arrow_with_ownership(
-                    session,
-                    batch,
-                    context,
-                    crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
-                )
-                .map(|source| {
-                    let selection = BatchRowSelection::Contiguous { first_row, rows };
-                    self.last_batch_selection = selection.clone();
-                    (source, selection, SourceFilterSatisfaction::default())
-                });
+        let next =
+            if self.other.is_some() {
+                let Some((owned, first)) = self.next(context)? else {
+                    return Ok(None);
+                };
+                let (batch, owner) = owned.into_parts();
+                let source=ResidentMemorySource::from_local_arrow_with_ownership(
+                session,batch,context,
+                crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
+            )?;
                 drop(owner);
-                result
-            })
-            .transpose()
-    }
-
-    fn is_parquet_native_path(&self) -> bool {
-        self.other.is_none()
+                Some(OwnedSourceBatch::contiguous(source, first))
+            } else {
+                self.next_parquet_native(session, context)?
+            };
+        if let Some(batch) = &next {
+            batch
+                .selection
+                .advance(batch.source.row_count(), &mut self.next_position)?;
+        }
+        Ok(next)
     }
 
     fn next(

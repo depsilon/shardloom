@@ -2,9 +2,12 @@
 //! references to matched source values. Only new group payloads escape.
 
 use super::{
+    native_local_selection::view_rows,
     native_numeric_owner::NativeNumericOwner,
-    native_relational_batch::{Batch, failed, index_array, row_indices, take_batch, take_column},
+    native_payload::CopyPolicy,
+    native_relational_batch::{Batch, copy_batch, failed, index_array, take_column},
     native_relational_keys::{Cell, KeyColumn, KeyLookupCache, VariableDomain},
+    native_relational_order::Rows as Positions,
     native_relational_set::IndexedBatch,
     vortex_error,
 };
@@ -37,7 +40,7 @@ pub(super) trait Rows {
     fn gather(
         &self,
         fields: &[(String, DType)],
-        rows: &[usize],
+        rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef>;
     fn variable_dict_epoch(&self) -> Option<(&VariableDomain, &Mask, &NativeNumericOwner, bool)> {
@@ -73,10 +76,17 @@ impl Rows for Batch {
     fn gather(
         &self,
         fields: &[(String, DType)],
-        rows: &[usize],
+        rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        take_batch(&self.array, fields, rows, context)
+        copy_batch(
+            &view_rows(&self.array, rows, context)?,
+            fields,
+            None,
+            CopyPolicy::ValidateValues,
+            &[],
+            context,
+        )
     }
     fn variable_dict_epoch(&self) -> Option<(&VariableDomain, &Mask, &NativeNumericOwner, bool)> {
         self.variable_dict_epoch()
@@ -119,7 +129,7 @@ impl Rows for IndexedBatch<'_> {
     fn gather(
         &self,
         fields: &[(String, DType)],
-        rows: &[usize],
+        rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         self.batch().gather(fields, rows, context)
@@ -199,18 +209,21 @@ where
     fn gather(
         &self,
         fields: &[(String, DType)],
-        rows: &[usize],
+        rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         let ordinals = index_array(rows.len(), false, context, |row| {
-            Ok(Some((self.group_at)(rows[row])?.0))
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            Ok(Some((self.group_at)(rows.at(row))?.0))
         })?;
-        let selection = row_indices(rows, context)?;
+        let values = view_rows(self.measure_column, rows, context)?;
         let value_dtype = fields
             .get(1)
             .map(|(_, dtype)| dtype)
             .ok_or_else(|| failed("distinct measure output schema is incomplete"))?;
-        let column = take_column(self.measure_column, &selection, value_dtype, context)?;
+        let column = take_column(&values, None, value_dtype, context)?;
         StructArray::try_new(
             FieldNames::from(["group", "value"]),
             vec![ordinals, column],

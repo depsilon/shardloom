@@ -26,9 +26,10 @@ impl Ordinals<'_> {
 pub(in crate::local_primitives) enum Rows<'a> {
     Range { first: usize, len: usize },
     Positions(&'a [usize]),
+    Compact(&'a [u16]),
 }
 
-impl Rows<'_> {
+impl<'a> Rows<'a> {
     pub(in crate::local_primitives) fn all(len: usize) -> Self {
         Self::Range { first: 0, len }
     }
@@ -37,6 +38,7 @@ impl Rows<'_> {
         match self {
             Self::Range { len, .. } => len,
             Self::Positions(rows) => rows.len(),
+            Self::Compact(rows) => rows.len(),
         }
     }
 
@@ -48,6 +50,7 @@ impl Rows<'_> {
                 len: range.len(),
             },
             Self::Positions(rows) => Self::Positions(&rows[range]),
+            Self::Compact(rows) => Self::Compact(&rows[range]),
         }
     }
 
@@ -55,7 +58,12 @@ impl Rows<'_> {
         match self {
             Self::Range { first, len } => (position < len).then(|| first + position),
             Self::Positions(rows) => rows.get(position).copied(),
+            Self::Compact(rows) => rows.get(position).copied().map(usize::from),
         }
+    }
+
+    pub(in crate::local_primitives) fn iter(self) -> impl ExactSizeIterator<Item = usize> + 'a {
+        (0..self.len()).map(move |index| self.at(index))
     }
 
     pub(in crate::local_primitives) fn at(self, position: usize) -> usize {
@@ -78,7 +86,7 @@ pub(in crate::local_primitives) fn order_source<'a>(
     let mut outcome = ExistingOrder::UnprovenDomain;
     let ordinals = ReservedVec::with_capacity_if(context.memory(), count, || {
         outcome = classify_order(
-            (0..count).map(|position| input.at(position)),
+            input.iter(),
             context.cancellation(),
             validate_domain()?,
             &mut compare,

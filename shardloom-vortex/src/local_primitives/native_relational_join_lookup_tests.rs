@@ -126,6 +126,8 @@ fn ordered_join_hash_collisions_still_compare_exact_keys_and_pack_across_blocks(
             let mut observed = Vec::new();
             while range.start < range.end {
                 let candidates = search.candidates(&left, 0, &mut range, 5, context)?;
+                // Inner delivery never needs positions for later unmatched output.
+                assert_eq!(candidates.positions.values.capacity(), 0);
                 assert_eq!(
                     candidates.table.rows(),
                     (expected.len() - observed.len()).min(5)
@@ -148,6 +150,25 @@ fn ordered_join_hash_collisions_still_compare_exact_keys_and_pack_across_blocks(
             }
             assert_eq!(observed, expected);
             assert!(search.blocks > 3);
+            drop(search);
+
+            let mut full = spec.clone();
+            full.kind = Kind::Full;
+            let mut search = Search::new(&stored, &full);
+            let mut range = search.range(&left, 0, context)?;
+            let positions = (0..41_u32)
+                .filter(|row| key(*row).is_some())
+                .enumerate()
+                .filter(|(_, row)| key(*row) == Some(42))
+                .map(|(offset, _)| range.start + offset as u64)
+                .collect::<Vec<_>>();
+            let mut retained = vec![];
+            while range.start < range.end {
+                let matches = search.candidates(&left, 0, &mut range, 5, context)?;
+                assert_eq!(matches.positions.values.len(), matches.table.rows());
+                retained.extend_from_slice(&matches.positions.values);
+            }
+            assert_eq!(retained, positions);
             drop(search);
             stored.finish(context)?;
             assert!(state.finish()?.owned_cleanup_completed);

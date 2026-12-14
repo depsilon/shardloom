@@ -3,9 +3,11 @@
 use super::super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, Table, index_array, take_column},
+    native_local_selection::Take,
+    native_relational_batch::{Batch, Table, take_column},
     native_relational_index::RowIndex,
     native_relational_join::Spec,
+    native_relational_order::Rows,
     vortex_error,
 };
 use super::{Metrics, Node, NodeKind, PipelineKind, PreparedVortexRelational, ScanSource};
@@ -434,20 +436,19 @@ fn gather(
         return Ok(());
     }
     context.check_cancelled()?;
-    let indices = index_array(selected.len(), false, context, |row| {
-        Ok(Some(selected[row]))
-    })?;
+    let selection = Take::bind(outer.len(), Rows::Positions(selected), context)?;
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(spec.fields.len())?;
     for (index, ((_, name), (_, dtype))) in spec.columns.iter().zip(&spec.fields).enumerate() {
         context.check_cancelled()?;
-        let source = logical_field_from_native_array(outer, name)?;
+        let (source, indices) =
+            selection.parts(&logical_field_from_native_array(outer, name)?, context)?;
         if spec.retains(index) {
             columns
                 .values
-                .push(take_column(&source, &indices, dtype, context)?);
+                .push(take_column(&source, indices, dtype, context)?);
         } else {
-            super::super::native_payload::validate_selection(&source, &indices, dtype, context)?;
+            super::super::native_payload::validate_selection(&source, indices, dtype, context)?;
         }
     }
     let (columns, _ownership) = columns.into_parts();

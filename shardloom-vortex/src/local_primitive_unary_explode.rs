@@ -1,6 +1,9 @@
 //! Expand native list coordinates in source order without an expanded row table.
 
-use super::super::native_relational_batch::{index_array, take_column};
+use super::super::{
+    native_local_selection::Take,
+    native_relational_batch::{take_column, take_indices},
+};
 use super::{
     BATCH_ROWS, BoundUnary, DType, NativeBatch, NativeExecutionContext, ReservedVec, Result,
     UnaryOutput, VortexQueryPrimitiveRequest, failed, vortex_error,
@@ -216,7 +219,7 @@ fn emit(
 ) -> Result<()> {
     let rows = selected.values.len();
     output.emit_native(rows, context, || {
-        let parent = index_array(rows, false, context, |row| Ok(Some(selected.values[row].0)))?;
+        let mut parent = None;
         let mut execution = context.native_session().create_execution_ctx();
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(plan.columns.len())?;
@@ -224,21 +227,33 @@ fn emit(
             context.check_cancelled()?;
             let array = match column {
                 Column::Scalar(source) => {
-                    take_column(&batch.column(*source)?, &parent, dtype, context)?
+                    if parent.is_none() {
+                        parent = Some(Take::generated(batch.source_rows, rows, context, |row| {
+                            selected.values[row].0
+                        })?);
+                    }
+                    let (column, indices) = parent
+                        .as_ref()
+                        .expect("scalar parent selection")
+                        .parts(&batch.column(*source)?, context)?;
+                    take_column(&column, indices, dtype, context)?
                 }
                 Column::List { .. } => {
                     let list = lists[index]
                         .as_ref()
                         .ok_or_else(|| failed("native list is absent"))?;
-                    let indices = index_array(rows, dtype.is_nullable(), context, |row| {
-                        if row.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
-                        let (source, element) = selected.values[row];
-                        Ok(list
-                            .coordinates(source, &mut execution)?
-                            .map(|(start, _)| start + element))
-                    })?;
+                    let indices = take_indices(
+                        list.elements.len(),
+                        rows,
+                        dtype.is_nullable(),
+                        context,
+                        |row| {
+                            let (source, element) = selected.values[row];
+                            Ok(list
+                                .coordinates(source, &mut execution)?
+                                .map(|(start, _)| start + element))
+                        },
+                    )?;
                     take_column(&list.elements, &indices, dtype, context)?
                 }
             };

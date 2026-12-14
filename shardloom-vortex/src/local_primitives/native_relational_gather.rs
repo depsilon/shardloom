@@ -2,9 +2,9 @@
 //! borrows its segments. A permutation or a nullable mapping owns indices.
 
 use super::{
-    NativeNumericOwner, ReservedVec, Segment, Table, failed, float16_promotion, index_array,
+    NativeNumericOwner, ReservedVec, Segment, Table, consecutive_start, failed, float16_promotion,
     logical_field_from_native_array, native_payload, result_batch, select_column,
-    take_column_with_policy, vortex_error,
+    take_column_with_policy, take_indices, vortex_error,
 };
 use crate::{
     local_primitives::native_relational_order::Rows, resident_session::NativeExecutionContext,
@@ -68,6 +68,13 @@ impl Table {
         ordinal: impl Fn(usize) -> Option<usize>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Gather<'_>> {
+        if !nullable
+            && count != 0
+            && let Some(first) = consecutive_start(count, context, &ordinal)?
+            && let Some(end) = first.checked_add(count)
+        {
+            return self.source_range(first..end);
+        }
         let mut segments = ReservedVec::new(context.memory())?;
         segments.reserve(count)?;
         for row in (0..count).filter_map(&ordinal) {
@@ -86,7 +93,7 @@ impl Table {
                 .checked_add(self.segments.values[segment].batch.array.len())
                 .ok_or_else(|| failed("gather offset overflow"))?;
         }
-        let indices = index_array(count, nullable, context, |position| {
+        let indices = take_indices(end, count, nullable, context, |position| {
             ordinal(position)
                 .map(|row| {
                     let (segment, local) = self.locate(row)?;

@@ -229,6 +229,84 @@ def check_wrapped_probe(test):
                     test.assertEqual(work["aggregate_rows"], sum(row["hits"] for row in expected))
 
 
+def check_residual_join(test):
+    """An ON filter sees candidate rows before an outer join adds missing rows."""
+    import shardloom as sl
+
+    pa, relation, column = test.pa, test.native.Relation, test.native.Expression.column
+    probes = [
+        (10, 2, 7), (11, 1, 3), (12, 2, 9), (13, 8, 5), (14, None, 8),
+        (15, 4, None), (16, 3, 1), (17, 2, 5),
+    ]
+    builds = [
+        (20, 2, 8, False), (21, 1, 7, None), (22, 2, None, False),
+        (23, 1, 4, False), (24, 2, 11, False), (25, 2, 12, True),
+        (26, 4, 9, False), (27, None, 9, False), (28, 2, 6, False),
+        (29, 3, 0, False), (30, 5, 7, False),
+    ]
+    left_schema = pa.schema([("id", pa.int64()), ("k", pa.int64()), ("amount", pa.int64()),
+                             ("unused_left", pa.int64())])
+    right_schema = pa.schema([("id", pa.int64()), ("k", pa.int64()), ("threshold", pa.int64()),
+                              ("skip", pa.bool_()), ("unused_right", pa.int64())])
+    left_data = pa.Table.from_pylist(
+        [dict(id=i, k=k, amount=n, unused_left=-i) for i, k, n in probes], schema=left_schema,
+    )
+    right_data = pa.Table.from_pylist(
+        [dict(id=i, k=k, threshold=n, skip=s, unused_right=-i) for i, k, n, s in builds],
+        schema=right_schema,
+    )
+    matches = {i: [j for j, key, threshold, skip in builds
+                   if k is not None and key == k and value is not None and threshold is not None
+                   and value < threshold and skip is False]
+               for i, k, value in probes}
+    matched = {j for group in matches.values() for j in group}
+    condition = "f.k=d.k AND f.amount<d.threshold AND NOT d.skip"
+    residual = (column("left.amount") < column("right.threshold")) & ~column("right.skip")
+    with tempfile.TemporaryDirectory() as root, \
+            sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        for suffix in ("vortex", "parquet", "arrow"):
+            left, right = (Path(root) / f"{side}.{suffix}" for side in ("fact", "dimension"))
+            _write(test, left, left_data)
+            _write(test, right, right_data)
+            for kind in ("full", "semi", "anti"):
+                with test.subTest(suffix=suffix, kind=kind):
+                    columns = [("left", "id", "left_id")]
+                    selectors, order = ["f.id AS left_id"], ["left_id"]
+                    if kind == "full":
+                        columns.append(("right", "id", "right_id"))
+                        selectors.append("d.id AS right_id")
+                        order.append("right_id")
+                        expected = [dict(left_id=i, right_id=j) for i, group in matches.items()
+                                    for j in group or [None]]
+                        expected += [dict(left_id=None, right_id=j) for j, *_ in builds if j not in matched]
+                    else:
+                        expected = [dict(left_id=i) for i, group in matches.items() if bool(group) == (kind == "semi")]
+                    typed_kind = {"semi": "left_semi", "anti": "left_anti"}.get(kind, kind)
+                    frame = (ctx.read(left).join(ctx.read(right), condition=condition, how=kind)
+                             .select(*selectors).sort(*order, nulls="last"))
+                    typed = (relation.scan(str(left)).join(
+                        relation.scan(str(right)), [("k", "k")], columns, kind=typed_kind, condition=residual,
+                    ).sort([(name, False, "last") for name in order]))
+                    sql_kind = typed_kind.replace("_", " ").upper()
+                    sql = (f"SELECT {','.join(selectors)} FROM '{left}' AS f {sql_kind} JOIN '{right}' AS d "
+                           f"ON {condition} ORDER BY " + ",".join(f"{name} NULLS LAST" for name in order))
+
+                    def check(get):
+                        expected_right = {"k", "threshold", "skip"}
+                        if kind == "full":
+                            expected_right.add("id")
+                        if suffix == "vortex":
+                            scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                            test.assertCountEqual([set(s["projected_columns"]) for s in scans],
+                                                  [{"id", "k", "amount"}, expected_right])
+                        else:
+                            test.assertEqual(int(get("native_source_demand_projected_columns")), 3 + len(expected_right))
+
+                    for result in test.all_surfaces(frame, typed, sql, report_check=check):
+                        test.assertEqual(result.schema, pa.schema([(name, pa.int64()) for name in order]))
+                        test.assertEqual(result.to_pylist(), expected)
+
+
 def check_surfaces(test):
     import shardloom as sl
     relation = test.native.Relation

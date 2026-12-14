@@ -6,7 +6,7 @@ use crate::local_primitives::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload::{self, CopyPolicy},
-    native_relational_batch::{index_array, row_indices},
+    native_relational_batch::take_indices,
     vortex_error,
 };
 use std::ops::Range;
@@ -55,7 +55,7 @@ impl Permutation {
         {
             end += 1;
         }
-        let indices = index_array(end - begin, false, context, |row| {
+        let indices = take_indices(block.len(), end - begin, false, context, |row| {
             self.ordered.values[begin + row]
                 .0
                 .map(|row| {
@@ -154,7 +154,15 @@ impl<const N: usize> Lookup<'_, '_, N> {
             .into_array();
         let restore = permutation
             .as_ref()
-            .map(|order| row_indices(&order.restore.values, context))
+            .map(|order| {
+                take_indices(
+                    chunked.len(),
+                    order.restore.values.len(),
+                    false,
+                    context,
+                    |i| Ok(Some(order.restore.values[i])),
+                )
+            })
             .transpose()?;
         let output = native_payload::take(&chunked, restore.as_ref(), dtype, context)?;
         drop((chunked, ownership));

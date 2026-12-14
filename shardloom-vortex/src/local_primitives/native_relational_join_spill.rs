@@ -1,11 +1,12 @@
 //! Explicit native join pressure strategy using the shared stable run machinery.
 
 use super::{
-    ArrayRef, Batch, DType, Kind, NativeExecutionContext, Pairs, ReservedVec, Result, Side, Spec,
-    Table, failed,
+    ArrayRef, Batch, DType, NativeExecutionContext, Pairs, ReservedVec, Result, Side, Spec, Table,
+    failed,
 };
 use crate::local_primitives::{
     native_payload,
+    native_relational_order::Rows,
     native_relational_spill::{Ordering, State, StoredOrder},
 };
 
@@ -63,8 +64,6 @@ pub(in crate::local_primitives) fn run(
     let mut matches = outer::Matches::new(spec, &layout, spill, batch_rows, context)?;
     let empty = Table::new(context.memory())?;
     let mut pairs = Pairs::new(batch_rows, context.memory())?;
-    let mut rights = ReservedVec::new(context.memory())?;
-    rights.reserve(batch_rows)?;
     // The shared join builder compacts values. This final native copy also ties
     // the public parent-schema credit to every independently retained child.
     let mut delivered = |array: ArrayRef| consume(native_payload::detach(&array, context)?);
@@ -81,20 +80,18 @@ pub(in crate::local_primitives) fn run(
                     break;
                 }
                 add(&mut report.candidate_rows, candidates.table.rows() as u64)?;
-                rights.values.clear();
-                rights.values.extend(0..candidates.table.rows());
                 let selected = spec.select_candidates(
                     &left.array,
                     &candidates.table,
                     row,
-                    &rights.values,
+                    Rows::all(candidates.table.rows()),
                     context,
                 )?;
-                matched |= !selected.values.is_empty();
+                matched |= !selected.is_empty();
                 if matched && spec.short_circuit() {
                     break;
                 }
-                for &candidate in &selected.values {
+                for candidate in selected.iter() {
                     if let Some(matches) = &mut matches {
                         matches.push(candidates.positions.values[candidate], context)?;
                     }
@@ -126,7 +123,7 @@ pub(in crate::local_primitives) fn run(
         context.check_cancelled()
     })?;
     report.lookup_blocks = search.blocks;
-    drop((search, rights, pairs, empty));
+    drop((search, pairs, empty));
     if let Some(matches) = matches {
         report.match_records = matches.records;
         outer::finish(
