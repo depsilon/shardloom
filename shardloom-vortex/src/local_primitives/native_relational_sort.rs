@@ -1,4 +1,4 @@
-//! Stable native sorting retains source payload and orders reserved ordinals.
+//! Stable native sorting retains payloads and carries the proven row order.
 
 #[cfg(test)]
 #[path = "native_relational_sort_tests.rs"]
@@ -17,8 +17,9 @@ mod output;
 use super::{
     native_capacity::ReservedVec,
     native_payload::CopyPolicy,
-    native_relational_batch::{Batch, Table, failed},
-    native_relational_order, vortex_error,
+    native_relational_batch::{Batch, Gather, Table, failed},
+    native_relational_order::{self, Ordinals, Rows},
+    vortex_error,
 };
 #[cfg(test)]
 use crate::relational_query::VortexRelationalNullOrder as NullOrder;
@@ -108,16 +109,34 @@ impl<'a> Sort<'a> {
     pub(super) fn ordered_rows(
         &self,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<ReservedVec<usize>> {
-        self.ordered_prefix(context, None)
+    ) -> Result<Ordinals<'static>> {
+        // build() checked every key and NULL policy before retaining these
+        // immutable batches. Compare only after admitting the workspace.
+        let order = native_relational_order::order_source(
+            Rows::all(self.table.rows()),
+            context,
+            || {
+                self.table
+                    .has_uniform_order_domain(self.spec.keys.len(), context)
+            },
+            |left, right| self.compare_rows(left, right),
+            |_| Ok(false),
+        )?;
+        #[cfg(all(test, debug_assertions))]
+        if let Ordinals::Permutation(rows) = &order {
+            super::native_relational_observation::record(|counts| {
+                counts.sort_retained_ordinals += rows.values.len() as u64;
+            });
+        }
+        Ok(order)
     }
 
     fn ordered_prefix(
         &self,
         context: &NativeExecutionContext<'_>,
-        bounded: Option<usize>,
+        limit: usize,
     ) -> Result<ReservedVec<usize>> {
-        let count = bounded.unwrap_or(self.table.rows()).min(self.table.rows());
+        let count = limit.min(self.table.rows());
         let mut ordinals = ReservedVec::new(context.memory())?;
         ordinals.reserve(count)?;
         for row in 0..count {
@@ -130,23 +149,11 @@ impl<'a> Sort<'a> {
         super::native_relational_observation::record(|counts| {
             counts.sort_retained_ordinals += count as u64;
         });
-        if bounded.is_some() {
-            if !numeric::try_prefix(self, &mut ordinals.values, context)? {
-                native_relational_order::select_prefix(
-                    &mut ordinals.values,
-                    self.table.rows(),
-                    context.cancellation(),
-                    |left, right| self.compare_rows(left, right),
-                )?;
-            }
-        } else {
-            // build() validated every key and the explicit NULL policy before
-            // retaining these immutable batches.
-            native_relational_order::sort_with_order_evidence(
+        if !numeric::try_prefix(self, &mut ordinals.values, context)? {
+            native_relational_order::select_prefix(
                 &mut ordinals.values,
-                context,
-                self.table
-                    .has_uniform_order_domain(self.spec.keys.len(), context)?,
+                self.table.rows(),
+                context.cancellation(),
                 |left, right| self.compare_rows(left, right),
             )?;
         }
@@ -166,18 +173,25 @@ impl<'a> Sort<'a> {
 
     pub(super) fn gather_rows(
         &self,
-        rows: &[usize],
+        rows: Rows<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(rows.len())?;
-        selected.values.extend(rows.iter().map(|row| Some(*row)));
-        gather_with_unobserved_fields(
-            &self.table,
-            &selected.values,
+        self.gather_prefix(rows, None, context)
+    }
+
+    fn gather_prefix(
+        &self,
+        rows: Rows<'_>,
+        prefix: Option<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let gather = self.table.gather_ordered(rows, context)?;
+        gather_with_prefix(
+            &gather,
             &self.spec.fields,
             self.spec.copy_policy,
             &self.spec.unobserved_fields,
+            prefix,
             context,
         )
     }
@@ -217,53 +231,36 @@ impl<'a> Sort<'a> {
         let bounded = requested.filter(|cap| {
             input_payloads_validated && *cap <= 16_384 && *cap <= self.table.rows() / 4
         });
-        let ordinals = if bounded.is_some() {
-            self.ordered_prefix(context, bounded)?
-        } else {
-            self.ordered_rows(context)?
+        let order = match bounded {
+            Some(limit) => Ordinals::Permutation(self.ordered_prefix(context, limit)?),
+            None => self.ordered_rows(context)?,
         };
+        let ordinals = order.rows();
         let mut remaining = requested
             .unwrap_or(self.table.rows())
             .min(self.table.rows());
         if input_payloads_validated {
             return output::finish(
                 self,
-                &ordinals.values[..remaining],
+                ordinals.slice(0..remaining),
                 batch_rows,
                 context,
                 consume,
             );
         }
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(batch_rows.min(ordinals.values.len()))?;
-        for part in ordinals.values.chunks(batch_rows) {
+        // The retained prefix may be empty. Until the complete payload is
+        // validated, keep the original field-major error windows and batch size.
+        for start in (0..ordinals.len()).step_by(batch_rows) {
             context.check_cancelled()?;
+            let part = ordinals.slice(start..start.saturating_add(batch_rows).min(ordinals.len()));
             let retained = remaining.min(part.len());
             remaining -= retained;
-            if requested.is_some() && input_payloads_validated && retained == 0 {
-                break;
-            }
-            rows.values.clear();
-            let selected = if requested.is_some() && input_payloads_validated {
-                &part[..retained]
-            } else {
-                part
-            };
-            rows.values.extend(selected.iter().map(|row| Some(*row)));
-            let output = gather_with_prefix(
-                &self.table,
-                &rows.values,
-                &self.spec.fields,
-                self.spec.copy_policy,
-                &self.spec.unobserved_fields,
-                (requested.is_some() && !input_payloads_validated && retained < part.len())
-                    .then_some(retained),
-                context,
-            )?;
+            let output =
+                self.gather_prefix(part, (retained < part.len()).then_some(retained), context)?;
             #[cfg(all(test, debug_assertions))]
             super::native_relational_observation::record(|counts| {
                 counts.sort_output_rows_constructed += output.len() as u64;
-                counts.sort_payload_rows_validated += selected.len() as u64;
+                counts.sort_payload_rows_validated += part.len() as u64;
             });
             if !output.is_empty() {
                 consume(output)?;
@@ -282,9 +279,10 @@ pub(super) fn gather(
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    gather_with_prefix(table, rows, fields, policy, &[], None, context)
+    gather_with_unobserved_fields(table, rows, fields, policy, &[], context)
 }
 
+#[cfg(feature = "vortex-write")]
 pub(super) fn gather_with_unobserved_fields(
     table: &Table,
     rows: &[Option<usize>],
@@ -293,27 +291,18 @@ pub(super) fn gather_with_unobserved_fields(
     unobserved_fields: &[usize],
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    gather_with_prefix(
-        table,
-        rows,
-        fields,
-        policy,
-        unobserved_fields,
-        None,
-        context,
-    )
+    let gather = table.gather(rows, false, context)?;
+    gather_with_prefix(&gather, fields, policy, unobserved_fields, None, context)
 }
 
 fn gather_with_prefix(
-    table: &Table,
-    rows: &[Option<usize>],
+    gather: &Gather<'_>,
     fields: &[(String, DType)],
     policy: CopyPolicy,
     unobserved_fields: &[usize],
     prefix: Option<usize>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let gather = table.gather(rows, false, context)?;
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(fields.len())?;
     for (index, (name, dtype)) in fields.iter().enumerate() {
@@ -335,7 +324,7 @@ fn gather_with_prefix(
             .map(|(name, _)| name.as_str())
             .collect::<FieldNames>(),
         columns,
-        prefix.unwrap_or(rows.len()),
+        prefix.unwrap_or_else(|| gather.len()),
         Validity::NonNullable,
     )
     .map_err(vortex_error)?;

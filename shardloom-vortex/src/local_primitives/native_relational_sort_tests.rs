@@ -36,6 +36,125 @@ fn spec(array: &ArrayRef, names: &[&str]) -> Spec {
 }
 
 #[test]
+fn validated_source_order_drops_ordinals_before_delivery_and_survives_irregular_batches() {
+    use crate::local_primitives::logical_field_from_native_array;
+    use vortex::array::arrays::Primitive;
+    for validated in [false, true] {
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        let outputs = session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let array = StructArray::new(
+                    FieldNames::from(["key", "id"]),
+                    vec![
+                        PrimitiveArray::from_iter((0..37i64).map(|row| row / 5)).into_array(),
+                        PrimitiveArray::from_iter(0..37u64).into_array(),
+                    ],
+                    37,
+                    Validity::NonNullable,
+                )
+                .into_array();
+                let binding = spec(&array, &["key"]);
+                let mut sorter = Sort::new(&binding, context.memory())?;
+                for range in [0..1, 1..12, 12..12, 12..23, 23..24, 24..37] {
+                    sorter.build(array.slice(range).map_err(vortex_error)?, context)?;
+                }
+                let before = memory.snapshot().reserved_bytes;
+                let order = sorter.ordered_rows(context)?;
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+                drop(order);
+
+                let mut batches = Vec::new();
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                sorter.finish_prefix(context, 7, Some(31), validated, &mut |batch| {
+                    assert!(!batch.is_empty() && batch.len() <= 7);
+                    batches.push(logical_field_from_native_array(&batch, "id")?);
+                    Ok(())
+                })?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = observation.finish();
+                    assert_eq!(work.ordered_input_rows, 37);
+                    assert_eq!(work.order_heap_sorts, 0);
+                    assert_eq!(work.sort_retained_ordinals, 0);
+                    assert_eq!(work.take_index_bytes, 0);
+                    assert_eq!(
+                        work.sort_payload_rows_validated,
+                        if validated { 31 } else { 37 }
+                    );
+                    assert_eq!(work.sort_output_rows_constructed, 31);
+                }
+                Ok(batches)
+            })
+            .unwrap();
+        drop(session);
+        assert!(memory.snapshot().reserved_bytes > 0);
+        let ids = outputs
+            .iter()
+            .flat_map(|array| {
+                array
+                    .as_opt::<Primitive>()
+                    .unwrap()
+                    .as_slice::<u64>()
+                    .to_vec()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, (0..31u64).collect::<Vec<_>>());
+        drop(outputs);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn source_order_proof_declines_a_late_inversion_without_repeating_the_check() {
+    use crate::local_primitives::logical_field_from_native_array;
+    use vortex::array::arrays::Primitive;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let array = StructArray::new(
+                FieldNames::from(["key", "id"]),
+                vec![
+                    PrimitiveArray::from_iter([1_i64, 1, 3, 4, 5, 3]).into_array(),
+                    PrimitiveArray::from_iter(0..6_u64).into_array(),
+                ],
+                6,
+                Validity::NonNullable,
+            )
+            .into_array();
+            let binding = spec(&array, &["key"]);
+            let mut sorter = Sort::new(&binding, context.memory())?;
+            for range in [0..5, 5..6] {
+                sorter.build(array.slice(range).map_err(vortex_error)?, context)?;
+            }
+            #[cfg(debug_assertions)]
+            let observation = super::super::native_relational_observation::Session::start();
+            let mut ids = Vec::new();
+            sorter.finish_prefix(context, 2, None, false, &mut |batch| {
+                let column = logical_field_from_native_array(&batch, "id")?;
+                ids.extend_from_slice(column.as_opt::<Primitive>().unwrap().as_slice::<u64>());
+                Ok(())
+            })?;
+            assert_eq!(ids, [0, 1, 2, 5, 3, 4]);
+            #[cfg(debug_assertions)]
+            {
+                let work = observation.finish();
+                assert_eq!(work.order_checks, 1);
+                assert_eq!(work.order_check_comparisons, 5);
+                assert_eq!(work.order_heap_sorts, 1);
+                assert_eq!(work.sort_retained_ordinals, 6);
+                assert_eq!(work.take_index_bytes, 48);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn native_relational_sort_resolves_each_row_once_for_tied_multikey_comparisons() {
     let values: Vec<_> = (0..257)
         .map(|row| {
@@ -93,7 +212,12 @@ fn native_relational_sort_resolves_each_row_once_for_tied_multikey_comparisons()
                     (comparison_count + adjacent as u64) * 2
                 );
             }
-            assert_eq!(actual.values, expected);
+            assert_eq!(
+                (0..actual.rows().len())
+                    .map(|i| actual.rows().at(i))
+                    .collect::<Vec<_>>(),
+                expected
+            );
             Ok(())
         })
         .unwrap();
@@ -481,7 +605,8 @@ fn native_relational_sort_prefix_bounds_resident_nested_and_decimal_output() {
                     let counts = observation.finish();
                     assert_eq!(counts.sort_output_rows_constructed, 1);
                     assert_eq!(counts.sort_payload_rows_validated, 33);
-                    assert_eq!(counts.sort_retained_ordinals, 33);
+                    assert_eq!(counts.sort_retained_ordinals, 0);
+                    assert_eq!(counts.take_index_bytes, 0);
                 }
                 Ok(())
             })

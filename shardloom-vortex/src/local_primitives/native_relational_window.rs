@@ -229,47 +229,19 @@ impl<'a> Window<'a> {
         comparison_domains_prevalidated: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let mut ordinals = ReservedVec::new(context.memory())?;
-        ordinals.reserve(self.table.rows())?;
-        for (start, batch) in self.table.batches() {
-            for row in 0..batch.array.len() {
-                let ordinal = start + row;
-                if ordinal.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                for key in &group.order {
-                    if key.nulls.is_none() && batch.key_is_null(row, key.key)? {
-                        return Err(failed(
-                            "window ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
-                        ));
-                    }
-                }
-                ordinals.values.push(ordinal);
-            }
-        }
-        // build() validates the full ordering-key prefix. The original loop
-        // above validates this group's NULL policy before any comparisons.
-        if !comparison_domains_prevalidated
-            || !partition_order::order(self, group, &mut ordinals, context)?
-        {
-            native_relational_order::sort_with_order_evidence(
-                &mut ordinals.values,
-                context,
-                comparison_domains_prevalidated,
-                |left, right| self.compare_row(group, left, right),
-            )?;
-        }
+        let order = partition_order::order(self, group, comparison_domains_prevalidated, context)?;
+        let ordinals = order.rows();
         let evaluation = group.evaluation(self.spec, comparison_domains_prevalidated)?;
         let mut start = 0;
-        while start < ordinals.values.len() {
+        while start < ordinals.len() {
             context.check_cancelled()?;
             let mut end = if group.partition.is_empty() {
-                ordinals.values.len()
+                ordinals.len()
             } else {
                 start + 1
             };
-            while end < ordinals.values.len()
-                && self.compare_partition(group, ordinals.values[start], ordinals.values[end])?
+            while end < ordinals.len()
+                && self.compare_partition(group, ordinals.at(start), ordinals.at(end))?
                     == Ordering::Equal
             {
                 if end.is_multiple_of(1024) {
@@ -280,7 +252,7 @@ impl<'a> Window<'a> {
             self.evaluate_partition(
                 group,
                 evaluation,
-                &ordinals.values[start..end],
+                ordinals.slice(start..end),
                 values,
                 context,
             )?;
@@ -316,7 +288,7 @@ impl<'a> Window<'a> {
         &self,
         group: &Group,
         evaluation: peers::Evaluation,
-        rows: &[usize],
+        rows: native_relational_order::Rows<'_>,
         values: &mut [Values],
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
@@ -324,7 +296,11 @@ impl<'a> Window<'a> {
         evaluation.visit(
             rows.len(),
             context,
-            |start, end| Ok(self.compare_order(group, rows[start], rows[end])?.is_eq()),
+            |start, end| {
+                Ok(self
+                    .compare_order(group, rows.at(start), rows.at(end))?
+                    .is_eq())
+            },
             |position| {
                 peers.push(position)?;
                 #[cfg(all(test, debug_assertions))]
@@ -361,11 +337,10 @@ impl<'a> Window<'a> {
                 };
                 fill::run(spec, rows.len(), &mut input, context, |position, value| {
                     values[function].set_frame(
-                        rows[position],
+                        rows.at(position),
                         value.map_source(
                             |selected| {
                                 rows.get(selected)
-                                    .copied()
                                     .ok_or_else(|| failed("fill selection exceeds its partition"))
                             },
                             context,
@@ -380,7 +355,7 @@ impl<'a> Window<'a> {
     fn evaluate_frame(
         &self,
         spec: &frame::Spec,
-        rows: &[usize],
+        rows: native_relational_order::Rows<'_>,
         peers: &[usize],
         values: &mut Values,
         context: &NativeExecutionContext<'_>,
@@ -410,12 +385,12 @@ impl<'a> Window<'a> {
             let range = cursor.advance(&spec.frame, &at, &mut input, &mut peer_edge, context)?;
             let ranges = frame::intervals(range, &at, spec.frame.exclusion);
             values.set_frame(
-                rows[position],
+                rows.at(position),
                 state
                     .advance(ranges, spec, rows.len(), &mut input, context)?
                     .map_source(
                         |position| {
-                            rows.get(position).copied().ok_or_else(|| {
+                            rows.get(position).ok_or_else(|| {
                                 failed("selected window position exceeds its partition")
                             })
                         },
@@ -670,18 +645,17 @@ impl Values {
         &mut self,
         function: &Function,
         at: PeerRow,
-        rows: &[usize],
+        rows: native_relational_order::Rows<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let value = ranking_value(function, at)?.map_source(
             |position| {
                 rows.get(position)
-                    .copied()
                     .ok_or_else(|| failed("selected window position exceeds its partition"))
             },
             context,
         )?;
-        self.set_frame(rows[at.position], value)
+        self.set_frame(rows.at(at.position), value)
     }
 }
 

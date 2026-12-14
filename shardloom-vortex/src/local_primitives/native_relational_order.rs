@@ -4,6 +4,10 @@ use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::cmp::Ordering;
 
+#[path = "native_relational_order_source.rs"]
+mod source;
+pub(super) use source::{Ordinals, Rows, order_source};
+
 pub(super) fn compare_key(
     descending: bool,
     nulls: Option<crate::relational_query::VortexRelationalNullOrder>,
@@ -38,34 +42,15 @@ pub(super) fn sort_with_order_evidence<T: Copy>(
     context: &crate::resident_session::NativeExecutionContext<'_>,
     comparisons_prevalidated: bool,
     compare: impl FnMut(T, T) -> Result<Ordering>,
-) -> Result<()> {
+) -> Result<ExistingOrder> {
     let outcome = sort_with_order_check(
         rows,
         context.cancellation(),
         comparisons_prevalidated,
         compare,
     )?;
-    record_order(context, outcome, rows.len())
-}
-
-/// Inspect a complete, prevalidated comparison domain before choosing another
-/// native ordering strategy. This leaves the original ordinals untouched.
-pub(super) fn preserve_order_with_evidence<T: Copy>(
-    rows: &[T],
-    context: &crate::resident_session::NativeExecutionContext<'_>,
-    compare: impl FnMut(T, T) -> Result<Ordering>,
-) -> Result<bool> {
-    let preserved = is_ordered(rows, context.cancellation(), compare)?;
-    record_order(
-        context,
-        if preserved {
-            ExistingOrder::Preserved
-        } else {
-            ExistingOrder::Disordered
-        },
-        rows.len(),
-    )?;
-    Ok(preserved)
+    record_order(context, outcome, rows.len())?;
+    Ok(outcome)
 }
 
 fn record_order(
@@ -110,42 +95,54 @@ pub(super) fn sort_with_order_check<T: Copy>(
     comparisons_prevalidated: bool,
     mut compare: impl FnMut(T, T) -> Result<Ordering>,
 ) -> Result<ExistingOrder> {
-    if !comparisons_prevalidated {
+    let outcome = classify_order(
+        rows.iter().copied(),
+        cancellation,
+        comparisons_prevalidated,
+        &mut compare,
+    )?;
+    if outcome != ExistingOrder::Preserved {
         sort(rows, cancellation, compare)?;
-        return Ok(ExistingOrder::UnprovenDomain);
     }
-    if is_ordered(rows, cancellation, &mut compare)? {
-        return Ok(ExistingOrder::Preserved);
-    }
-    sort(rows, cancellation, compare)?;
-    Ok(ExistingOrder::Disordered)
+    Ok(outcome)
 }
 
-fn is_ordered<T: Copy>(
-    rows: &[T],
+fn classify_order<T: Copy>(
+    mut rows: impl ExactSizeIterator<Item = T>,
     cancellation: &CancellationToken,
+    comparisons_prevalidated: bool,
     mut compare: impl FnMut(T, T) -> Result<Ordering>,
-) -> Result<bool> {
+) -> Result<ExistingOrder> {
+    if !comparisons_prevalidated {
+        return Ok(ExistingOrder::UnprovenDomain);
+    }
     cancellation.check()?;
     #[cfg(all(test, debug_assertions))]
     super::native_relational_observation::record(|counts| counts.order_checks += 1);
-    for (index, pair) in rows.windows(2).enumerate() {
-        if index.is_multiple_of(1024) {
-            cancellation.check()?;
-        }
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| counts.order_check_comparisons += 1);
-        if compare(pair[0], pair[1])?.is_gt() {
-            return Ok(false);
+    #[cfg(all(test, debug_assertions))]
+    let count = rows.len();
+    if let Some(mut previous) = rows.next() {
+        for (index, current) in rows.enumerate() {
+            if index.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.order_check_comparisons += 1;
+            });
+            if compare(previous, current)?.is_gt() {
+                return Ok(ExistingOrder::Disordered);
+            }
+            previous = current;
         }
     }
     cancellation.check()?;
     #[cfg(all(test, debug_assertions))]
     super::native_relational_observation::record(|counts| {
         counts.ordered_input_sorts += 1;
-        counts.ordered_input_rows += rows.len() as u64;
+        counts.ordered_input_rows += count as u64;
     });
-    Ok(true)
+    Ok(ExistingOrder::Preserved)
 }
 
 /// Heap ordering is unstable; callers include source ordinals as the final key

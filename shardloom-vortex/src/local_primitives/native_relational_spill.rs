@@ -399,21 +399,23 @@ impl<'p, 's> Ordering<'p, 's> {
             return Ok(());
         }
         let work = self.work(context)?;
-        let rows = self.sort.ordered_rows(context)?;
+        let order = self.sort.ordered_rows(context)?;
+        let rows = order.rows();
         self.runs.reserve_one()?;
         let shape = self.write_sizing.select(
             self.spec,
-            rows.values.len() as u64,
+            rows.len() as u64,
             self.state.run_workspace_cost()?,
             context,
         )?;
         let block_rows = usize::try_from(shape.units())
             .map_err(|_| failed("spill write block size overflow"))?;
         let slice_credit = self.write_sizing.slice_credit(context)?;
-        let spec = run_spec(self.spec, rows.values.len() as u64, block_rows)?;
-        let input = rows.values.chunks(self.block_rows).map(|rows| {
+        let spec = run_spec(self.spec, rows.len() as u64, block_rows)?;
+        let input = (0..rows.len()).step_by(self.block_rows).map(|start| {
             context.check_cancelled()?;
-            self.sort.gather_rows(rows, context)
+            let end = start.saturating_add(self.block_rows).min(rows.len());
+            self.sort.gather_rows(rows.slice(start..end), context)
         });
         let payload_bytes_per_row = Cell::new(0);
         let maximum_block_bytes = Cell::new(0);
@@ -445,7 +447,7 @@ impl<'p, 's> Ordering<'p, 's> {
             level: 0,
             maximum_block_bytes: maximum_block_bytes.get(),
         });
-        drop(rows);
+        drop(order);
         self.sort = Sort::new(self.spec, context.memory())?;
         self.retained_bytes = 0;
         let fan_in = self.state.target_merge_fan_in();

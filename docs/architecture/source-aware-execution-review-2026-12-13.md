@@ -333,6 +333,34 @@ exercise a one-MiB field under a 512-KiB grant, a separate full-byte
 fingerprint, a malformed final header, and replacement after the scalar
 has been computed. A late generation failure invalidates the operation.
 
+### Checking order before keeping a permutation
+
+An ordinary sort or a window can refer to the input by its endpoints
+after the comparison domain, null policy and every adjacent pair pass
+the [order check](../../shardloom-vortex/src/local_primitives/native_relational_order.rs).
+[Admission](../../shardloom-vortex/src/local_primitives/native_capacity.rs)
+still precedes the check. It reserves the original headroom before a
+fallible comparison. A preserved order returns the credit without filling
+a vector. An unproved domain keeps the original heap comparisons, including
+their error order. A genuine inversion uses the same charged permutation.
+
+[Window frames](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_input.rs),
+[selector groups](../../shardloom-vortex/src/local_primitives/native_relational_selections.rs)
+and [ordered collections](../../shardloom-vortex/src/local_primitives/native_relational_collections.rs)
+use the same [row order](../../shardloom-vortex/src/local_primitives/native_relational_order_source.rs).
+A group can be in order yet have gaps between its source rows. That case
+borrows its actual positions. A resident [as-of join](../../shardloom-vortex/src/local_primitives/native_relational_asof_join.rs)
+admits positions as the build grows and releases them at seal only after
+checking both order and the exact source coordinates.
+
+A limit does not excuse errors in unobserved rows. When the input payload
+has not already been validated, [sort delivery](../../shardloom-vortex/src/local_primitives/native_relational_sort.rs)
+keeps the original validation batches, including any rows beyond the prefix.
+[Gathers](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
+share column validation and ownership across contiguous and reordered output.
+A bounded top-k still keeps its winners. Nothing here asserts global order
+across source generations or authorizes early group retirement.
+
 ### Keeping window output in source order
 
 A resident window computes in partition order and returns rows in input

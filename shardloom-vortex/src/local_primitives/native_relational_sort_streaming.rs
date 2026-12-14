@@ -91,7 +91,7 @@ impl<'a> StreamingPrefix<'a> {
     }
 
     fn compact(&mut self, context: &NativeExecutionContext<'_>) -> Result<(usize, u64)> {
-        let ordinals = self.sort.ordered_prefix(context, Some(self.cap))?;
+        let ordinals = self.sort.ordered_prefix(context, self.cap)?;
         // Payload and keys have already been validated, even for losers.
         // Drop the incoming owner before requesting the next batch.
         if self.sort.table.retain_first_if_unchanged(&ordinals.values) {
@@ -99,7 +99,10 @@ impl<'a> StreamingPrefix<'a> {
         }
         let copied = ordinals.values.len();
         let retained = (copied != 0)
-            .then(|| self.sort.gather_rows(&ordinals.values, context))
+            .then(|| {
+                self.sort
+                    .gather_rows(super::Rows::Positions(&ordinals.values), context)
+            })
             .transpose()?;
         let bytes = retained.as_ref().map_or(0, ArrayRef::nbytes);
         self.sort = Sort::new(self.sort.spec, context.memory())?;

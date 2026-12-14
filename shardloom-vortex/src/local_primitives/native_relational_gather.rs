@@ -3,10 +3,12 @@
 
 use super::{
     NativeNumericOwner, ReservedVec, Segment, Table, failed, float16_promotion, index_array,
-    logical_field_from_native_array, native_payload, result_batch, select_column, take_column,
+    logical_field_from_native_array, native_payload, result_batch, select_column,
     take_column_with_policy, vortex_error,
 };
-use crate::resident_session::NativeExecutionContext;
+use crate::{
+    local_primitives::native_relational_order::Rows, resident_session::NativeExecutionContext,
+};
 use shardloom_core::Result;
 use std::ops::Range;
 use vortex::array::{
@@ -26,17 +28,17 @@ impl Table {
     pub(in crate::local_primitives) fn source_range(
         &self,
         rows: Range<usize>,
-    ) -> Result<SourceRange<'_>> {
+    ) -> Result<Gather<'_>> {
         if rows.is_empty() {
             return Err(failed("retained source range must be nonempty"));
         }
         let (first, offset) = self.locate(rows.start)?;
         let (last, _) = self.locate(rows.end - 1)?;
         let end = rows.end - self.segments.values[first].start;
-        Ok(SourceRange {
+        Ok(Gather(Selection::Range {
             segments: &self.segments.values[first..=last],
             rows: offset..end,
-        })
+        }))
     }
 
     pub(in crate::local_primitives) fn gather<'a>(
@@ -45,10 +47,31 @@ impl Table {
         nullable: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Gather<'a>> {
+        self.gather_positions(rows.len(), nullable, |index| rows[index], context)
+    }
+
+    pub(in crate::local_primitives) fn gather_ordered(
+        &self,
+        rows: Rows<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Gather<'_>> {
+        match rows {
+            Rows::Range { first, len } if len != 0 => self.source_range(first..first + len),
+            _ => self.gather_positions(rows.len(), false, |index| Some(rows.at(index)), context),
+        }
+    }
+
+    fn gather_positions(
+        &self,
+        count: usize,
+        nullable: bool,
+        ordinal: impl Fn(usize) -> Option<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Gather<'_>> {
         let mut segments = ReservedVec::new(context.memory())?;
-        segments.reserve(rows.len())?;
-        for row in rows.iter().flatten() {
-            segments.values.push(self.locate(*row)?.0);
+        segments.reserve(count)?;
+        for row in (0..count).filter_map(&ordinal) {
+            segments.values.push(self.locate(row)?.0);
         }
         segments.values.sort_unstable();
         segments.values.dedup();
@@ -63,8 +86,8 @@ impl Table {
                 .checked_add(self.segments.values[segment].batch.array.len())
                 .ok_or_else(|| failed("gather offset overflow"))?;
         }
-        let indices = index_array(rows.len(), nullable, context, |position| {
-            rows[position]
+        let indices = index_array(count, nullable, context, |position| {
+            ordinal(position)
                 .map(|row| {
                     let (segment, local) = self.locate(row)?;
                     let position = segments
@@ -79,36 +102,63 @@ impl Table {
         })?;
         #[cfg(test)]
         crate::local_primitives::native_relational_join_cost::gathered_coordinates(
-            rows.len(),
+            count,
             segments.values.len(),
         );
-        Ok(Gather {
+        Ok(Gather(Selection::Positions {
             table: self,
             segments,
             indices,
-        })
+        }))
     }
 }
 
-pub(in crate::local_primitives) struct Gather<'a> {
-    table: &'a Table,
-    segments: ReservedVec<usize>,
-    indices: ArrayRef,
+pub(in crate::local_primitives) struct Gather<'a>(Selection<'a>);
+
+enum Selection<'a> {
+    Range {
+        segments: &'a [Segment],
+        // Relative to the first retained segment, not the whole input.
+        rows: Range<usize>,
+    },
+    Positions {
+        table: &'a Table,
+        segments: ReservedVec<usize>,
+        indices: ArrayRef,
+    },
 }
 
 impl Gather<'_> {
+    pub(in crate::local_primitives) fn len(&self) -> usize {
+        match &self.0 {
+            Selection::Range { rows, .. } => rows.len(),
+            Selection::Positions { indices, .. } => indices.len(),
+        }
+    }
+
+    fn indices(&self) -> Option<&ArrayRef> {
+        match &self.0 {
+            Selection::Range { .. } => None,
+            Selection::Positions { indices, .. } => Some(indices),
+        }
+    }
+
+    fn no_source(&self) -> bool {
+        matches!(&self.0, Selection::Positions { segments, .. } if segments.values.is_empty())
+    }
+
     pub(in crate::local_primitives) fn validate_column(
         &self,
         name: &str,
         dtype: &DType,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        if self.segments.values.is_empty() {
+        if self.no_source() {
             return self.column(name, dtype, context).map(drop);
         }
         native_payload::validate_selection(
             &self.source_column(name, context)?,
-            &self.indices,
+            self.indices(),
             dtype,
             context,
         )
@@ -135,20 +185,25 @@ impl Gather<'_> {
         policy: native_payload::CopyPolicy,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        if self.segments.values.is_empty() {
+        if self.no_source() {
             if native_payload::is_nested(dtype) {
-                return native_payload::defaults(dtype, self.indices.len(), context);
+                return native_payload::defaults(dtype, self.len(), context);
             }
             return result_batch::build_column_with_float_policy(
                 dtype,
-                self.indices.len(),
+                self.len(),
                 &context.native_session().host_allocator(),
                 context.float_policy(),
                 |_| Ok(result_batch::Value::Null),
             );
         }
         let array = self.source_column(name, context)?;
-        take_column_with_policy(&array, Some(&self.indices), dtype, policy, context)
+        if self.indices().is_none()
+            && let Some((column, _)) = native_payload::whole_integer(&array, dtype, context, None)
+        {
+            return Ok(column);
+        }
+        take_column_with_policy(&array, self.indices(), dtype, policy, context)
     }
 
     /// Validate the complete selected field before copying its retained prefix.
@@ -164,7 +219,12 @@ impl Gather<'_> {
         context.check_cancelled()?;
         let array = self.source_column(name, context)?;
         if native_payload::is_nested(dtype) || matches!(dtype, DType::Decimal(..)) {
-            native_payload::validate_selection(&array, &self.indices, dtype, context)?;
+            native_payload::validate_selection(&array, self.indices(), dtype, context)?;
+            // Vortex has no canonical empty for Variant, including nested
+            // variants. Validate the full field before constructing its empty.
+            if retained == 0 {
+                return native_payload::defaults(dtype, 0, context);
+            }
         } else {
             let mut execution = context.native_session().create_execution_ctx();
             // The scalar prefix builder widens only retained registers. A
@@ -174,8 +234,7 @@ impl Gather<'_> {
             } else {
                 dtype
             };
-            let selected =
-                select_column(&array, Some(&self.indices), selected_dtype, &mut execution)?;
+            let selected = select_column(&array, self.indices(), selected_dtype, &mut execution)?;
             let numeric = if selected_dtype == dtype
                 && (matches!(dtype, DType::Primitive(..))
                     || crate::native_payload_schema::temporal_storage(dtype).is_some())
@@ -190,14 +249,14 @@ impl Gather<'_> {
             if !native_payload::validate_typed_column(
                 &selected,
                 dtype,
-                self.indices.len(),
+                self.len(),
                 numeric.as_ref(),
                 &mut execution,
                 context,
             )? {
                 return result_batch::build_column_prefix_with_float_policy(
                     dtype,
-                    self.indices.len(),
+                    self.len(),
                     retained,
                     &context.native_session().host_allocator(),
                     context.float_policy(),
@@ -212,10 +271,18 @@ impl Gather<'_> {
             // Validation's selected buffers and numeric views drop before
             // prefix copying acquires its independently retained ownership.
         }
-        let retained_indices = self.indices.slice(0..retained).map_err(vortex_error)?;
+        let retained_indices = self
+            .indices()
+            .map(|indices| indices.slice(0..retained).map_err(vortex_error))
+            .transpose()?;
+        let array = if retained_indices.is_none() {
+            array.slice(0..retained).map_err(vortex_error)?
+        } else {
+            array
+        };
         take_column_with_policy(
             &array,
-            Some(&retained_indices),
+            retained_indices.as_ref(),
             dtype,
             native_payload::CopyPolicy::ValidateValues,
             context,
@@ -223,47 +290,24 @@ impl Gather<'_> {
     }
 
     fn source_column(&self, name: &str, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
-        chunked_column(
-            self.segments
-                .values
-                .iter()
-                .map(|&i| &self.table.segments.values[i]),
-            name,
-            context,
-        )
-    }
-}
-
-pub(in crate::local_primitives) struct SourceRange<'a> {
-    segments: &'a [Segment],
-    // Relative to the first retained segment, not the whole input.
-    rows: Range<usize>,
-}
-
-impl SourceRange<'_> {
-    pub(in crate::local_primitives) fn column(
-        &self,
-        name: &str,
-        dtype: &DType,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
         context.check_cancelled()?;
-        let source = if let [segment] = self.segments {
-            let source = logical_field_from_native_array(&segment.batch.array, name)?;
-            if self.rows == (0..source.len())
-                && let Some((column, _)) =
-                    native_payload::whole_integer(&source, dtype, context, None)
-            {
-                return Ok(column);
+        match &self.0 {
+            Selection::Range { segments, rows } => {
+                let source = if let [segment] = *segments {
+                    logical_field_from_native_array(&segment.batch.array, name)?
+                } else {
+                    chunked_column(segments.iter(), name, context)?
+                };
+                source.slice(rows.clone()).map_err(vortex_error)
             }
-            source
-        } else {
-            chunked_column(self.segments.iter(), name, context)?
-        };
-        // Slice before validation. The existing checked copy owns the result,
-        // so a small output cannot pin a larger input or a sibling's credit.
-        let selected = source.slice(self.rows.clone()).map_err(vortex_error)?;
-        take_column(&selected, None, dtype, context)
+            Selection::Positions {
+                table, segments, ..
+            } => chunked_column(
+                segments.values.iter().map(|&i| &table.segments.values[i]),
+                name,
+                context,
+            ),
+        }
     }
 }
 

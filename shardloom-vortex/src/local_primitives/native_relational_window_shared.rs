@@ -1,6 +1,6 @@
 //! Share contiguous compatible resident frames without retaining another owner.
 
-use super::{Values, Window, failed, frame};
+use super::{Values, Window, failed, frame, native_relational_order::Rows};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 
@@ -8,7 +8,7 @@ impl Window<'_> {
     pub(super) fn evaluate_frames(
         &self,
         functions: &[usize],
-        rows: &[usize],
+        rows: Rows<'_>,
         peers: &[usize],
         values: &mut [Values],
         context: &NativeExecutionContext<'_>,
@@ -46,7 +46,7 @@ impl Window<'_> {
     fn evaluate_shared_frames(
         &self,
         functions: &[usize],
-        rows: &[usize],
+        rows: Rows<'_>,
         peers: &[usize],
         values: &mut [Values],
         context: &NativeExecutionContext<'_>,
@@ -86,7 +86,7 @@ impl Window<'_> {
             let ranges = frame::intervals(range, &at, primary.frame.exclusion);
             let (value, summary) =
                 state.advance_shared(ranges, primary, rows.len(), &mut input, context)?;
-            write(&mut values[functions[0]], rows[position], value)?;
+            write(&mut values[functions[0]], rows.at(position), value)?;
             for (member, &function) in functions.iter().enumerate().take(cutoff).skip(1) {
                 if companions_since_check == 1024 {
                     check_companion_cancelled(context)?;
@@ -96,7 +96,7 @@ impl Window<'_> {
                 let companion = self.shared_frame(function)?;
                 if state
                     .finish_shared(primary, companion, summary, context)
-                    .and_then(|value| write(&mut values[function], rows[position], value))
+                    .and_then(|value| write(&mut values[function], rows.at(position), value))
                     .is_err()
                 {
                     // Retain only the earliest member index, not a diagnostic

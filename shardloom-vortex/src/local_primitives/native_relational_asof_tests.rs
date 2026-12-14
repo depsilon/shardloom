@@ -111,6 +111,53 @@ fn check(left: &[Row], right: &[Row], options: Options, partitioned: bool, chunk
 }
 
 #[test]
+fn asof_seal_releases_the_identity_but_keeps_late_disorder_and_duplicate_ties() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let options = Options::default();
+    let spec = binding(options, false);
+    for last in [6, 1] {
+        let right = [
+            (None, Some(2), 1),
+            (None, Some(4), 2),
+            (None, Some(4), 3),
+            (None, Some(last), 4),
+        ];
+        let left = [(None, Some(1), 5), (None, Some(4), 6), (None, Some(6), 7)];
+        let mut output = vec![];
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut join = asof::Join::new(&spec, context.memory())?;
+                for chunk in right.chunks(3) {
+                    join.build(array(chunk), context)?;
+                }
+                let before = memory.snapshot().reserved_bytes;
+                join.seal(context)?;
+                let after = memory.snapshot().reserved_bytes;
+                if last == 6 {
+                    assert!(after < before);
+                } else {
+                    assert_eq!(after, before);
+                }
+                join.seal(context)?;
+                assert_eq!(memory.snapshot().reserved_bytes, after);
+                assert!(join.build(array(&[]), context).is_err());
+                join.consume(array(&left), context, 2, &mut |batch| {
+                    output.push(batch);
+                    Ok(())
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            output.iter().flat_map(pairs).collect::<Vec<_>>(),
+            reference(&left, &right, options, false)
+        );
+        drop(output);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn asof_directions_tolerance_nulls_duplicate_ties_and_unsorted_batches_match_reference() {
     let left = [
         (Some(1), Some(5), 10),

@@ -108,7 +108,7 @@ impl<'s> Ordering<'_, 's> {
                 context.memory(),
             )?);
             let rows = self.sort.ordered_rows(context)?;
-            let array = self.sort.gather_rows(&rows.values, context)?;
+            let array = self.sort.gather_rows(rows.rows(), context)?;
             let length = array.len() as u64;
             (
                 Source::Resident { array, metadata },
