@@ -240,7 +240,18 @@ fn streaming_replay_pressure_native_writer_and_reopen_share_the_same_grant() {
     assert!(sink.native_arrays_submitted < ROWS as u64 / 8);
     assert!(sink.metadata_reserved_bytes < GRANT / 2);
     assert!(sink.adapter_payload_bytes_copied > GRANT);
-    assert!(sink.scalar_values_materialized > ROWS as u64);
+    // Each compacted row sizes its text once. Integer storage and the byte
+    // transfer use no scalars. Forwarded arrays contribute neither count.
+    let sized = sink.scalar_values_materialized;
+    assert!(sized <= ROWS as u64, "{sink:?}");
+    let payload = sized * (WIDTH as u64 + 16); // text, i64, u64 offset
+    let arrays = sink.native_arrays_submitted;
+    // Each array adds a terminal offset and at most three validity masks.
+    let overhead = 8 * arrays + 3 * (sized / 8 + arrays);
+    assert!(
+        (payload..=payload + overhead).contains(&sink.adapter_payload_bytes_copied),
+        "{sink:?}"
+    );
     let input = written.execution.input.as_ref().unwrap();
     assert_eq!(input.replay_spilled_sources, 1);
     assert_eq!(input.replay_passes, 1);

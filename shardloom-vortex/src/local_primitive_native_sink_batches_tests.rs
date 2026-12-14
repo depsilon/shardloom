@@ -40,7 +40,7 @@ fn native_writer_compaction_counts_actual_copies_and_retains_raw_payload_owners(
             let dtype = first.dtype().clone();
             let mut batches = Batches::new(&dtype, true, context)?;
             let (mut values, mut held) = (Vec::new(), None);
-            let (mut copied, mut scalars, mut outputs) = (0, 0, 0);
+            let (mut copied, mut outputs) = (0, 0);
             let mut consume = |array: ArrayRef| {
                 assert!(array.len() <= ROWS);
                 let mut execution = context.native_session().create_execution_ctx();
@@ -58,9 +58,6 @@ fn native_writer_compaction_counts_actual_copies_and_retains_raw_payload_owners(
                 );
                 if array.len() > 1 {
                     copied += array.nbytes();
-                    // Integer leaf construction counts once per row; the raw
-                    // floating buffer is copied without scalar construction.
-                    scalars += array.len() as u64;
                 }
                 outputs += 1;
                 if held.is_none() {
@@ -75,8 +72,10 @@ fn native_writer_compaction_counts_actual_copies_and_retains_raw_payload_owners(
             batches.flush(context, &mut consume)?;
             assert_eq!(values, (0..257).collect::<Vec<_>>());
             assert!(outputs > 1 && outputs < 257);
-            assert!(copied > 0 && scalars > 0);
-            assert_eq!(batches.copy_counts(), (copied, scalars));
+            // Both typed integer and raw float storage require bytes but no
+            // adapter scalar. Check the charge against the actual output sizes.
+            assert!(copied > 0);
+            assert_eq!(batches.copy_counts(), (copied, 0));
             let mut proof = String::new();
             context.append_adaptive_work_certificate(&mut proof);
             assert!(proof.contains("adaptive_native_output_completed_windows="));

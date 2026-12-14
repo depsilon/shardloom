@@ -14,6 +14,9 @@ mod numeric;
 #[path = "native_relational_sort_output.rs"]
 mod output;
 
+#[path = "native_relational_sort_validation.rs"]
+mod validation;
+
 use super::{
     native_capacity::ReservedVec,
     native_payload::CopyPolicy,
@@ -228,18 +231,29 @@ impl<'a> Sort<'a> {
                             || super::result_batch::width(dtype).is_ok()
                     }))
         });
-        let bounded = requested.filter(|cap| {
-            input_payloads_validated && *cap <= 16_384 && *cap <= self.table.rows() / 4
-        });
-        let order = match bounded {
-            Some(limit) => Ordinals::Permutation(self.ordered_prefix(context, limit)?),
+        let bounded = requested.filter(|cap| *cap <= 16_384 && *cap <= self.table.rows() / 4);
+        // Full expression and key evaluation still precede this decision.
+        // Unproved payloads need all sorted positions in the original order.
+        let payloads_validated =
+            input_payloads_validated || (bounded.is_some() && self.covered_payloads(context)?);
+        let order = match bounded.filter(|_| payloads_validated) {
+            Some(limit) if input_payloads_validated => {
+                Ordinals::Permutation(self.ordered_prefix(context, limit)?)
+            }
+            Some(limit) => native_relational_order::order_with_view(
+                Rows::all(self.table.rows()),
+                context,
+                true,
+                |left, right| self.compare_rows(left, right),
+                |_, _| self.ordered_prefix(context, limit),
+            )?,
             None => self.ordered_rows(context)?,
         };
         let ordinals = order.rows();
         let mut remaining = requested
             .unwrap_or(self.table.rows())
             .min(self.table.rows());
-        if input_payloads_validated {
+        if payloads_validated {
             return output::finish(
                 self,
                 ordinals.slice(0..remaining),

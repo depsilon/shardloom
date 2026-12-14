@@ -7,8 +7,8 @@ use super::{
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 use vortex::array::{
-    ArrayRef, Columnar, ExecutionCtx, IntoArray, VortexSessionExecute as _, arrays::PrimitiveArray,
-    dtype::DType, memory::HostMemorySessionExt as _,
+    ArrayRef, Columnar, ExecutionCtx, IntoArray, VortexSessionExecute as _, dtype::DType,
+    memory::HostMemorySessionExt as _,
 };
 
 #[path = "native_payload_validation_typed.rs"]
@@ -48,16 +48,7 @@ pub(in crate::local_primitives) fn validate_record(
             .execute::<Columnar>(&mut execution)
             .map(IntoArray::into_array)
             .map_err(vortex_error)?;
-        let numeric = if matches!(dtype, DType::Primitive(..))
-            || crate::native_payload_schema::temporal_storage(dtype).is_some()
-        {
-            let storage = result_batch::scalar_storage(&column, &mut execution)?
-                .execute::<PrimitiveArray>(&mut execution)
-                .map_err(vortex_error)?;
-            Some(NativeNumericOwner::new(storage, &mut execution)?)
-        } else {
-            None
-        };
+        let numeric = super::selected_numeric(&column, dtype, &mut execution)?;
         if validate_typed_column(
             &column,
             dtype,

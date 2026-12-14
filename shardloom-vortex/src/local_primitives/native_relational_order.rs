@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 #[path = "native_relational_order_source.rs"]
 mod source;
-pub(super) use source::{Ordinals, Rows, order_source};
+pub(super) use source::{Ordinals, Rows, order_source, order_with_view};
 
 pub(super) fn compare_key(
     descending: bool,

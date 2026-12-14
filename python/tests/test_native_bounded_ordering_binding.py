@@ -20,6 +20,7 @@ else:
 from query_surface.adapters import execute
 from query_surface.corpus import case, corpus
 from query_surface.datasets import DatasetSpec
+from query_surface.expanded_catalog import expression_case
 from query_surface.reference import expected
 from query_surface.semantics import compare
 from query_surface.specification import Order, Relation, SURFACES
@@ -52,6 +53,18 @@ def ordering_cases():
     plan = fact.select("row_id", "category").order(
         Order("category", True), Order("row_id", True)).take(43, 7)
     cases.append(case("bounded_text_control", "ordering", plan, ordered=True))
+    # Compute the payload before sorting, then remove the ordering column.
+    # Reuse the declarations with fresh null-heavy inputs and the independent
+    # Python reference. This exercises each binding even without a file kernel.
+    for family, factors in [
+        ("integer", dict(arg="signed_value", function="add", operand="column", sort="optional_text")),
+        ("nullable", dict(arg="optional_value", function="coalesce", operand="literal", sort="skew_key")),
+        ("text", dict(arg="short_text", function="octet_length", sort="event_time")),
+        ("calendar", dict(arg="event_date", function="day", sort="event_time")),
+    ]:
+        name = family + "_expression_order"
+        plan = expression_case(name, dict(scope="population", size=31, reverse=family == "text", **factors))
+        cases.append(case("bounded_" + name, "ordering", plan, ordered=True))
     return cases
 
 
@@ -83,8 +96,8 @@ class NativeBoundedOrderingTests(unittest.TestCase):
         spec = DatasetSpec(seed=0x30_2026_8C9, fact_rows=1033, entity_rows=37,
                            product_rows=19, relationship_rows=89, calendar_rows=11, profile="null_heavy")
         cases = ordering_cases()
-        self.assertEqual(len(cases), 24)
-        self.assertEqual(len({item.id for item in cases}), 24)
+        self.assertEqual(len(cases), 28)
+        self.assertEqual(len({item.id for item in cases}), len(cases))
         tables = set().union(*(item.relation.sources() for item in cases))
         from shardloom import ShardLoomClient
         cli = ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),

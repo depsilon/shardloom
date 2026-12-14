@@ -7,6 +7,10 @@ use vortex::array::{IntoArray as _, arrays::PrimitiveArray};
 #[path = "native_relational_sort_numeric_tests.rs"]
 mod numeric_tests;
 
+#[cfg(debug_assertions)]
+#[path = "native_relational_sort_prefix_proof_tests.rs"]
+mod prefix_proof_tests;
+
 #[path = "native_relational_sort_payload_prefix_tests.rs"]
 mod payload_prefix_tests;
 
@@ -347,6 +351,14 @@ fn ordered_input_full_sort_declines_cross_batch_types_before_the_unchanged_heap_
                 let counts = observation.finish();
                 assert_eq!(counts.order_checks, 0);
                 assert_eq!(counts.order_heap_sorts, 1);
+            }
+            for cap in [0, 1] {
+                let failure = sorter
+                    .finish_prefix(context, 2, Some(cap), false, &mut |_| {
+                        panic!("mixed comparison domains cannot yield a prefix")
+                    })
+                    .unwrap_err();
+                assert_eq!(failure.to_string(), expected.to_string());
             }
             Ok(())
         })

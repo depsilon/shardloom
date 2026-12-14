@@ -15,7 +15,7 @@ use shardloom_exec::live_memory::MemoryLease;
 use std::cell::Cell;
 use vortex::array::{
     ArrayRef, Columnar, IntoArray,
-    arrays::{ChunkedArray, PrimitiveArray},
+    arrays::ChunkedArray,
     builtins::ArrayBuiltins as _,
     dtype::{DType, Nullability, PType},
     memory::{HostAllocatorRef, HostMemorySessionExt as _},
@@ -26,7 +26,7 @@ use vortex::array::{
 use vortex::array::{
     VortexSessionExecute as _,
     arrays::struct_::StructArrayExt as _,
-    arrays::{ExtensionArray, FixedSizeListArray, ListArray, StructArray},
+    arrays::{ExtensionArray, FixedSizeListArray, ListArray, PrimitiveArray, StructArray},
 };
 
 #[path = "native_payload_coordinates.rs"]
@@ -36,6 +36,10 @@ use coordinates::Coordinates;
 #[path = "native_payload_copy.rs"]
 mod copying;
 use copying::copy_rows;
+
+#[path = "native_payload_leaf.rs"]
+mod leaf;
+pub(super) use leaf::{copy_selected, selected_numeric};
 
 #[path = "native_payload_rows.rs"]
 mod rows;
@@ -211,7 +215,7 @@ pub(super) fn detach_with_unobserved_fields(
 
 /// Count actual adapter leaf-value construction, including repeated sizing
 /// passes and null/default leaves. Indices, offsets, validity and provider
-/// internals are excluded; raw floating buffer copies construct no scalars.
+/// internals are excluded; typed buffer copies construct no scalars.
 #[cfg(all(test, feature = "vortex-write"))]
 pub(super) fn detach_with_scalar_count(
     array: &ArrayRef,
@@ -514,7 +518,7 @@ fn copy_leaf<const RETAIN: bool>(
     allocator: &HostAllocatorRef,
     execution: &mut vortex::array::ExecutionCtx,
 ) -> Result<ArrayRef> {
-    // Only a complete integer domain has no scalar work left.
+    // A complete eligible integer domain may share the source allocation.
     // A source with extra lifetime obligations, a slice, a mask or a foreign
     // allocation must still cross the ordinary checked copy boundary.
     if RETAIN
@@ -547,23 +551,23 @@ fn copy_leaf<const RETAIN: bool>(
     {
         return storage::copy(selected, rows, dtype, context, allocator);
     }
-    // This boundary already copies every selected value into credited
-    // output buffers. Resolve native numeric storage and validity once
-    // instead of repeatedly traversing encoded dictionaries/selections
-    // for each scalar. Unselected payloads remain outside the copy.
+    // A complete observed leaf has the same copy obligations as any
+    // other selected output field. Missing parents still require defaults.
+    if RETAIN
+        && let Some(column) = &selected
+        && column.dtype() == dtype
+        && column.len() == rows.len()
+        && rows.all_present()
+    {
+        let (output, scalars) = copy_selected(column, dtype, execution, context, Some(allocator))?;
+        copy.record_scalars(scalars)?;
+        return Ok(output);
+    }
     let numeric = selected
         .as_ref()
-        .filter(|_| {
-            matches!(dtype, DType::Primitive(..))
-                || crate::native_payload_schema::temporal_storage(dtype).is_some()
-        })
-        .map(|array| {
-            let primitive = result_batch::scalar_storage(array, execution)?
-                .execute::<PrimitiveArray>(execution)
-                .map_err(vortex_error)?;
-            NativeNumericOwner::new(primitive, execution)
-        })
-        .transpose()?;
+        .map(|column| selected_numeric(column, dtype, execution))
+        .transpose()?
+        .flatten();
     if !RETAIN
         && copy.policy == CopyPolicy::ValidateValues
         && rows.all_present()
