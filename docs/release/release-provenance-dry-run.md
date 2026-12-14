@@ -61,6 +61,43 @@ archive from `git archive HEAD`, release notes, CLI binary, wheel, sdist, checks
 SBOM, Python SBOM, CLI SBOM, and provenance JSON. It does not create a tag, GitHub release object,
 uploaded asset, or public package claim.
 
+## The package tested in CI
+
+The `python-package` job builds the ordinary distribution and runs
+[the installation proof](../../scripts/release_dry_run_proof.py). The proof
+installs a wheel containing the staged CLI into a clean environment,
+tests it, then calls this generator with `--skip-build --packaged-cli`.
+The resulting provenance identifies the CLI supplied to that wheel and
+the distributions copied to `python/dist`. The audit job has no second
+build of these products.
+
+[The transfer check](../../scripts/ci_release_package.py) verifies the
+installed wheel against its copy, the CLI inside that wheel against the
+staged executable, the revision against the checkout and each of the ten
+staged files against its original. It binds the
+transcript, both manifests, provenance and workflow snapshot to one
+SHA-256 value passed through the producing job's outputs. The staged
+manifest supplies the expected size and SHA-256 of each payload. This
+checks consistency within one workflow. The dry run remains unsigned.
+
+* Only the transcript goes to the user-surface checks. Those checks
+  already receive their own debug and release CLI products.
+* Package governance and final readiness also receive one copy of the
+  original package files. Before restoring any staged copy, each checks
+  the producer digest, source paths, complete inventory and file bytes.
+  A missing or changed file fails validation. No consumer rebuilds a
+  release product. The final evidence retains the complete staged bundle.
+* The dependency audit and security posture checks run independently of
+  packaging. The release security gate runs where both reports and the
+  verified package meet, before package-channel readiness.
+
+The source archive uses the committed `.gitattributes` rules. Git retains
+the compressed proof payloads under `docs/release/evidence` and
+`docs/benchmarks/evidence`. Installation archives omit those payloads and
+keep the manifests, text reports, verification scripts, fixtures and
+license files. To replay a historical proof, use a checkout at its recorded
+revision.
+
 ## Workflow Hardening Snapshot
 
 The workflow snapshot checks the draft PyPI workflow for:

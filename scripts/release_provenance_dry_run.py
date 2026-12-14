@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -17,22 +16,15 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from release_assets import (
+    GITHUB_PRERELEASE_BUNDLE_SCHEMA_VERSION,
+    GITHUB_PRERELEASE_REQUIRED_ASSET_KINDS,
+    sha256_file,
+)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = "shardloom.supply_chain_release_evidence.v1"
-GITHUB_PRERELEASE_BUNDLE_SCHEMA_VERSION = "shardloom.github_prerelease_asset_bundle.v1"
-GITHUB_PRERELEASE_REQUIRED_ASSET_KINDS = [
-    "source_archive",
-    "release_notes",
-    "release_binary",
-    "python_wheel",
-    "python_sdist",
-    "checksum_manifest",
-    "rust_workspace_sbom",
-    "python_artifact_sbom",
-    "cli_binary_sbom",
-    "supply_chain_provenance",
-]
 
 
 def parse_args() -> argparse.Namespace:
@@ -93,14 +85,6 @@ def run_step(name: str, command: list[str], cwd: Path) -> dict[str, Any]:
 def read_toml(path: Path) -> dict[str, Any]:
     with path.open("rb") as handle:
         return tomllib.load(handle)
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def rel(repo_root: Path, path: Path) -> str:

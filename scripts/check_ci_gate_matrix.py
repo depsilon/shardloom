@@ -468,13 +468,17 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         commands=(
             "python -m build python",
             "python scripts/release_dry_run_proof.py --rows 8 --iterations 1 --skip-clean-conda",
+            "python scripts/ci_release_package.py --seal",
         ),
         artifact_refs=(
             "target/release-dry-run-proof/transcript.json",
-            "target/debug/shardloom",
-            "python/dist/*.whl",
-            "python/dist/*.tar.gz",
+            "target/release-dry-run-proof/python-package-stage/src/shardloom/bin/*/shardloom",
+            "target/release-provenance-dry-run/*.*",
+            "target/release-provenance-dry-run/github-prerelease-assets/asset-manifest.json",
+            "python/dist/shardloom-*.whl",
+            "python/dist/shardloom-*.tar.gz",
             "release-local-smoke-evidence",
+            "release-smoke-transcript",
         ),
         release_blocker_refs=(
             "package/install smoke",
@@ -482,6 +486,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         ),
         workflow_markers=(
             "Python and package smoke",
+            "steps.package.outputs.sha256",
         ),
     ),
     CiLane(
@@ -490,19 +495,14 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         commands=(
             "python scripts/check_dependency_audit.py --release-gate --json-output target/dependency-audit-report.json",
             "python scripts/check_security_posture.py",
-            "python scripts/release_provenance_dry_run.py",
-            "python scripts/check_release_security_gate.py",
         ),
         artifact_refs=(
             "target/dependency-audit-report.json",
             "target/security-posture-report.json",
-            "target/release-provenance-dry-run",
-            "target/release-security-gate-report.json",
         ),
         release_blocker_refs=(
             "dependency/license audit",
             "security posture",
-            "release security gate",
         ),
         workflow_markers=(
         ),
@@ -535,16 +535,20 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         job_id="release-package-governance",
         commands=(
             "python scripts/merge_release_evidence_artifacts.py",
+            'python scripts/ci_release_package.py --restore "$PACKAGE_SHA256"',
+            "python scripts/check_release_security_gate.py",
             "python scripts/check_contribution_governance.py",
             "python scripts/check_workspace_version_sources.py",
             "python scripts/check_package_channel_readiness.py --require-local-evidence",
         ),
         artifact_refs=(
+            "target/release-security-gate-report.json",
             "target/contribution-governance-report.json",
             "target/workspace-version-source-report.json",
             "target/package-channel-readiness-report.json",
         ),
         release_blocker_refs=(
+            "release security gate",
             "contribution governance",
             "workspace Rust/Vortex version source contract",
             "package channel matrix",
@@ -556,6 +560,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "actions/download-artifact@v8",
             "dependency-security-evidence",
             "release-local-smoke-evidence",
+            "needs.python-package.outputs.package_sha256",
             "target/downloads",
             "Merge package/governance input evidence",
             "merge_release_evidence_artifacts.py",
@@ -619,7 +624,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "python-package",
             "release-runtime-core",
             "actions/download-artifact@v8",
-            "release-local-smoke-evidence",
+            "release-smoke-transcript",
             "release-runtime-core-evidence",
             "target/downloads",
             "Merge local package smoke evidence",
@@ -634,6 +639,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         commands=(
             "python scripts/ci_execution_plan.py summary --plan target/downloads/ci-execution-plan/ci-execution-plan.json --output target/ci-execution-summary.json",
             "python scripts/merge_release_evidence_artifacts.py",
+            'python scripts/ci_release_package.py --restore "$PACKAGE_SHA256"',
             "python scripts/final_release_rehearsal.py --allow-blocked",
             "python scripts/check_production_usability_gate.py",
             "python scripts/check_v1_api_schema_stability.py",
@@ -649,7 +655,6 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "target/security-posture-report.json",
             "target/release-dry-run-proof",
             "target/release-provenance-dry-run",
-            "target/debug/shardloom",
             "python/dist",
             "target/python-test-evidence.json",
             "target/release-security-gate-report.json",
@@ -719,6 +724,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "ci-work-shaping-evidence",
             "dependency-security-evidence",
             "release-local-smoke-evidence",
+            "needs.python-package.outputs.package_sha256",
             "python-test-evidence",
             "target/downloads",
             "target/downloads/ci-work-shaping-evidence",

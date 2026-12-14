@@ -197,6 +197,15 @@ class ClassificationTests(unittest.TestCase):
                          "python-tests", "python-compatibility-matrix", "python-package",
                          "dependency-security"} <= set(plan["selected_jobs"]))
 
+    def test_selected_security_checks_keep_their_package_and_aggregate(self) -> None:
+        for requested in ("dependency-security", "release-package-governance"):
+            with self.subTest(requested=requested):
+                fixture = self.fixture(field_overrides={"recommended_job_order": requested})
+                plan = fixture.plan()
+                self.assertFalse(plan["full_validation"], plan["reason"])
+                self.assertTrue({"dependency-security", "python-package", "release-package-governance"}
+                                <= set(plan["selected_jobs"]))
+
     def test_push_release_bad_planner_schema_recommendations_paths_and_flags_are_broad(self) -> None:
         cases = [
             ("push/merge", dict(mode="merge"), "merge"),
@@ -326,6 +335,15 @@ class SummaryTests(unittest.TestCase):
         for name, plan, needs in cases:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 execution.verify_summary(self.fixture.root, plan, needs)
+
+    def test_summary_rejects_an_omitted_package_producer_or_security_gate(self) -> None:
+        for omitted in ("dependency-security", "python-package", "release-package-governance"):
+            with self.subTest(omitted=omitted):
+                plan = dict(self.plan, full_validation=False, classified_paths={"README.md": "wording"},
+                            omitted_jobs={omitted: "removed"},
+                            selected_jobs=[job for job in self.plan["jobs"] if job != omitted])
+                with self.assertRaises(ValueError):
+                    execution.verify_summary(self.fixture.root, plan, {**self.needs, omitted: {"result": "skipped"}})
 
     def test_summary_rejects_wrong_workflow_or_revision(self) -> None:
         for key, value in (("workflow_sha256", "bad"), ("revision", "0" * 40)):

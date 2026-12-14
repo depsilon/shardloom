@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from release_assets import (
+    GITHUB_PRERELEASE_BUNDLE_SCHEMA_VERSION,
+    GITHUB_PRERELEASE_REQUIRED_ASSET_KINDS,
+    verified_pairs,
+)
 from check_registry_bundled_proof import bundled_registry_proof_blockers
 from check_published_channel_proofs import validate_published_channel_proofs
 
@@ -63,19 +68,6 @@ PACKAGE_NAME_READINESS_DOC = Path("docs/release/package-name-readiness.md")
 EXPECTED_PYTHON_PACKAGE_NAME = "shardloom"
 EXPECTED_PYTHON_REQUIRES = ">=3.10"
 EXPECTED_PUBLIC_CRATE_CANDIDATES = ["shardloom-protocol", "shardloom-client"]
-GITHUB_PRERELEASE_BUNDLE_SCHEMA_VERSION = "shardloom.github_prerelease_asset_bundle.v1"
-GITHUB_PRERELEASE_REQUIRED_ASSET_KINDS = [
-    "source_archive",
-    "release_notes",
-    "release_binary",
-    "python_wheel",
-    "python_sdist",
-    "checksum_manifest",
-    "rust_workspace_sbom",
-    "python_artifact_sbom",
-    "cli_binary_sbom",
-    "supply_chain_provenance",
-]
 INTERNAL_CRATE_MANIFESTS = [
     "shardloom-core/Cargo.toml",
     "shardloom-plan/Cargo.toml",
@@ -710,13 +702,10 @@ def validate_github_prerelease_asset_bundle(
         )
     staged_refs = ref_rows(manifest, "staged_asset_refs")
     summary["staged_asset_count"] = len(staged_refs)
-    if len(staged_refs) < len(GITHUB_PRERELEASE_REQUIRED_ASSET_KINDS):
-        blockers.append("github prerelease asset manifest has too few staged assets")
-    missing_paths = ref_paths_exist(repo_root, staged_refs)
-    if missing_paths:
-        blockers.append(
-            "github prerelease asset manifest missing files: " + ",".join(missing_paths)
-        )
+    try:
+        verified_pairs(repo_root, manifest_path, manifest, provenance_report)
+    except (OSError, ValueError) as error:
+        blockers.append(f"github prerelease asset verification failed: {error}")
     return summary, blockers
 
 
