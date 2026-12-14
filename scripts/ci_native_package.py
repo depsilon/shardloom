@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from ci_build_artifact import ROOT, build, command_output, identity, sha, verify_bundle, write_json
-from prove_native_python_wheel import prove
+from prove_native_python_wheel import complete_test_coverage, prove
 
 
 def build_package(output: Path, cli_bundle: Path | None, *, root: Path = ROOT) -> dict:
@@ -99,6 +99,7 @@ def test_package(package: Path, output: Path, wheelhouse: Path, *, root: Path = 
                    existing_wheel=wheels[0], build_report=build_report)
     if (report.get("status") != "passed" or report.get("installation_performed") is not True
             or report.get("uninstall_status") != "passed"
+            or not complete_test_coverage(report.get("integration"))
             or report["integrity"]["wheel_sha256"] != sha(wheels[0])):
         raise ValueError("installed proof did not use the canonical wheel")
     observation = package / "observation/_native.abi3.so"
@@ -106,7 +107,7 @@ def test_package(package: Path, output: Path, wheelhouse: Path, *, root: Path = 
     with (output / "output-window-tests.log").open("xb") as stream:
         subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=600)
     diagnostics = json.loads((output / "output-window-tests.json").read_text())
-    if diagnostics["status"] != "passed" or diagnostics["tests"] != 13 or diagnostics["skipped"]:
+    if not complete_test_coverage(diagnostics, expected=13):
         raise ValueError("observation feature coverage incomplete")
     result = {"status": "passed", "python": sys.version, "wheel_sha256": sha(wheels[0]),
               "os": platform.system(), "architecture": platform.machine(),
@@ -132,12 +133,9 @@ def aggregate(reports: Path, *, root: Path = ROOT) -> dict:
         if (row["status"] != "passed" or row["source_revision"] != revision
                 or (row["os"], row["python_version"]) != expected[lane]):
             raise ValueError("native package proof has stale revision or wrong platform/interpreter")
-        for key in ("binding_tests", "observation_tests"):
-            tests = row[key]
-            if (tests["status"] != "passed" or tests["tests"] <= 0
-                    or any(tests[field] != 0 for field in ("failures", "errors", "skipped"))
-                    or (key == "observation_tests" and tests["tests"] != 13)):
-                raise ValueError("native package test coverage failed or was skipped")
+        if (not complete_test_coverage(row.get("binding_tests"))
+                or not complete_test_coverage(row.get("observation_tests"), expected=13)):
+            raise ValueError("native package test coverage failed or was skipped")
     linux = [rows[f"native-python-wheel-py{version}_ubuntu"] for version in ("310", "313")]
     for key in ("wheel_sha256", "package_manifest_sha256", "ordinary_extension_sha256",
                 "observation_extension_sha256", "architecture"):

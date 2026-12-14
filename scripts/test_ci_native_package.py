@@ -216,11 +216,12 @@ class NativePackageTests(unittest.TestCase):
         def prove_mock(root: Path, proof_dir: Path, library: Path, binary: Path,
                        passed_wheelhouse: Path, **kwargs: object) -> dict:
             wheel = kwargs.get("existing_wheel")
-            return prove_result or {
+            return {
                 "status": "passed", "installation_performed": True,
                 "uninstall_status": "passed", "integrity": {"wheel_sha256": artifact.sha(wheel)},
                 "integration": {"status": "passed", "tests": 4, "failures": 0, "errors": 0,
                                 "skipped": 0},
+                **(prove_result or {}),
             }
 
         def run_mock(command: list[str], *, cwd: Path, stdout: object, stderr: object,
@@ -298,15 +299,15 @@ class NativePackageTests(unittest.TestCase):
         self.assertEqual((self.last_consumer_output / "keep.txt").read_text(), "keep")
 
     def test_consumer_requires_installed_canonical_proof_and_full_observation_coverage(self) -> None:
+        # Change one field of a passing proof at a time. A stale wheel must
+        # fail independently of coverage, and cleanup alone cannot rescue it.
         invalid_proofs = [
-            {"status": "failed", "installation_performed": True, "uninstall_status": "passed",
-             "integrity": {"wheel_sha256": "unused"}, "integration": {}},
-            {"status": "passed", "installation_performed": False, "uninstall_status": "passed",
-             "integrity": {"wheel_sha256": "unused"}, "integration": {}},
-            {"status": "passed", "installation_performed": True, "uninstall_status": "failed",
-             "integrity": {"wheel_sha256": "unused"}, "integration": {}},
-            {"status": "passed", "installation_performed": True, "uninstall_status": "passed",
-             "integrity": {"wheel_sha256": "wrong"}, "integration": {}},
+            {"status": "failed"},
+            {"installation_performed": False},
+            {"uninstall_status": "failed"},
+            {"integrity": {"wheel_sha256": "wrong"}},
+            {"integration": {}},
+            {"integration": {"status": "passed", "tests": 4, "failures": 0, "errors": 1, "skipped": 0}},
         ]
         for proof in invalid_proofs:
             with self.subTest(proof=proof), self.fixture_patches(), \
@@ -316,6 +317,9 @@ class NativePackageTests(unittest.TestCase):
             {"status": "failed", "tests": 13, "failures": 1, "errors": 0, "skipped": 0},
             {"status": "passed", "tests": 12, "failures": 0, "errors": 0, "skipped": 0},
             {"status": "passed", "tests": 13, "failures": 0, "errors": 0, "skipped": 1},
+            {"status": "passed", "tests": 13, "failures": 1, "errors": 0, "skipped": 0},
+            {"status": "passed", "tests": 13, "failures": 0, "errors": 1, "skipped": 0},
+            {"status": "passed", "tests": 13.0, "failures": 0, "errors": 0, "skipped": 0},
         ]
         for result in invalid_observations:
             with self.subTest(observation=result), self.fixture_patches(), \
@@ -410,6 +414,12 @@ class NativePackageTests(unittest.TestCase):
     def test_aggregate_rejects_zero_failed_or_skipped_binding_and_observation_tests(self) -> None:
         mutations = [
             ("binding-zero", "binding_tests", lambda row: row.update(tests=0)),
+            ("binding-bool", "binding_tests", lambda row: row.update(tests=True)),
+            ("binding-null", "binding_tests", lambda row: row.update(tests=None)),
+            ("binding-missing", "binding_tests", lambda row: row.pop("failures")),
+            ("binding-missing-skips", "binding_tests", lambda row: row.pop("skipped")),
+            ("observation-bool", "observation_tests", lambda row: row.update(errors=False)),
+            ("observation-float", "observation_tests", lambda row: row.update(tests=13.0)),
             ("binding-failed", "binding_tests", lambda row: row.update(status="failed")),
             ("binding-failures", "binding_tests", lambda row: row.update(failures=1)),
             ("binding-errors", "binding_tests", lambda row: row.update(errors=1)),
