@@ -3,9 +3,10 @@
 This is the December 13 follow-up to the [whole-engine review](native-execution-design-review-2026-12-11.md)
 and [request audit](native-request-optimization-coverage-2026-12-12.md).
 It covers local item 20 under RFC 0044. The [phase plan](phased-execution-plan.md#current-execution)
-still owns the queue and CG-1 through CG-23. These are correctness and
-work observations. The [last frozen comparison](../benchmarks/native-requests-2026-12-13/README.md)
-predates the repairs.
+still owns the queue and CG-1 through CG-23. The controls below record
+correctness and actual work. The [integrated comparison](../benchmarks/native-requests-integrated-2026-12-13/README.md)
+measures the changes through #1745. It predates the shared join filter in
+#1746 and subsequent Arrow IPC intake changes.
 
 ## Where a source fact belongs
 
