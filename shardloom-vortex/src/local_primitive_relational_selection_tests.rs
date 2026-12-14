@@ -2,8 +2,7 @@ use super::*;
 #[cfg(debug_assertions)]
 use crate::local_primitives::native_relational_batch::index_array;
 use crate::local_primitives::{
-    native_local_selection::{project_selected_batch, view_rows},
-    native_relational_order::Rows,
+    native_local_selection::project_selected_batch, native_relational_order::Rows,
 };
 
 fn select_batch(
@@ -12,8 +11,7 @@ fn select_batch(
     rows: &[usize],
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let selected = view_rows(input, Rows::Positions(rows), context)?;
-    project_selected_batch(&selected, fields, context)
+    project_selected_batch(input, fields, Rows::Positions(rows), context)
 }
 
 #[test]

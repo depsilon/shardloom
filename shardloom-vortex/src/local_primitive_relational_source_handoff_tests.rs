@@ -175,6 +175,113 @@ fn native_scalar_projection_source_handoff_retains_complete_rows_without_reopeni
     assert_eq!(session.snapshot().prepared_source_opens, 1);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn scalar_projection_handoff_binds_each_physical_input_once() {
+    use crate::local_primitives::native_relational_observation::Session;
+    use shardloom_core::{ComparisonOp, PredicateExpr, StatValue};
+
+    let fixture = fixture();
+    let uri = DatasetUri::new(fixture.path().display().to_string()).unwrap();
+    let id = ColumnRef::new("id").unwrap();
+    let projection = shardloom_plan::ProjectionRequest::columns(vec![id.clone()]);
+    let mut request = VortexQueryPrimitiveRequest::filter_and_project(
+        uri,
+        PredicateExpr::Compare {
+            column: id,
+            op: ComparisonOp::Gt,
+            value: StatValue::UInt64(1),
+        },
+        projection,
+    );
+    request.source_order_limit = Some(2);
+    let source = prepared_dispatch::prepare_source(&request, policy()).unwrap();
+    let session = source.retained_session();
+    let token = CancellationToken::default();
+    let work = Session::start();
+    let operation =
+        prepared_dispatch::prepare_primitive_from_source(&request, policy(), source, &token)
+            .unwrap();
+    assert!(operation.root_has_file_kernel());
+    let baseline = session.snapshot().reserved_without_source_segment_cache();
+    for _ in 0..2 {
+        let rows = json_rows(&operation.collect_jsonl(&token).unwrap());
+        assert_eq!(rows, [json!({"id":2}), json!({"id":3})]);
+        assert_eq!(session.snapshot().prepared_source_opens, 1);
+        assert_eq!(
+            session.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+    let work = work.finish();
+    assert_eq!(
+        (
+            work.row_export_scan_plans,
+            work.projection_name_bindings,
+            work.file_projection_expressions
+        ),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn file_projection_declaration_errors_precede_scan_and_leave_the_reader_usable() {
+    use shardloom_core::{ComparisonOp, PredicateExpr, StatValue};
+    let fixture = fixture();
+    let uri = DatasetUri::new(fixture.path().display().to_string()).unwrap();
+    let id = ColumnRef::new("id").unwrap();
+    let predicate = PredicateExpr::Compare {
+        column: id.clone(),
+        op: ComparisonOp::Gt,
+        value: StatValue::UInt64(1),
+    };
+    let mut request = VortexQueryPrimitiveRequest::filter_and_project(
+        uri.clone(),
+        predicate.clone(),
+        shardloom_plan::ProjectionRequest::columns(vec![id]),
+    );
+    let source = prepared_dispatch::prepare_source(&request, policy()).unwrap();
+    let session = source.retained_session();
+    let baseline = session.snapshot().reserved_without_source_segment_cache();
+    let mut filter = VortexQueryPrimitiveRequest::filter(uri, predicate.clone());
+    filter.predicate = None;
+    request.predicate = None;
+    let mut missing = request.clone();
+    missing.predicate = Some(predicate.clone());
+    missing.projection =
+        shardloom_plan::ProjectionRequest::columns(vec![ColumnRef::new("missing_id").unwrap()]);
+    let token = CancellationToken::default();
+    for (bad, message) in [
+        (&filter, "filter primitive was missing its predicate"),
+        (
+            &request,
+            "filter-project primitive was missing its predicate",
+        ),
+        (&missing, "missing_id"),
+    ] {
+        let error =
+            prepared_dispatch::prepare_primitive_from_source(bad, policy(), source.clone(), &token)
+                .err()
+                .unwrap()
+                .to_string();
+        assert!(error.contains(message), "{error}");
+        assert_eq!(session.snapshot().completed_executions, 0);
+        assert_eq!(
+            session.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+    request.predicate = Some(predicate);
+    let valid =
+        prepared_dispatch::prepare_primitive_from_source(&request, policy(), source, &token)
+            .unwrap();
+    assert_eq!(
+        json_rows(&valid.collect_jsonl(&token).unwrap()),
+        [json!({"id":2}), json!({"id":3}), json!({"id":4})]
+    );
+    assert_eq!(session.snapshot().prepared_source_opens, 1);
+}
+
 #[test]
 fn native_scalar_sort_source_handoff_preserves_values_and_rejects_replacement() {
     let fixture = fixture();

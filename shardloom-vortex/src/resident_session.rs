@@ -1675,19 +1675,44 @@ impl PreparedVortexSource {
         max_rows: u64,
         max_output_bytes: u64,
     ) -> Result<PreparedVortexProjection> {
+        self.prepare_projection_expr(
+            || {
+                #[cfg(all(test, debug_assertions, unix, feature = "vortex-local-primitives"))]
+                crate::local_primitives::native_relational_observation::record_projection_expression();
+                select(columns.to_vec(), root())
+            },
+            max_rows, max_output_bytes,
+        )
+    }
+
+    /// A source validates and binds only a named selection over its own root.
+    /// The relational binder can hand over the existing Vortex expression.
+    pub(crate) fn prepare_projection_expr(
+        &self,
+        projection: impl FnOnce() -> vortex::expr::Expression,
+        max_rows: u64,
+        max_output_bytes: u64,
+    ) -> Result<PreparedVortexProjection> {
+        use vortex::array::scalar_fn::fns::select::{FieldSelection, Select};
+
         self.validate_generation()?;
+        let expression = projection();
+        let Some(FieldSelection::Include(columns)) = expression.as_opt::<Select>() else {
+            return Err(resident_error("expected a named projection"));
+        };
+        if !matches!(expression.children(), [root] if root.is_root()) {
+            return Err(resident_error("projection must select the source root"));
+        }
         if columns.is_empty() || max_rows == 0 || max_output_bytes == 0 {
             return Err(resident_error(
                 "projection requires fields and positive row/byte bounds",
             ));
         }
-        let mut seen = std::collections::HashSet::new();
-        if columns.iter().any(|column| !seen.insert(*column)) {
+        let mut seen = std::collections::HashSet::with_capacity(columns.len());
+        if columns.iter().any(|column| !seen.insert(column.as_ref())) {
             return Err(resident_error("duplicate projection fields"));
         }
-        let projection = select(columns.to_vec(), root())
-            .bind(self.dtype())
-            .map_err(native_error)?;
+        let projection = expression.bind(self.dtype()).map_err(native_error)?;
         Ok(PreparedVortexProjection {
             source: self.clone(),
             projection,
@@ -1956,6 +1981,16 @@ impl OwnedVortexResultBatch {
 }
 
 impl PreparedVortexProjection {
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn output_dtype(&self) -> &DType {
+        self.projection.dtype()
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn source_row_count(&self) -> u64 {
+        self.source.file().row_count()
+    }
+
     #[cfg(all(feature = "vortex-write", unix))]
     pub(crate) fn with_row_range(mut self, range: std::ops::Range<u64>) -> Result<Self> {
         if range.start > range.end || range.end > self.source.0.file.row_count() {

@@ -728,16 +728,16 @@ impl<'a> Binder<'a> {
         if request.predicate.is_some() {
             request.kind = VortexQueryPrimitiveKind::FilterAndProject;
         }
-        let plan = super::super::row_export_scan_plan(&request, dtype)?;
-        let names = super::super::projected_column_names(dtype, &scan.projection, request.kind)?;
+        let mut plan = super::super::row_export_scan_plan(&request, dtype)?;
+        let names = plan.take_declared_outputs()?;
         validate_width(names.len())?;
         let fields = names
-            .iter()
+            .into_iter()
             .map(|name| {
-                validate_name(name)?;
-                let dtype = super::super::completed_result::source_field(dtype, name)?;
+                validate_name(&name)?;
+                let dtype = super::super::completed_result::source_field(dtype, &name)?;
                 validate_payload(&dtype, self.schema_scope())?;
-                Ok((name.clone(), dtype))
+                Ok((name, dtype))
             })
             .collect::<Result<Vec<_>>>()?;
         validate_unique(&fields)?;

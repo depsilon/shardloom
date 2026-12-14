@@ -21,6 +21,63 @@ use std::{
     time::Instant,
 };
 
+const MAX_SELECTION_WINDOW: usize = 16;
+
+pub(super) fn selection_window(workers: usize) -> usize {
+    workers.saturating_mul(2).clamp(2, MAX_SELECTION_WINDOW)
+}
+
+pub(super) fn initial_selection_bytes(rows: usize, columns: usize, queue_byte_limit: u64) -> u64 {
+    let estimate = u64::try_from(rows)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::try_from(columns.max(1)).unwrap_or(1))
+        .saturating_mul(32)
+        .clamp(512, 1 << 20);
+    estimate.min(queue_byte_limit)
+}
+
+/// Shared bounded-window chunk submitter with FIFO backpressure drain.
+/// Returns `Ok(true)` if an already-completed older chunk triggered early stop
+/// before or during submission.
+pub(super) fn submit_with_backpressure<T, F>(
+    jobs: &mut AggregateChunkJobs<T>,
+    initial_bytes: u64,
+    mut make_job: impl FnMut() -> F,
+    mut on_completed: impl FnMut(CompletedChunk<T>) -> Result<bool>,
+) -> Result<bool>
+where
+    T: Send + 'static,
+    F: FnOnce(&ChunkWorkerContext, &mut MemoryLease) -> Result<T> + Send + 'static,
+{
+    let mut attempt_bytes = initial_bytes;
+    loop {
+        while jobs.is_full() {
+            let Some(completed) = jobs.join_next()? else {
+                break;
+            };
+            if on_completed(completed)? {
+                return Ok(true);
+            }
+        }
+        match jobs.try_submit(attempt_bytes, make_job())? {
+            SubmitOutcome::Submitted(_) => return Ok(false),
+            SubmitOutcome::InitialCapacityDenied(error) => {
+                if let Some(completed) = jobs.join_next()? {
+                    if on_completed(completed)? {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                if attempt_bytes > 0 {
+                    attempt_bytes = 0;
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+}
+
 pub(super) enum ChunkWorkerContext {
     Pool(WorkerContext),
     Inline(CancellationToken),

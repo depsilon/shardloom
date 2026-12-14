@@ -3364,6 +3364,38 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     for table in tables[1:]:
                         self.assertTrue(table.equals(tables[0], check_metadata=True), (table, tables[0]))
 
+    def test_late_duplicate_winners_keep_source_order_on_all_five_surfaces(self):
+        import pyarrow.parquet as parquet
+        import shardloom as sl
+
+        # The penultimate row adds a unique key. The final row updates a
+        # much earlier key so first-seen order cannot stand in for last.
+        keys = [None, 30, -7, 8] * 2048 + [9, -7]
+        table = self.pa.table({"n": keys, "ordinal": range(len(keys))})
+        winners = [
+            ("first", [0, 1, 2, 3, 8192]),
+            ("last", [8188, 8189, 8191, 8192, 8193]),
+            ("false", [8192]),
+        ]
+        with tempfile.TemporaryDirectory() as folder, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2,
+        ) as ctx:
+            ipc = Path(folder) / "rows.arrow"
+            with self.pa.OSFile(str(ipc), "wb") as stream, self.pa.ipc.new_file(stream, table.schema) as out:
+                out.write_table(table, max_chunksize=257)
+            paths = [ipc, ipc.with_suffix(".parquet"), ipc.with_suffix(".vortex")]
+            parquet.write_table(table, paths[1], row_group_size=257)
+            with self.fresh_cli() as cli:
+                cli.vortex_prepare(ipc, paths[2], input_format="arrow-ipc", check=True)
+            for path in paths:
+                for keep, indices in winners:
+                    with self.subTest(format=path.suffix, keep=keep):
+                        frame = ctx.read(path).drop_duplicates("n", keep=False if keep == "false" else keep)
+                        relation = typed_unary(self.native.Relation.scan(str(path)), "dedup-" + keep)
+                        wanted = table.take(indices)
+                        for result in self.all_surfaces(frame, relation, frame._relation_statement()):
+                            self.assertTrue(result.equals(wanted, check_metadata=True), (result, wanted))
+
     def test_typed_unary_file_input_matches_existing_dataframe_and_sql(self):
         import shardloom as sl
         if __package__:

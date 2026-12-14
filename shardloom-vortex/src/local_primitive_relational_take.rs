@@ -114,7 +114,7 @@ impl Take {
     }
 
     pub(super) fn apply(
-        self,
+        &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {

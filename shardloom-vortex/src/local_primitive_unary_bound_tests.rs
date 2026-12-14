@@ -326,3 +326,29 @@ fn composed_unary_rewrites_bind_nullable_targets_before_looking_at_rows() {
         );
     }
 }
+
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn composed_unary_filter_selects_hidden_inputs_without_planning_a_file_read() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let input = weighted(&[Some(0.0), Some(2.0), Some(2.0), Some(5.0)]);
+    let mut request = VortexQueryPrimitiveRequest::for_relational_input(
+        VortexQueryPrimitiveKind::DistinctRows,
+        projection(&[VALUE]),
+    );
+    request.predicate = Some(PredicateExpr::Compare {
+        column: ColumnRef::new(KEY).unwrap(),
+        op: ComparisonOp::Gt,
+        value: StatValue::UInt64(0),
+    });
+    let observed = Session::start();
+    let rows = consume(&request, &input, Some(4), 2).unwrap().0;
+    assert_eq!(
+        rows,
+        vec![
+            serde_json::json!({VALUE:2.0}),
+            serde_json::json!({VALUE:5.0})
+        ]
+    );
+    assert_eq!(observed.finish().file_projection_expressions, 0);
+}

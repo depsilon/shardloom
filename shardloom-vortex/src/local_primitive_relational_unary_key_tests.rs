@@ -182,7 +182,10 @@ fn unary_key_reuse_floating_bits_are_observed_by_the_exact_selector() {
     .into_array();
     let session = Session::start();
     let result = observe_distinct(&[input], &request(Kind::DistinctRows, &["x"])).unwrap();
-    assert_eq!(session.finish().key_cache_batches, 0);
+    let counts = session.finish();
+    assert_eq!(counts.key_cache_batches, 0);
+    assert_eq!(counts.unary_key_writes, 1024);
+    assert_eq!(counts.unary_key_copies, 2);
     assert_eq!(
         result
             .iter()
@@ -190,6 +193,86 @@ fn unary_key_reuse_floating_bits_are_observed_by_the_exact_selector() {
             .collect::<Vec<_>>(),
         [(-0.0_f64).to_bits(), 0.0_f64.to_bits()]
     );
+}
+
+#[test]
+fn unary_key_reuse_short_exact_framing_and_long_shared_prefixes() {
+    use vortex::array::arrays::VarBinViewArray;
+    // With the UTF-8 tag and length framing, the first key uses exactly
+    // 128 bytes. The next two extend the same prefix with different bytes.
+    let first = format!("{}α", "v".repeat(115));
+    let second = format!("{first}b");
+    let third = format!("{first}c");
+    let values = [&first, &second, &third, &third, &first, &second];
+    let array = StructArray::new(
+        FieldNames::from(["s"]),
+        vec![VarBinViewArray::from_iter_str(values.map(String::as_str)).into_array()],
+        values.len(),
+        Validity::NonNullable,
+    )
+    .into_array();
+    let session = Session::start();
+    let actual = observe_distinct(&[array], &request(Kind::DistinctRows, &["s"])).unwrap();
+    assert_eq!(actual, [first, second, third].map(|s| json!({"s":s})));
+    let snapshot = session.finish();
+    assert_eq!(snapshot.unary_key_writes, 10);
+    assert_eq!(snapshot.unary_key_copies, 5);
+}
+
+#[test]
+fn unary_key_reuse_defers_only_proved_duplicate_payloads() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+
+    let run = |keep, payload: ArrayRef| {
+        let rows = payload.len();
+        let mut keys = (0..rows)
+            .map(|i| i64::try_from(i % 4).unwrap())
+            .collect::<Vec<_>>();
+        // One unique key and four interleaved groups in non-key order.
+        keys[104] = 7;
+        let array = StructArray::new(
+            FieldNames::from(["n", "item"]),
+            vec![PrimitiveArray::from_iter(keys).into_array(), payload],
+            rows,
+            Validity::NonNullable,
+        )
+        .into_array();
+        let mut plan = request(Kind::DropDuplicateRows, &["n", "item"]);
+        plan.deduplicate_key_projection = Some(columns(&["n"]));
+        plan.duplicate_keep = keep;
+        observe_distinct(&[array], &plan)
+    };
+    for keep in [Keep::Last, Keep::AllDuplicates] {
+        let bad = |i| {
+            DecimalArray::from_iter(
+                (0..1024).map(|n| if n == i { 999_i128 } else { 1 }),
+                DecimalDType::new(2, 0),
+            )
+            .into_array()
+        };
+        let error = run(keep, bad(0)).unwrap_err().to_string();
+        assert!(error.contains("precision"), "{error}");
+        let duplicate = run(keep, bad(8));
+        if keep == Keep::Last {
+            assert!(duplicate.unwrap_err().to_string().contains("precision"));
+        } else {
+            assert_eq!(
+                duplicate.unwrap(),
+                [json!({"n":7,"item":"decimal128(2,0):1"})]
+            );
+        }
+
+        let session = Session::start();
+        let selected = run(keep, PrimitiveArray::from_iter(0_i64..1024).into_array()).unwrap();
+        let counts = session.finish();
+        assert_eq!(counts.key_cache_hits, 1019);
+        let mut expected = vec![json!({"n":7,"item":104})];
+        if keep == Keep::Last {
+            expected.extend((1020..1024).map(|i| json!({"n": i%4, "item":i})));
+        }
+        assert_eq!(selected, expected);
+        assert_eq!(counts.unary_row_copies, expected.len() as u64);
+    }
 }
 
 #[test]

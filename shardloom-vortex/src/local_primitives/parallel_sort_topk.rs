@@ -2,10 +2,9 @@
 
 use super::{
     SortRowCandidate, StatValue, VortexReaderBackedSplitEvidence, VortexSortTiePolicy,
-    aggregate_chunk_jobs::AggregateChunkJobs, check_local_vortex_context,
-    materialized_sort_row_values_by_indices, native_sort_block,
-    parallel_distinct_rows::submit_with_backpressure, retain_sort_top_window,
-    row_export_columns_from_chunk, row_export_materialized_row_count,
+    aggregate_chunk_jobs::{AggregateChunkJobs, submit_with_backpressure},
+    check_local_vortex_context, materialized_sort_row_values_by_indices, native_sort_block,
+    retain_sort_top_window, row_export_columns_from_chunk, row_export_materialized_row_count,
     sort_candidate_source_ordinal, sort_output_stream, vortex_error,
 };
 use crate::{

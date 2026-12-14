@@ -9,7 +9,7 @@ pub(super) struct Binding {
     pub(super) columns: Vec<String>,
     pub(super) output_columns: Vec<String>,
     pub(super) output_indices: Vec<usize>,
-    pub(super) key_indices: Vec<usize>,
+    pub(super) dedup_indices: Option<Vec<usize>>,
     pub(super) weight_index: Option<usize>,
     pub(super) fields: Vec<(String, DType)>,
     pub(super) expression: Option<expression::Plan>,
@@ -56,10 +56,12 @@ pub(super) fn retained_source_admitted(
     plan: &LocalVortexScanPlan,
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<bool> {
+    let all;
     let columns = if plan.projected_columns.is_empty() {
-        super::super::local_field_names(dtype, request.kind)?
+        all = super::super::local_field_names(dtype, request.kind)?;
+        &all
     } else {
-        plan.projected_columns.clone()
+        &plan.projected_columns
     };
     if columns.is_empty() || columns.len() > 128 {
         return Ok(false);
@@ -67,7 +69,7 @@ pub(super) fn retained_source_admitted(
     if let Some(predicate) = &request.predicate {
         predicate_types(predicate, dtype)?;
     }
-    for name in &columns {
+    for name in columns {
         if name.is_empty() || name.len() > 256 {
             return Ok(false);
         }
@@ -153,12 +155,7 @@ fn bind_field_selector(
     Ok(())
 }
 
-pub(super) fn bind(
-    request: &mut VortexQueryPrimitiveRequest,
-    dtype: &DType,
-    plan: &LocalVortexScanPlan,
-    scope: crate::native_payload_schema::Scope<'_>,
-) -> Result<Binding> {
+fn validate_input(request: &VortexQueryPrimitiveRequest, dtype: &DType) -> Result<()> {
     if let Some(predicate) = &request.predicate {
         predicate_types(predicate, dtype)?;
     }
@@ -169,26 +166,35 @@ pub(super) fn bind(
             "sampling weights require an admitted primitive numeric field",
         ));
     }
+    Ok(())
+}
+
+pub(super) fn bind(
+    request: &mut VortexQueryPrimitiveRequest,
+    dtype: &DType,
+    plan: &mut LocalVortexScanPlan,
+    scope: crate::native_payload_schema::Scope<'_>,
+) -> Result<Binding> {
+    validate_input(request, dtype)?;
+    // Admission borrowed the input names. Move them into the only owner
+    // that needs them for execution, leaving the physical expressions intact.
     let columns = if plan.projected_columns.is_empty() {
         super::super::local_field_names(dtype, request.kind)?
     } else {
-        plan.projected_columns.clone()
+        std::mem::take(&mut plan.projected_columns)
     };
     let selected = match request.kind {
-        Kind::DropDuplicateRows => super::super::drop_duplicate_output_columns(dtype, request)?,
-        Kind::SampleRows => super::super::sample_output_columns(dtype, request)?,
+        Kind::DropDuplicateRows | Kind::SampleRows => plan.take_declared_outputs()?,
         _ => plan
             .output_columns
-            .clone()
+            .take()
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| columns.clone()),
     };
     bind_field_selector(request, &selected)?;
-    let keys = if request.kind == Kind::DropDuplicateRows {
-        super::super::drop_duplicate_key_columns(dtype, request)?
-    } else {
-        selected.clone()
-    };
+    let keys = (request.kind == Kind::DropDuplicateRows)
+        .then(|| plan.take_duplicate_keys())
+        .transpose()?;
     let position = |name: &str| {
         columns
             .iter()
@@ -199,11 +205,21 @@ pub(super) fn bind(
         .iter()
         .map(|name| position(name))
         .collect::<Result<Vec<_>>>()?;
-    let key_indices = keys
-        .iter()
-        .map(|name| position(name))
-        .collect::<Result<Vec<_>>>()?;
-    validate_duplicate_keys(request.kind, dtype, &keys, scope)?;
+    let dedup_indices = keys
+        .as_ref()
+        .filter(|keys| **keys != selected)
+        .map(|keys| {
+            keys.iter()
+                .map(|name| position(name))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    validate_duplicate_keys(
+        request.kind,
+        dtype,
+        keys.as_deref().unwrap_or(&selected),
+        scope,
+    )?;
     let weight_index = request
         .sample_weight_column
         .as_ref()
@@ -249,7 +265,7 @@ pub(super) fn bind(
         columns,
         output_columns,
         output_indices,
-        key_indices,
+        dedup_indices,
         weight_index,
         fields,
         expression,
