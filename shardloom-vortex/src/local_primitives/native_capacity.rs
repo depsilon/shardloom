@@ -47,20 +47,6 @@ impl<T> ReservedVec<T> {
         Self::from_admitted(lease, capacity).map(Some)
     }
 
-    /// Admit the same capacity as an initial reserve before inspecting input.
-    /// When no permutation is needed, release the credit without allocating.
-    pub(crate) fn with_capacity_if(
-        memory: &LiveMemoryPool,
-        count: usize,
-        needed: impl FnOnce() -> Result<bool>,
-    ) -> Result<Option<Self>> {
-        let lease = Self::hold_initial(memory, count)?;
-        if !needed()? {
-            return Ok(None);
-        }
-        Self::from_initial(lease, count).map(Some)
-    }
-
     fn initial_capacity(count: usize) -> Result<usize> {
         if count == 0 {
             Ok(0)

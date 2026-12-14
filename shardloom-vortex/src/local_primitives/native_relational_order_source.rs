@@ -1,5 +1,5 @@
-//! Borrow checked input positions or an interval. Only a changed order
-//! needs a new permutation of the source rows.
+//! Enumerate checked source positions in either direction. Only a
+//! nonmonotone or unproved order needs its own ordinal buffer.
 
 use super::{ExistingOrder, classify_order, record_order, sort};
 use crate::{
@@ -10,13 +10,30 @@ use std::{cmp::Ordering, ops::Range};
 
 pub(in crate::local_primitives) enum Ordinals<'a> {
     Preserved(Rows<'a>),
+    Reversed(Rows<'a>),
     Permutation(ReservedVec<usize>),
 }
 
-impl Ordinals<'_> {
+impl<'a> Ordinals<'a> {
+    pub(in crate::local_primitives) fn view(
+        input: Rows<'a>,
+        outcome: ExistingOrder,
+    ) -> Option<Self> {
+        match outcome {
+            ExistingOrder::Preserved => Some(Self::Preserved(input)),
+            ExistingOrder::StrictReverse => Some(Self::Reversed(input)),
+            ExistingOrder::Disordered | ExistingOrder::UnprovenDomain => None,
+        }
+    }
+
     pub(in crate::local_primitives) fn rows(&self) -> Rows<'_> {
         match self {
             Self::Preserved(rows) => *rows,
+            Self::Reversed(rows) => Rows::Reversed {
+                rows,
+                first: 0,
+                len: rows.len(),
+            },
             Self::Permutation(indices) => Rows::Positions(&indices.values),
         }
     }
@@ -24,7 +41,17 @@ impl Ordinals<'_> {
 
 #[derive(Clone, Copy)]
 pub(in crate::local_primitives) enum Rows<'a> {
-    Range { first: usize, len: usize },
+    Range {
+        first: usize,
+        len: usize,
+    },
+    // Borrow the original range or wide/compact selection from Ordinals.
+    // The interval is expressed in positions within it, before reversal.
+    Reversed {
+        rows: &'a Rows<'a>,
+        first: usize,
+        len: usize,
+    },
     Positions(&'a [usize]),
     Compact(&'a [u16]),
 }
@@ -36,7 +63,7 @@ impl<'a> Rows<'a> {
 
     pub(in crate::local_primitives) fn len(self) -> usize {
         match self {
-            Self::Range { len, .. } => len,
+            Self::Range { len, .. } | Self::Reversed { len, .. } => len,
             Self::Positions(rows) => rows.len(),
             Self::Compact(rows) => rows.len(),
         }
@@ -49,6 +76,11 @@ impl<'a> Rows<'a> {
                 first: first + range.start,
                 len: range.len(),
             },
+            Self::Reversed { rows, first, len } => Self::Reversed {
+                rows,
+                first: first + (len - range.end),
+                len: range.len(),
+            },
             Self::Positions(rows) => Self::Positions(&rows[range]),
             Self::Compact(rows) => Self::Compact(&rows[range]),
         }
@@ -57,6 +89,13 @@ impl<'a> Rows<'a> {
     pub(in crate::local_primitives) fn get(self, position: usize) -> Option<usize> {
         match self {
             Self::Range { first, len } => (position < len).then(|| first + position),
+            Self::Reversed { rows, first, len } => {
+                if position < len {
+                    rows.get(first + (len - 1 - position))
+                } else {
+                    None
+                }
+            }
             Self::Positions(rows) => rows.get(position).copied(),
             Self::Compact(rows) => rows.get(position).copied().map(usize::from),
         }
@@ -83,20 +122,19 @@ pub(in crate::local_primitives) fn order_source<'a>(
     partition: impl FnOnce(&mut ReservedVec<usize>) -> Result<bool>,
 ) -> Result<Ordinals<'a>> {
     let count = input.len();
-    let mut outcome = ExistingOrder::UnprovenDomain;
-    let ordinals = ReservedVec::with_capacity_if(context.memory(), count, || {
-        outcome = classify_order(
-            input.iter(),
-            context.cancellation(),
-            validate_domain()?,
-            &mut compare,
-        )?;
-        Ok(outcome != ExistingOrder::Preserved)
-    })?;
-    let Some(mut ordinals) = ordinals else {
-        record_order(context, ExistingOrder::Preserved, count)?;
-        return Ok(Ordinals::Preserved(input));
-    };
+    let headroom = ReservedVec::<usize>::hold_initial(context.memory(), count)?;
+    let outcome = classify_order(
+        input.iter(),
+        context.cancellation(),
+        validate_domain()?,
+        &mut compare,
+    )?;
+    if let Some(view) = Ordinals::view(input, outcome) {
+        drop(headroom);
+        record_order(context, outcome, count)?;
+        return Ok(view);
+    }
+    let mut ordinals = ReservedVec::from_initial(headroom, count)?;
     for row in 0..count {
         if row.is_multiple_of(1024) {
             context.check_cancelled()?;

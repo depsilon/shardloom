@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
     local_primitives::{
-        logical_field_from_native_array, native_payload, result_batch, vortex_error,
+        logical_field_from_native_array, native_payload,
+        native_relational_window::spill::lookup::{Lookup, Permutation, Selection},
+        result_batch, vortex_error,
     },
     relational_query::{VortexRelationalNullOrder, VortexRelationalOrderKey},
     resident_session::ResidentVortexSession,
@@ -353,9 +355,60 @@ fn adaptive_spill_denial_precedes_run_creation_and_keeps_cleanup_owned() {
     std::fs::remove_dir(workspace).unwrap();
 }
 
+// A single held slot forces evictions between columns. The caller's
+// position sequence is resolved only once, even when rows repeat.
+fn check_stored_positions(
+    lookup: &mut Lookup<'_, '_, 1>,
+    expected: &[u64],
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    for requested in [
+        [Some(18), Some(2), None, Some(2), Some(8), Some(0)],
+        [None, Some(0), Some(2), Some(2), Some(8), Some(18)],
+        [None; 6],
+    ] {
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let order = Permutation::new(requested.len(), context, |i| Ok(requested[i]))?;
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            observation.finish().take_index_bytes,
+            if requested.is_sorted() {
+                0
+            } else {
+                2 * requested.len() as u64
+            }
+        );
+        let mut execution = context.native_session().create_execution_ctx();
+        for field in ["id", "key"] {
+            let column = lookup.gather(
+                Selection::Positions(&order),
+                None,
+                field,
+                &dtype.as_nullable(),
+                context,
+            )?;
+            for (row, index) in requested.iter().enumerate() {
+                let value = column
+                    .execute_scalar(row, &mut execution)
+                    .map_err(vortex_error)?;
+                let wanted = index.map(|i| {
+                    if field == "id" {
+                        expected[i]
+                    } else {
+                        (18 - expected[i]) / 3
+                    }
+                });
+                assert_eq!(value.as_primitive().as_::<u64>(), wanted);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn stored_window_lookup_keeps_ranges_and_explicit_positions_distinct_across_blocks() {
-    use crate::local_primitives::native_relational_window::spill::lookup::{Lookup, Selection};
     use vortex::array::arrays::Primitive;
 
     let workspace = workspace();
@@ -390,36 +443,21 @@ fn stored_window_lookup_keeps_ranges_and_explicit_positions_distinct_across_bloc
             {
                 take_bytes = Some(observation.finish().take_index_bytes);
             }
-            // One cache slot forces an eviction. Check repeated and missing rows
-            // in the caller's order even when they span the same stored blocks.
-            let requested = [Some(18), Some(2), None, Some(2), Some(8), Some(0)];
-            let column = lookup.gather(
-                Selection::Positions(&requested),
-                None,
-                "id",
-                &dtype.as_nullable(),
-                context,
-            )?;
-            let mut execution = context.native_session().create_execution_ctx();
-            for (row, requested) in requested.into_iter().enumerate() {
-                let value = column
-                    .execute_scalar(row, &mut execution)
-                    .map_err(vortex_error)?;
-                if let Some(index) = requested {
-                    assert_eq!(value.as_primitive().as_::<u64>(), Some(expected[index]));
-                } else {
-                    assert!(value.is_null());
-                }
-            }
+            check_stored_positions(&mut lookup, &expected, dtype, context)?;
+            let positions =
+                |rows: &[Option<usize>]| Permutation::new(rows.len(), context, |i| Ok(rows[i]));
             for invalid in [
-                Selection::Positions(&[Some(19)]),
-                Selection::Positions(&[None]),
+                Selection::Positions(&positions(&[Some(19)])?),
+                Selection::Positions(&positions(&[None])?),
                 Selection::Range(18..20),
                 Selection::Range(std::ops::Range { start: 5, end: 3 }),
             ] {
                 assert!(lookup.gather(invalid, None, "id", dtype, context).is_err());
             }
-            for empty in [Selection::Positions(&[]), Selection::Range(19..19)] {
+            for empty in [
+                Selection::Positions(&positions(&[])?),
+                Selection::Range(19..19),
+            ] {
                 let column = lookup.gather(empty, None, "id", dtype, context)?;
                 assert!(column.is_empty());
                 assert_eq!(column.dtype(), dtype);

@@ -24,21 +24,32 @@ fn ordered_input_check_is_linear_stable_and_keeps_heap_results_for_every_shape()
             .unwrap();
             let mut actual = input.clone();
             let mut calls = 0;
-            sort_with_order_check(&mut actual, &CancellationToken::default(), true, |a, b| {
-                calls += 1;
-                Ok(a.cmp(&b))
-            })
-            .unwrap();
+            let outcome =
+                sort_with_order_check(&mut actual, &CancellationToken::default(), true, |a, b| {
+                    calls += 1;
+                    Ok(a.cmp(&b))
+                })
+                .unwrap();
             assert_eq!(actual, expected);
             assert_eq!(actual, reference);
-            if let Some(first) = input.windows(2).position(|pair| pair[0] > pair[1]) {
-                assert_eq!(calls, first + 1 + heap_calls);
-            } else {
+            if input.is_sorted() {
+                assert_eq!(outcome, ExistingOrder::Preserved);
                 assert_eq!(calls, length.saturating_sub(1));
                 assert_eq!(actual, input);
+            } else if input.windows(2).all(|pair| pair[0] > pair[1]) {
+                assert_eq!(outcome, ExistingOrder::StrictReverse);
+                assert_eq!(calls, length - 1);
                 if length > 3 {
                     assert!(calls < heap_calls);
                 }
+            } else {
+                let descending = input[0] > input[1];
+                let change = input
+                    .windows(2)
+                    .position(|pair| (pair[0] > pair[1]) != descending)
+                    .unwrap();
+                assert_eq!(calls, change + 1 + heap_calls);
+                assert_eq!(outcome, ExistingOrder::Disordered);
             }
         }
     }
@@ -124,4 +135,51 @@ fn ordered_input_check_polls_cancellation_on_scan_heap_and_empty_boundaries() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn reversing_a_proved_order_borrows_the_original_source_coordinates() {
+    for input in [
+        Rows::Range { first: 4, len: 5 },
+        Rows::Positions(&[4, 9, 11, 22, 101]),
+        Rows::Compact(&[4, 9, 11, 22, 101]),
+    ] {
+        let view = Ordinals::view(input, ExistingOrder::StrictReverse).unwrap();
+        let reversed = view.rows();
+        assert!(
+            reversed
+                .iter()
+                .eq((0..input.len()).rev().map(|pos| input.at(pos)))
+        );
+        for start in 0..=input.len() {
+            for end in start..=input.len() {
+                let slice = reversed.slice(start..end);
+                assert_eq!(slice.get(slice.len()), None);
+                for pos in 0..slice.len() {
+                    assert_eq!(slice.at(pos), input.at(input.len() - 1 - start - pos));
+                }
+                assert_eq!(slice.slice(0..0).get(0), None);
+                if slice.len() > 1 {
+                    assert_eq!(
+                        slice.slice(1..slice.len()).get(0),
+                        input.get(input.len() - 2 - start)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reversed_prefix_with_equal_neighbors_does_not_prove_a_reverse_order() {
+    for input in [[5, 4, 3, 2, 2], [8, 7, 7, 6, 5], [4, 4, 3, 2, 1]] {
+        let mut rows = input;
+        let outcome =
+            sort_with_order_check(&mut rows, &CancellationToken::default(), true, |a, b| {
+                Ok(a.cmp(&b))
+            })
+            .unwrap();
+        assert_eq!(outcome, ExistingOrder::Disordered);
+        assert!(rows.is_sorted());
+    }
 }

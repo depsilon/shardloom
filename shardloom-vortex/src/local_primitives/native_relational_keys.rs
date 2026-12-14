@@ -233,15 +233,17 @@ impl KeyColumn {
         cancellation: &CancellationToken,
         float_policy: FloatPolicy,
     ) -> Result<Self> {
-        let purpose = if matches!(array.dtype(), DType::Utf8(_) | DType::Binary(_)) {
-            Preparation::HashOnDemand
-        } else {
-            Preparation::Hash
-        };
-        Self::prepare(array, context, memory, cancellation, purpose, float_policy)
+        Self::prepare(
+            array,
+            context,
+            memory,
+            cancellation,
+            Preparation::HashOnDemand,
+            float_policy,
+        )
     }
 
-    fn prepare(
+    pub(super) fn prepare(
         array: &ArrayRef,
         context: &mut ExecutionCtx,
         memory: &LiveMemoryPool,
@@ -249,6 +251,16 @@ impl KeyColumn {
         purpose: Preparation,
         float_policy: FloatPolicy,
     ) -> Result<Self> {
+        // A demand hash still validates the complete text or binary domain.
+        // Non-flat key owners retain their original preparation contract.
+        let purpose = match purpose {
+            Preparation::HashOnDemand
+                if !matches!(array.dtype(), DType::Utf8(_) | DType::Binary(_)) =>
+            {
+                Preparation::Hash
+            }
+            other => other,
+        };
         let schema = if super::native_payload::is_nested(array.dtype()) {
             Some(crate::native_payload_schema::reserve_metadata(
                 array.dtype(),

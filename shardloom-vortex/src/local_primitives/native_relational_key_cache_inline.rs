@@ -31,23 +31,31 @@ const VACANT: Entry = Entry {
 };
 
 pub(in crate::local_primitives) struct Cache<'a> {
-    keys: &'a [KeyColumn],
+    first: &'a KeyColumn,
+    second: Option<&'a KeyColumn>,
     entries: ReservedVec<Entry>,
 }
 
 impl<'a> Cache<'a> {
     pub(super) fn new(
-        keys: &'a [KeyColumn],
+        keys: impl IntoIterator<Item = &'a KeyColumn>,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>> {
         cancellation.check()?;
-        if !candidate(keys.first().map_or(0, KeyColumn::len), keys.len())
-            || !keys.iter().all(eligible)
+        let mut keys = keys.into_iter();
+        let Some(first) = keys.next() else {
+            return Ok(None);
+        };
+        let second = keys.next();
+        if keys.next().is_some()
+            || !candidate(first.len(), 1 + usize::from(second.is_some()))
+            || !eligible(first)
+            || second.is_some_and(|key| !eligible(key))
         {
             return Ok(None);
         }
-        if keys.iter().any(|key| key.len() != keys[0].len()) {
+        if second.is_some_and(|key| key.len() != first.len()) {
             return Err(failed("inline key cache domains changed row count"));
         }
         let required = bytes::<Entry>(SLOTS)?;
@@ -58,7 +66,11 @@ impl<'a> Cache<'a> {
             return Ok(None);
         };
         entries.values.resize(SLOTS, VACANT);
-        let mut cache = Self { keys, entries };
+        let mut cache = Self {
+            first,
+            second,
+            entries,
+        };
         let mut hits = 0;
         for row in 0..SAMPLE_ROWS {
             if row.is_multiple_of(64) {
@@ -90,7 +102,10 @@ impl<'a> Cache<'a> {
 
     fn identity(&self, row: usize) -> Result<Option<[u128; 2]>> {
         let mut exact = [0; 2];
-        for (part, key) in exact.iter_mut().zip(self.keys) {
+        for (part, key) in exact
+            .iter_mut()
+            .zip(std::iter::once(self.first).chain(self.second))
+        {
             let Some(value) = identity(key, row)? else {
                 return Ok(None);
             };

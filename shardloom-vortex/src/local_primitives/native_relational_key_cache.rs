@@ -86,32 +86,44 @@ impl<'a> KeyLookupCache<'a> {
     }
 
     pub(in crate::local_primitives) fn for_columns(
-        keys: &'a [KeyColumn],
+        keys: impl IntoIterator<Item = &'a KeyColumn>,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>> {
-        if let [key] = keys
+        let mut keys = keys.into_iter().peekable();
+        let Some(key) = keys.next() else {
+            return Ok(None);
+        };
+        if keys.peek().is_none()
             && (matches!(key, KeyColumn::Numeric(_))
                 || matches!(key, KeyColumn::Variable(values) if values.codes.is_some()))
         {
             // Preserve the established single numeric/dictionary admission.
             return Self::new(key, memory, cancellation);
         }
+        let keys = std::iter::once(key).chain(keys);
         Ok(inline::Cache::new(keys, memory, cancellation)?.map(Self::Inline))
     }
 
     pub(in crate::local_primitives) fn probe(&self, row: usize) -> Result<Option<Probe>> {
-        match self {
+        let probe = match self {
             Self::Directory(directory) => {
                 let slot = directory.slot(row)?;
-                Ok(Some(Probe {
+                Some(Probe {
                     slot,
                     exact: None,
                     group: directory.get(slot),
-                }))
+                })
             }
-            Self::Inline(cache) => cache.probe(row),
+            Self::Inline(cache) => cache.probe(row)?,
+        };
+        #[cfg(all(test, debug_assertions))]
+        if probe.is_some_and(|item| item.group.is_some()) {
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.key_cache_hits += 1;
+            });
         }
+        Ok(probe)
     }
 
     pub(in crate::local_primitives) fn insert(&mut self, probe: Probe, group: usize) {

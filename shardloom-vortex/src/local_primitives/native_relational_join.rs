@@ -3,7 +3,7 @@
 use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, Table, failed, take_column, take_indices},
+    native_relational_batch::{Batch, SourceRow, Table, failed, take_column, take_indices},
     native_relational_expression::Expression,
     native_relational_index::RowIndex,
     native_relational_set::{RowSet, SharedRef},
@@ -523,7 +523,7 @@ impl Spec {
         written: &mut u64,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-        mut right_column: impl FnMut(&str, &DType, &[Option<usize>], bool) -> Result<Option<ArrayRef>>,
+        mut right_column: impl FnMut(&str, &DType, &[SourceRow], bool) -> Result<Option<ArrayRef>>,
     ) -> Result<()> {
         let rows = pairs.len();
         if rows == 0 {
@@ -650,8 +650,8 @@ fn probe_column(
 }
 
 pub(super) struct Pairs {
-    left: ReservedVec<Option<usize>>,
-    right: ReservedVec<Option<usize>>,
+    left: ReservedVec<SourceRow>,
+    right: ReservedVec<SourceRow>,
     limit: usize,
     // Some(n) is the implicit prefix 0..n of an exact membership selection.
     // A gap materializes it into left. Right ordinals are never needed there.
@@ -701,7 +701,7 @@ impl Pairs {
             Ok(if prefix {
                 Some(row)
             } else {
-                self.left.values[row]
+                self.left.values[row].get()
             })
         })
         .map(Some)
@@ -714,6 +714,8 @@ impl Pairs {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let Some(prefix) = &mut self.probe_prefix else {
+            let left = SourceRow::new(left)?;
+            let right = SourceRow::new(right)?;
             self.left.values.push(left);
             self.right.values.push(right);
             return Ok(());
@@ -730,10 +732,10 @@ impl Pairs {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            self.left.values.push(Some(row));
+            self.left.values.push(SourceRow::new(Some(row))?);
         }
         *prefix = 0;
-        self.left.values.push(left);
+        self.left.values.push(SourceRow::new(left)?);
         Ok(())
     }
 }

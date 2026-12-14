@@ -169,6 +169,221 @@ fn all_contiguous_ranges_match_original_dictionary_and_nested_values() {
 }
 
 #[test]
+fn retained_coordinates_resolve_each_adjacent_batch_once_with_missing_rows() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut table = Table::new(context.memory())?;
+            for range in [0_u64..3, 3..5, 5..12, 12..13] {
+                push(
+                    &mut table,
+                    PrimitiveArray::from_iter(range).into_array(),
+                    context,
+                )?;
+            }
+            let dtype = DType::Primitive(PType::U64, Nullability::Nullable);
+            let rows = [Some(10), Some(4), None, Some(9), Some(3), Some(3)]
+                .into_iter()
+                .cycle()
+                .take(8193)
+                .collect::<Vec<_>>();
+            let before = memory.snapshot();
+            // Enough for the final U16 positions and their validity, not one
+            // extra machine word per requested row.
+            let pressure =
+                memory.reserve(before.limit_bytes - before.reserved_bytes - (24 << 10))?;
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let gather = table.gather(&rows, true, context)?;
+            #[cfg(debug_assertions)]
+            {
+                let counts = observation.finish();
+                assert_eq!(counts.row_location_searches, 2);
+                assert_eq!(counts.row_location_binary_searches, 2);
+                assert_eq!(counts.take_index_bytes, 2 * rows.len() as u64);
+            }
+            drop(pressure);
+            let output = gather.column("value", &dtype, context)?;
+            let mut execution = context.native_session().create_execution_ctx();
+            for (index, expected) in rows.into_iter().enumerate() {
+                let actual = output
+                    .execute_scalar(index, &mut execution)
+                    .map_err(vortex_error)?;
+                assert_eq!(actual.as_primitive().as_::<usize>(), expected);
+            }
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn retained_coordinates_skip_untouched_batches_and_reject_late_invalid_positions() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut table = Table::new(context.memory())?;
+            for range in [0_u64..2, 2..65540, 65540..65541, 65541..65543, 65543..65547] {
+                push(
+                    &mut table,
+                    PrimitiveArray::from_iter(range).into_array(),
+                    context,
+                )?;
+            }
+            let dtype = DType::Primitive(PType::U64, Nullability::Nullable);
+            let mut execution = context.native_session().create_execution_ctx();
+            // A skipped batch larger than U16 is never included. Different
+            // orders also close gaps from either side, with missing rows.
+            for rows in [
+                &[
+                    Some(65546),
+                    Some(0),
+                    Some(65540),
+                    None,
+                    Some(1),
+                    Some(65546),
+                ][..],
+                &[Some(65540), Some(65543), None, Some(65541), Some(65542)],
+                &[Some(65544), None, Some(65540), Some(65541), Some(65546)],
+                &[None, None, None],
+                &[],
+            ] {
+                let gathered = table.gather(rows, true, context)?;
+                assert_eq!(
+                    gathered.indices().unwrap().dtype(),
+                    &DType::Primitive(PType::U16, Nullability::Nullable)
+                );
+                let output = gathered.column("value", &dtype, context)?;
+                assert_eq!(output.len(), rows.len());
+                for (index, expected) in rows.iter().enumerate() {
+                    let actual = output
+                        .execute_scalar(index, &mut execution)
+                        .map_err(vortex_error)?;
+                    assert_eq!(actual.as_primitive().as_::<usize>(), *expected);
+                }
+            }
+            for invalid in [65547, usize::MAX] {
+                let error = table
+                    .gather(&[Some(65540), Some(1), None, Some(invalid)], true, context)
+                    .err()
+                    .expect("out-of-range retained row");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("row ordinal exceeds retained native input")
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn retained_coordinates_bound_separated_batches_and_sparse_selection_domains() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut table = Table::new(context.memory())?;
+            let mut source = Vec::new();
+            for segment in 0..67_u64 {
+                let values = vec![segment; usize::try_from(1 + segment % 4).unwrap()];
+                source.extend_from_slice(&values);
+                push(
+                    &mut table,
+                    PrimitiveArray::from_iter(values).into_array(),
+                    context,
+                )?;
+            }
+            let dtype = DType::Primitive(PType::U64, Nullability::Nullable);
+            let mut execution = context.native_session().create_execution_ctx();
+            // Requests shorter and longer than the segment count must admit
+            // exactly the same source rows, including when gaps close late.
+            for count in [1, 2, 7, 22, 66, 67, 68, 257, 8193] {
+                let rows: Vec<_> = (0..count)
+                    .map(|i| match i % 7 {
+                        0 => Some(source.len() - 1),
+                        1 => None,
+                        2 => Some(0),
+                        3 => Some(1),
+                        4 => Some(25),
+                        _ => Some((i * 43 + 15) % source.len()),
+                    })
+                    .collect();
+                let before = memory.snapshot();
+                let pressure =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - (24 << 10))?;
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let gather = table.gather(&rows, true, context)?;
+                #[cfg(debug_assertions)]
+                assert!(
+                    observation.finish().row_location_searches
+                        <= rows.iter().flatten().count() as u64
+                );
+                drop(pressure);
+                let output = gather.column("value", &dtype, context)?;
+                for (i, row) in rows.into_iter().enumerate() {
+                    let actual = output
+                        .execute_scalar(i, &mut execution)
+                        .map_err(vortex_error)?;
+                    assert_eq!(actual.as_primitive().as_::<u64>(), row.map(|j| source[j]));
+                }
+            }
+            assert_eq!(memory.snapshot().denied_reservations, 0);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn retained_coordinates_keep_missing_distinct_and_poll_during_an_all_missing_scan() {
+    assert_eq!(size_of::<SourceRow>(), size_of::<usize>());
+    for value in [None, Some(0), Some(1), Some(65535), Some(usize::MAX - 1)] {
+        assert_eq!(SourceRow::new(value).unwrap().get(), value);
+    }
+    assert!(SourceRow::new(Some(usize::MAX)).is_err());
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let visited = std::cell::Cell::new(0);
+    let result = session.with_native_execution_context(&token, |context| {
+        let table = Table::new(context.memory())?;
+        table
+            .gather_positions(
+                8193,
+                true,
+                |i| {
+                    visited.set(i + 1);
+                    if i == 1700 {
+                        token.cancel();
+                    }
+                    None
+                },
+                context,
+            )
+            .map(drop)
+    });
+    assert!(result.is_err());
+    assert_eq!(visited.get(), 2048);
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn source_range_validates_only_selected_floats_and_never_reorders_explicit_indices() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

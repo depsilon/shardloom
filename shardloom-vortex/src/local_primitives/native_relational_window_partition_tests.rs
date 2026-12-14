@@ -23,6 +23,10 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[cfg(debug_assertions)]
+#[path = "native_relational_window_order_tests.rs"]
+mod order_tests;
+
 fn integer(nullable: bool) -> DType {
     DType::Primitive(
         PType::I64,
@@ -253,6 +257,72 @@ fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once(
             assert_eq!(memory.snapshot().reserved_bytes, 0);
         }
     }
+}
+
+#[test]
+fn retained_coordinates_keep_navigation_within_one_word_per_original_row() {
+    const COUNT: usize = 16385;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let mut spec = window_spec(true, true, true, Some(NullOrder::Last));
+    spec.columns.clear();
+    spec.fields = vec![("previous".into(), integer(true))];
+    spec.functions = vec![Function::Lag {
+        column: shardloom_core::ColumnRef::new("source").unwrap(),
+        offset: 3,
+    }];
+    let source = (0_i64..16385).collect::<Vec<_>>();
+    let keys = source.iter().copied().map(Some).collect::<Vec<_>>();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut window = Window::new(&spec, context.memory())?;
+            for range in [0..2047, 2047..15010, 15010..COUNT] {
+                window.build(
+                    nullable_input(
+                        &source[range.clone()],
+                        &vec![Some(0); range.len()],
+                        &keys[range],
+                    ),
+                    context,
+                )?;
+            }
+            let before = memory.snapshot();
+            let positions = (COUNT * size_of::<usize>()) as u64;
+            // The ordering contract holds space for a possible permutation
+            // before validation, then refunds it for the verified reverse view.
+            // Check the navigation owner separately at output, after that refund.
+            let transient_order = positions;
+            let retained_limit = positions + (32 << 10);
+            let _hold = memory.reserve(
+                before.limit_bytes - before.reserved_bytes - transient_order - retained_limit,
+            )?;
+            let held = memory.snapshot().reserved_bytes;
+            let mut seen = 0;
+            window.finish(context, 257, &mut |batch| {
+                assert!(memory.snapshot().reserved_bytes - held <= retained_limit);
+                let previous = output_key(&batch, "previous", context)?;
+                for local in 0..batch.len() {
+                    let row = seen + local + 3;
+                    let expected = if row < COUNT {
+                        Cell::NonnegativeInteger(row as u64)
+                    } else {
+                        Cell::Null
+                    };
+                    assert_eq!(previous.raw_cell(local)?, expected);
+                }
+                seen += batch.len();
+                Ok(())
+            })?;
+            assert_eq!(seen, COUNT);
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

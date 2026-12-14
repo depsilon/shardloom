@@ -33,7 +33,7 @@ mod dictionary_gather;
 
 #[path = "native_relational_gather.rs"]
 mod gather;
-pub(super) use gather::Gather;
+pub(super) use gather::{Gather, SourceRow};
 
 pub(super) fn failed(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
@@ -120,16 +120,12 @@ impl Batch {
         for name in key_names {
             context.check_cancelled()?;
             let column = logical_field_from_native_array(&array, name)?;
-            let prepare = match purpose {
-                Preparation::Values => KeyColumn::values_with_float_policy,
-                Preparation::Hash => KeyColumn::new_with_float_policy,
-                Preparation::HashOnDemand => KeyColumn::for_membership_with_float_policy,
-            };
-            keys.values.push(prepare(
+            keys.values.push(KeyColumn::prepare(
                 &column,
                 &mut execution,
                 context.memory(),
                 context.cancellation(),
+                purpose,
                 context.float_policy(),
             )?);
         }
@@ -185,6 +181,26 @@ impl Batch {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<KeyLookupCache<'_>>> {
         KeyLookupCache::for_columns(&self.keys.values, context.memory(), context.cancellation())
+    }
+
+    /// Cache identities for just the grouping columns, excluding ordering
+    /// and payload keys even when those occur between the two group keys.
+    pub(super) fn projected_key_cache(
+        &self,
+        projection: &[usize],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<KeyLookupCache<'_>>> {
+        let memory = context.memory();
+        let cancellation = context.cancellation();
+        match *projection {
+            [key] => KeyLookupCache::for_columns([self.key(key)?], memory, cancellation),
+            [first, second] => KeyLookupCache::for_columns(
+                [self.key(first)?, self.key(second)?],
+                memory,
+                cancellation,
+            ),
+            _ => Ok(None),
+        }
     }
 
     pub(super) fn hash(&self, row: usize, nulls_equal: bool) -> Result<Option<u64>> {

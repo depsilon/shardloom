@@ -1,6 +1,6 @@
 //! Explicit bounded analytic windows over the query's shared native run store.
 
-use super::{Function, Group, Spec, frame};
+use super::{Function, Group, Spec, frame, peers::Domain};
 use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
@@ -32,7 +32,7 @@ mod partition;
 #[path = "native_relational_window_records.rs"]
 mod records;
 
-use lookup::{Lookup, Selection};
+use lookup::{Lookup, Permutation, Selection};
 use records::{DATA, Kind, Layout};
 
 #[cfg(test)]
@@ -221,20 +221,21 @@ fn evaluate_group<'s>(
     let mut results = Ordering::new(&result_spec, spill, limit, context)?;
     let rows =
         usize::try_from(ordered.rows()).map_err(|_| failed("window partition count overflow"))?;
-    let evaluation = group.evaluation(spec, comparisons_prevalidated)?;
+    let domain = if comparisons_prevalidated {
+        Domain::ValidatedStored
+    } else {
+        Domain::Unproven
+    };
+    let evaluation = group.evaluation(spec, domain)?;
     let mut start = 0;
     while start < rows {
         context.check_cancelled()?;
         let mut end = rows;
         if !group.partition.is_empty() {
             let mut scan = Lookup::<2>::new(&ordered, &layout.group_names, context)?;
-            end = start + 1;
-            while end < rows && same(&mut scan, &group.partition, start, end, context)? {
-                if end.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                end += 1;
-            }
+            end = domain.run_end(start, rows, context, |at| {
+                same(&mut scan, &group.partition, start, at, context)
+            })?;
             add(&mut report.lookup_blocks, scan.blocks)?;
         }
         let mut input = lookup::Partition {
@@ -399,7 +400,9 @@ fn result_column(
                 frame.separator.as_deref(),
                 |rows, dtype| {
                     input.gather(
-                        Selection::Positions(rows),
+                        Selection::Positions(&Permutation::new(rows.len(), context, |i| {
+                            Ok(Some(rows[i]))
+                        })?),
                         Some(DATA),
                         selected_column(spec, index)?,
                         dtype,
@@ -419,18 +422,18 @@ fn result_column(
                 .map_err(vortex_error)?
                 .execute_mask(values.len(), &mut execution)
                 .map_err(vortex_error)?;
-            let mut selected = ReservedVec::new(context.memory())?;
-            selected.reserve(values.len())?;
             let ordinals = values.to_buffer::<u64>();
-            for row in 0..values.len() {
-                selected.values.push(if valid.value(row) {
-                    Some(usize::try_from(ordinals[row]).map_err(vortex_error)?)
+            let selected = Permutation::new(values.len(), context, |row| {
+                if valid.value(row) {
+                    usize::try_from(ordinals[row])
+                        .map(Some)
+                        .map_err(vortex_error)
                 } else {
-                    None
-                });
-            }
+                    Ok(None)
+                }
+            })?;
             input.gather(
-                Selection::Positions(&selected.values),
+                Selection::Positions(&selected),
                 Some(DATA),
                 selected_column(spec, index)?,
                 dtype,

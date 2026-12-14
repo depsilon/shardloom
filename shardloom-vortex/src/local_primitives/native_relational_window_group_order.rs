@@ -19,8 +19,9 @@ struct Partition {
 }
 
 struct Partitions {
-    index: RowIndex,
     groups: ReservedVec<Partition>,
+    offsets: ReservedVec<usize>,
+    membership: ReservedVec<usize>,
 }
 
 pub(super) fn order(
@@ -71,7 +72,10 @@ fn reorder(
         return Ok(false);
     }
     let denied_before = context.memory().snapshot().denied_reservations;
-    let mut partitions = match collect(window, group, &ordinals.values, context) {
+    // order_source supplies Rows::all here. Admission failure must leave
+    // the entire original permutation available to the shared sort.
+    debug_assert!(ordinals.values.iter().copied().eq(0..window.table.rows()));
+    let mut partitions = match collect(window, group, context) {
         Ok(partitions) => partitions,
         Err(ShardLoomError::InvalidOperation(message))
             if message.starts_with("memory reservation denied:")
@@ -94,22 +98,42 @@ fn reorder(
                 .then(left.first.cmp(&right.first)))
         },
     )?;
-    let expected = ordinals.values.len();
-    ordinals.values.clear();
-    for partition in &partitions.groups.values {
-        context.check_cancelled()?;
-        let start = ordinals.values.len();
-        for row in partitions.index.rows(partition.entry)? {
-            if ordinals.values.len().is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            // The original workspace already reserves every input ordinal.
-            // Exact membership emits each one once, preserving source ties.
-            ordinals.values.push(row);
+    let Partitions {
+        groups,
+        mut offsets,
+        membership,
+    } = partitions;
+    // Move from counts to write cursors in lexicographic partition order.
+    // A stable scatter keeps original ordinals as the tie breaker without
+    // a second row pointer or a linked-list allocation per duplicate.
+    let mut base = 0;
+    for (i, part) in groups.values.iter().enumerate() {
+        if i.is_multiple_of(1024) {
+            context.check_cancelled()?;
         }
-        if ordinals.values.len() - start > 1 {
+        let offset = &mut offsets.values[part.entry];
+        let count = *offset;
+        *offset = base;
+        base += count;
+    }
+    debug_assert_eq!(base, ordinals.values.len());
+    for (row, &entry) in membership.values.iter().enumerate() {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        let cursor = &mut offsets.values[entry];
+        ordinals.values[*cursor] = row;
+        *cursor += 1;
+    }
+    drop(membership);
+    let mut start = 0;
+    for part in &groups.values {
+        context.check_cancelled()?;
+        // Each cursor now points one past its last member.
+        let end = offsets.values[part.entry];
+        if end - start > 1 {
             native_relational_order::sort_with_order_evidence(
-                &mut ordinals.values[start..],
+                &mut ordinals.values[start..end],
                 context,
                 true,
                 |left, right| {
@@ -119,8 +143,9 @@ fn reorder(
                 },
             )?;
         }
+        start = end;
     }
-    debug_assert_eq!(ordinals.values.len(), expected);
+    debug_assert_eq!(start, ordinals.values.len());
     context.check_cancelled()?;
     Ok(true)
 }
@@ -128,31 +153,63 @@ fn reorder(
 fn collect(
     window: &Window<'_>,
     group: &Group,
-    ordinals: &[usize],
     context: &NativeExecutionContext<'_>,
 ) -> Result<Partitions> {
     let mut index = RowIndex::new(context.memory())?;
     let mut groups = ReservedVec::new(context.memory())?;
-    for &row in ordinals {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let (batch, local) = window.table.locate_batch(row)?;
-        let mut hash = rustc_hash::FxHasher::default();
-        for &key in &group.partition {
-            if let Some(value) = batch.hash_key(local, key)? {
-                hash.write_u8(1);
-                hash.write_u64(value);
-            } else {
-                hash.write_u8(0);
+    let mut offsets = ReservedVec::new(context.memory())?;
+    let mut membership = ReservedVec::new(context.memory())?;
+    membership.reserve(window.table.rows())?;
+    for (start, batch) in window.table.batches() {
+        context.check_cancelled()?;
+        // Directory positions and dictionary codes are local to one batch.
+        // The exact index, in contrast, owns identities across all batches.
+        let mut cache = batch.projected_key_cache(&group.partition, context)?;
+        for local in 0..batch.array.len() {
+            let row = start + local;
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
             }
-        }
-        let entry = index.insert(hash.finish(), row, context.cancellation(), |old| {
-            Ok(window.compare_partition(group, old, row)? == Ordering::Equal)
-        })?;
-        if entry == groups.values.len() {
-            groups.push(Partition { entry, first: row })?;
+            let probe = cache
+                .as_ref()
+                .map(|cache| cache.probe(local))
+                .transpose()?
+                .flatten();
+            let entry = if let Some(hit) = probe
+                && let Some(entry) = hit.group()
+            {
+                entry
+            } else {
+                let mut hash = rustc_hash::FxHasher::default();
+                for &key in &group.partition {
+                    if let Some(value) = batch.hash_key(local, key)? {
+                        hash.write_u8(1);
+                        hash.write_u64(value);
+                    } else {
+                        hash.write_u8(0);
+                    }
+                }
+                let (entry, _) = index
+                    .prepare_insert(hash.finish(), context.cancellation(), |old| {
+                        Ok(window.compare_partition(group, old, row)? == Ordering::Equal)
+                    })?
+                    .insert_unique(row, |entry| {
+                        groups.push(Partition { entry, first: row })?;
+                        offsets.push(0)
+                    })?;
+                if let (Some(cache), Some(probe)) = (&mut cache, probe) {
+                    cache.insert(probe, entry);
+                }
+                entry
+            };
+            offsets.values[entry] += 1;
+            debug_assert_eq!(membership.values.len(), row);
+            membership.values.push(entry);
         }
     }
-    Ok(Partitions { index, groups })
+    Ok(Partitions {
+        groups,
+        offsets,
+        membership,
+    })
 }

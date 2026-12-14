@@ -6,7 +6,7 @@ use crate::local_primitives::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload::{self, CopyPolicy},
-    native_relational_batch::take_indices,
+    native_relational_batch::{SourceRow, take_indices},
     vortex_error,
 };
 use std::ops::Range;
@@ -14,30 +14,55 @@ use vortex::array::{ArrayRef, IntoArray as _, arrays::ChunkedArray, dtype::DType
 
 pub(in crate::local_primitives) enum Selection<'a> {
     Range(Range<usize>),
-    Positions(&'a [Option<usize>]),
+    Positions(&'a Permutation),
 }
 
 /// A caller's order may contain holes, duplicates and inversions. Group I/O
 /// by source position, then restore exactly that order before validation.
-struct Permutation {
-    ordered: ReservedVec<(Option<usize>, usize)>,
-    restore: ReservedVec<usize>,
+pub(in crate::local_primitives) struct Permutation {
+    ordered: ReservedVec<(SourceRow, usize)>,
+    restore: Option<ArrayRef>,
 }
 
 impl Permutation {
-    fn new(rows: &[Option<usize>], context: &NativeExecutionContext<'_>) -> Result<Self> {
+    /// Build from the physical source once. A group of output fields can
+    /// borrow the same order, including its Vortex restoration indices.
+    pub(in crate::local_primitives) fn new(
+        count: usize,
+        context: &NativeExecutionContext<'_>,
+        mut at: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<Self> {
+        context.check_cancelled()?;
         let mut ordered = ReservedVec::new(context.memory())?;
-        ordered.reserve(rows.len())?;
-        ordered
-            .values
-            .extend(rows.iter().copied().zip(0..rows.len()));
-        ordered.values.sort_unstable();
-        let mut restore = ReservedVec::new(context.memory())?;
-        restore.reserve(rows.len())?;
-        restore.values.resize(rows.len(), 0);
-        for (position, &(_, original)) in ordered.values.iter().enumerate() {
-            restore.values[original] = position;
+        ordered.reserve(count)?;
+        let mut in_order = true;
+        let mut last = SourceRow::default();
+        for row in 0..count {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let position = SourceRow::new(at(row)?)?;
+            in_order &= last <= position;
+            last = position;
+            ordered.values.push((position, row));
         }
+        let restore = if in_order {
+            None
+        } else {
+            ordered.values.sort_unstable();
+            let mut inverse = ReservedVec::new(context.memory())?;
+            inverse.reserve(count)?;
+            inverse.values.resize(count, 0);
+            for (position, &(_, original)) in ordered.values.iter().enumerate() {
+                if position.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                inverse.values[original] = position;
+            }
+            Some(take_indices(count, count, false, context, |i| {
+                Ok(Some(inverse.values[i]))
+            })?)
+        };
         Ok(Self { ordered, restore })
     }
 
@@ -51,6 +76,7 @@ impl Permutation {
         while end < self.ordered.values.len()
             && self.ordered.values[end]
                 .0
+                .get()
                 .is_some_and(|row| row < block.end)
         {
             end += 1;
@@ -58,6 +84,7 @@ impl Permutation {
         let indices = take_indices(block.len(), end - begin, false, context, |row| {
             self.ordered.values[begin + row]
                 .0
+                .get()
                 .map(|row| {
                     row.checked_sub(block.start)
                         .ok_or_else(|| failed("stored window gather block moved backwards"))
@@ -85,19 +112,20 @@ impl<const N: usize> Lookup<'_, '_, N> {
                 }
                 (range, None)
             }
-            Selection::Positions(rows) => (0..rows.len(), Some(Permutation::new(rows, context)?)),
+            Selection::Positions(order) => (0..order.ordered.values.len(), Some(order)),
         };
         let mut chunks = ReservedVec::new(context.memory())?;
         let mut begin = domain.start;
         while begin < domain.end {
             context.check_cancelled()?;
-            let first = if let Some(order) = &permutation {
+            let first = if let Some(order) = permutation {
                 let positions = &order.ordered.values;
-                let Some(row) = positions[begin].0 else {
+                let Some(row) = positions[begin].0.get() else {
                     if !dtype.is_nullable() {
                         return Err(failed("missing window value requires a nullable output"));
                     }
-                    let end = positions[begin..].partition_point(|(row, _)| row.is_none()) + begin;
+                    let end =
+                        positions[begin..].partition_point(|(row, _)| row.get().is_none()) + begin;
                     chunks.push(native_payload::defaults(dtype, end - begin, context)?)?;
                     begin = end;
                     continue;
@@ -124,7 +152,7 @@ impl<const N: usize> Lookup<'_, '_, N> {
                 held.batch.array.clone()
             };
             let column = logical_field_from_native_array(&source, name)?;
-            let (end, input, indices) = if let Some(order) = &permutation {
+            let (end, input, indices) = if let Some(order) = permutation {
                 let (end, indices) = order.block(begin, held.start..limit, context)?;
                 (end, column, Some(indices))
             } else {
@@ -152,19 +180,8 @@ impl<const N: usize> Lookup<'_, '_, N> {
         let chunked = ChunkedArray::try_new(chunks, dtype.clone())
             .map_err(vortex_error)?
             .into_array();
-        let restore = permutation
-            .as_ref()
-            .map(|order| {
-                take_indices(
-                    chunked.len(),
-                    order.restore.values.len(),
-                    false,
-                    context,
-                    |i| Ok(Some(order.restore.values[i])),
-                )
-            })
-            .transpose()?;
-        let output = native_payload::take(&chunked, restore.as_ref(), dtype, context)?;
+        let restore = permutation.and_then(|order| order.restore.as_ref());
+        let output = native_payload::take(&chunked, restore, dtype, context)?;
         drop((chunked, ownership));
         Ok(output)
     }

@@ -3,7 +3,7 @@
 use super::{
     native_capacity::ReservedVec,
     native_local_selection::LocalSelection,
-    native_relational_batch::{Batch, Table, copy_columns, failed},
+    native_relational_batch::{Batch, SourceRow, Table, copy_columns, failed},
     native_relational_expression::Expression,
     native_relational_index::RowIndex,
     result_batch, vortex_error,
@@ -189,10 +189,11 @@ impl<'a> Subquery<'a> {
     ) -> Result<ArrayRef> {
         let mut rows = ReservedVec::new(context.memory())?;
         rows.reserve(array.len())?;
-        rows.values.resize(array.len(), None);
+        rows.values.resize(array.len(), SourceRow::default());
         if self.right.rows() == 1 {
+            let first = SourceRow::new(Some(0))?;
             for row in selected.iter() {
-                rows.values[row] = Some(0);
+                rows.values[row] = first;
             }
         }
         let value = self.right.gather(&rows.values, true, context)?.column(

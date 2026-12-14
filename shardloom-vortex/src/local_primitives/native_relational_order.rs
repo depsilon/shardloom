@@ -32,6 +32,7 @@ mod order_check_tests;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExistingOrder {
     Preserved,
+    StrictReverse,
     UnprovenDomain,
     Disordered,
 }
@@ -70,7 +71,8 @@ fn record_order(
             NativeIoDecisionOutcome::Declined,
             NativeIoDecisionReason::UnprovenComparisonDomain,
         ),
-        ExistingOrder::Disordered => (
+        // A reversed view still declined reuse of the original order.
+        ExistingOrder::StrictReverse | ExistingOrder::Disordered => (
             NativeIoDecisionOutcome::Declined,
             NativeIoDecisionReason::ObservedDisorder,
         ),
@@ -101,8 +103,20 @@ pub(super) fn sort_with_order_check<T: Copy>(
         comparisons_prevalidated,
         &mut compare,
     )?;
-    if outcome != ExistingOrder::Preserved {
-        sort(rows, cancellation, compare)?;
+    match outcome {
+        ExistingOrder::Preserved => {}
+        ExistingOrder::StrictReverse => {
+            for i in 0..rows.len() / 2 {
+                if i.is_multiple_of(1024) {
+                    cancellation.check()?;
+                }
+                rows.swap(i, rows.len() - 1 - i);
+            }
+            cancellation.check()?;
+        }
+        ExistingOrder::UnprovenDomain | ExistingOrder::Disordered => {
+            sort(rows, cancellation, compare)?;
+        }
     }
     Ok(outcome)
 }
@@ -121,6 +135,7 @@ fn classify_order<T: Copy>(
     super::native_relational_observation::record(|counts| counts.order_checks += 1);
     #[cfg(all(test, debug_assertions))]
     let count = rows.len();
+    let mut reverse = false;
     if let Some(mut previous) = rows.next() {
         for (index, current) in rows.enumerate() {
             if index.is_multiple_of(1024) {
@@ -130,13 +145,26 @@ fn classify_order<T: Copy>(
             super::native_relational_observation::record(|counts| {
                 counts.order_check_comparisons += 1;
             });
-            if compare(previous, current)?.is_gt() {
+            // The complete comparator includes the owner's stable tie
+            // rule. Equality never proves that reversing the rows is safe.
+            let descends = compare(previous, current)?.is_gt();
+            if index == 0 {
+                reverse = descends;
+            } else if reverse != descends {
                 return Ok(ExistingOrder::Disordered);
             }
             previous = current;
         }
     }
     cancellation.check()?;
+    if reverse {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.strict_reverse_orders += 1;
+            counts.strict_reverse_rows += count as u64;
+        });
+        return Ok(ExistingOrder::StrictReverse);
+    }
     #[cfg(all(test, debug_assertions))]
     super::native_relational_observation::record(|counts| {
         counts.ordered_input_sorts += 1;

@@ -166,7 +166,7 @@ fn transform(
     source: &ArrayRef,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
-    mut output: impl FnMut(&mut [Option<usize>]) -> Result<Option<ArrayRef>>,
+    mut output: impl FnMut(&mut [usize]) -> Result<Option<ArrayRef>>,
 ) -> Result<ArrayRef> {
     let mut execution = context.native_session().create_execution_ctx();
     let (elements, coordinates) =
@@ -191,7 +191,7 @@ fn transform(
                 };
                 selected
                     .values
-                    .push(Some(usize::try_from(value).map_err(vortex_error)?));
+                    .push(usize::try_from(value).map_err(vortex_error)?);
             }
             output(&mut selected.values)?
         } else {
@@ -211,17 +211,13 @@ pub(super) fn map(
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     transform(source, &dtype(), context, |rows| {
-        let mut mapped = ReservedVec::new(context.memory())?;
-        mapped.reserve(rows.len())?;
-        for (index, row) in rows.iter().enumerate() {
+        for (index, row) in rows.iter_mut().enumerate() {
             if index.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            mapped.values.push(map(
-                row.ok_or_else(|| failed("collection position is null"))?
-            )?);
+            *row = map(*row)?;
         }
-        single(&mapped.values, context)
+        single(rows, context)
     })
 }
 
@@ -229,7 +225,7 @@ pub(super) fn gather(
     source: &ArrayRef,
     dtype: &DType,
     separator: Option<&str>,
-    mut gather: impl FnMut(&[Option<usize>], &DType) -> Result<ArrayRef>,
+    mut gather: impl FnMut(&[usize], &DType) -> Result<ArrayRef>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     let value_dtype = match dtype {

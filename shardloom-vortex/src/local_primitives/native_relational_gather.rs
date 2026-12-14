@@ -4,10 +4,11 @@
 use super::{
     NativeNumericOwner, ReservedVec, Segment, Table, consecutive_start, failed, float16_promotion,
     logical_field_from_native_array, native_payload, result_batch, select_column,
-    take_column_with_policy, take_indices, vortex_error,
+    take_column_with_policy, vortex_error,
 };
 use crate::{
-    local_primitives::native_relational_order::Rows, resident_session::NativeExecutionContext,
+    local_primitives::{native_local_selection::Take, native_relational_order::Rows},
+    resident_session::NativeExecutionContext,
 };
 use shardloom_core::Result;
 use std::ops::Range;
@@ -22,6 +23,39 @@ use vortex::array::{
 #[path = "native_relational_gather_tests.rs"]
 mod tests;
 
+#[path = "native_relational_gather_segments.rs"]
+mod segments;
+use segments::Sources;
+
+/// A nullable position in mutable operator state. A valid zero-based row
+/// is always below its source length, so the one-based value fits in one
+/// word even when the source length is `usize::MAX`. Wire ordinals stay U64.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::local_primitives) struct SourceRow(Option<std::num::NonZeroUsize>);
+
+impl SourceRow {
+    pub(in crate::local_primitives) fn new(row: Option<usize>) -> Result<Self> {
+        let Some(row) = row else {
+            return Ok(Self::default());
+        };
+        let present = row
+            .checked_add(1)
+            .and_then(std::num::NonZeroUsize::new)
+            .ok_or_else(|| failed("row ordinal exceeds retained native input"))?;
+        Ok(Self(Some(present)))
+    }
+
+    pub(in crate::local_primitives) fn get(self) -> Option<usize> {
+        self.0.map(|present| present.get() - 1)
+    }
+}
+
+impl From<SourceRow> for Option<usize> {
+    fn from(row: SourceRow) -> Self {
+        row.get()
+    }
+}
+
 impl Table {
     /// The caller supplies a nonempty interval in original input order.
     /// Only its two endpoints need resolving, even for irregular batches.
@@ -34,20 +68,18 @@ impl Table {
         }
         let (first, offset) = self.locate(rows.start)?;
         let (last, _) = self.locate(rows.end - 1)?;
-        let end = rows.end - self.segments.values[first].start;
-        Ok(Gather(Selection::Range {
-            segments: &self.segments.values[first..=last],
-            rows: offset..end,
-        }))
+        let (sources, take) =
+            Sources::interval(&self.segments.values[first..=last], offset, rows.len())?;
+        Ok(Gather { sources, take })
     }
 
     pub(in crate::local_primitives) fn gather<'a>(
         &'a self,
-        rows: &[Option<usize>],
+        rows: &[impl Copy + Into<Option<usize>>],
         nullable: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Gather<'a>> {
-        self.gather_positions(rows.len(), nullable, |index| rows[index], context)
+        self.gather_positions(rows.len(), nullable, |index| rows[index].into(), context)
     }
 
     pub(in crate::local_primitives) fn gather_ordered(
@@ -75,83 +107,33 @@ impl Table {
         {
             return self.source_range(first..end);
         }
-        let mut segments = ReservedVec::new(context.memory())?;
-        segments.reserve(count)?;
-        for row in (0..count).filter_map(&ordinal) {
-            segments.values.push(self.locate(row)?.0);
-        }
-        segments.values.sort_unstable();
-        segments.values.dedup();
-        // Upstream chunked take allocates one bucket per input chunk. Supply only
-        // touched chunks, bounding that metadata by the output batch size.
-        let mut offsets = ReservedVec::new(context.memory())?;
-        offsets.reserve(segments.values.len())?;
-        let mut end = 0usize;
-        for &segment in &segments.values {
-            offsets.values.push(end);
-            end = end
-                .checked_add(self.segments.values[segment].batch.array.len())
-                .ok_or_else(|| failed("gather offset overflow"))?;
-        }
-        let indices = take_indices(end, count, nullable, context, |position| {
-            ordinal(position)
-                .map(|row| {
-                    let (segment, local) = self.locate(row)?;
-                    let position = segments
-                        .values
-                        .binary_search(&segment)
-                        .map_err(|_| failed("gather segment is absent"))?;
-                    offsets.values[position]
-                        .checked_add(local)
-                        .ok_or_else(|| failed("gather index overflow"))
-                })
-                .transpose()
-        })?;
+        let sources = Sources::resolve(self, count, &ordinal, context)?;
+        let take = sources.take(count, nullable, ordinal, context)?;
         #[cfg(test)]
         crate::local_primitives::native_relational_join_cost::gathered_coordinates(
             count,
-            segments.values.len(),
+            sources.len(),
         );
-        Ok(Gather(Selection::Positions {
-            table: self,
-            segments,
-            indices,
-        }))
+        Ok(Gather { sources, take })
     }
 }
 
-pub(in crate::local_primitives) struct Gather<'a>(Selection<'a>);
-
-enum Selection<'a> {
-    Range {
-        segments: &'a [Segment],
-        // Relative to the first retained segment, not the whole input.
-        rows: Range<usize>,
-    },
-    Positions {
-        table: &'a Table,
-        segments: ReservedVec<usize>,
-        indices: ArrayRef,
-    },
+pub(in crate::local_primitives) struct Gather<'a> {
+    sources: Sources<'a>,
+    take: Take,
 }
 
 impl Gather<'_> {
     pub(in crate::local_primitives) fn len(&self) -> usize {
-        match &self.0 {
-            Selection::Range { rows, .. } => rows.len(),
-            Selection::Positions { indices, .. } => indices.len(),
-        }
+        self.take.len()
     }
 
     fn indices(&self) -> Option<&ArrayRef> {
-        match &self.0 {
-            Selection::Range { .. } => None,
-            Selection::Positions { indices, .. } => Some(indices),
-        }
+        self.take.indices()
     }
 
     fn no_source(&self) -> bool {
-        matches!(&self.0, Selection::Positions { segments, .. } if segments.values.is_empty())
+        self.sources.len() == 0
     }
 
     pub(in crate::local_primitives) fn validate_column(
@@ -298,23 +280,18 @@ impl Gather<'_> {
 
     fn source_column(&self, name: &str, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
         context.check_cancelled()?;
-        match &self.0 {
-            Selection::Range { segments, rows } => {
-                let source = if let [segment] = *segments {
-                    logical_field_from_native_array(&segment.batch.array, name)?
-                } else {
-                    chunked_column(segments.iter(), name, context)?
-                };
-                source.slice(rows.clone()).map_err(vortex_error)
+        let source = match &self.sources {
+            Sources::Span([segment]) => {
+                logical_field_from_native_array(&segment.batch.array, name)?
             }
-            Selection::Positions {
-                table, segments, ..
-            } => chunked_column(
-                segments.values.iter().map(|&i| &table.segments.values[i]),
+            Sources::Span(segments) => chunked_column(segments.iter(), name, context)?,
+            Sources::Sparse { table, ids } => chunked_column(
+                ids.values.iter().map(|&i| &table.segments.values[i]),
                 name,
                 context,
-            ),
-        }
+            )?,
+        };
+        self.take.parts(&source, context).map(|(array, _)| array)
     }
 }
 

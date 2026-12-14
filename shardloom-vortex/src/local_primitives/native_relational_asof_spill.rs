@@ -8,7 +8,7 @@ use crate::{
     local_primitives::{
         native_payload, native_relational_sort,
         native_relational_spill::{Ordering, State},
-        native_relational_window::spill::lookup::{Lookup, Selection},
+        native_relational_window::spill::lookup::{Lookup, Permutation, Selection},
         vortex_error,
     },
     relational_query::{VortexRelationalNullOrder, VortexRelationalOrderKey},
@@ -92,6 +92,29 @@ pub(in crate::local_primitives) fn run(
         add(&mut report.probe_rows, array.len() as u64)?;
         let left = Batch::for_ordering(array, &spec.left_keys, context)?;
         validate(&left, context)?;
+        let mut flush = |pairs: &mut Pairs, lookup: &mut Lookup<'_, '_>| {
+            // Bind on the first right field only, preserving left-side error
+            // order and skipping all work for a probe-only projection.
+            let mut selection = None;
+            spec.flush_with_right(
+                Some(&left.array),
+                pairs,
+                &mut report.output_rows,
+                context,
+                &mut delivered,
+                |name, dtype, rows, retained| {
+                    let order = match &selection {
+                        Some(order) => order,
+                        None => selection.insert(Permutation::new(rows.len(), context, |i| {
+                            Ok(rows[i].get())
+                        })?),
+                    };
+                    lookup
+                        .gather(Selection::Positions(order), None, name, dtype, context)
+                        .map(|array| retained.then_some(array))
+                },
+            )
+        };
         for row in 0..left.array.len() {
             context.check_cancelled()?;
             let selected = select(
@@ -105,37 +128,12 @@ pub(in crate::local_primitives) fn run(
             if selected.is_some() {
                 add(&mut report.match_records, 1)?;
             }
-            pairs.left.values.push(Some(row));
-            pairs.right.values.push(selected);
-            if pairs.left.values.len() == pairs.limit {
-                spec.flush_with_right(
-                    Some(&left.array),
-                    &mut pairs,
-                    &mut report.output_rows,
-                    context,
-                    &mut delivered,
-                    |name, dtype, rows, retained| {
-                        search
-                            .lookup
-                            .gather(Selection::Positions(rows), None, name, dtype, context)
-                            .map(|array| retained.then_some(array))
-                    },
-                )?;
+            pairs.push(Some(row), selected, context)?;
+            if pairs.len() == pairs.limit {
+                flush(&mut pairs, &mut search.lookup)?;
             }
         }
-        spec.flush_with_right(
-            Some(&left.array),
-            &mut pairs,
-            &mut report.output_rows,
-            context,
-            &mut delivered,
-            |name, dtype, rows, retained| {
-                search
-                    .lookup
-                    .gather(Selection::Positions(rows), None, name, dtype, context)
-                    .map(|array| retained.then_some(array))
-            },
-        )?;
+        flush(&mut pairs, &mut search.lookup)?;
         context.check_cancelled()
     })?;
     report.lookup_blocks = search.lookup.blocks;

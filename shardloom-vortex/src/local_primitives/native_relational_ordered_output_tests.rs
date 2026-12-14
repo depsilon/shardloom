@@ -167,7 +167,9 @@ fn ordered_input_collection_domain_proof_is_once_per_state_across_output_chunks(
                     assert_eq!(counts.order_domain_checks, 2, "{counts:?}");
                     assert_eq!(counts.order_checks, 66, "{counts:?}");
                     assert_eq!(counts.ordered_input_sorts, 33, "{counts:?}");
-                    assert_eq!(counts.order_heap_sorts, 33, "{counts:?}");
+                    assert_eq!(counts.strict_reverse_orders, 33);
+                    assert_eq!(counts.strict_reverse_rows, 66);
+                    assert_eq!(counts.order_heap_sorts, 0, "{counts:?}");
                 }
                 Ok(())
             })
@@ -269,7 +271,9 @@ fn ordered_input_window_domain_proof_is_shared_across_order_groups() {
                     assert_eq!(counts.order_domain_checks, 1, "{counts:?}");
                     assert_eq!(counts.order_checks, 2, "{counts:?}");
                     assert_eq!(counts.ordered_input_sorts, 1, "{counts:?}");
-                    assert_eq!(counts.order_heap_sorts, 1, "{counts:?}");
+                    assert_eq!(counts.strict_reverse_orders, 1);
+                    assert_eq!(counts.strict_reverse_rows, 33);
+                    assert_eq!(counts.order_heap_sorts, 0, "{counts:?}");
                 }
                 Ok(())
             })
