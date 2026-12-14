@@ -137,7 +137,7 @@ impl RowIndex {
         #[cfg(all(test, debug_assertions))]
         if filter.is_some() {
             super::super::native_relational_observation::record(|counts| {
-                counts.source_bloom_builds += 1
+                counts.source_bloom_builds += 1;
             });
         }
         Ok(filter)

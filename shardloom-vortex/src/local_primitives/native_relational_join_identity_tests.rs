@@ -483,11 +483,15 @@ fn sealed_join_probe_filter_keeps_optional_small_build_admission() {
             assert_eq!(join.join_work()?.runtime_filter.declined_small, 1);
             let before = memory.snapshot();
             let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+            #[cfg(debug_assertions)]
+            let work = native_relational_observation::Session::start();
             let declined = join.probe_runtime_filters(context)?;
             assert!(declined[0].key_predicate.is_some() && declined[0].bloom.is_none());
             drop(pressure);
             let admitted = join.probe_runtime_filters(context)?;
             assert!(admitted[0].bloom.is_some());
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().source_bloom_builds, 1);
             assert_eq!(
                 memory.snapshot().reserved_bytes,
                 before.reserved_bytes + 256
@@ -515,9 +519,13 @@ fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
             join.build(signed_input(&dense(), 0, 0), context, 32)?;
             join.finish_build(context)?;
             let before = memory.snapshot().reserved_bytes;
+            #[cfg(debug_assertions)]
+            let work = native_relational_observation::Session::start();
             let bytes = join.join_work()?.runtime_filter.retained_bytes;
             assert_eq!(bytes, 256);
             let original = join.probe_runtime_filters(context)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().source_bloom_builds, 0);
             assert_eq!(memory.snapshot().reserved_bytes, before);
             let remapped = original[0]
                 .remap(|key| (key == "key").then(|| "alias".to_owned()))
