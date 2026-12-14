@@ -11,6 +11,52 @@ use std::sync::Arc;
 #[path = "generic_schema_tests.rs"]
 mod tests;
 
+/// One logical schema per open reader, including across physical files and
+/// decoder windows. A partial coverage read must use its own narrower target.
+#[derive(Default)]
+pub(in crate::universal_format_io::demanded) struct Binding(Option<Projected>);
+
+#[derive(Clone)]
+pub(in crate::universal_format_io::demanded) struct Projected {
+    pub(in crate::universal_format_io::demanded) schema: SchemaRef,
+    credit: Option<Arc<MemoryLease>>,
+}
+
+impl Binding {
+    pub(in crate::universal_format_io::demanded) fn target(
+        &mut self,
+        prepared: &super::PreparedColumnarSource,
+        projection: &[usize],
+        memory: &LiveMemoryPool,
+    ) -> Result<Projected> {
+        let complete = projection == prepared.projection;
+        if complete && let Some(held) = &self.0 {
+            return Ok(held.clone());
+        }
+        let (schema, credit) = project(&prepared.source.schema(), projection, memory)?;
+        let projected = Projected { schema, credit };
+        if complete {
+            self.0 = Some(projected.clone());
+        }
+        Ok(projected)
+    }
+
+    pub(super) fn active(&self) -> Result<&Projected> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| failed("active reader has no bound schema"))
+    }
+}
+
+impl Projected {
+    pub(super) fn retain(&self, batch: OwnedBatch) -> OwnedBatch {
+        match &self.credit {
+            Some(credit) => batch.retain(credit.clone()),
+            None => batch,
+        }
+    }
+}
+
 /// Arrow projection shares fields but creates a field-reference table and
 /// clones schema metadata. Admit those structures before calling the provider.
 /// Complete projections can reuse the already admitted source schema.
@@ -119,16 +165,30 @@ pub(in crate::universal_format_io::demanded) fn local_projection(
     complete: &SchemaRef,
     requested: &[usize],
 ) -> Vec<usize> {
+    // Bound source demand is in logical order. A matching physical prefix
+    // needs no repeated name search, even with appended partition fields.
+    if requested.windows(2).all(|w| w[0] < w[1])
+        && requested.iter().all(|&i| {
+            local
+                .fields()
+                .get(i)
+                .is_some_and(|f| f.name() == complete.field(i).name())
+        })
+        && !requested.is_empty()
+    {
+        return requested.to_vec();
+    }
+    // Union-by-name can reorder fields or omit them entirely. Preserve local
+    // decoder order and emit each physical root once.
+    let names = requested
+        .iter()
+        .map(|&i| complete.field(i).name().as_str())
+        .collect::<std::collections::BTreeSet<_>>();
     let mut columns = local
         .fields()
         .iter()
         .enumerate()
-        .filter_map(|(index, field)| {
-            requested
-                .iter()
-                .any(|&i| complete.field(i).name() == field.name())
-                .then_some(index)
-        })
+        .filter_map(|(i, field)| names.contains(field.name().as_str()).then_some(i))
         .collect::<Vec<_>>();
     // A missing-only/partition-only request still consumes real row cardinality.
     // Keep one physical column as a carrier; it is discarded by alignment.
@@ -145,6 +205,8 @@ pub(in crate::universal_format_io::demanded) fn local_projection(
 pub(in crate::universal_format_io::demanded) enum Handoff {
     Arrow,
     CreditedArrow,
+    /// The reader owns both Arrow buffers and array wrappers.
+    OwnedArrow,
     PrivateParquet,
     PrivateRanges,
 }
@@ -168,6 +230,45 @@ fn accepts_encoded_utf8_representation(
     }
 }
 
+impl Handoff {
+    fn credits_buffers(self) -> bool {
+        matches!(
+            self,
+            Self::CreditedArrow | Self::PrivateRanges | Self::OwnedArrow
+        )
+    }
+}
+
+fn deliver_aligned(
+    input: OwnedBatch,
+    target: SchemaRef,
+    memory: &LiveMemoryPool,
+    handoff: Handoff,
+) -> Result<OwnedBatch> {
+    let (batch, owner) = input.into_parts();
+    let batch = if Arc::ptr_eq(batch.schema_ref(), &target) {
+        batch
+    } else {
+        batch.with_schema(target).map_err(failed)?
+    };
+    if handoff == Handoff::OwnedArrow {
+        return Ok(OwnedBatch::with_owner(
+            batch,
+            owner.ok_or_else(|| failed("owned Arrow batch has no allocation owner"))?,
+        ));
+    }
+    let credited = if handoff.credits_buffers() {
+        batch
+            .columns()
+            .iter()
+            .try_fold(0, |total, c| add(total, c.get_buffer_memory_size() as u64))?
+    } else {
+        0
+    };
+    let retained = retained_bytes(&batch, credited)?;
+    deliver(batch, owner, memory.reserve(retained)?, handoff)
+}
+
 pub(in crate::universal_format_io::demanded) fn align(
     input: OwnedBatch,
     target: SchemaRef,
@@ -175,7 +276,12 @@ pub(in crate::universal_format_io::demanded) fn align(
     memory: &LiveMemoryPool,
     handoff: Handoff,
 ) -> Result<OwnedBatch> {
-    let credited_input = matches!(handoff, Handoff::CreditedArrow | Handoff::PrivateRanges);
+    // The reader has already checked row counts, nullability and physical
+    // types. Partition values take precedence over same-named physical fields.
+    if partitions.is_empty() && input.schema_ref() == &target {
+        return deliver_aligned(input, target, memory, handoff);
+    }
+    let credited_input = handoff.credits_buffers();
     let batch = &*input;
     let rows = batch.num_rows();
     let source_schema = batch.schema();
@@ -254,20 +360,31 @@ pub(in crate::universal_format_io::demanded) fn align(
         &arrow_array::RecordBatchOptions::new().with_row_count(Some(rows)),
     )
     .map_err(failed)?;
-    // Retain the delivered allocations after construction scratch is released.
-    // Owned native ingestion carries the lease independently of buffer wrappers;
-    // ordinary Arrow delivery attaches it to buffers that may escape the batch.
-    let retained = (output.get_array_memory_size() as u64)
+    credit.resize(retained_bytes(&output, credited_buffers)?)?;
+    let (batch, owner) = input.into_parts();
+    drop(batch);
+    deliver(output, owner, credit, handoff)
+}
+
+fn retained_bytes(output: &RecordBatch, credited_buffers: u64) -> Result<u64> {
+    (output.get_array_memory_size() as u64)
         .checked_sub(credited_buffers)
-        .ok_or_else(|| failed("credited source buffers exceed aligned output ownership"))?;
-    credit.resize(retained)?;
+        .ok_or_else(|| failed("credited source buffers exceed aligned output ownership"))
+}
+
+// Private native intake keeps a lease in its batch envelope. A detached Arrow
+// child must retain a buffer owner even after that envelope has been dropped.
+fn deliver(
+    output: RecordBatch,
+    input_owner: crate::universal_format_io::owned_batch::Owner,
+    credit: MemoryLease,
+    handoff: Handoff,
+) -> Result<OwnedBatch> {
     let output = if matches!(handoff, Handoff::PrivateParquet | Handoff::PrivateRanges) {
         OwnedBatch::with_owner(output, Arc::new(credit))
     } else {
         crate::universal_format_io::text_stream::credited_batch(output, credit)?
     };
-    let (batch, input_owner) = input.into_parts();
-    drop(batch);
     Ok(if let Some(owner) = input_owner {
         output.retain(owner)
     } else {

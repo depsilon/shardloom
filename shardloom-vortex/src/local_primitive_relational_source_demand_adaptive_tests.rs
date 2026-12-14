@@ -22,6 +22,11 @@ fn fixture(rows: usize) -> ParquetFixture {
         ))],
     )
     .unwrap();
+    write_sources(&batch)
+}
+
+fn write_sources(batch: &RecordBatch) -> ParquetFixture {
+    let rows = batch.num_rows();
     let fixture =
         ParquetFixture::with_batch_rows(batch.clone(), EnabledStatistics::Chunk, rows.max(1));
     for (name, compression) in [
@@ -40,7 +45,7 @@ fn fixture(rows: usize) -> ParquetFixture {
             builder = builder.with_compression(compression);
         }
         let mut writer = builder.try_build().unwrap();
-        writer.write(&batch).unwrap();
+        writer.write(batch).unwrap();
         writer.close().unwrap();
     }
     let mut writer = arrow_avro::writer::AvroWriter::new(
@@ -48,7 +53,7 @@ fn fixture(rows: usize) -> ParquetFixture {
         batch.schema().as_ref().clone(),
     )
     .unwrap();
-    writer.write(&batch).unwrap();
+    writer.write(batch).unwrap();
     writer.finish().unwrap();
     fixture
 }
@@ -91,6 +96,90 @@ fn check_values(
         *seen += 1;
     }
     Ok(())
+}
+
+#[test]
+fn source_binding_uses_physical_projection_for_prefix_and_hidden_predicate_columns() {
+    let rows = 9037_i64;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("first", DataType::Int64, false),
+        Field::new("hidden", DataType::Int64, false),
+        Field::new("unused", DataType::Int64, false),
+        Field::new("n", DataType::Int64, false),
+    ]));
+    let data = [100_000, 200_000, 300_000, 0].map(|base| {
+        Arc::new(Int64Array::from_iter_values(base..base + rows)) as arrow_array::ArrayRef
+    });
+    let fixture = write_sources(&RecordBatch::try_new(schema, data.to_vec()).unwrap());
+    for route in ROUTES {
+        let token = CancellationToken::default();
+        let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+        let memory = session.shared_memory_pool();
+        session
+            .with_native_execution_context(&token, |ctx| {
+                let source = source(&fixture, route, &session, &token)?;
+                let names = |fields: &[&str]| {
+                    ProjectionRequest::Columns(
+                        fields
+                            .iter()
+                            .map(|name| shardloom_core::ColumnRef::new(*name).unwrap())
+                            .collect(),
+                    )
+                };
+                for (prefix, other, base) in [
+                    (Some(8207_u64), "first", 100_000),
+                    (None, "hidden", 200_000),
+                ] {
+                    let demand = shardloom_plan::SourceDemand {
+                        projection: if prefix.is_some() {
+                            names(&["n", "first"])
+                        } else {
+                            names(&["n"])
+                        },
+                        predicates: if prefix.is_some() {
+                            vec![]
+                        } else {
+                            vec![Some(equal("hidden", 200_017))]
+                        },
+                        max_rows: prefix,
+                    };
+                    let prepared = source.prepare(&demand, &session, &token)?;
+                    let mut reader = prepared.open(ctx)?;
+                    let mut seen = 0;
+                    while let Some((batch, offset)) = reader.next_native_located(&session, ctx)? {
+                        assert_eq!(offset, u64::try_from(seen).unwrap(), "{route}");
+                        let field = crate::local_primitives::logical_field_from_native_array(
+                            batch.batch_array(ctx)?,
+                            other,
+                        )?;
+                        let values = field
+                            .execute::<PrimitiveArray>(
+                                &mut ctx.native_session().create_execution_ctx(),
+                            )
+                            .unwrap();
+                        for (i, n) in values.as_slice::<i64>().iter().enumerate() {
+                            assert_eq!(*n, base + seen + i64::try_from(i).unwrap(), "{route}");
+                        }
+                        check_values(&batch, ctx, &mut seen)?;
+                    }
+                    assert_eq!(
+                        u64::try_from(seen).unwrap(),
+                        prefix.unwrap_or(u64::try_from(rows).unwrap()),
+                        "{route}"
+                    );
+                    let report = reader.report()?;
+                    assert_eq!(report.available_columns, 4, "{route}");
+                    assert_eq!(report.projected_columns, 2, "{route}");
+                    assert_eq!(report.physical_leaf_columns, 2, "{route}");
+                    assert_eq!(report.rows_decoded, u64::try_from(seen).unwrap(), "{route}");
+                    assert_eq!(report.requested_prefix_rows, prefix, "{route}");
+                }
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0, "{route}");
+    }
 }
 
 #[test]

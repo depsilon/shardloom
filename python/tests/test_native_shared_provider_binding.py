@@ -3157,6 +3157,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_metadata_count_cases import check_mapped_sources
         check_mapped_sources(self)
 
+    def test_reader_projection_rebinds_hidden_predicates_across_nine_inputs_and_five_surfaces(self):
+        if __package__:
+            from .native_adaptive_resource_cases import check_projection
+        else:
+            from native_adaptive_resource_cases import check_projection
+        check_projection(self)
+
     def test_orc_decisions_preserve_complete_results_on_all_five_surfaces_and_two_grants(self):
         if __package__:
             from .native_metadata_count_cases import check_orc_decisions

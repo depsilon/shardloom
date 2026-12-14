@@ -68,9 +68,40 @@ pub(super) fn observed_row_bytes(batch: &arrow_array::RecordBatch) -> Option<u64
 }
 
 pub(super) fn schema_cost(schema: &Schema, base: u64, copies: u64) -> Result<WorkCost> {
+    field_cost(schema.fields().iter().map(Ok), base, copies)
+}
+
+/// Size only the decoded roots. No cloned schema metadata or projected
+/// field vector is required to visit their types.
+pub(super) fn projected_cost(
+    schema: &Schema,
+    projection: &[usize],
+    base: u64,
+    copies: u64,
+) -> Result<WorkCost> {
+    field_cost(
+        projection.iter().map(|&i| {
+            schema.fields().get(i).ok_or_else(|| {
+                ShardLoomError::InvalidOperation(
+                    "decoder projection exceeds its source schema; no fallback execution was attempted".into(),
+                )
+            })
+        }),
+        base,
+        copies,
+    )
+}
+
+fn field_cost<'a>(
+    fields: impl Iterator<Item = Result<&'a arrow_schema::FieldRef>>,
+    base: u64,
+    copies: u64,
+) -> Result<WorkCost> {
     let mut fixed = base;
     let mut rows = 0_u64;
-    for field in schema.fields() {
+    for field in fields {
+        let field = field?;
+
         let name_bytes = (field.name().len() as u64)
             .checked_mul(4)
             .ok_or_else(overflow)?;

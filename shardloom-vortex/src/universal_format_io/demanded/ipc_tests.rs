@@ -452,6 +452,66 @@ fn native_owned_ipc_complete_ingestion_keeps_schema_and_payload_through_prefetch
 }
 
 #[test]
+fn source_binding_retains_one_projected_schema_across_ipc_batches_and_reader_drop() {
+    use crate::resident_session::ResidentVortexSession;
+    use crate::universal_format_io::demanded::{LocalColumnarSource, LocalReadMetrics, generic};
+    use shardloom_plan::{ProjectionRequest, SourceDemand};
+    let expected = native_batches();
+    for stream in [false, true] {
+        let fixture = Fixture::new(&encode(&expected, stream, None, false));
+        let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+        let memory = session.shared_memory_pool();
+        let token = CancellationToken::default();
+        let source =
+            LocalColumnarSource::admit_complete(&fixture.0, "arrow-ipc", false, &memory, &token)
+                .unwrap();
+        let mut held = vec![];
+        for field in [0, 1] {
+            let demand = SourceDemand {
+                projection: ProjectionRequest::Columns(vec![
+                    shardloom_core::ColumnRef::new(if field == 0 { "n" } else { "text" }).unwrap(),
+                ]),
+                ..Default::default()
+            };
+            let prepared = source.prepare(&demand, &session, &token).unwrap();
+            let metrics = Arc::new(LocalReadMetrics::default());
+            let mut reader = generic::Reader::new();
+            let mut batches = Vec::new();
+            while let Some((batch, first)) = reader
+                .next_preparation(&prepared, &metrics, &memory, &token)
+                .unwrap()
+            {
+                assert_eq!(first, batches.len() as u64 * 32);
+                let projected = expected[batches.len()].project(&[field]).unwrap();
+                assert_eq!(*batch, projected);
+                batches.push(batch);
+            }
+            assert_eq!(batches.len(), 3);
+            assert_eq!(
+                reader
+                    .report(&prepared, &metrics)
+                    .unwrap()
+                    .projected_columns,
+                1
+            );
+            assert!(
+                batches
+                    .iter()
+                    .all(|b| Arc::ptr_eq(batches[0].schema_ref(), b.schema_ref()))
+            );
+            held.push(batches.pop().unwrap());
+        }
+        drop((source, session));
+        assert!(memory.snapshot().reserved_bytes > 0);
+        for (field, batch) in held.iter().enumerate() {
+            assert_eq!(**batch, expected[2].project(&[field]).unwrap());
+        }
+        drop(held);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn native_owned_ipc_prefix_reports_full_physical_decode_and_zero_prefix_does_no_read() {
     let expected = native_batches();
     for stream in [false, true] {

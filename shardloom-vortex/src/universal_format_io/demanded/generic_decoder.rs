@@ -46,9 +46,8 @@ impl Decoder {
             )),
             Self::Parquet(_) => Ok(Handoff::Arrow),
             Self::Ipc(reader) if reader.retains_ranges() => Ok(Handoff::PrivateRanges),
-            Self::Text(_) | Self::Orc(_) | Self::Avro(_) | Self::Ipc(_) => {
-                Ok(Handoff::CreditedArrow)
-            }
+            Self::Text(_) => Ok(Handoff::OwnedArrow),
+            Self::Orc(_) | Self::Avro(_) | Self::Ipc(_) => Ok(Handoff::CreditedArrow),
         }
     }
 
