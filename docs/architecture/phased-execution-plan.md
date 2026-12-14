@@ -270,16 +270,26 @@ for scope and verification. The [frozen comparison on #1737](../benchmarks/nativ
 lowered both complete engine totals but exposed an untested prepared-file
 layout. [Selected access to compressed join inputs](native-request-optimization-coverage-2026-12-12.md#prepared-files-and-direct-matches)
 and [reuse of unchanged ordered rows](native-request-optimization-coverage-2026-12-12.md#retaining-the-same-ordered-rows)
-have separate correctness checks. The comparison predates both changes.
+have separate correctness checks. The [integrated comparison on #1745](../benchmarks/native-requests-integrated-2026-12-13/README.md)
+covers both. All 13 prepared joins previously blocked by encoding aggregated
+directly. The three duplicate-key controls retained ordinary join output.
 Changes to writer layout feedback and adaptive scheduling retain
 their [evidence requirements](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
 
 The [source-aware follow-up](source-aware-execution-review-2026-12-13.md)
 traces the same item through SQL declaration, bound demand, native source
 admission, worker state and result delivery. It records the controls that
-force a full read, the history and test cleanup, and the evidence required
-before changing writer layout or scheduling. The #1737 observations remain
-the prior comparison for the integrated changes.
+force a full read and the history and test cleanup. Use `cb096110f` as
+the reference for the two complete populations. Later filter sharing and
+Arrow IPC changes require their own evidence.
+
+Use the [remaining work](../benchmarks/native-requests-integrated-2026-12-13/README.md#what-the-requests-actually-did)
+to direct investigation within the same owners. Verify projected reads and
+buffer ownership at intake. Check partition order and retained window rows
+before sorting. For joins, grouping and distinct, distinguish input demand,
+match expansion and retained keys before selecting another change. Preserve
+typed answers, error order, memory grants and decline cases across formats.
+Keep timing decisions separate from work counts.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the

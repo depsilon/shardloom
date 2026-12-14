@@ -17,6 +17,16 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Integrated public request comparison, December 13**
+  — On [#1745](../benchmarks/native-requests-integrated-2026-12-13/README.md), all 489 requests
+  returned complete answers. Engine totals fell from 55.920738 s to
+  43.081628 s on 318 matched requests and from 109.976983 s to 49.801373 s
+  on 159 prepared requests. The 12 interface controls stay separate. The
+  record includes every slower case, the original two failures, all 34
+  prepared joins, paired work counters and an offline verification command.
+  Only public collection has a matching Polars clock. Later changes to
+  filter sharing and IPC intake are outside this observation.
+
 - [x] **Source-aware execution through ordinary requests, December 13**
   — The [source review](source-aware-execution-review-2026-12-13.md)
   connects the historical inventory to current SQL and typed calls.

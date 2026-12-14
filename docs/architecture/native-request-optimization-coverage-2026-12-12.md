@@ -136,13 +136,13 @@ Before the fix the three DataFrame cases and ten wrapped probes each
 reported zero direct updates. Each now reports 622, and the 15 public
 calls across five interfaces return the expected groups. Together with the
 original controls, 90 public calls, 20 wrapped probes and 18 two-join
-checks passed. These are
-correctness fixtures, separate from the 13 declines in the frozen
-comparison. The later change has no timing result.
+checks passed. The [integrated comparison](../benchmarks/native-requests-integrated-2026-12-13/README.md#what-happened-to-the-prepared-joins)
+then confirmed direct updates on all 13 previously declined requests.
+The three duplicate-key cases retained ordinary output.
 
 ### Retaining the same ordered rows
 
-In the December 13 comparison the five-million-row Arrow IPC and Vortex
+In the #1737 comparison the five-million-row Arrow IPC and Vortex
 top-k requests each validated 5,000,000 rows in 2,442 batches and copied
 75,702 rows into retained ordering buffers. That is 31 per batch.
 The counters alone do not show how often the winners changed.
@@ -175,8 +175,10 @@ and its complete ordinal sequence is unchanged. Equal keys alone cannot
 prove this. A [later winner](../../shardloom-vortex/src/local_primitive_relational_batch_order_prefix_tests.rs)
 forces another copy. Pending small batches keep the existing compaction
 rule. Late payload failures, ties, source release, cancellation and spill
-retain their existing contracts. These are work counts. The change has
-no new timing result.
+retain their existing contracts. Across the 318 matched requests on
+[#1745](../benchmarks/native-requests-integrated-2026-12-13/README.md#what-the-requests-actually-did),
+detached ordering rows fell from 688,437 to 221,174. The integrated
+observation cannot isolate this change's contribution to execution time.
 
 ### Exact SQL literals and delimited input
 
@@ -351,11 +353,12 @@ SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python -B -m unittest \
 
 ### When to compare again
 
-The [December 13 measurement](../benchmarks/native-requests-2026-12-13/README.md)
-sets the complete reference at `8f6d0625e`. A future authorized comparison
-should check direct updates on the original 34 prepared joins, including
-both star orders and the duplicate controls. Keep timing paused until a
-new pass is requested under the [timing policy](../skills/benchmarking.md).
+The [integrated comparison](../benchmarks/native-requests-integrated-2026-12-13/README.md)
+advances both complete references from `8f6d0625e` to `cb096110f`.
+It includes the original 34 prepared joins, both star orders and the
+duplicate controls. Select future work from evidence of the affected
+operators. The [timing policy](../skills/benchmarking.md) requires separate
+authorization for another broad pass. For a full comparison use this procedure.
 
 1. Pin the merged revision, ordinary build, resource grants, input generations,
    references, declarations and case order. Keep the original guard failure
