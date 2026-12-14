@@ -5,7 +5,8 @@ use super::{
     CancellationToken, DatasetUri, ParsedRelationLeaf, Plan, ResolvedSources, Result, failed,
 };
 use crate::sql_local_source_runtime::native_relational::{
-    declared_join_outputs, native_source_plan, prune_bound_plan, validate_aliases,
+    declared_join_outputs, native_source_plan, prune_bound_plan, unary_columns,
+    unary_preserves_name, validate_aliases,
 };
 use shardloom_plan::ProjectionRequest;
 use shardloom_vortex::{
@@ -103,6 +104,34 @@ pub(super) fn rebind(
     Ok(())
 }
 
+/// Read the declaration before its input slot is spliced out. A retained
+/// input and row-only stages keep the originating names; a projection,
+/// application schema or reduction owns a new namespace.
+pub(super) fn preserves_name(mut plan: &Plan, slot: usize, name: &str) -> bool {
+    loop {
+        plan = match plan {
+            Plan::Input(index) => return *index == slot,
+            Plan::Materialized(input) => input,
+            Plan::Filter(node) => &node.input,
+            Plan::Sort(node) => &node.input,
+            Plan::Limit(node) => &node.input,
+            Plan::GapFill(node) => &node.input,
+            Plan::Unary(node) if unary_preserves_name(&node.request, name) => &node.input,
+            Plan::Pipeline(node)
+                if node.stages.iter().all(|stage| {
+                    matches!(
+                        stage,
+                        Stage::Filter(_) | Stage::Limit { .. } | Stage::Observe(_)
+                    )
+                }) =>
+            {
+                &node.input
+            }
+            _ => return false,
+        };
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One iterative visitor resolves every native plan's visible columns.
 pub(super) fn columns(
     mut plan: &mut Plan,
@@ -196,25 +225,8 @@ pub(super) fn columns(
                 return Ok(names);
             }
             Plan::Unary(node) if node.request.kind != VortexQueryPrimitiveKind::PivotRows => {
-                let selected = match &node.request.projection {
-                    ProjectionRequest::All => columns(&mut node.input, schemas, cancellation)?,
-                    ProjectionRequest::Columns(columns) => columns
-                        .iter()
-                        .map(|column| column.as_str().to_owned())
-                        .collect(),
-                };
-                return Ok(if let Some(melt) = &node.request.melt_projection {
-                    melt.output_columns()
-                } else if let Some(rolling) = &node.request.rolling_window {
-                    rolling.output_columns()
-                } else if let Some(rewrites) = &node.request.expression_projection {
-                    rewrites.output_columns(&selected)
-                } else if let Some(explode) = &node.request.explode_projection {
-                    explode.output_columns(&selected)
-                } else if node.request.kind == VortexQueryPrimitiveKind::DuplicateMaskRows {
-                    vec!["duplicated".into()]
-                } else {
-                    selected
+                return unary_columns(&node.request, || {
+                    columns(&mut node.input, schemas, cancellation)
                 });
             }
             Plan::Unary(_) | Plan::ExecutionResult(_) => {

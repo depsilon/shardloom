@@ -32,7 +32,16 @@ impl LoweringMemo {
         kind: u8,
         value: &Lowered,
     ) -> NativeResult<()> {
-        let bytes = value.columns.iter().try_fold(4096_u64, |bytes, name| {
+        // The memo owns a clone, including the labels and short names that
+        // survive SQL/typed boundaries. Charge the strings before retaining it.
+        let mut names = value.columns.iter().chain(
+            value
+                .qualifiers
+                .iter()
+                .chain(&value.implicit_names)
+                .flat_map(|(key, field)| [key, field]),
+        );
+        let bytes = names.try_fold(4096_u64, |bytes, name| {
             u64::try_from(name.len())
                 .ok()
                 .and_then(|n| n.checked_add(4096))

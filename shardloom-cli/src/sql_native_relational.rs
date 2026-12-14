@@ -71,14 +71,17 @@ mod projection;
 pub(crate) use projection::validate_aliases;
 #[path = "sql_native_relational_pruning.rs"]
 mod pruning;
-pub(crate) use pruning::{declared_join_outputs, project_join_outputs};
+pub(crate) use pruning::{declared_join_outputs, join_names, project_join_outputs};
 #[path = "sql_native_relational_scalar.rs"]
 mod scalar;
 #[cfg(test)]
 #[path = "sql_native_relational_tests.rs"]
 mod tests;
+#[path = "sql_native_relational_typed.rs"]
+mod typed;
 #[path = "sql_native_relational_unary.rs"]
 mod unary;
+pub(crate) use unary::{unary_columns, unary_preserves_name};
 #[path = "sql_native_relational_visit.rs"]
 mod visit;
 
@@ -197,6 +200,26 @@ pub(crate) struct Lowered {
     pub(crate) plan: Plan,
     pub(crate) columns: Vec<String>,
     pub(crate) qualifiers: BTreeMap<String, String>,
+    /// Short names introduced by qualification, keyed by the visible output.
+    /// An explicit dotted alias never acquires a short name by spelling.
+    pub(crate) implicit_names: BTreeMap<String, String>,
+}
+
+pub(crate) fn inherited_names(
+    names: &BTreeMap<String, String>,
+    output: &[String],
+    preserves: impl Fn(&str) -> bool,
+) -> BTreeMap<String, String> {
+    if names.is_empty() {
+        return BTreeMap::new();
+    }
+    output
+        .iter()
+        .filter_map(|name| {
+            let leaf = names.get(name)?;
+            preserves(name).then(|| (name.clone(), leaf.clone()))
+        })
+        .collect()
 }
 
 impl Lowered {
@@ -233,6 +256,20 @@ impl Lowered {
         }
     }
 
+    fn joined(plan: Plan, fields: Vec<JoinColumn>) -> Self {
+        let implicit_names = join_names(&plan).expect("qualified join declaration");
+        let columns = fields
+            .into_iter()
+            .map(|field| field.output_column)
+            .collect();
+        Self {
+            plan,
+            columns,
+            qualifiers: BTreeMap::new(),
+            implicit_names,
+        }
+    }
+
     fn offset(mut self, offset: usize) -> NativeResult<Self> {
         if offset != 0 {
             let Plan::Limit(limit) = &mut self.plan else {
@@ -256,9 +293,9 @@ impl Lowered {
         }
         if !name.contains('.') {
             let mut matches = self.columns.iter().filter(|column| {
-                column
-                    .rsplit_once('.')
-                    .is_some_and(|(_, suffix)| suffix == name)
+                self.implicit_names
+                    .get(*column)
+                    .is_some_and(|leaf| leaf == name)
             });
             if let Some(column) = matches.next() {
                 if matches.next().is_some() {
@@ -272,58 +309,23 @@ impl Lowered {
         Err(ShardLoomError::missing_input_column(name))
     }
 
-    /// Resolve a typed consumer against the visible parent before the
-    /// declaration is spliced into the plan and demand pruning sees its keys.
-    /// A projection publishes its own names, so only the direct edge owns
-    /// these qualifiers. No source or schema lookup is needed here.
-    pub(crate) fn resolve_typed_stage(&self, stage: &mut Plan) -> NativeResult<()> {
-        if !self.columns.iter().any(|name| name.contains('.')) {
-            return Ok(());
-        }
-        match stage {
-            Plan::Project(node) => {
-                for (_, value) in &mut node.expressions {
-                    map_columns(value, &mut |name| self.resolve(name))?;
+    fn project(mut self, expressions: Vec<(String, Expression)>) -> Self {
+        let implicit_names = expressions
+            .iter()
+            .filter_map(|(name, expr)| {
+                if matches!(&expr.kind, ExpressionKind::Column(column) if column.as_str() == name) {
+                    self.implicit_names
+                        .remove(name)
+                        .map(|leaf| (name.clone(), leaf))
+                } else {
+                    None
                 }
-            }
-            Plan::Filter(node) => {
-                map_columns(&mut node.predicate, &mut |name| self.resolve(name))?;
-            }
-            Plan::Sort(node) => {
-                for key in &mut node.keys {
-                    key.column = ColumnRef::new(self.resolve(key.column.as_str())?)?;
-                }
-            }
-            Plan::Pipeline(node) => {
-                if let [
-                    shardloom_vortex::relational_query::VortexRelationalStage::Observe(metrics),
-                ] = node.stages.as_mut_slice()
-                {
-                    if metrics.projection.is_empty() {
-                        for measure in &mut metrics.measures {
-                            for field in [&mut measure.column, &mut measure.filter_column]
-                                .into_iter()
-                                .flatten()
-                            {
-                                *field = ColumnRef::new(self.resolve(field.as_str())?)?;
-                            }
-                        }
-                    } else {
-                        for (_, value) in &mut metrics.projection {
-                            map_columns(value, &mut |name| self.resolve(name))?;
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn project(self, expressions: Vec<(String, Expression)>) -> Self {
+            })
+            .collect();
         Self {
             columns: expressions.iter().map(|(name, _)| name.clone()).collect(),
             qualifiers: BTreeMap::new(),
+            implicit_names,
             plan: Plan::Project(Box::new(Project {
                 input: self.plan,
                 expressions,
@@ -373,6 +375,7 @@ struct FrontierBinding {
     identity: super::relation_sources::ParsedRelationIdentity,
     native: shardloom_vortex::relational_query::VortexRelationalRecursionId,
     columns: Vec<String>,
+    implicit_names: BTreeMap<String, String>,
 }
 
 impl Lowerer<'_, '_> {
@@ -505,6 +508,7 @@ impl Lowerer<'_, '_> {
                 plan: Plan::Scan(scan),
                 columns: Vec::new(),
                 qualifiers: BTreeMap::new(),
+                implicit_names: BTreeMap::new(),
             });
         }
         native_source_plan(&scan, sources, self.schemas)
@@ -534,11 +538,13 @@ impl Lowerer<'_, '_> {
                     })),
                     columns: input.columns,
                     qualifiers: BTreeMap::new(),
+                    implicit_names: input.implicit_names,
                 })
             }
             ParsedRelationSource::Unary(operation) => {
                 let input = self.query(&operation.input)?;
-                let request = unary::resolve(operation.request.clone(), &input)?;
+                let mut request = operation.request.clone();
+                unary::resolve(&mut request, &input)?;
                 if request.kind == shardloom_vortex::VortexQueryPrimitiveKind::PivotRows {
                     let mut plan = Plan::Unary(Box::new(Unary {
                         input: input.plan,
@@ -550,30 +556,13 @@ impl Lowerer<'_, '_> {
                         plan,
                         columns,
                         qualifiers: BTreeMap::new(),
+                        implicit_names: BTreeMap::new(),
                     });
                 }
-                let selected = match &request.projection {
-                    ProjectionRequest::All => input.columns.clone(),
-                    ProjectionRequest::Columns(columns) => columns
-                        .iter()
-                        .map(|column| input.resolve(column.as_str()))
-                        .collect::<NativeResult<Vec<_>>>()?,
-                };
-                let columns = if let Some(melt) = &request.melt_projection {
-                    melt.output_columns()
-                } else if let Some(rolling) = &request.rolling_window {
-                    rolling.output_columns()
-                } else if let Some(rewrites) = &request.expression_projection {
-                    rewrites.output_columns(&selected)
-                } else if let Some(explode) = &request.explode_projection {
-                    explode.output_columns(&selected)
-                } else if request.kind
-                    == shardloom_vortex::VortexQueryPrimitiveKind::DuplicateMaskRows
-                {
-                    vec!["duplicated".into()]
-                } else {
-                    selected
-                };
+                let columns = unary_columns(&request, || Ok(input.columns))?;
+                let implicit_names = inherited_names(&input.implicit_names, &columns, |name| {
+                    unary_preserves_name(&request, name)
+                });
                 Ok(Lowered {
                     plan: Plan::Unary(Box::new(Unary {
                         input: input.plan,
@@ -581,6 +570,7 @@ impl Lowerer<'_, '_> {
                     })),
                     columns,
                     qualifiers: BTreeMap::new(),
+                    implicit_names,
                 })
             }
         }
@@ -674,14 +664,7 @@ impl Lowerer<'_, '_> {
                 columns: columns.clone(),
             }))
         };
-        Ok(Lowered {
-            qualifiers: BTreeMap::new(),
-            columns: columns
-                .iter()
-                .map(|column| column.output_column.clone())
-                .collect(),
-            plan,
-        })
+        Ok(Lowered::joined(plan, columns))
     }
 
     fn with_outer(mut input: Lowered, outer: Option<&[String]>) -> NativeResult<Lowered> {
@@ -1003,6 +986,9 @@ impl Lowerer<'_, '_> {
             group_by,
             measures,
         };
+        input
+            .implicit_names
+            .retain(|name, _| aggregate.group_by.iter().any(|key| key.as_str() == name));
         input.columns = aggregate.output_columns().map(str::to_owned).collect();
         input.qualifiers.extend(measure_names);
         input.plan = Plan::Aggregate(Box::new(aggregate));
@@ -1097,6 +1083,7 @@ pub(crate) fn native_source_plan(
         plan: balanced_scans(scan, sources)?,
         columns,
         qualifiers: BTreeMap::new(),
+        implicit_names: BTreeMap::new(),
     })
 }
 

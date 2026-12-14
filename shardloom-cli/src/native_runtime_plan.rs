@@ -9,7 +9,8 @@ use super::{
 };
 use crate::sql_local_source_runtime::native_relational::{
     BoundRelations, Lowered, LoweringMemo, NativeSqlDeclaration, NativeSqlLowering,
-    ParsedRelationLeaf, ResolvedSources, observation_plan, project_join_outputs, prune_bound_plan,
+    ParsedRelationLeaf, ResolvedSources, inherited_names, join_names, observation_plan,
+    project_join_outputs, prune_bound_plan,
 };
 use shardloom_vortex::relational_query::{
     NATIVE_RECURSION_LIMIT, VortexRelationalPlan as Plan, VortexRelationalScan,
@@ -467,6 +468,8 @@ impl NativeRelationDeclaration {
             Plan::Filter(node) => &node.input,
             Plan::Sort(node) => &node.input,
             Plan::Limit(node) => &node.input,
+            Plan::Aggregate(node) => &node.input,
+            Plan::Unary(node) => &node.input,
             Plan::Pipeline(node)
                 if matches!(
                     node.stages.as_slice(),
@@ -706,9 +709,24 @@ impl NativeRelationDeclaration {
             prune_bound_plan(&mut plan, schemas, cancellation)?;
         }
         let columns = lowering::columns(&mut plan, schemas, cancellation)?;
+        let implicit_names = if let Body::Typed(root) = &self.body {
+            let declaration = template.unwrap_or(root);
+            if let Some(names) = join_names(declaration) {
+                names
+            } else if let Some((slot, input)) = lowered_input {
+                inherited_names(&input.implicit_names, &columns, |name| {
+                    lowering::preserves_name(declaration, slot, name)
+                })
+            } else {
+                BTreeMap::new()
+            }
+        } else {
+            BTreeMap::new()
+        };
         Ok(Lowered {
             plan,
             columns,
+            implicit_names,
             qualifiers: BTreeMap::new(),
         })
     }
@@ -784,6 +802,7 @@ impl NativeRelationDeclaration {
                         },
                     )),
                     columns: anchor.columns,
+                    implicit_names: anchor.implicit_names,
                     qualifiers: BTreeMap::new(),
                 }
             }

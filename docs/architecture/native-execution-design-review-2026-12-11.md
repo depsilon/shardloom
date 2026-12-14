@@ -232,8 +232,8 @@ exercise both former failures with real bindings and files.
    private metadata. Raw SQL, wildcards, qualified references and computed
    fields whose names depend on SQL binding keep their original grammar.
 2. **Compose on the retained parent.** The [connected binder](../../python/src/shardloom/_connected.py)
-   builds contiguous typed projections, predicates, simple ordering and
-   ranges over the same relation. The [bound plan](../../shardloom-python/src/plan.rs)
+   builds contiguous typed projections, predicates, simple ordering,
+   ranges and named reductions over the same relation. The [bound plan](../../shardloom-python/src/plan.rs)
    keeps dependencies, parameters, session and spill permission. It checks
    resource admission before pulling a one-shot producer. [Composition tests](../../python/tests/test_connected_programming.py)
    change a catalog registration after binding, deny a small grant and
@@ -253,6 +253,21 @@ exercise both former failures with real bindings and files.
    exercise both short and compacted branches of a union and a join over a
    pivot. The pivot's live result can supply names to a direct consumer
    without making that result reusable.
+
+   [DataFrame reductions](../../python/src/shardloom/_reductions.py)
+   carry plain group keys, named measures, paired inputs, Boolean filter
+   fields, local ordering, quantiles and decimal controls to the native
+   aggregate declaration. An expression with implicit output names,
+   computed operands, repeated measures, a grouping clause or `HAVING`
+   keeps its SQL scope together. Both forms [bind field names](../../shardloom-cli/src/sql_native_relational_typed.rs)
+   before pruning using the same measure inputs. Only a name introduced
+   by qualification can have a short form. For example, `qty` can still
+   refer to a joined field after deduplication or reuse. A typed join
+   can qualify its declared source `qty` as `f.qty`. Renaming another
+   field to that label, or an explicit SQL `AS "f.qty"`, publishes only
+   the literal name. The [binding tests](../../python/tests/test_native_dataframe_aggregate_binding.py)
+   check both directions, including ambiguous join keys, recursive inputs
+   and refusal before opening a stream.
 3. **Prepare once and deliver the same result.** A [primitive declaration](../../shardloom-vortex/src/local_primitive_relational_request_plan.rs)
    lowers to native operators. The [command adapter](../../shardloom-cli/src/public_resident_primitive.rs)
    selects count delivery, bounded rows or a JSON Lines result. The
@@ -284,7 +299,7 @@ inside the same binder, scan, join and aggregate owners.
 
 [SQL and DataFrame declarations](../../python/src/shardloom/_connected.py)
 hand the same native plan its sources. An ordinary scalar literal needs
-no schema constructor. A typed filter, projection, sort or limit loads
+no schema constructor. A typed filter, projection, sort, limit or reduction loads
 the SQL renderer only if a stage actually needs SQL syntax. Explicit
 types and SQL fragments still use their existing binders.
 

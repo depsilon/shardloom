@@ -160,7 +160,9 @@ class WorkflowOperation:
     right_frame: "LazyFrame | None" = field(default=None, repr=False, compare=False)
     grouping_clause: str | None = None
     batch_function: object | None = field(default=None, repr=False)
-    _declaration: tuple[_deferred.Scalar, ...] = field(default=(), init=False, repr=False, compare=False)
+    _declaration: tuple[_deferred.Scalar, ...] | tuple[_reductions.Measure, ...] = field(
+        default=(), init=False, repr=False, compare=False,
+    )
 
     def to_summary(self) -> str:
         """Return a deterministic operation summary."""
@@ -268,6 +270,9 @@ def _aliased_column(expression, name):
     result = ColumnExpression(
         f"{expression.sql} AS {name}", expression.source_bindings, expression.resource_limits
     )
+    if isinstance(expression, ColumnExpression) and expression._measure is not None:
+        from . import _reductions
+        return _reductions.aliased(result, expression._measure, name)
     return _deferred.attach(result, _deferred.alias(expression._declaration, name))
 
 
@@ -346,6 +351,7 @@ class ColumnExpression:
     source_bindings: tuple[WorkflowSource, ...] = ()
     resource_limits: ExecutionResourceLimits | None = None
     _declaration: _deferred.Scalar | None = field(default=None, init=False, repr=False, compare=False)
+    _measure: _reductions.Measure | None = field(default=None, init=False, repr=False, compare=False)
     _cast_target: str = field(default="", init=False, repr=False, compare=False)
 
     def __str__(self) -> str:
@@ -420,11 +426,13 @@ class ColumnExpression:
         """Declare aggregate-local FILTER; false and NULL predicate values exclude rows."""
         if not isinstance(predicate, (PredicateExpression, ColumnExpression)):
             raise TypeError("aggregate filter requires a PredicateExpression or ColumnExpression")
-        return ColumnExpression(
+        result = ColumnExpression(
             f"{self.sql} FILTER (WHERE {predicate.sql})",
             _predicate_sources(self, predicate),
             resource_limits=_predicate_limits(self, predicate),
         )
+        from . import _reductions
+        return _reductions.filtered(result, self._measure, predicate)
 
     def __eq__(self, value: object) -> PredicateExpression:  # type: ignore[override]
         if value is None:
@@ -4014,7 +4022,8 @@ class LazyFrame:
         """Declare COUNT over this complete input; native planning selects its strategy."""
         if not self._can_pass_relation():
             return self._unsupported_operation("count", check=check)
-        return self._append(WorkflowOperation("aggregate", ("COUNT(*) AS count",))).collect(
+        from . import _reductions
+        return self._append(_reductions.count_operation()).collect(
             check=check, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill)
 
     def write(
@@ -4834,16 +4843,8 @@ class LazyFrame:
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scalar aggregate workflow when admitted, otherwise report unsupported."""
 
-        values = _normalize_columns(expressions)
-        target = ",".join(values)
-        if self._can_pass_relation():
-            return self._append(WorkflowOperation(
-                "aggregate", values, _predicate_sources(expressions),
-                resource_limits=_predicate_limits(expressions),
-            ))
-        if self.source.source_format == "vortex":
-            return self._unsupported_operation("native-vortex-aggregate", target, check=check)
-        return self._unsupported_operation("aggregate", target, check=check)
+        from . import _reductions
+        return _reductions.aggregate(self, expressions, None, check=check)
 
     def map_batches(self, function) -> "LazyFrame":
         """Apply a registered rowwise function at this exact plan position.
@@ -4891,31 +4892,8 @@ class LazyFrame:
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scalar aggregate workflow for positional expressions when admitted."""
 
-        values = list(_normalize_columns(expressions)) if expressions else []
-        target_values = list(values)
-        target_values.extend(
-            f"{_require_non_empty('aggregate name', name)}={_require_non_empty('aggregate expression', expression)}"
-            for name, expression in named_expressions.items()
-        )
-        values.extend(
-            _format_named_aggregate(name, expression)
-            for name, expression in named_expressions.items()
-        )
-        if not values:
-            raise ValueError("aggregate expressions must not be empty")
-        if self._can_pass_relation():
-            return self._append(WorkflowOperation(
-                "aggregate", tuple(values),
-                _predicate_sources(expressions, named_expressions),
-                resource_limits=_predicate_limits(expressions, named_expressions),
-            ))
-        if self.source.source_format == "vortex":
-            return self._unsupported_operation(
-                "native-vortex-aggregate",
-                ",".join(target_values),
-                check=check,
-            )
-        return self._unsupported_operation("agg", ",".join(target_values), check=check)
+        from . import _reductions
+        return _reductions.aggregate(self, expressions, named_expressions, check=check)
 
     def sort(
         self,
@@ -5349,11 +5327,11 @@ class LazyFrame:
             certification=self.certify(check=check),
         )
 
-    def _append(self, operation: WorkflowOperation) -> "LazyFrame":
+    def _append(self, operation: WorkflowOperation, *following: WorkflowOperation) -> "LazyFrame":
         return LazyFrame(
             source=self.source,
             client=self.client,
-            operations=(*self.operations, operation),
+            operations=(*self.operations, operation, *following),
             engine_mode=self.engine_mode,
             resources=self.resources, resource_limits=self.resource_limits,
         )
@@ -5916,27 +5894,6 @@ class LazyFrame:
             return UnsupportedWorkflowOperationReport(report.workflow, "collect", report.envelope)
         return report
 
-    def _append_group_by_aggregate(
-        self,
-        columns: tuple[str, ...],
-        expressions: tuple[str, ...],
-        *,
-        source_bindings: tuple[WorkflowSource, ...] = (),
-        resource_limits: ExecutionResourceLimits | None = None,
-        grouping_clause: str | None = None,
-    ) -> "LazyFrame":
-        return LazyFrame(
-            source=self.source,
-            client=self.client,
-            operations=(
-                *self.operations,
-                WorkflowOperation("group_by", columns, grouping_clause=grouping_clause),
-                WorkflowOperation("aggregate", expressions, source_bindings, resource_limits=resource_limits),
-            ),
-            engine_mode=self.engine_mode,
-            resources=self.resources, resource_limits=self.resource_limits,
-        )
-
     def _declared_sources(self) -> tuple[WorkflowSource, ...]:
         root = self.source.relation.source_bindings if self.source.relation is not None else (self.source,)
         sources = list(root)
@@ -5984,40 +5941,8 @@ class GroupedLazyFrame:
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped grouped aggregate workflow when admitted."""
 
-        values = list(_normalize_columns(expressions)) if expressions else []
-        target_values = list(values)
-        target_values.extend(
-            f"{_require_non_empty('aggregate name', name)}={_require_non_empty('aggregate expression', expression)}"
-            for name, expression in named_expressions.items()
-        )
-        values.extend(
-            _format_named_aggregate(name, expression)
-            for name, expression in named_expressions.items()
-        )
-        if not values:
-            raise ValueError("aggregate expressions must not be empty")
-        target = f"group_by:{','.join(self.columns)};agg:{','.join(target_values)}"
-        source_bindings = (*self.source_bindings, *_predicate_sources(expressions, named_expressions))
-        resource_limits = merge_resource_limits(
-            self.resource_limits, _predicate_limits(expressions, named_expressions),
-        )
-        if self.workflow._can_pass_relation():
-            return self.workflow._append_group_by_aggregate(
-                self.columns, tuple(values), source_bindings=source_bindings,
-                resource_limits=resource_limits,
-                grouping_clause=self.grouping_clause,
-            )
-        envelope = self.workflow.client.workflow_unsupported_plan(
-            "agg",
-            self.operation_summary,
-            target,
-            check=check,
-        )
-        return UnsupportedWorkflowOperationReport(
-            workflow=self.workflow,
-            operation="agg",
-            envelope=envelope,
-        )
+        from . import _reductions
+        return _reductions.aggregate(self.workflow, expressions, named_expressions, check=check, grouped=self)
 
     def aggregate(
         self,
@@ -6037,7 +5962,8 @@ class GroupedLazyFrame:
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a grouped `count(*)` workflow using a familiar aggregation shortcut."""
 
-        return self.agg(**{_normalize_output_column_name(alias): "count(*)"}, check=check)
+        from . import _reductions
+        return self.agg(**{_normalize_output_column_name(alias): _reductions.count_all("count(*)")}, check=check)
 
 
 def _grouping_frame(frame: LazyFrame, kind: str, units: tuple[object, ...], *, distinct: bool = False) -> GroupedLazyFrame:
@@ -6511,14 +6437,10 @@ def case_when(predicate: object, then_value: object, else_value: object) -> Colu
 def count_distinct(column_expression: object) -> ColumnExpression:
     """Declare exact COUNT DISTINCT through the shared native aggregate binder."""
 
-    if isinstance(column_expression, ColumnExpression):
-        column_sql = column_expression.sql
-    else:
-        column_sql = _normalize_expression_column(column_expression)
-    sql = f"count(DISTINCT {column_sql})"
-    sources = _predicate_sources(column_expression)
-    limits = _predicate_limits(column_expression)
-    return ColumnExpression(sql, sources, limits)
+    from . import _reductions
+    operand = column_expression if isinstance(column_expression, ColumnExpression) else col(column_expression)
+    result = ColumnExpression(f"count(DISTINCT {operand.sql})", operand.source_bindings, operand.resource_limits)
+    return _reductions.declare(result, "count_distinct", operand)
 
 
 def null_if(column_expression: object, value: object) -> ColumnExpression:
@@ -11131,6 +11053,7 @@ def _optional_timeout(value: object) -> float | None:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from . import _reductions
     from .client import (
         EngineSelectionPlan as EngineSelectionPlan,
         VortexIngestSmokeReport as VortexIngestSmokeReport,

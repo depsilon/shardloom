@@ -143,6 +143,73 @@ fn typed_join_output_scope_is_resolved_before_retention_and_sql_composition() {
 }
 
 #[test]
+fn mixed_reductions_keep_join_scope_and_published_group_names_through_reuse() {
+    use shardloom_core::ColumnRef;
+    use shardloom_vortex::{
+        VortexSimpleAggregateMeasure, relational_query::VortexRelationalAggregate as Aggregate,
+    };
+
+    let source = |query: &str| Arc::new(NativeRelationDeclaration::sql(query, vec![]).unwrap());
+    let join = Arc::new(
+        NativeRelationDeclaration::sql(
+            "SELECT * FROM orders AS f JOIN labels AS d ON f.id=d.id",
+            vec![
+                (
+                    "orders".into(),
+                    source("SELECT 1 AS id,3 AS g,10 AS v UNION ALL SELECT 2 AS id,3 AS g,20 AS v"),
+                ),
+                (
+                    "labels".into(),
+                    source("SELECT 1 AS id,TRUE AS keep UNION ALL SELECT 2 AS id,FALSE AS keep"),
+                ),
+            ],
+        )
+        .unwrap(),
+    );
+    let retained = Arc::new(
+        NativeRelationDeclaration::compose(
+            Plan::Materialized(Arc::new(Plan::Input(0))),
+            vec![join.clone()],
+        )
+        .unwrap(),
+    );
+    for (parent, count) in [(join, 0), (retained, 1)] {
+        let reduction = NativeRelationDeclaration::compose(
+            Plan::Aggregate(Box::new(Aggregate {
+                input: Plan::Input(0),
+                group_by: vec![ColumnRef::new("g").unwrap()],
+                grouping_sets: None,
+                measures: vec![
+                    VortexSimpleAggregateMeasure::new(
+                        "sum",
+                        Some(ColumnRef::new("v").unwrap()),
+                        "total".into(),
+                    )
+                    .with_filter_column(ColumnRef::new("keep").unwrap()),
+                ],
+            })),
+            vec![parent.clone()],
+        )
+        .unwrap();
+        assert!(reduction.direct_stage());
+        let sql = NativeRelationDeclaration::sql(
+            "SELECT g, SUM(v) FILTER (WHERE keep) AS total FROM data GROUP BY g",
+            vec![("data".into(), parent)],
+        )
+        .unwrap();
+        let expected = json!([{"g":3,"total":10.0}]);
+        for output in [sql, reduction] {
+            let consumer = NativeRelationDeclaration::sql(
+                "SELECT g,total FROM result",
+                vec![("result".into(), Arc::new(output))],
+            )
+            .unwrap();
+            verify(&consumer, &expected, count, 0);
+        }
+    }
+}
+
+#[test]
 fn retained_parameters_named_snapshot_grouping_filter_and_window_share_one_native_action() {
     let mut seed = Arc::new(NativeRelationDeclaration::sql("SELECT 0 AS seed", vec![]).unwrap());
     let query = "WITH RECURSIVE start(n) AS MATERIALIZED (SELECT seed FROM named), seq(n) AS (SELECT n FROM start UNION ALL SELECT n+1 FROM seq WHERE n<:stop), grouped AS (SELECT n,GROUPING(n) AS mask,COUNT(*) AS cnt,SUM(n) FILTER (WHERE n%2=0) AS even_total FROM seq GROUP BY GROUPING SETS ((n),())) SELECT n,mask,cnt,even_total,SUM(cnt) OVER () AS total FROM grouped ORDER BY mask,n NULLS LAST";
