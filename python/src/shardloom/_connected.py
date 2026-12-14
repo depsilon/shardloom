@@ -223,14 +223,24 @@ def _dependencies(frame, declared):
     yield from (source._bound_frame for source in declared if source._bound_frame is not None)
 
 
-def _typed_stage(module, parent, relation, operation, columns):
+def _typed_stage(module, parent, relation, group, columns):
     """Compose native operators on the retained parent, without opening it."""
     from .query import _limit_operation_parts, _parse_sort_operation_values, _plain_column_name
 
     def input_relation():
         return parent.as_relation() if relation is None else relation
 
+    operation = group[0]
     kind = operation.kind
+    if group[-1].kind == "aggregate" and group[-1]._declaration:
+        from ._reductions import group_keys
+
+        keys = group_keys(operation)
+        if keys is None:
+            return None
+        measures = group[-1]._declaration
+        relation = input_relation().aggregate(list(keys), [item.bind(module) for item in measures])
+        return relation, (*keys, *(item.name for item in measures))
     if kind == "set_index":
         return relation, columns
     if kind == "with_column" and operation._declaration:
@@ -303,7 +313,7 @@ def _bind_stages(backend, current, binding, binding_for, spill):
         operation = group[0]
         if operation.kind == "group_by" and len(group) == 1:
             raise ValueError("group_by requires an aggregate before execution")
-        typed = _checked_native_call(_typed_stage, backend.module, plan, relation, operation, columns)
+        typed = _checked_native_call(_typed_stage, backend.module, plan, relation, group, columns)
         if typed is not None:
             relation, columns = typed
             continue

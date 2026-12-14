@@ -80,15 +80,21 @@ pub(super) struct ScopedRelation {
 }
 
 impl ScopedRelation {
-    pub(super) fn from_columns(plan: Plan, columns: Vec<String>, qualifier: Option<&str>) -> Self {
+    pub(super) fn from_lowered(input: Lowered, qualifier: Option<&str>) -> Self {
+        let Lowered {
+            plan,
+            columns,
+            mut implicit_names,
+            ..
+        } = input;
         let qualifier = qualifier.map(str::to_owned);
         let entries = columns
             .into_iter()
             .map(|name| ScopeColumn {
                 internal: name.clone(),
                 qualifier: qualifier.clone(),
+                implicit_name: implicit_names.remove(&name),
                 output: name,
-                implicit_name: None,
             })
             .collect();
         Self { plan, entries }
@@ -119,9 +125,21 @@ impl ScopedRelation {
                 qualifiers.insert(format!("{q}.{}", entry.output), entry.internal.clone());
             }
         }
+        let mut implicit_names = BTreeMap::new();
+        let columns = self
+            .entries
+            .into_iter()
+            .map(|entry| {
+                if let Some(leaf) = entry.implicit_name {
+                    implicit_names.insert(entry.output.clone(), leaf);
+                }
+                entry.output
+            })
+            .collect();
         Lowered {
             plan: self.plan,
-            columns: self.entries.into_iter().map(|e| e.output).collect(),
+            columns,
+            implicit_names,
             qualifiers,
         }
     }

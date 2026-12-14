@@ -42,6 +42,7 @@ impl Lowerer<'_, '_> {
                 }),
                 columns: frontier.columns.clone(),
                 qualifiers: BTreeMap::new(),
+                implicit_names: frontier.implicit_names.clone(),
             });
         }
         if self.outer.is_some() {
@@ -83,6 +84,7 @@ impl Lowerer<'_, '_> {
                     plan: Plan::Materialized(Arc::new(input.plan.compact_streaming())),
                     columns: input.columns,
                     qualifiers: BTreeMap::new(),
+                    implicit_names: input.implicit_names,
                 })
             }
             Query::Recursive {
@@ -107,6 +109,7 @@ impl Lowerer<'_, '_> {
                     identity: identity.clone(),
                     native: native.clone(),
                     columns: anchor.columns.clone(),
+                    implicit_names: anchor.implicit_names.clone(),
                 });
                 let step = self.query(step);
                 self.frontier = None;
@@ -126,6 +129,7 @@ impl Lowerer<'_, '_> {
                     })),
                     columns: anchor.columns,
                     qualifiers: BTreeMap::new(),
+                    implicit_names: anchor.implicit_names,
                 })
             }
             _ => Err(unsupported_sql_error(

@@ -10,6 +10,17 @@ use shardloom_vortex::relational_query::VortexRelationalStage as Stage;
 
 type Columns = BTreeSet<String>;
 
+/// Resolve and prune the same input fields, including paired arguments,
+/// local filters and order keys. Grouping sets reference existing group keys.
+pub(super) fn aggregate_inputs(aggregate: &super::Aggregate) -> impl Iterator<Item = &ColumnRef> {
+    aggregate.group_by.iter().chain(
+        aggregate
+            .measures
+            .iter()
+            .flat_map(super::VortexSimpleAggregateMeasure::input_columns),
+    )
+}
+
 /// SQL supplies a namespace of possible join outputs. A typed join supplies
 /// its SELECT list. Carry the latter as relational references to the join's
 /// own output slots until backward demand reaches that declaration. This
@@ -35,6 +46,26 @@ pub(crate) fn project_join_outputs(plan: &mut Plan) -> NativeResult<&mut Plan> {
         unreachable!("explicit join projection")
     };
     Ok(&mut node.input)
+}
+
+/// A join declaration gives us both the input field and its published
+/// output. Carry a short name only for an actual qualification of that
+/// field. An arbitrary dotted rename has no such binding.
+pub(crate) fn join_names(mut plan: &Plan) -> Option<super::BTreeMap<String, String>> {
+    while let Plan::Materialized(input) = plan {
+        plan = input;
+    }
+    let fields = join_columns(plan)?;
+    let mut names = super::BTreeMap::new();
+    for field in fields {
+        if let Some((qualifier, leaf)) = field.output_column.split_once('.')
+            && !qualifier.is_empty()
+            && leaf == field.column.as_str()
+        {
+            names.insert(field.output_column.clone(), leaf.to_owned());
+        }
+    }
+    Some(names)
 }
 
 fn join_columns(plan: &Plan) -> Option<&[JoinColumn]> {
@@ -183,15 +214,9 @@ impl Lowerer<'_, '_> {
                 self.prune_at(&mut fill.input, None, outer, depth + 1)
             }
             Plan::Aggregate(aggregate) => {
-                let needed =
-                    aggregate
-                        .group_by
-                        .iter()
-                        .chain(aggregate.measures.iter().flat_map(
-                            shardloom_vortex::VortexSimpleAggregateMeasure::input_columns,
-                        ))
-                        .map(|column| column.as_str().to_owned())
-                        .collect();
+                let needed = aggregate_inputs(aggregate)
+                    .map(|column| column.as_str().to_owned())
+                    .collect();
                 self.prune_at(&mut aggregate.input, Some(needed), outer, depth + 1)
             }
             Plan::Join(join) => self.prune_join(join, required.as_ref(), outer, depth),

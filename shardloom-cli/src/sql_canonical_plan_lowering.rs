@@ -1486,11 +1486,7 @@ impl CanonicalLowering<'_, '_, '_> {
             Target::Definition(cte) => Ok(cte.with_qualifier(qualifier)),
             Target::Input(index) => {
                 let lowered = self.lowerer.bound_input(index)?;
-                Ok(ScopedRelation::from_columns(
-                    lowered.plan,
-                    lowered.columns,
-                    qualifier,
-                ))
+                Ok(ScopedRelation::from_lowered(lowered, qualifier))
             }
             Target::Leaf(leaf) => self.lower_leaf(&leaf, qualifier),
         }
@@ -1502,11 +1498,7 @@ impl CanonicalLowering<'_, '_, '_> {
         qualifier: Option<&str>,
     ) -> NativeResult<ScopedRelation> {
         let lowered = self.lowerer.scan(leaf)?;
-        Ok(ScopedRelation::from_columns(
-            lowered.plan,
-            lowered.columns,
-            qualifier,
-        ))
+        Ok(ScopedRelation::from_lowered(lowered, qualifier))
     }
 
     fn lower_join(

@@ -173,6 +173,8 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
         self.assertIn("JOIN", joined.statement)
 
     def test_typed_file_filter_does_not_import_schema_construction_or_sql_rendering(self):
+        from shardloom import functions as f
+
         source, _ = self.source(self.pa.table({"id": [3, 1, 2]}), "keys")
         seen = []
         original = __import__
@@ -185,9 +187,13 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
         with patch("builtins.__import__", record):
             frame = source.filter(self.sl.col("id") > 1).select("id").sort("id")
             result = frame.collect()
+            totals = frame.group_by("id").agg(n=f.count(), total=f.sum("id")).sort("id").collect()
             constant = self.context.sql("SELECT 8 AS id").collect()
             parameter = self.context.sql("SELECT :n AS id", parameters={"n": 9}).collect()
         self.assertEqual(result.to_rows(), ({"id": 2}, {"id": 3}))
+        self.assertEqual(totals.to_rows(), (
+            {"id": 2, "n": 1, "total": 2.0}, {"id": 3, "n": 1, "total": 3.0},
+        ))
         self.assertEqual(constant.to_rows(), ({"id": 8},))
         self.assertEqual(parameter.to_rows(), ({"id": 9},))
         self.assertFalse(set(seen) & {"types", "_input_schema", "_relational_sql"}, seen)
@@ -369,7 +375,9 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
         self.assertEqual(same.schema()[0][0], "sum_value_0")
         self.assertEqual(same.collect().to_rows(), ({"sum_value_0": 3.0},))
         source = self.context.read_vortex(path)
-        for aggregate in (same, source.agg("SUM(value)"), source.select("SUM(value)")):
+        from shardloom import functions as f
+        for aggregate in (same, source.agg("SUM(value)"), source.agg(f.sum("value")),
+                          source.select("SUM(value)")):
             for _ in range(9):
                 aggregate = aggregate.select("sum_value_0")
             self.assertEqual(aggregate.collect().to_rows(), ({"sum_value_0": 3.0},))

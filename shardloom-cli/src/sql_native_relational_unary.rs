@@ -2,12 +2,65 @@
 
 use super::{ColumnRef, Lowered, NativeResult, ProjectionRequest};
 use shardloom_core::PredicateExpr;
-use shardloom_vortex::{VortexExpressionRewrite as Rewrite, VortexQueryPrimitiveRequest};
+use shardloom_vortex::{
+    VortexExpressionRewrite as Rewrite, VortexQueryPrimitiveKind as Kind,
+    VortexQueryPrimitiveRequest,
+};
+
+/// Check an output already present in both schemas. Row filtering and
+/// in-place rewrites retain its name. A reshape can carry some fields
+/// through while publishing fresh labels for others.
+pub(crate) fn unary_preserves_name(request: &VortexQueryPrimitiveRequest, name: &str) -> bool {
+    match request.kind {
+        Kind::DistinctRows | Kind::DropDuplicateRows | Kind::TailRows | Kind::SampleRows => true,
+        Kind::ExpressionProjectRows => request.expression_projection.as_ref().is_some_and(|projection| {
+            !projection.rewrites.iter().any(|rewrite| {
+                matches!(rewrite, Rewrite::RowNumber { target_column, .. } if target_column.as_str() == name)
+            })
+        }),
+        Kind::MeltRows => request.melt_projection.as_ref().is_some_and(|melt| {
+            name != melt.variable_column && name != melt.value_column
+        }),
+        Kind::ExplodeRows => request.explode_projection.as_ref().is_some_and(|explode| {
+            explode.element_output_column.as_ref().or(explode.element_field.as_ref()).is_none_or(|output| output != name)
+        }),
+        _ => false,
+    }
+}
+
+/// Static outputs for both typed and SQL unary declarations, after resolution.
+/// The caller handles data-dependent pivots. An explicit projection does not
+/// need the complete upstream schema.
+pub(crate) fn unary_columns(
+    request: &VortexQueryPrimitiveRequest,
+    all: impl FnOnce() -> NativeResult<Vec<String>>,
+) -> NativeResult<Vec<String>> {
+    let selected = match &request.projection {
+        ProjectionRequest::All => all()?,
+        ProjectionRequest::Columns(columns) => columns
+            .iter()
+            .map(|column| column.as_str().to_owned())
+            .collect(),
+    };
+    Ok(if let Some(melt) = &request.melt_projection {
+        melt.output_columns()
+    } else if let Some(rolling) = &request.rolling_window {
+        rolling.output_columns()
+    } else if let Some(rewrites) = &request.expression_projection {
+        rewrites.output_columns(&selected)
+    } else if let Some(explode) = &request.explode_projection {
+        explode.output_columns(&selected)
+    } else if request.kind == Kind::DuplicateMaskRows {
+        vec!["duplicated".into()]
+    } else {
+        selected
+    })
+}
 
 pub(super) fn resolve(
-    mut request: VortexQueryPrimitiveRequest,
+    request: &mut VortexQueryPrimitiveRequest,
     input: &Lowered,
-) -> NativeResult<VortexQueryPrimitiveRequest> {
+) -> NativeResult<()> {
     projection(&mut request.projection, input)?;
     if let Some(keys) = &mut request.deduplicate_key_projection {
         projection(keys, input)?;
@@ -62,7 +115,7 @@ pub(super) fn resolve(
             }
         }
     }
-    Ok(request)
+    Ok(())
 }
 
 fn projection(projection: &mut ProjectionRequest, input: &Lowered) -> NativeResult<()> {

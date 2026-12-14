@@ -377,33 +377,34 @@ def try_cast(value, dtype) -> ColumnExpression:
     return _column(value).try_cast(dtype)
 
 
-def _decimal_arguments(precision, scale, rounding):
-    controls = (precision, scale, rounding)
-    if all(value is None for value in controls):
-        return ()
-    if any(value is None for value in controls):
-        raise ValueError("decimal output requires precision, scale and rounding together")
-    return tuple(lit(value) for value in _decimal_controls(*controls))
-
-
-def _aggregate(name, value, distinct: bool, precision=None, scale=None, rounding=None) -> ColumnExpression:
+def _aggregate(name, *values, distinct=False, level=None, precision=None, scale=None, rounding=None):
     if not isinstance(distinct, bool):
         raise TypeError("distinct must be a bool")
-    expression = _column(value)
-    arguments = (expression, *_decimal_arguments(precision, scale, rounding))
-    result = _call(name, *arguments)
-    if not distinct:
-        return result
-    return ColumnExpression(
-        f"{name}(DISTINCT {', '.join(str(argument) for argument in arguments)})",
-        result.source_bindings,
-        resource_limits=result.resource_limits,
-    )
+    inputs = tuple(_column(value) for value in values)
+    arguments = inputs if level is None else (*inputs, lit(level))
+    controls = (precision, scale, rounding)
+    output = None
+    if any(value is not None for value in controls):
+        if any(value is None for value in controls):
+            raise ValueError("decimal output requires precision, scale and rounding together")
+        output = _decimal_controls(*controls)
+        arguments = (*arguments, *(lit(value) for value in output))
+    if distinct:
+        from .query import _predicate_limits, _predicate_sources
+        result = ColumnExpression(
+            f"{name}(DISTINCT {', '.join(str(argument) for argument in arguments)})",
+            _predicate_sources(arguments), resource_limits=_predicate_limits(arguments),
+        )
+        name += "_distinct"
+    else:
+        result = _call(name, *arguments)
+    from . import _reductions
+    return _reductions.declare(result, name, *inputs, decimal_output=output, quantile_level=level)
 
 
 def sum(value, *, distinct: bool = False, precision=None, scale=None, rounding=None) -> ColumnExpression:
     """Declare native SUM, ignoring nulls and optionally using exact distinct membership."""
-    return _aggregate("SUM", value, distinct, precision, scale, rounding)
+    return _aggregate("SUM", value, distinct=distinct, precision=precision, scale=scale, rounding=rounding)
 
 
 def sum_distinct(value, *, precision=None, scale=None, rounding=None) -> ColumnExpression:
@@ -413,12 +414,12 @@ def sum_distinct(value, *, precision=None, scale=None, rounding=None) -> ColumnE
 
 def min(value) -> ColumnExpression:
     """Declare native MIN over non-null values."""
-    return _call("MIN", _column(value))
+    return _aggregate("MIN", value)
 
 
 def max(value) -> ColumnExpression:
     """Declare native MAX over non-null values."""
-    return _call("MAX", _column(value))
+    return _aggregate("MAX", value)
 
 
 def _normalize_aggregate_order_by(order_by) -> tuple[tuple[ColumnExpression, bool, str | None], ...]:
@@ -449,10 +450,12 @@ def _normalize_aggregate_order_by(order_by) -> tuple[tuple[ColumnExpression, boo
     return tuple(normalized)
 
 
-def _ordered_aggregate(name, arguments, order_by) -> ColumnExpression:
+def _ordered_aggregate(name, arguments, order_by, *, separator=None) -> ColumnExpression:
     expressions = tuple(_column(value) for value in arguments)
     ordering = _normalize_aggregate_order_by(order_by)
     body = ",".join(str(value) for value in expressions)
+    if separator is not None:
+        body += "," + str(lit(separator))
     if ordering:
         terms = []
         for column, descending, nulls in ordering:
@@ -463,11 +466,13 @@ def _ordered_aggregate(name, arguments, order_by) -> ColumnExpression:
         body += " ORDER BY " + ",".join(terms)
     from .query import _predicate_limits, _predicate_sources
     dependencies = (*expressions, *(column for column, _, _ in ordering))
-    return ColumnExpression(
+    result = ColumnExpression(
         f"{name}({body})",
         _predicate_sources(dependencies),
         resource_limits=_predicate_limits(dependencies),
     )
+    from . import _reductions
+    return _reductions.declare(result, name, *expressions, order_by=ordering, separator=separator)
 
 
 def first(value, *, order_by=()) -> ColumnExpression:
@@ -502,12 +507,12 @@ def string_agg(value, separator: str, *, order_by=()) -> ColumnExpression:
     """Join non-NULL UTF-8 values with a literal separator; an empty domain yields NULL."""
     if not isinstance(separator, str):
         raise TypeError("string_agg separator must be a literal string")
-    return _ordered_aggregate("STRING_AGG", (value, lit(separator)), order_by)
+    return _ordered_aggregate("STRING_AGG", (value,), order_by, separator=separator)
 
 
 def median(value, *, precision=None, scale=None, rounding=None) -> ColumnExpression:
     """Declare continuous median (quantile 0.5) over non-null values."""
-    return _call("MEDIAN", _column(value), *_decimal_arguments(precision, scale, rounding))
+    return _aggregate("MEDIAN", value, precision=precision, scale=scale, rounding=rounding)
 
 
 def _quantile(name, value, level, precision=None, scale=None, rounding=None) -> ColumnExpression:
@@ -521,7 +526,7 @@ def _quantile(name, value, level, precision=None, scale=None, rounding=None) -> 
         raise ValueError("quantile level must be finite and between 0 and 1 inclusive")
     if level == 0.0:
         level = 0.0
-    return _call(name, _column(value), lit(level), *_decimal_arguments(precision, scale, rounding))
+    return _aggregate(name, value, level=level, precision=precision, scale=scale, rounding=rounding)
 
 
 def quantile_cont(value, level, *, precision=None, scale=None, rounding=None) -> ColumnExpression:
@@ -536,7 +541,7 @@ def quantile_disc(value, level) -> ColumnExpression:
 
 def avg(value, *, distinct: bool = False, precision=None, scale=None, rounding=None) -> ColumnExpression:
     """Declare native AVG, ignoring nulls and optionally using exact distinct membership."""
-    return _aggregate("AVG", value, distinct, precision, scale, rounding)
+    return _aggregate("AVG", value, distinct=distinct, precision=precision, scale=scale, rounding=rounding)
 
 
 mean = avg
@@ -552,12 +557,12 @@ mean_distinct = avg_distinct
 
 def var_pop(value) -> ColumnExpression:
     """Declare population variance over primitive numeric values, ignoring nulls; a singleton yields zero."""
-    return _call("VAR_POP", _column(value))
+    return _aggregate("VAR_POP", value)
 
 
 def var_samp(value) -> ColumnExpression:
     """Declare sample variance over primitive numeric values, ignoring nulls; fewer than two yields null."""
-    return _call("VAR_SAMP", _column(value))
+    return _aggregate("VAR_SAMP", value)
 
 
 variance = var_samp
@@ -566,12 +571,12 @@ var = var_samp
 
 def stddev_pop(value) -> ColumnExpression:
     """Declare population standard deviation over primitive numeric values, ignoring nulls; a singleton yields zero."""
-    return _call("STDDEV_POP", _column(value))
+    return _aggregate("STDDEV_POP", value)
 
 
 def stddev_samp(value) -> ColumnExpression:
     """Declare sample standard deviation over primitive numeric values, ignoring nulls; fewer than two yields null."""
-    return _call("STDDEV_SAMP", _column(value))
+    return _aggregate("STDDEV_SAMP", value)
 
 
 stddev = stddev_samp
@@ -580,22 +585,25 @@ std = stddev_samp
 
 def covar_pop(left, right) -> ColumnExpression:
     """Declare population covariance for primitive numeric pairs, dropping rows where either input is null; a singleton yields zero."""
-    return _call("COVAR_POP", _column(left), _column(right))
+    return _aggregate("COVAR_POP", left, right)
 
 
 def covar_samp(left, right) -> ColumnExpression:
     """Declare sample covariance for primitive numeric pairs, dropping rows where either input is null; fewer than two yields null."""
-    return _call("COVAR_SAMP", _column(left), _column(right))
+    return _aggregate("COVAR_SAMP", left, right)
 
 
 def corr(left, right) -> ColumnExpression:
     """Declare correlation for primitive numeric pairs, dropping rows where either input is null; zero variance yields null."""
-    return _call("CORR", _column(left), _column(right))
+    return _aggregate("CORR", left, right)
 
 
 def count(value=None) -> ColumnExpression:
     """Count all rows with no argument; otherwise count non-null values."""
-    return _call("COUNT", ColumnExpression("*") if value is None or isinstance(value, str) and value == "*" else _column(value))
+    if value is None or isinstance(value, str) and value == "*":
+        from . import _reductions
+        return _reductions.count_all()
+    return _aggregate("COUNT", value)
 
 
 def coalesce(*values) -> ColumnExpression:

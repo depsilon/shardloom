@@ -47,6 +47,20 @@ def checked_output(test, label, destination, output_format, expected, report):
         test.assertFalse(field.nullable, label)
 
 
+def check_count_action(test, source, rows, checks):
+    from unittest.mock import patch
+
+    # The single-action DataFrame spelling must keep metadata admission
+    # without rendering an intermediate SELECT or opening value buffers.
+    with patch("shardloom._relational_sql._render_group", side_effect=AssertionError("count SQL")):
+        result = source.count(check=True)
+    test.assertEqual(result.to_rows(), ({"count": rows},))
+    test.assertFalse(result.envelope.fallback.attempted)
+    test.assertEqual(result.envelope.field("external_engine_invoked"), "false")
+    for name, value in checks.items():
+        test.assertEqual(result.envelope.field(name), value, name)
+
+
 def check_counts_and_outputs(test):
     import pyarrow.parquet as parquet
     import shardloom as sl
@@ -73,8 +87,8 @@ def check_counts_and_outputs(test):
                                         row_group_size=1, write_statistics=False)
             expected_count = len(contents) * files
             expected = [{"record_total": expected_count, "again": expected_count}]
-            frame = sl.read_parquet(path, client=client).agg(
-                "COUNT(*) AS record_total", "COUNT(*) AS again")
+            source = sl.read_parquet(path, client=client)
+            frame = source.agg("COUNT(*) AS record_total", "COUNT(*) AS again")
             relation = native.Relation.scan(str(path)).aggregate(
                 [], [("count", None, "record_total"), ("count", None, "again")])
             sql = f"SELECT COUNT(*) AS record_total,COUNT(*) AS again FROM '{path}'"
@@ -93,6 +107,7 @@ def check_counts_and_outputs(test):
                 "native_input_end_observed": "true",
             }
             checks.update(count_decisions(expected_count))
+            check_count_action(test, source, expected_count, checks)
             for actual in test.all_surfaces(frame, relation, sql, checks, file_binding=(path, "parquet")):
                 test.assertEqual(actual.to_pylist(), expected)
                 for field in actual.schema:
@@ -171,7 +186,8 @@ def check_ipc_file_counts(test):
                 (files[0], 0, 1, sizes[0]), (files[1], 5, 1, sizes[1]),
                 (files[2], 5, 1, sizes[2]), (root, 10, 3, sum(sizes))):
             with test.subTest(source=path.name):
-                frame = ctx.read_arrow_ipc(path).agg("COUNT(*) AS total", "COUNT(*) AS again")
+                source = ctx.read_arrow_ipc(path)
+                frame = source.agg("COUNT(*) AS total", "COUNT(*) AS again")
                 plan = native.Relation.scan(str(path)).aggregate(
                     [], [("count", None, "total"), ("count", None, "again")])
                 sql = f"SELECT COUNT(*) AS total, COUNT(*) AS again FROM '{path}'"
@@ -184,6 +200,8 @@ def check_ipc_file_counts(test):
                     "projected_columns", "physical_leaf_columns", "rows_decoded",
                     "row_groups_read", "data_read_bytes", "data_read_requests")})
                 checks.update({"native_input_batches": "0", "native_input_batch_rows": "0"})
+
+                check_count_action(test, source, rows, checks)
 
                 def proof(get):
                     test.assertIn("ipc_requires_dictionary_free_files_and_checked_batch_headers_without_body_reads",

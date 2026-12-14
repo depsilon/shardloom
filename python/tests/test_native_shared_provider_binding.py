@@ -2733,6 +2733,16 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 return left.join(source, [("k", "k")], outputs, kind="inner")
 
             for asof in (False, True):
+                scoped = join(source, [("left", "k", "f.k"), ("right", "v", "d.v")], asof)
+                totals = scoped.aggregate(["k"], [("sum", "v", "total")]).sort([("k", False, None)])
+                self.assertEqual(self.table(self.session.plan(totals).collect()).to_pylist(),
+                                 [{"k": 1, "total": 3.0}, {"k": 2, "total": 4.0}])
+                # A different output label does not give a field either
+                # a guessed suffix or the old, pre-rename source name.
+                renamed = join(source, [("right", "v", "d.amount")], asof)
+                for name in ("amount", "v"):
+                    with self.assertRaisesRegex(RuntimeError, f'column "{name}" is not present'):
+                        self.session.plan(renamed.aggregate([], [("sum", name, "total")])).collect()
                 for extra, message in (
                     ([("right", "missing", "d.v")], "missing"),
                     ([("left", "v", "d.v"), ("right", "v", "d.v")], "must be unique"),
