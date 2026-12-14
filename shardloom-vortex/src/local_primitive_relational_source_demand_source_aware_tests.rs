@@ -879,7 +879,7 @@ fn parallel_count_distinct_merges_nullable_filtered_state_across_native_sources(
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn parallel_sealed_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
+fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
     let total_rows = 16_384_usize;
     let fact_batch = RecordBatch::try_new(
         Arc::new(Schema::new(vec![

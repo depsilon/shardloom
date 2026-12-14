@@ -76,6 +76,10 @@ fn prepared(
         .into_array(),
         3,
     );
+    (grouped_matches(&fact, &dim), [fact, dim])
+}
+
+fn grouped_matches(fact: &Fixture, dim: &Fixture) -> PreparedVortexRelational {
     let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
         left: fact.scan(),
         right: dim.scan(),
@@ -104,7 +108,138 @@ fn prepared(
             measure("max", Some("amount"), "hi"),
         ],
     );
-    (prepare_relational(&plan, policy()).unwrap(), [fact, dim])
+    prepare_relational(&plan, policy()).unwrap()
+}
+
+fn repeated_sources(chunks: usize) -> (Fixture, Fixture) {
+    use vortex::array::arrays::VarBinViewArray;
+    let rows = 8193;
+    let keys = (0..rows).map(|row| i64::try_from(row % 6).unwrap());
+    let groups = (0..rows).map(|row| match row / 6 % 3 {
+        0 => Some(-11_i32),
+        1 => None,
+        _ => Some(42),
+    });
+    let hidden = (0..rows).map(|row| if row % 6 == 5 { f64::NAN } else { 0.5 });
+    let fact = Fixture::new(
+        StructArray::from_fields(&[
+            ("k", PrimitiveArray::from_iter(keys).into_array()),
+            ("g", PrimitiveArray::from_option_iter(groups).into_array()),
+            (
+                "amount",
+                PrimitiveArray::from_iter(std::iter::repeat_n(1.5_f64, rows)).into_array(),
+            ),
+            ("hidden", PrimitiveArray::from_iter(hidden).into_array()),
+        ])
+        .unwrap()
+        .into_array(),
+        2048,
+    );
+    // The two equal labels occupy different dimension rows, possibly
+    // different chunks. Probe row 5 must never reach the hidden NaN.
+    let dim = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "id",
+                PrimitiveArray::from_iter([2_i64, 0, 4, 1, 3]).into_array(),
+            ),
+            (
+                "label",
+                VarBinViewArray::from_iter_nullable_str([
+                    Some("東"),
+                    None,
+                    Some("a long dimension label"),
+                    Some("東"),
+                    Some(""),
+                ])
+                .into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        chunks,
+    );
+    (fact, dim)
+}
+
+#[test]
+fn direct_join_aggregate_reuses_only_proved_pairs_in_match_order() {
+    let mut expected = Vec::new();
+    let mut matches = 0_u64;
+    for row in 0..8193 {
+        let bucket = [Some(-11_i32), None, Some(42)][row / 6 % 3];
+        let label = match row % 6 {
+            0 => None,
+            1 | 2 => Some("東"),
+            3 => Some(""),
+            4 => Some("a long dimension label"),
+            _ => continue,
+        };
+        matches += 1;
+        if let Some((_, _, rows)) = expected
+            .iter_mut()
+            .find(|(a, b, _)| (*a, *b) == (bucket, label))
+        {
+            *rows += 1;
+        } else {
+            expected.push((bucket, label, 1_u32));
+        }
+    }
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(bucket, label, rows)| {
+            json!({"bucket":bucket, "label":label, "rows":rows, "valid":rows,
+               "total":1.5*f64::from(rows), "mean":1.5, "lo":1.5, "hi":1.5})
+        })
+        .collect();
+    for chunks in [5, 2] {
+        let (fact, dim) = repeated_sources(chunks);
+        let operation = grouped_matches(&fact, &dim);
+        let initial = operation.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let result = operation
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let direct = &result
+            .execution
+            .native_io_certificate
+            .join_work
+            .direct_aggregate;
+        assert_eq!(direct.aggregate_rows, matches);
+        assert_eq!(direct.match_rows, matches);
+        assert!(direct.match_batches >= 2);
+        assert_eq!(direct.source_batches_declined, 0);
+        assert_eq!(direct.validated_cells, 4 * matches);
+        #[cfg(debug_assertions)]
+        {
+            let work = observation.finish();
+            assert_eq!(work.join_output_rows, 0);
+            assert_eq!(work.key_inline_cache_hits + work.key_exact_lookups, matches);
+            assert!(work.join_validated_storage_cells >= matches);
+            // Large text requires exact lookup. A hit must be scoped to its
+            // batch, even after every group has been seen in prior batches.
+            assert!(work.key_exact_lookups >= matches / 5);
+            assert!(
+                work.key_inline_cache_batches >= 2,
+                "hits {} in {} chunks, exact {}",
+                work.key_inline_cache_hits,
+                chunks,
+                work.key_exact_lookups
+            );
+            assert!(
+                work.key_inline_cache_hits > matches * 2 / 3,
+                "{}",
+                work.key_inline_cache_hits
+            );
+        }
+        drop(result);
+        assert_eq!(
+            operation.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
 }
 
 #[test]

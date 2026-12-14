@@ -29,6 +29,10 @@ mod nested;
 mod cache;
 pub(super) use cache::{BatchIdentities, KeyLookupCache};
 
+#[path = "native_relational_key_view.rs"]
+mod key_view;
+pub(super) use key_view::{KeySegment, KeyView};
+
 #[path = "native_relational_selected_dictionary.rs"]
 mod selected_dictionary;
 

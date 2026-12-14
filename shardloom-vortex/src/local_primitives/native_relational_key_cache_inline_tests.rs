@@ -23,6 +23,95 @@ fn keys(arrays: &[ArrayRef], memory: &LiveMemoryPool) -> Vec<KeyColumn> {
 }
 
 #[test]
+fn matched_dictionary_positions_use_logical_bytes_across_epochs_and_selected_keys() {
+    use crate::local_primitives::native_relational_keys::KeySegment;
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let dictionary = |codes: [u8; 4], labels: [Option<&str>; 4]| {
+        DictArray::try_new(
+            PrimitiveArray::from_iter(codes).into_array(),
+            VarBinViewArray::from_iter_nullable_str(labels).into_array(),
+        )
+        .unwrap()
+        .into_array()
+    };
+    let mut bound = keys(
+        &[
+            dictionary([0, 1, 2, 3], [Some("A"), Some("B"), None, Some("A")]),
+            dictionary(
+                [0, 1, 2, 3],
+                [Some("B"), None, Some("A"), Some("much longer than 12")],
+            ),
+            PrimitiveArray::from_iter((0..1024).map(|i| if i == 7 { 11_i32 } else { -1 }))
+                .into_array(),
+        ],
+        &memory,
+    );
+    let direct = bound.pop().unwrap();
+    assert!(
+        bound
+            .iter()
+            .all(|key| matches!(key, KeyColumn::Variable(values) if values.codes.is_some()))
+    );
+    let segments = bound
+        .into_iter()
+        .enumerate()
+        .map(|(i, values)| KeySegment {
+            start: i * 4,
+            values,
+        })
+        .collect::<Vec<_>>();
+    // Both sides have already crossed the match validator. Equal codes can
+    // mean different labels and different codes can mean the same label.
+    for segment in &segments {
+        for row in 0..4 {
+            segment.values.validate_at(row).unwrap();
+        }
+    }
+    let mut positions = vec![0; 1024];
+    positions[..9].copy_from_slice(&[0, 4, 6, 2, 5, 3, 7, 0, 1]);
+    let before = memory.snapshot().reserved_bytes;
+    let view = KeyView::Matched {
+        segments: &segments,
+        positions: &positions,
+    };
+    let mut cache = Cache::from_views(KeyView::Direct(&direct), Some(view), &memory, &token)
+        .unwrap()
+        .unwrap();
+    let first = cache.probe(0).unwrap().unwrap();
+    assert_eq!(first.group(), None);
+    cache.insert(first, 21);
+    assert_eq!(cache.probe(1).unwrap().unwrap().group(), None);
+    assert_eq!(cache.probe(2).unwrap().unwrap().group(), Some(21));
+    assert_eq!(cache.probe(5).unwrap().unwrap().group(), Some(21));
+    assert!(cache.probe(6).unwrap().is_none());
+    assert_eq!(cache.probe(7).unwrap().unwrap().group(), None);
+    let null = cache.probe(3).unwrap().unwrap();
+    assert_eq!(null.group(), None);
+    cache.insert(null, 5);
+    assert_eq!(cache.probe(4).unwrap().unwrap().group(), Some(5));
+    let b = cache.probe(1).unwrap().unwrap();
+    cache.insert(b, 14);
+    assert_eq!(cache.probe(8).unwrap().unwrap().group(), Some(14));
+    drop(cache);
+    assert_eq!(memory.snapshot().reserved_bytes, before);
+    positions[1023] = 8;
+    let view = KeyView::Matched {
+        segments: &segments,
+        positions: &positions,
+    };
+    let fresh = Cache::from_views(view, None, &memory, &token)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.probe(0).unwrap().unwrap().group(), None);
+    assert!(fresh.probe(1023).is_err());
+    assert!(fresh.probe(1024).is_err());
+    drop(fresh);
+    drop((segments, direct));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn inline_cache_sample_is_not_proof_and_bucket_collision_is_only_a_miss() {
     let memory = LiveMemoryPool::new(4 << 20).unwrap();
     let token = CancellationToken::default();

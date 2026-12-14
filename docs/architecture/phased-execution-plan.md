@@ -442,8 +442,10 @@ Orders 1–5 locally retained (covering `.vortex` `FileKernel` projection unwrap
 & pushdown, Hive/`union_by_name` Parquet Stage-1 `RowSelection` & Chrysalis
 flat-buffer gate, `RowSet` `EpochDomainMap` & `RowIndex::entry_hash` reuse,
 borrowed `DistinctMeasureRows` & `canonical_slots`/`numeric_reuse`, and the
-shared source/operator worker controller, lock-free `SealedJoin` parallel probe,
-and multi-measure `join_aggregate`).
+shared source and operator worker controller, parallel probe and multi-measure
+`join_aggregate`). The [current match and grouping contract](source-aware-execution-review-2026-12-13.md#keeping-exact-matches-through-grouping)
+uses one retained join for the caller and its workers. A unique build can lend
+positions to the ordinary aggregate under the same validation rules.
 [Orders 6 and 7](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real)
 have December 12 decisions to defer further changes pending evidence. This
 scoped work leaves November 16 retired campaigns, Chrysalis (`PR #1699`), closed
@@ -2558,15 +2560,15 @@ visible and independent; this implementation does not automatically close them.
       & `numeric_reuse`):** executes borrowed `COUNT(DISTINCT)` tracking,
       canonical `SUM`/`AVG`/`CountDistinct` slot updates, and `record_copy`
       allocation avoidance.
-    - **Completed — Order 5 (shared parallel controller, lock-free `SealedJoin`,
-      multi-measure `join_aggregate`, & worker observability):** unifies
-      source-vs-operator parallel scheduling across Parquet, `.vortex`, and
-      `OwnedArraySource` (holding `operator_workers == 1` on float
-      `SUM`/`AVG`), enables lock-free `SealedJoin` parallel probes across all 6
-      keyed join kinds, supports multi-measure `Aggregate::consume_matches` in
-      `join_aggregate`, and surfaces `native_relational_source_workers` /
-      `native_relational_operator_workers` (and Python
-      `Result.source_workers` / `Result.operator_workers`).
+    - **Order 5 is complete.** One controller schedules source and operator
+      work for Parquet, Vortex and `OwnedArraySource`. Float `SUM` and `AVG`
+      keep one operator worker. The [retained join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+      now shares its completed build across all six keyed join kinds. Workers
+      share match state when an outer join requires it. The earlier separate
+      `SealedJoin` is historical. The [direct consumer](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+      supplies multiple measures to `Aggregate::consume_matches`. Certificates
+      record `native_relational_source_workers` and `native_relational_operator_workers`.
+      Python exposes `Result.source_workers` and `Result.operator_workers`.
     - **Local complete-cohort result (engine time only):** all 24 frozen
       Parquet/Vortex/wrapper queries pass oracle verification with
       `fallback_attempted = false`, `external_engine_invoked = false`, and

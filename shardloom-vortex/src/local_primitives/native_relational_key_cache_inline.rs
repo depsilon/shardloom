@@ -1,7 +1,7 @@
 //! Exact identities for repeated native inline keys, confined to one batch.
 //! Sampling admits a cache; only the caller's exact row index admits a group.
 
-use super::{EMPTY, KeyColumn, Probe, ReservedVec, Result, bytes, failed};
+use super::{EMPTY, KeyColumn, KeyView, Probe, ReservedVec, Result, bytes, failed};
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use std::hash::Hasher as _;
 use vortex::array::arrays::bool::BoolArrayExt as _;
@@ -31,8 +31,8 @@ const VACANT: Entry = Entry {
 };
 
 pub(in crate::local_primitives) struct Cache<'a> {
-    first: &'a KeyColumn,
-    second: Option<&'a KeyColumn>,
+    first: KeyView<'a>,
+    second: Option<KeyView<'a>>,
     entries: ReservedVec<Entry>,
 }
 
@@ -48,15 +48,39 @@ impl<'a> Cache<'a> {
             return Ok(None);
         };
         let second = keys.next();
-        if keys.next().is_some()
-            || !candidate(first.len(), 1 + usize::from(second.is_some()))
-            || !eligible(first)
-            || second.is_some_and(|key| !eligible(key))
-        {
+        // These ordinary inputs may still contain late dictionary errors.
+        // Do not resolve a code while sampling an unchecked domain.
+        let encoded =
+            |key: &KeyColumn| matches!(key, KeyColumn::Variable(values) if values.codes.is_some());
+        if keys.next().is_some() || encoded(first) || second.is_some_and(encoded) {
+            return Ok(None);
+        }
+        Self::from_views(
+            KeyView::Direct(first),
+            second.map(KeyView::Direct),
+            memory,
+            cancellation,
+        )
+    }
+
+    pub(super) fn from_views(
+        first: KeyView<'a>,
+        second: Option<KeyView<'a>>,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        cancellation.check()?;
+        if !candidate(first.len(), 1 + usize::from(second.is_some())) {
             return Ok(None);
         }
         if second.is_some_and(|key| key.len() != first.len()) {
             return Err(failed("inline key cache domains changed row count"));
+        }
+        // Source binding guarantees a common declared type across segments.
+        for key in std::iter::once(first).chain(second) {
+            if !eligible(key.at(0)?.0) {
+                return Ok(None);
+            }
         }
         let required = bytes::<Entry>(SLOTS)?;
         if !super::has_headroom(memory, required) {
@@ -106,7 +130,8 @@ impl<'a> Cache<'a> {
             .iter_mut()
             .zip(std::iter::once(self.first).chain(self.second))
         {
-            let Some(value) = identity(key, row)? else {
+            let (key, position) = key.at(row)?;
+            let Some(value) = identity(key, position)? else {
                 return Ok(None);
             };
             *part = value;
@@ -146,12 +171,8 @@ impl<'a> Cache<'a> {
 
 fn eligible(key: &KeyColumn) -> bool {
     match key {
-        KeyColumn::Null(_) | KeyColumn::Boolean { .. } => true,
+        KeyColumn::Null(_) | KeyColumn::Boolean { .. } | KeyColumn::Variable(_) => true,
         KeyColumn::Numeric(values) => values.is_integer(),
-        // A dictionary code domain is not a raw value identity. Its existing
-        // single-column directory remains authoritative; composite dictionaries
-        // retain exact ordinary lookup, including late invalid-code failures.
-        KeyColumn::Variable(values) => values.codes.is_none(),
         _ => false,
     }
 }
@@ -173,11 +194,13 @@ fn identity(key: &KeyColumn, row: usize) -> Result<Option<u128>> {
             }
         }
         KeyColumn::Variable(values) => {
-            if !values.valid.value(row) {
+            // Matched dictionaries can have unrelated codebooks. Compare
+            // the admitted value bytes after code and validity resolution.
+            let Some(row) = values.index(row)? else {
                 // The lower 32 bits of an inline view are its length (0..=12).
                 // This marker cannot alias empty or embedded-NUL text/binary.
                 return Ok(Some(1_u128 << 31));
-            }
+            };
             let Some(views) = values.values.views() else {
                 // Borrow offset-backed text and binary without allocating a
                 // view array. Use Vortex's identical length + inline bytes.

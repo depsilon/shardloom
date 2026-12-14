@@ -382,14 +382,24 @@ fn parquet_join_demand_preserves_prepared_vortex_payload_validation_barrier() {
     );
 }
 
+#[path = "local_primitive_relational_source_demand_join_temporal_tests.rs"]
+mod temporal_tests;
+
 fn prepared_join_payload_fixture(keys: &[i64], values: &[f64]) -> Fixture {
+    prepared_join_field_fixture(
+        keys,
+        PrimitiveArray::from_iter(values.iter().copied()).into_array(),
+    )
+}
+
+fn prepared_join_field_fixture(keys: &[i64], values: ArrayRef) -> Fixture {
     Fixture::new(
         StructArray::new(
             FieldNames::from(["n", "other", "text"]),
             vec![
                 PrimitiveArray::from_iter(keys.iter().copied()).into_array(),
                 PrimitiveArray::from_iter(keys.iter().map(|key| key + 100)).into_array(),
-                PrimitiveArray::from_iter(values.iter().copied()).into_array(),
+                values,
             ],
             keys.len(),
             Validity::NonNullable,

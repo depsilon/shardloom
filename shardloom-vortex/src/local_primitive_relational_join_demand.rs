@@ -9,6 +9,7 @@ use crate::local_primitives::{
     native_relational_expression::{Expression, Kind},
     prepared_relational::provider,
 };
+use shardloom_core::temporal::TemporalKind;
 use std::collections::BTreeSet;
 use vortex::array::dtype::PType;
 
@@ -208,8 +209,20 @@ impl Binder<'_> {
             DType::Primitive(PType::F32 | PType::F64, _) => {
                 provider::finite_payload(file, name, &dtype)
             }
-            // Even a logically valid Utf8 declaration can contain malformed
-            // bytes. Leave text, rich and extension value checks in place.
+            // Binding checks the extension, timezone, unit and physical
+            // storage. Every i32 is a valid day and every i64 is an admitted
+            // timestamp or duration. Date64 and time still constrain ticks.
+            DType::Extension(_) => {
+                crate::native_temporal::temporal_dtype(&dtype).is_some_and(|typed| {
+                    matches!(
+                        typed.kind(),
+                        TemporalKind::Date32
+                            | TemporalKind::Timestamp { .. }
+                            | TemporalKind::Duration(_)
+                    )
+                })
+            }
+            // A logical UTF-8 declaration does not prove its byte contents.
             _ => false,
         }
     }

@@ -1,0 +1,96 @@
+use super::*;
+use crate::resident_session::ResidentVortexSession;
+use shardloom_exec::compute_pool::CancellationToken;
+
+#[test]
+fn direct_join_aggregate_borrows_match_positions_through_sliced_stages() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let left = (0..4097_usize).map(|n| 7 * n + 12).collect::<Vec<_>>();
+    let right = (0..4097_usize).rev().collect::<Vec<_>>();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let baseline = memory.snapshot().reserved_bytes;
+            let pressure = memory.reserve(memory.snapshot().limit_bytes - baseline - 1)?;
+            let parent = Frame::extend(None, &left, &right, context)?;
+            assert!(std::ptr::eq(parent.source_rows(0)?, left.as_slice()));
+            assert!(std::ptr::eq(parent.source_rows(1)?, right.as_slice()));
+            let ids = [100, 101, 102, 103, 104];
+            let added = [6, 3, 3, 4, 2];
+            let child = Frame::extend(Some(&parent), &ids, &added, context)?;
+            let leaf = Frame::extend(Some(&child), &[2, 3], &[8, 7], context)?;
+            assert!(std::ptr::eq(
+                leaf.source_rows(0)?,
+                left.get(102..104).unwrap()
+            ));
+            assert!(std::ptr::eq(
+                leaf.source_rows(1)?,
+                right.get(102..104).unwrap()
+            ));
+            assert!(std::ptr::eq(leaf.source_rows(2)?, added.get(2..4).unwrap()));
+            assert_eq!(leaf.source_rows(3)?, &[8, 7]);
+            assert!(leaf.source_rows(4).is_err());
+            assert_eq!(
+                memory.snapshot().reserved_bytes,
+                baseline + pressure.bytes()
+            );
+            drop(pressure);
+            // Equal endpoints cannot certify the intervening coordinates.
+            let mapped = Frame::extend(Some(&child), &[0, 2, 2, 3], &[5, 4, 3, 2], context)?;
+            assert_eq!(mapped.source_rows(0)?, &[712, 726, 726, 733]);
+            assert_eq!(mapped.source_rows(1)?, &[3996, 3994, 3994, 3993]);
+            assert_eq!(mapped.source_rows(2)?, &[6, 3, 3, 4]);
+            assert!(memory.snapshot().reserved_bytes > baseline);
+            let selected = Frame::extend(Some(&mapped), &[1, 2], &[1, 0], context)?;
+            assert_eq!(selected.source_rows(2)?, &[3, 3]);
+            assert_eq!(selected.source_rows(3)?, &[4, 3]);
+            drop(selected);
+            drop(mapped);
+            for invalid in [&[4, 5][..], &[0, 8], &[usize::MAX], &[usize::MAX, 0]] {
+                let result = Frame::extend(Some(&child), invalid, &added[..invalid.len()], context);
+                assert!(result.is_err());
+                assert_eq!(memory.snapshot().reserved_bytes, baseline);
+            }
+            assert!(Frame::extend(None, &[1], &[], context).is_err());
+            let empty = Frame::extend(Some(&leaf), &[], &[], context)?;
+            for source in 0..5 {
+                assert_eq!(empty.source_rows(source)?, &[] as &[usize]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn direct_join_aggregate_match_frame_refunds_on_denial_and_cancel() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            let parent = Frame::extend(None, &[3, 7], &[4, 2], context)?;
+            let initial = memory.snapshot().reserved_bytes;
+            let pressure = memory.reserve(memory.snapshot().limit_bytes - initial - 1)?;
+            assert!(Frame::extend(Some(&parent), &[1, 0], &[9, 8], context).is_err());
+            assert_eq!(memory.snapshot().reserved_bytes, initial + pressure.bytes());
+            drop(pressure);
+            let child = Frame::extend(Some(&parent), &[1, 0], &[9, 8], context)?;
+            assert_eq!(child.source_rows(0)?, &[7, 3]);
+            assert_eq!(child.source_rows(1)?, &[2, 4]);
+            assert_eq!(child.source_rows(2)?, &[9, 8]);
+            drop(child);
+            assert_eq!(memory.snapshot().reserved_bytes, initial);
+            token.cancel();
+            assert!(Frame::extend(None, &[], &[], context).is_err());
+            assert!(Frame::extend(Some(&parent), &[0], &[1], context).is_err());
+            assert!(Frame::extend(Some(&parent), &[1, 0], &[9, 8], context).is_err());
+            assert_eq!(memory.snapshot().reserved_bytes, initial);
+            assert_eq!(parent.source_rows(0)?, &[3, 7]);
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("execution cancelled"), "{error}");
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

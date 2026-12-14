@@ -17,6 +17,14 @@ use serde_json::json;
 mod lifecycle_tests;
 
 fn joined(left: &ParquetFixture, right: &ParquetFixture, kind: JoinKind) -> VortexRelationalPlan {
+    join_scans(left.scan(&[], None), right.scan(&[], None), kind)
+}
+
+fn join_scans(
+    left: VortexRelationalPlan,
+    right: VortexRelationalPlan,
+    kind: JoinKind,
+) -> VortexRelationalPlan {
     let mut columns = Vec::new();
     for (side, prefix) in [(Side::Left, "left"), (Side::Right, "right")] {
         if side == Side::Right && matches!(kind, JoinKind::LeftSemi | JoinKind::LeftAnti) {
@@ -31,8 +39,8 @@ fn joined(left: &ParquetFixture, right: &ParquetFixture, kind: JoinKind) -> Vort
         }
     }
     VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
-        left: left.scan(&[], None),
-        right: right.scan(&[], None),
+        left,
+        right,
         kind,
         keys: if kind == JoinKind::Cross {
             Vec::new()
