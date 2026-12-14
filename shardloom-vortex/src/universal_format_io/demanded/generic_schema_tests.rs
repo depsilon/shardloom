@@ -2,6 +2,94 @@ use super::*;
 use arrow_array::{Array, Int64Array};
 
 #[test]
+fn source_binding_whole_arrow_ownership_survives_a_dropped_batch_and_denies_an_unowned_claim() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let batch = owned_input(&memory);
+    let target = batch.schema();
+    let column = Arc::clone(batch.column(0));
+    let snapshot = memory.snapshot();
+    let pressure = memory
+        .reserve(snapshot.limit_bytes - snapshot.reserved_bytes)
+        .unwrap();
+    let output = align(batch, target.clone(), &[], &memory, Handoff::OwnedArrow).unwrap();
+    assert!(Arc::ptr_eq(output.column(0), &column));
+    drop((output, pressure));
+    assert_eq!(memory.snapshot().reserved_bytes, snapshot.reserved_bytes);
+    let plain = RecordBatch::try_new(target.clone(), vec![column]).unwrap();
+    let error = align(plain.into(), target, &[], &memory, Handoff::OwnedArrow).unwrap_err();
+    assert!(error.to_string().contains("no allocation owner"), "{error}");
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn source_binding_sizing_uses_the_same_logical_fields_without_materializing_a_physical_schema() {
+    use crate::universal_format_io::demanded::batch_work;
+    let fields = ["a", "b", "c"].map(|name| Field::new(name, DataType::Int64, true));
+    let physical = Arc::new(Schema::new(fields.to_vec()));
+    let partitions = [("part".to_owned(), Some("region".repeat(17)))];
+    for roots in [&[1, 0][..], &[0, 1, 2], &[], &[2, 2]] {
+        let selected = Arc::new(physical.project(roots).unwrap());
+        let cost = batch_work::cost(&selected, &selected, &[]).unwrap();
+        assert_eq!(
+            batch_work::projected_cost(&physical, roots, None, &[]).unwrap(),
+            cost
+        );
+        let logical = with_partitions(&physical, &partitions).unwrap();
+        let cost = batch_work::cost(&selected, &logical, &partitions).unwrap();
+        assert_eq!(
+            batch_work::projected_cost(&physical, roots, Some(&logical), &partitions).unwrap(),
+            cost
+        );
+    }
+    assert!(batch_work::projected_cost(&physical, &[3], None, &[]).is_err());
+}
+
+#[test]
+fn source_binding_preserves_physical_order_under_missing_repeated_and_reordered_names() {
+    let fields = |names: &[&str]| {
+        Arc::new(Schema::new(
+            names
+                .iter()
+                .map(|name| Field::new(*name, DataType::Int64, false))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let logical = fields(&["a", "b", "c", "p"]);
+    for local in [
+        fields(&["a", "b", "c"]),
+        fields(&["c", "a", "b"]),
+        fields(&["c", "b"]),
+        fields(&[]),
+    ] {
+        for wanted in [
+            &[2, 0, 2][..],
+            &[0, 2],
+            &[3],
+            &[1, 2],
+            &[],
+            &[0, 1, 2],
+            &[0, 1, 2, 3],
+        ] {
+            let mut expected = local
+                .fields()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, field)| {
+                    wanted
+                        .iter()
+                        .any(|&j| field.name() == logical.field(j).name())
+                        .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            if expected.is_empty() && !local.fields().is_empty() {
+                expected.push(0);
+            }
+            assert_eq!(local_projection(&local, &logical, wanted), expected);
+        }
+    }
+}
+
+#[test]
 fn columnar_identity_projection_reuses_the_admitted_schema_without_new_capacity() {
     let memory = LiveMemoryPool::new(1).unwrap();
     let held = memory.reserve(1).unwrap();
@@ -53,6 +141,89 @@ fn owned_input(memory: &LiveMemoryPool) -> OwnedBatch {
         .reserve(batch.get_array_memory_size() as u64)
         .unwrap();
     crate::universal_format_io::text_stream::credited_batch(batch, credit).unwrap()
+}
+
+#[test]
+fn source_binding_reuses_an_aligned_private_batch_under_its_retained_grant() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    for handoff in [Handoff::PrivateRanges, Handoff::PrivateParquet] {
+        let batch = owned_input(&memory);
+        let rows = batch.num_rows();
+        let fields = batch.columns().as_ptr();
+        let target = Arc::new(batch.schema_ref().as_ref().clone());
+        let credited = if handoff == Handoff::PrivateRanges {
+            batch.column(0).get_buffer_memory_size()
+        } else {
+            0
+        };
+        let retained = u64::try_from(batch.get_array_memory_size() - credited).unwrap();
+        let before = memory.snapshot();
+        let pressure = memory
+            .reserve(before.limit_bytes - before.reserved_bytes - retained)
+            .unwrap();
+        let aligned = align(batch, target.clone(), &[], &memory, handoff).unwrap();
+        assert_eq!(aligned.columns().as_ptr(), fields);
+        assert!(Arc::ptr_eq(aligned.schema_ref(), &target));
+        assert_eq!(aligned.num_rows(), rows);
+        assert_eq!(memory.snapshot().reserved_bytes, before.limit_bytes);
+        drop(pressure);
+        assert_eq!(
+            memory.snapshot().reserved_bytes,
+            before.reserved_bytes + retained
+        );
+        drop(aligned);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn source_binding_reorders_columns_and_partition_values_still_override_physical_fields() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("n", DataType::Int64, false),
+        Field::new("part", DataType::Utf8, false),
+    ]));
+    let input = || {
+        RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![17, 12])),
+                Arc::new(StringArray::from(vec!["old", "old"])),
+            ],
+        )
+        .unwrap()
+    };
+    for order in [[0, 1], [1, 0]] {
+        let target = Arc::new(schema.project(&order).unwrap());
+        for parts in [vec![], vec![("part".to_owned(), Some("new".to_owned()))]] {
+            let output = align(
+                input().into(),
+                target.clone(),
+                &parts,
+                &memory,
+                Handoff::PrivateParquet,
+            )
+            .unwrap();
+            assert_eq!(output.schema_ref(), &target);
+            let names = output
+                .column_by_name("part")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            let expected = if parts.is_empty() { "old" } else { "new" };
+            assert_eq!(names, &StringArray::from(vec![expected, expected]));
+            let values = output
+                .column_by_name("n")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            assert_eq!(values, &Int64Array::from(vec![17, 12]));
+            drop(output);
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
 }
 
 #[test]
@@ -198,6 +369,7 @@ fn align_owned_parquet_accepts_dictionary_utf8_for_utf8_and_utf8_view_targets() 
     for handoff in [
         Handoff::Arrow,
         Handoff::CreditedArrow,
+        Handoff::OwnedArrow,
         Handoff::PrivateRanges,
     ] {
         let error = align(

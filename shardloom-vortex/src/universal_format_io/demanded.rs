@@ -326,6 +326,7 @@ impl PreparedColumnarSource {
                 rows: 0,
                 ended: false,
                 other: (!self.is_parquet()).then(generic::Reader::new),
+                binding: generic::schema::Binding::default(),
                 sizing: batch_work::Sizing::default(),
                 decisions_recorded: !record_region_selection,
                 coverage: None,
@@ -406,6 +407,7 @@ impl PreparedColumnarSource {
             rows: 0,
             ended: false,
             other: (!self.is_parquet()).then(generic::Reader::new),
+            binding: generic::schema::Binding::default(),
             sizing: batch_work::Sizing::default(),
             decisions_recorded: !record_region_selection,
             coverage: None,
@@ -582,6 +584,7 @@ pub(crate) struct ColumnarReader {
     rows: u64,
     ended: bool,
     other: Option<generic::Reader>,
+    binding: generic::schema::Binding,
     sizing: batch_work::Sizing,
     decisions_recorded: bool,
     coverage: Option<coverage::ReaderCoverage>,
@@ -614,8 +617,8 @@ pub(crate) struct ColumnarReader {
 }
 
 struct WrappedAlignment {
-    target_schema: arrow_schema::SchemaRef,
-    partitions: Vec<(String, Option<String>)>,
+    target: generic::schema::Projected,
+    file_index: usize,
 }
 
 // One owner follows the original group coordinates from key filtering to
@@ -944,14 +947,10 @@ impl ColumnarReader {
                 &logical_schema,
                 projection,
             );
-            let target_schema = Arc::new(logical_schema.project(projection).map_err(failed)?);
-            (
-                physical,
-                Some(WrappedAlignment {
-                    target_schema,
-                    partitions: file.partitions.to_vec(),
-                }),
-            )
+            let target = self
+                .binding
+                .target(&self.prepared, projection, context.memory())?;
+            (physical, Some(WrappedAlignment { target, file_index }))
         } else {
             (projection.to_vec(), None)
         };
@@ -970,19 +969,14 @@ impl ColumnarReader {
             .selected_chunk_bytes_read
             .checked_add(chunks.total_bytes())
             .ok_or_else(|| failed("selected chunk bytes overflow"))?;
-        let physical_schema = decode_meta
-            .schema()
-            .project(&physical_projection)
-            .map_err(failed)?;
-        let cost = if let Some(alignment) = &wrapped_alignment {
-            batch_work::cost(
-                &physical_schema,
-                &alignment.target_schema,
-                &alignment.partitions,
-            )?
-        } else {
-            batch_work::cost(&physical_schema, &physical_schema, &[])?
-        };
+        let cost = batch_work::projected_cost(
+            decode_meta.schema(),
+            &physical_projection,
+            wrapped_alignment
+                .as_ref()
+                .map(|binding| binding.target.schema.as_ref()),
+            file.partitions,
+        )?;
         let mut builder =
             ParquetRecordBatchReaderBuilder::new_with_metadata(chunks, decode_meta.clone())
                 .with_projection(mask)

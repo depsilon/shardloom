@@ -312,6 +312,34 @@ mixed fields and release after the last buffer slice. The
 includes record delivery in its original grant. The producer release
 checks still apply to every batch.
 
+### Binding schema and buffer ownership when a reader opens
+
+Each reader binds its logical projection on the first active decode.
+[File and stream reads](../../shardloom-vortex/src/universal_format_io/demanded/generic.rs)
+share that schema across decoder batches. Wrapped Parquet reads use the same
+binding across groups. An uncovered subset of a group gets its own target.
+The [adaptive controller](../../shardloom-vortex/src/universal_format_io/demanded/batch_work.rs)
+visits the actual projected field types when estimating capacity. Physical
+schema metadata need not be cloned to make that estimate.
+
+[Alignment](../../shardloom-vortex/src/universal_format_io/demanded/generic_schema.rs)
+can move an already aligned column vector into delivery. The provider still
+determines who owns the arrays and their buffers. A fully credited text
+batch keeps its original owner. Private intake retains structural credit and
+ordinary Arrow delivery protects children that can outlive their batch.
+Reordered fields, missing fields, partition values and encoded dictionary
+types keep the explicit mapping and admission checks.
+
+[Reader checks](../../shardloom-vortex/src/local_primitive_relational_source_demand_adaptive_tests.rs)
+compare a projected prefix with a separate predicate demand on Parquet,
+ORC and Avro. The ORC checks cover uncompressed, zlib, Snappy, LZ4 and
+Zstandard stripes. IPC checks keep batches from two different projections
+alive after both readers close. The [public checks](../../python/tests/native_adaptive_resource_cases.py)
+change both the projected column and the hidden predicate across nine
+formats and five user surfaces. Vortex records the pushed predicate
+separately from the returned columns. A count of projected roots describes
+decoder demand. Physical byte savings depend on the file layout and provider.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests

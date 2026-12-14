@@ -635,6 +635,7 @@ fn metadata_workspace(input: &OwnedLocalRead) -> Result<u64> {
 
 pub(super) struct Reader {
     active: Option<Decoder>,
+    binding: schema::Binding,
     workspace: Option<MemoryLease>,
     cost: Option<WorkCost>,
     sizing: super::batch_work::Sizing,
@@ -655,6 +656,7 @@ impl Reader {
     pub(super) fn new() -> Self {
         Self {
             active: None,
+            binding: schema::Binding::default(),
             workspace: None,
             cost: None,
             sizing: super::batch_work::Sizing::default(),
@@ -835,8 +837,8 @@ impl Reader {
                     }
                     // Retained Arrow buffers receive credits before native
                     // handoff; upstream decode temporaries are not an RSS bound.
-                    let (target, projection_credit) =
-                        schema::project(&source.schema, &prepared.projection, memory)?;
+                    let bound = self.binding.active()?;
+                    let target = Arc::clone(&bound.schema);
                     let partitions =
                         &prepared.source.collection.files[self.next_file - 1].partitions;
                     let batch = if let Some(table) = &source.table {
@@ -872,11 +874,7 @@ impl Reader {
                         batch
                     };
                     self.rows = add(self.rows, batch.num_rows() as u64)?;
-                    let batch = if let Some(credit) = projection_credit {
-                        batch.retain(credit)
-                    } else {
-                        batch
-                    };
+                    let batch = bound.retain(batch);
                     source.files[self.next_file - 1].identity.validate()?;
                     cancellation.check()?;
                     if let Some(selected) = selected.filter(|_| actual_rows > 0) {
@@ -934,15 +932,14 @@ impl Reader {
                 schema::local_projection(&file.schema, &source.schema, &prepared.projection)
             };
             let input = open(Arc::clone(&file.identity))?;
+            let target = self
+                .binding
+                .target(prepared, &prepared.projection, memory)?;
             self.cost = if matches!(source.format, "parquet" | "orc" | "avro") {
-                let physical = file.schema.project(&projection).map_err(failed)?;
-                let logical = source
-                    .schema
-                    .project(&prepared.projection)
-                    .map_err(failed)?;
-                let cost = super::batch_work::cost(
-                    &physical,
-                    &logical,
+                let cost = super::batch_work::projected_cost(
+                    &file.schema,
+                    &projection,
+                    Some(&target.schema),
                     &prepared.source.collection.files[file_index].partitions,
                 )?;
                 Some(
@@ -1058,10 +1055,7 @@ impl Reader {
                         .ok_or_else(|| failed("text provider missing"))?
                         .open_with_reader(&projection, 8192, cancellation, Box::new(cursor(input)))?
                         .with_downstream_cost(super::batch_work::alignment_cost(
-                            &source
-                                .schema
-                                .project(&prepared.projection)
-                                .map_err(failed)?,
+                            &target.schema,
                             &prepared.source.collection.files[file_index].partitions,
                         )?),
                 ),

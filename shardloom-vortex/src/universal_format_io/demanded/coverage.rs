@@ -433,8 +433,8 @@ impl ColumnarReader {
                     let source = if let Some(alignment) = active.wrapped_alignment.as_ref() {
                         let aligned = super::generic::schema::align(
                             crate::universal_format_io::owned_batch::OwnedBatch::from(batch),
-                            std::sync::Arc::clone(&alignment.target_schema),
-                            &alignment.partitions,
+                            std::sync::Arc::clone(&alignment.target.schema),
+                            &self.prepared.source.collection.files[alignment.file_index].partitions,
                             context.memory(),
                             super::generic::schema::Handoff::PrivateParquet,
                         )?;

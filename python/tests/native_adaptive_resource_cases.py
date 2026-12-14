@@ -122,6 +122,54 @@ def write_matrix(test, root, paths, wanted, memory, lanes, owner, client):
                 destination.unlink()
 
 
+def check_projection(test):
+    """Change both output and hidden filter columns on the same admitted files."""
+    import shardloom as sl
+
+    memory, lanes = 128 << 20, 2
+    with tempfile.TemporaryDirectory(prefix="shardloom-reader-projection-") as directory:
+        paths, rows = fixtures(test, Path(directory))
+        client = sl.ShardLoomClient(transport="native", memory_bytes=memory, max_parallelism=lanes)
+        try:
+            expr = test.native.Expression
+            for name, path in paths.items():
+                source = sl.read(path, client=client)
+                relation = test.native.Relation.scan(str(path))
+                for output, hidden, predicate, typed, wanted in (
+                    ("n", "measure", "measure < -600", expr.column("measure") < expr.literal(-600),
+                     [row["n"] for row in rows if row["measure"] is not None and row["measure"] < -600]),
+                    ("payload", "n", "n >= 120", expr.column("n") >= expr.literal(120),
+                     [row["payload"] for row in rows if row["n"] >= 120]),
+                ):
+                    with test.subTest(format=name, output=output, hidden=hidden):
+                        frame = source.filter(predicate).select(output).sort(output)
+                        projected = relation.filter(typed).project([(output, expr.column(output))])
+                        ordered = projected.sort([(output, False, None)])
+                        statement = f"SELECT {output} FROM '{path}' WHERE {predicate} ORDER BY {output}"
+
+                        def demand(get):
+                            if name == "vortex":
+                                scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                                test.assertEqual(len(scans), 1)
+                                test.assertEqual(scans[0]["available_columns"], 3)
+                                test.assertEqual(scans[0]["projected_columns"], [output])
+                                test.assertEqual(scans[0]["pushed_predicate_columns"], [hidden])
+                            else:
+                                test.assertEqual(get("native_source_demand_available_columns"), "3")
+                                test.assertEqual(get("native_source_demand_projected_columns"), "2")
+
+                        tables = test.all_surfaces(frame, ordered, statement, checks(memory, lanes),
+                            file_binding=(path, name), report_check=demand)
+                        expected = [{output: value} for value in sorted(wanted)]
+                        test.assertEqual(len(tables), 5)
+                        for table in tables:
+                            test.assertEqual(table.schema.names, [output])
+                            test.assertEqual(table.schema, tables[0].schema)
+                            test.assertEqual(table.to_pylist(), expected)
+        finally:
+            client.close()
+
+
 def check_matrix(test):
     import shardloom as sl
 

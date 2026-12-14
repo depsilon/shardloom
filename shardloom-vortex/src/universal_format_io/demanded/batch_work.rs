@@ -64,8 +64,27 @@ pub(super) fn cost(
     logical: &Schema,
     partitions: &[(String, Option<String>)],
 ) -> Result<WorkCost> {
-    let mut cost = super::super::work_sizing::schema_cost(physical, 8192, 2)?;
-    let target = alignment_cost(logical, partitions)?;
+    combined(
+        super::super::work_sizing::schema_cost(physical, 8192, 2)?,
+        alignment_cost(logical, partitions)?,
+    )
+}
+
+pub(super) fn projected_cost(
+    physical: &Schema,
+    projection: &[usize],
+    logical: Option<&Schema>,
+    partitions: &[(String, Option<String>)],
+) -> Result<WorkCost> {
+    let decoded = super::super::work_sizing::projected_cost(physical, projection, 8192, 2)?;
+    let target = match logical {
+        Some(target) => alignment_cost(target, partitions)?,
+        None => alignment_width(decoded, projection.len())?,
+    };
+    combined(decoded, target)
+}
+
+fn combined(mut cost: WorkCost, target: WorkCost) -> Result<WorkCost> {
     cost.fixed_bytes = cost
         .fixed_bytes
         .checked_add(target.fixed_bytes)
@@ -77,19 +96,26 @@ pub(super) fn cost(
     Ok(cost)
 }
 
-pub(super) fn alignment_cost(
-    logical: &Schema,
-    partitions: &[(String, Option<String>)],
-) -> Result<WorkCost> {
-    let mut cost = super::super::work_sizing::schema_cost(logical, 8192, 2)?;
+fn alignment_width(mut cost: WorkCost, fields: usize) -> Result<WorkCost> {
     cost.fixed_bytes = cost
         .fixed_bytes
         .checked_add(
-            (logical.fields().len() as u64)
+            (fields as u64)
                 .checked_mul(4096)
                 .ok_or_else(|| failed("alignment schema width overflow"))?,
         )
         .ok_or_else(|| failed("alignment metadata capacity overflow"))?;
+    Ok(cost)
+}
+
+pub(super) fn alignment_cost(
+    logical: &Schema,
+    partitions: &[(String, Option<String>)],
+) -> Result<WorkCost> {
+    let mut cost = alignment_width(
+        super::super::work_sizing::schema_cost(logical, 8192, 2)?,
+        logical.fields().len(),
+    )?;
     for field in logical.fields() {
         if let Some((_, Some(value))) = partitions.iter().find(|(name, _)| name == field.name()) {
             // Hive constants are known values, not average string-width guesses.
