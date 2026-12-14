@@ -155,9 +155,9 @@ impl Plan {
 }
 
 fn admitted(request: &VortexQueryPrimitiveRequest, lowering: &AggregateLowering) -> bool {
-    let aggregate = &lowering.rewrite.aggregate;
+    let aggregate = &lowering.aggregate;
     request.kind == VortexQueryPrimitiveKind::SimpleAggregate
-        && lowering.rewrite.rewritten_columns.is_empty()
+        && lowering.plan.embedded_derived_column_rewrites.is_empty()
         && aggregate.group_by.is_empty()
         && aggregate.group_expressions.is_empty()
         && aggregate.spill.is_none()
@@ -201,7 +201,7 @@ pub(super) fn admit(
     let DType::Struct(fields, Nullability::NonNullable) = file.dtype() else {
         return Ok(None);
     };
-    let aggregate = &lowering.rewrite.aggregate;
+    let aggregate = &lowering.aggregate;
     let mut names = [None; MAX_COLUMNS];
     for measure in &aggregate.measures {
         if let Some(column) = &measure.column
@@ -210,7 +210,7 @@ pub(super) fn admit(
             return Ok(None);
         }
     }
-    if let Some(predicate) = &lowering.rewrite.predicate
+    if let Some(predicate) = &lowering.plan.pushdown_predicate
         && !predicate_names(predicate, &mut names, &mut 0, 0)
     {
         return Ok(None);

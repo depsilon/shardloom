@@ -1,11 +1,11 @@
 //! Stage admitted native results and publish only after generation validation.
 
+use super::{Result, ShardLoomError, prepare_output_target, temporary_output_path, vortex_error};
 #[cfg(all(test, feature = "vortex-write"))]
 use super::{
-    DiagnosticSeverity, VortexExpressionProjectionRequest, VortexQueryPrimitiveKind,
-    bind_vortex_scan_expr, predicate_field_expr, projected_column_names, row_export_scan_plan,
+    VortexExpressionProjectionRequest, VortexQueryPrimitiveKind, bind_vortex_scan_expr,
+    predicate_field_expr, projected_column_names, row_export_scan_plan,
 };
-use super::{Result, ShardLoomError, prepare_output_target, temporary_output_path, vortex_error};
 #[cfg(feature = "vortex-write")]
 use super::{
     VortexLocalPrimitiveExecutionPolicy, VortexLocalPrimitiveExecutionStatus,
@@ -343,12 +343,7 @@ pub(super) fn prepare(
         }
         return Ok(None);
     }
-    if request.diagnostics.iter().any(|diagnostic| {
-        matches!(
-            diagnostic.severity,
-            DiagnosticSeverity::Error | DiagnosticSeverity::Fatal
-        ) || diagnostic.fallback.attempted
-    }) {
+    if !request.diagnostics_allow_execution() {
         return Err(sink_error("request diagnostics prohibit native output"));
     }
     if request.source_order_limit == Some(0) {

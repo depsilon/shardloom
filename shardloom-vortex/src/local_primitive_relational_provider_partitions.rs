@@ -207,12 +207,16 @@ fn consume_aggregate(
         .first()
         .ok_or_else(|| failed("aggregate partitions are absent"))?
         .dtype();
-    let aggregate = native::required_simple_aggregate(request)?;
-    let rewrite =
-        native::rewrite_simple_aggregate_for_embedded_derived_columns(dtype, aggregate, None)?;
-    let projection = shardloom_plan::ProjectionRequest::columns(aggregate.projected_columns());
-    let plan = native::projection_scan_plan(dtype, &projection, request.kind)?;
-    let mut states = native::SimpleAggregateStates::new(aggregate, &plan.projected_columns)?;
+    let (policy, physical) =
+        policy.with_physical_policy_for_request_and_dtype(request, Some(dtype));
+    let lowering = native::aggregate_lowering::AggregateLowering::new(
+        request,
+        dtype,
+        policy.resource_envelope(),
+    )?;
+    let plan = &lowering.plan;
+    let mut states =
+        native::SimpleAggregateStates::new(&lowering.aggregate, &plan.projected_columns)?;
     let completion = native::footer_aggregate::complete_partitioned(
         sources.iter().map(PreparedVortexSource::file),
         request,
@@ -230,7 +234,7 @@ fn consume_aggregate(
         ))?;
         native::native_file_scan_evidence::Observation::plan(
             source,
-            &plan,
+            plan,
             shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
             context,
         )?
@@ -244,8 +248,6 @@ fn consume_aggregate(
         context.cancellation().clone(),
         consume,
     )?;
-    let (policy, physical) =
-        policy.with_physical_policy_for_request_and_dtype(request, Some(dtype));
     let work = native::PartitionedAggregateWork {
         input_rows: usize::try_from(layout.footer_row_count).map_err(native::vortex_error)?,
         metadata_completion: Some(completion),
@@ -258,7 +260,7 @@ fn consume_aggregate(
             .source_uri
             .as_ref()
             .ok_or_else(|| failed("aggregate URI is absent"))?,
-        &rewrite,
+        &lowering,
         policy,
         physical,
         layout,

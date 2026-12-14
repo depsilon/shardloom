@@ -450,6 +450,12 @@ Keep timing decisions separate from work counts.
       across grouping and window consumers. Charge each batch, isolate
       dictionary identities and check NULLs, late outliers and denied
       reservations against exact results (CG-2, CG-5).
+    - [x] Bind [aggregate file inputs](source-aware-execution-review-2026-12-13.md#one-file-binding-through-aggregate-execution)
+      once for the declared schema. Carry the same demand
+      through worker admission, retry, typed delivery and explicit spill.
+      Check repeated partitions, projection order, changed schemas,
+      excluded inputs, generation aliases and cancellation after
+      finalization (CG-1, CG-2, CG-5, CG-20).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

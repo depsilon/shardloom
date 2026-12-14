@@ -1,10 +1,7 @@
 //! One pure admission contract shared by runtime/certificate dispatch.
 //! No source or workspace is opened by the request-only check.
 
-use super::{
-    SimpleAggregateFunction, VortexQueryPrimitiveRequest, split_predicate_for_vortex_pushdown,
-    weighted_count_spill::KeyOrder,
-};
+use super::{SimpleAggregateFunction, VortexQueryPrimitiveRequest, weighted_count_spill::KeyOrder};
 use shardloom_core::{Result, ShardLoomError};
 use vortex::array::dtype::{DType, Nullability};
 
@@ -41,11 +38,8 @@ impl Contract {
 }
 
 pub(super) fn request_admitted(request: &VortexQueryPrimitiveRequest) -> bool {
-    let (Some(source), Some(aggregate), Some(limit)) = (
-        &request.source_uri,
-        &request.simple_aggregate,
-        request.source_order_limit,
-    ) else {
+    let (Some(aggregate), Some(limit)) = (&request.simple_aggregate, request.source_order_limit)
+    else {
         return false;
     };
     let Some(spill) = aggregate.spill.as_ref() else {
@@ -82,13 +76,6 @@ pub(super) fn request_admitted(request: &VortexQueryPrimitiveRequest) -> bool {
     {
         return false;
     }
-    if request.predicate.as_ref().is_some_and(|predicate| {
-        split_predicate_for_vortex_pushdown(predicate, request.kind)
-            .1
-            .is_some()
-    }) {
-        return false;
-    }
     let Some(primary) = aggregate.order_by.first() else {
         return false;
     };
@@ -107,11 +94,7 @@ pub(super) fn request_admitted(request: &VortexQueryPrimitiveRequest) -> bool {
     {
         return false;
     }
-    let mut canonical =
-        VortexQueryPrimitiveRequest::simple_aggregate(source.clone(), aggregate.clone())
-            .with_source_order_limit(limit);
-    canonical.predicate.clone_from(&request.predicate);
-    request == &canonical
+    super::request_shape::bounded_spill(request)
 }
 
 pub(super) fn admit(request: &VortexQueryPrimitiveRequest, dtype: &DType) -> Result<Contract> {
@@ -119,13 +102,6 @@ pub(super) fn admit(request: &VortexQueryPrimitiveRequest, dtype: &DType) -> Res
         return Err(failed(
             "requires explicit COUNT(*) spill, identity groups and bounded count-descending/declared-key-ascending output",
         ));
-    }
-    if request.predicate.as_ref().is_some_and(|predicate| {
-        split_predicate_for_vortex_pushdown(predicate, request.kind)
-            .1
-            .is_some()
-    }) {
-        return Err(failed("residual predicate is outside this family"));
     }
     let DType::Struct(fields, Nullability::NonNullable) = dtype else {
         return Err(failed("requires a nonnullable struct source"));

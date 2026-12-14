@@ -56,13 +56,7 @@ pub(super) fn plan(
             .expression_projection
             .as_ref()
             .is_some_and(|value| !value.is_empty())
-        || request.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic.severity,
-                shardloom_core::DiagnosticSeverity::Error
-                    | shardloom_core::DiagnosticSeverity::Fatal
-            ) || diagnostic.fallback.attempted
-        })
+        || !request.diagnostics_allow_execution()
     {
         return Err(super::failed(
             "structured projection parameters are not admitted",

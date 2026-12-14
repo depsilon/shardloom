@@ -276,34 +276,17 @@ pub(super) fn request_may_be_admitted(request: &VortexQueryPrimitiveRequest) -> 
     SimpleAggregateStates::new(aggregate, &columns).is_ok_and(|states| shape(&states, &columns))
 }
 
-pub(super) fn request_schema_may_be_admitted(
-    request: &VortexQueryPrimitiveRequest,
+pub(super) fn schema_admitted(
+    projected: &[String],
     dtype: &DType,
     envelope: VortexLocalPrimitiveResourceEnvelope,
 ) -> bool {
-    if !request_may_be_admitted(request) || envelope.max_parallelism < 2 {
-        return false;
-    }
-    let Ok(aggregate) = super::required_simple_aggregate(request) else {
-        return false;
-    };
-    let Ok(aggregate_plan) = super::rewrite_simple_aggregate_for_embedded_derived_columns(
-        dtype,
-        aggregate,
-        request.predicate.as_ref(),
-    ) else {
-        return false;
-    };
-    let residual = aggregate_plan.predicate.as_ref().and_then(|predicate| {
-        super::split_predicate_for_vortex_pushdown(predicate, request.kind).1
-    });
-    if residual.is_some() {
+    if envelope.max_parallelism < 2 {
         return false;
     }
     let DType::Struct(fields, _) = dtype else {
         return false;
     };
-    let projected = aggregate_plan.aggregate.projected_columns();
     if projected.len() != 1 {
         return false;
     }

@@ -24,6 +24,9 @@ mod aggregate_empty_tests;
 mod sort_empty_tests;
 
 #[cfg(feature = "vortex-local-primitives")]
+#[path = "local_primitives/aggregate_chunk.rs"]
+mod aggregate_chunk;
+#[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitive_aggregate_lowering.rs"]
 mod aggregate_lowering;
 #[cfg(all(test, feature = "vortex-local-primitives", unix))]
@@ -324,8 +327,8 @@ mod scan_plan;
 #[cfg(feature = "vortex-local-primitives")]
 use scan_plan::{
     LocalVortexScanPlan, append_predicate_columns, append_unique_column,
-    attach_predicate_to_scan_plan, local_field_names, project_count_where_predicate_columns,
-    projected_column_names, projection_request_from_declared_columns, projection_scan_plan,
+    attach_predicate_to_scan_plan, local_field_names, projected_column_names,
+    projection_request_from_declared_columns, projection_scan_plan,
     row_export_columns_for_output_and_residual, row_export_scan_plan,
     sort_rows_source_row_id_projection_expr,
 };
@@ -353,6 +356,9 @@ pub mod prepared_unary;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_query_timing.rs"]
 pub mod query_timing;
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "local_primitives/request_shape.rs"]
+mod request_shape;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/rolling_observation.rs"]
 mod rolling_observation;
@@ -3614,12 +3620,7 @@ fn local_primitive_native_io_safe(
 ) -> bool {
     let common_safe = local_primitive_spill_admission_matches(request, report)
         && request.kind == report.primitive_kind
-        && request.diagnostics.iter().all(|diagnostic| {
-            !matches!(
-                diagnostic.severity,
-                DiagnosticSeverity::Error | DiagnosticSeverity::Fatal
-            ) && !diagnostic.fallback.attempted
-        })
+        && request.diagnostics_allow_execution()
         && report.status == VortexLocalPrimitiveExecutionStatus::Executed
         && (!report.full_stream_collected || local_primitive_materialization_declared(report))
         && local_primitive_row_count(report).is_some()
@@ -4789,26 +4790,8 @@ fn aggregate_spill_request_shape_admitted(request: &VortexQueryPrimitiveRequest)
 fn exact_aggregate_spill_request_shape_admitted(request: &VortexQueryPrimitiveRequest) -> bool {
     #[cfg(feature = "vortex-local-primitives")]
     {
-        if !exact_distinct_pairs::workers::request_may_be_admitted(request) {
-            return false;
-        }
-        let (Some(source), Some(aggregate), Some(limit)) = (
-            &request.source_uri,
-            &request.simple_aggregate,
-            request.source_order_limit,
-        ) else {
-            return false;
-        };
-        if limit == 0 {
-            return false;
-        }
-        let mut canonical =
-            VortexQueryPrimitiveRequest::simple_aggregate(source.clone(), aggregate.clone())
-                .with_source_order_limit(limit);
-        canonical.predicate.clone_from(&request.predicate);
-        // Reject unrelated payloads rather than silently ignoring an effect or
-        // projection while accepting this explicit temporary-write policy.
-        request == &canonical
+        exact_distinct_pairs::workers::request_may_be_admitted(request)
+            && request_shape::bounded_spill(request)
     }
     #[cfg(not(feature = "vortex-local-primitives"))]
     {
@@ -12005,11 +11988,7 @@ fn execute_vortex_local_primitive_enabled(
                 context,
                 |dtype| {
                     let mut plan = LocalVortexScanPlan::passthrough();
-                    let planned_predicate =
-                        attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-                    if request.kind == VortexQueryPrimitiveKind::CountWhere {
-                        project_count_where_predicate_columns(&mut plan, &planned_predicate, dtype);
-                    }
+                    attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
                     if request.kind == VortexQueryPrimitiveKind::FilterPredicate {
                         plan.source_order_limit = request.source_order_limit;
                     }
@@ -12197,11 +12176,7 @@ fn execute_vortex_local_partitioned_primitive_enabled(
             let scan =
                 read_local_vortex_partitioned_scan(&sources, request.kind, policy, context, |dtype| {
                     let mut plan = LocalVortexScanPlan::passthrough();
-                    let planned_predicate =
-                        attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-                    if request.kind == VortexQueryPrimitiveKind::CountWhere {
-                        project_count_where_predicate_columns(&mut plan, &planned_predicate, dtype);
-                    }
+                    attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
                     if request.kind == VortexQueryPrimitiveKind::FilterPredicate {
                         plan.source_order_limit = request.source_order_limit;
                     }
@@ -18279,7 +18254,7 @@ fn read_local_vortex_simple_aggregate_scan_in_context(
                 shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
                 context,
             )?;
-            observation.residual(lowering.residual.as_ref())?;
+            observation.residual(lowering.plan.residual_predicate.as_ref())?;
             observation.complete_path(
                 path,
                 context,
@@ -18295,7 +18270,6 @@ fn read_local_vortex_simple_aggregate_scan_in_context(
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines)]
 fn read_local_vortex_simple_aggregate_scan(
     source_uri: &DatasetUri,
     path: &std::path::Path,
@@ -18308,211 +18282,7 @@ fn read_local_vortex_simple_aggregate_scan(
     )?;
     #[cfg(unix)]
     {
-        #[cfg(feature = "vortex-write")]
-        if required_simple_aggregate(request)?.spill.is_some() {
-            let count_workers = weighted_count_spill_query::worker_request_admitted(request);
-            let resident = if count_workers {
-                crate::resident_session::ResidentVortexSession::for_external_cpu_pool(
-                    policy.resource_envelope.memory_budget_bytes,
-                    policy.resource_envelope.max_parallelism,
-                )?
-            } else {
-                crate::resident_session::ResidentVortexSession::new(
-                    policy.resource_envelope.memory_budget_bytes,
-                    policy.resource_envelope.max_parallelism,
-                )?
-            };
-            let prepared = resident.prepare_file(path)?;
-            let mut policy = policy;
-            if count_workers {
-                let (_, parallelism) = prepared.resource_limits();
-                policy.max_parallelism = parallelism;
-                policy.resource_envelope.max_parallelism = parallelism;
-                policy.resource_envelope.scan_concurrency_per_worker = policy
-                    .resource_envelope
-                    .scan_concurrency_per_worker
-                    .min(parallelism);
-            }
-            let (mut policy, physical_policy) =
-                policy.with_physical_policy_for_request_and_dtype(request, Some(prepared.dtype()));
-            if count_workers {
-                let (_, parallelism) = prepared.resource_limits();
-                policy.max_parallelism = policy.max_parallelism.min(parallelism);
-                policy.resource_envelope.max_parallelism =
-                    policy.resource_envelope.max_parallelism.min(parallelism);
-                policy.resource_envelope.scan_concurrency_per_worker = policy
-                    .resource_envelope
-                    .scan_concurrency_per_worker
-                    .min(parallelism);
-            }
-            if weighted_count_spill_admission::request_admitted(request) {
-                let shared_pool =
-                    resident.shared_compute_pool(policy.resource_envelope.max_parallelism)?;
-                let (mut result, owner) =
-                    prepared.with_native_execution(|file, session, runtime| {
-                        weighted_count_spill_query::execute_with_output_and_pool(
-                            source_uri,
-                            request,
-                            policy,
-                            file,
-                            session,
-                            runtime,
-                            resident.memory(),
-                            true,
-                            None,
-                            None,
-                            shared_pool.as_ref(),
-                        )
-                    })?;
-                result.physical_policy = Some(physical_policy);
-                drop(owner);
-                return Ok(result);
-            }
-            let (mut result, owner) =
-                prepared.with_native_execution(|file, session, runtime| {
-                    exact_distinct_pairs::spill_query::execute(
-                        source_uri,
-                        request,
-                        policy,
-                        file,
-                        session,
-                        runtime,
-                        resident.memory(),
-                    )
-                })?;
-            result.physical_policy = Some(physical_policy);
-            // Source validation has completed while the full operator reservation
-            // and finalized native counts were still retained. JSON is a separate sink.
-            drop(owner);
-            return Ok(result);
-        }
-        let external_cpu_pool =
-            aggregate_count_workers::request_may_be_admitted(request, policy.resource_envelope());
-        let resident = if external_cpu_pool {
-            crate::resident_session::ResidentVortexSession::for_external_cpu_pool(
-                policy.resource_envelope.memory_budget_bytes,
-                policy.resource_envelope.max_parallelism,
-            )?
-        } else {
-            crate::resident_session::ResidentVortexSession::new(
-                policy.resource_envelope.memory_budget_bytes,
-                policy.resource_envelope.max_parallelism,
-            )?
-        };
-        let prepared = resident.prepare_file(path)?;
-        // Ordinary scans use the same held-source CPU ceiling as prepared
-        // aggregates, including when the requested grant exceeds host capacity.
-        let (_, source_parallelism) = prepared.resource_limits();
-        let mut policy = policy;
-        policy.max_parallelism = source_parallelism;
-        policy.resource_envelope.max_parallelism = source_parallelism;
-        policy.resource_envelope.scan_concurrency_per_worker = policy
-            .resource_envelope
-            .scan_concurrency_per_worker
-            .min(source_parallelism);
-        let (mut policy, physical_policy) =
-            policy.with_physical_policy_for_request_and_dtype(request, Some(prepared.dtype()));
-        policy.max_parallelism = policy.max_parallelism.min(source_parallelism);
-        policy.resource_envelope.max_parallelism = policy
-            .resource_envelope
-            .max_parallelism
-            .min(source_parallelism);
-        policy.resource_envelope.scan_concurrency_per_worker = policy
-            .resource_envelope
-            .scan_concurrency_per_worker
-            .min(source_parallelism);
-        let restore_provider_drivers = external_cpu_pool
-            && aggregate_count_workers::restore_provider_drivers(
-                request,
-                prepared.dtype(),
-                policy.resource_envelope(),
-            );
-        let worker_memory =
-            (external_cpu_pool && !restore_provider_drivers).then(|| resident.memory());
-        let shared_pool = if external_cpu_pool && !restore_provider_drivers {
-            resident.shared_compute_pool(policy.resource_envelope.max_parallelism)?
-        } else {
-            None
-        };
-        let reuse = if prepared.has_segment_reuse_field_root()
-            && matches!(request.predicate, Some(PredicateExpr::And(_)))
-        {
-            let lowered = rewrite_simple_aggregate_for_embedded_derived_columns(
-                prepared.dtype(),
-                required_simple_aggregate(request)?,
-                request.predicate.as_ref(),
-            )?;
-            let (pushdown, residual) = lowered
-                .predicate
-                .as_ref()
-                .map_or((None, None), |predicate| {
-                    split_predicate_for_vortex_pushdown(predicate, request.kind)
-                });
-            let mut projected = lowered.aggregate.projected_columns();
-            if let Some(predicate) = &residual {
-                append_predicate_columns(predicate, &mut projected);
-            }
-            pushdown
-                .as_ref()
-                .map(|predicate| prepared.segment_reuse_policy(predicate, &projected))
-                .transpose()?
-                .flatten()
-        } else {
-            None
-        };
-        if let Some(reuse) = reuse {
-            let (mut result, evidence) = prepared.with_native_execution_cached_retry_with_drivers(
-                reuse,
-                restore_provider_drivers,
-                |file, session, runtime, attempt| {
-                    let mut retry =
-                        |error: &vortex::error::VortexError| attempt.request_uncached_retry(error);
-                    read_prepared_vortex_simple_aggregate_scan_with_pool(
-                        source_uri,
-                        request,
-                        policy,
-                        file,
-                        session,
-                        runtime,
-                        worker_memory,
-                        Some(&mut retry),
-                        shared_pool.as_ref(),
-                    )
-                },
-            )?;
-            result.annotate_segment_reuse(evidence)?;
-            result.physical_policy = Some(physical_policy);
-            return Ok(result);
-        }
-        if restore_provider_drivers {
-            let (mut result, drivers) =
-                prepared.with_native_execution_temporary_drivers(|file, session, runtime| {
-                    read_prepared_vortex_simple_aggregate_scan(
-                        source_uri, request, policy, file, session, runtime, None, None,
-                    )
-                })?;
-            let mut summary: serde_json::Value = serde_json::from_str(&result.result_summary)
-                .map_err(|error| ShardLoomError::InvalidOperation(error.to_string()))?;
-            summary["aggregate_provider_background_workers"] = drivers.into();
-            summary["aggregate_provider_cpu_scope"] =
-                "same_prepared_source;worker_schema_not_admitted;temporary_provider_drivers;no_concurrent_aggregate_worker_pool".into();
-            result.result_summary = summary.to_string();
-            result.restored_provider_background_workers = drivers;
-            return Ok(result);
-        }
-        prepared.with_native_execution(|file, session, runtime| {
-            read_prepared_vortex_simple_aggregate_scan_with_pool(
-                source_uri,
-                request,
-                policy,
-                file,
-                session,
-                runtime,
-                worker_memory,
-                None,
-                shared_pool.as_ref(),
-            )
-        })
+        prepared_aggregate::read_file_once(source_uri, path, request, policy)
     }
     #[cfg(not(unix))]
     {
@@ -18540,8 +18310,8 @@ fn read_local_vortex_simple_aggregate_scan(
     }
 }
 
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+#[cfg(all(feature = "vortex-local-primitives", any(test, not(unix))))]
+#[allow(clippy::too_many_arguments)]
 fn read_prepared_vortex_simple_aggregate_scan(
     source_uri: &DatasetUri,
     request: &VortexQueryPrimitiveRequest,
@@ -18551,32 +18321,6 @@ fn read_prepared_vortex_simple_aggregate_scan(
     runtime: &impl aggregate_scan_runtime::AggregateScanRuntime,
     worker_memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
     uncached_retry: Option<&mut dyn FnMut(&vortex::error::VortexError) -> bool>,
-) -> Result<LocalVortexAggregateScan> {
-    read_prepared_vortex_simple_aggregate_scan_with_pool(
-        source_uri,
-        request,
-        policy,
-        file,
-        session,
-        runtime,
-        worker_memory,
-        uncached_retry,
-        None,
-    )
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-fn read_prepared_vortex_simple_aggregate_scan_with_pool(
-    source_uri: &DatasetUri,
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &vortex::file::VortexFile,
-    session: &vortex::session::VortexSession,
-    runtime: &impl aggregate_scan_runtime::AggregateScanRuntime,
-    worker_memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
-    uncached_retry: Option<&mut dyn FnMut(&vortex::error::VortexError) -> bool>,
-    shared_pool: Option<&std::sync::Arc<shardloom_exec::compute_pool::ComputePool>>,
 ) -> Result<LocalVortexAggregateScan> {
     let attempt_started = Instant::now();
     let (policy, physical_policy) =
@@ -18599,7 +18343,7 @@ fn read_prepared_vortex_simple_aggregate_scan_with_pool(
         attempt_started,
         None,
         None,
-        shared_pool,
+        None,
     )?;
     scan.physical_policy = Some(physical_policy);
     Ok(scan)
@@ -18734,28 +18478,13 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     };
     check_cancelled()?;
     let source_row_count = file.row_count();
-    let aggregate_plan = &lowering.rewrite;
-    let aggregate = &aggregate_plan.aggregate;
-    let pushdown_predicate = &lowering.pushdown;
-    let residual_predicate = &lowering.residual;
+    let aggregate = &lowering.aggregate;
     let plan = &lowering.plan;
-    let declared_columns = if plan.projected_columns.is_empty() {
-        Vec::new()
-    } else {
-        plan.projected_columns.clone()
-    };
+    let residual_predicate = &plan.residual_predicate;
+    let declared_columns = &plan.projected_columns;
     let mut filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
-    let mut embedded_layout = file.embedded_layout(
-        request.kind,
-        filter_pushdown_applied,
-        projection_pushdown_applied,
-    );
-    if let Some(filter) = plan.filter.as_ref()
-        && let Some(metadata_pruned) = file.can_prune(filter, pushdown_predicate.as_ref())?
-    {
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-    }
+    let mut embedded_layout = file.plan_layout(request.kind, plan)?;
     let aggregate_has_grouping =
         !aggregate.group_by.is_empty() || !aggregate.group_expressions.is_empty();
     // These compact candidate states represent non-null keys. Decide from the
@@ -18810,7 +18539,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     let mut scalar_states = if aggregate_has_grouping {
         None
     } else {
-        Some(SimpleAggregateStates::new(aggregate, &declared_columns)?)
+        Some(SimpleAggregateStates::new(aggregate, declared_columns)?)
     };
     // Unix ordinary and prepared entry points validate the same held source
     // descriptor around this complete execution. Other entry points keep their
@@ -18832,7 +18561,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         let mut states = GroupedAggregateStates::new_with_resource_envelope(
             aggregate,
             request.source_order_limit,
-            &declared_columns,
+            declared_columns,
             numeric_pair_late_measure_enabled,
             string_count_topk_heavy_hitter_enabled,
             policy.resource_envelope(),
@@ -18855,14 +18584,14 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         winner_distinct::admit(
             states,
             file.dtype(),
-            &declared_columns,
+            declared_columns,
             source_row_count,
             request.predicate.is_none() && plan.filter.is_none() && residual_predicate.is_none(),
         )
     });
     let residual_evaluator = residual_predicate
         .as_ref()
-        .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
+        .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, declared_columns))
         .transpose()?;
 
     // Metadata completion and whole-input pruning require no workers or native
@@ -18878,7 +18607,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             aggregate_count_workers::small_numeric_direct_selected(
                 states,
                 file.dtype(),
-                &declared_columns,
+                declared_columns,
                 source_row_count,
                 policy,
             )
@@ -18897,7 +18626,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         scalar_distinct_workers::ScalarDistinctWorkers::admit_with_pool(
             states,
             file.dtype(),
-            &declared_columns,
+            declared_columns,
             policy,
             session,
             memory,
@@ -18914,7 +18643,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         aggregate_count_workers::CountWorkers::admit_with_pool(
             states,
             file.dtype(),
-            &declared_columns,
+            declared_columns,
             policy,
             session,
             memory,
@@ -19018,7 +18747,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         count_workers = mixed_distinct_workers::MixedDistinctWorkers::admit_with_pool(
             states,
             proof,
-            &declared_columns,
+            declared_columns,
             policy,
             memory,
             cancellation,
@@ -19038,7 +18767,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     if input_scan_required {
         let initial_scan_denials =
             worker_memory.map_or(0, |memory| memory.snapshot().denied_reservations);
-        let mut scan = if winner_filter.is_none() && residual_predicate.is_none() {
+        let scan = if winner_filter.is_none() && residual_predicate.is_none() {
             let (scan, stats) = file
                 .scan_reusing_text(session, lowering, worker_memory, cancellation)
                 .map_err(vortex_error)?;
@@ -19047,15 +18776,15 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         } else {
             file.scan(session).map_err(vortex_error)?
         };
-        if let Some(filter) = winner_filter.as_ref().or(plan.filter.as_ref()) {
-            scan = scan.with_filter(file.bind(filter)?);
-        }
-        if let Some(projection) = plan.projection.as_ref() {
-            scan = scan.with_projection(file.bind(projection)?);
-        }
-        scan = scan
-            .with_residual_evidence(residual_predicate.as_ref())
-            .with_concurrency(policy.scan_concurrency_per_worker());
+        let scan = file.configure_scan(
+            scan,
+            plan,
+            winner_filter
+                .as_ref()
+                .map(|filter| file.bind(filter))
+                .transpose()?,
+            policy.scan_concurrency_per_worker(),
+        )?;
         let mut scan = scan
             .into_array_iter_for_ranges(runtime, session, regional_ranges)
             .map_err(vortex_error)?;
@@ -19191,62 +18920,31 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                 let selected_rows = if let Some(row_indices) = predicate
                     .fast_exact_candidate_row_indices_in_chunk(
                         &chunk,
-                        &declared_columns,
+                        declared_columns,
                         &mut scalar_execution_ctx,
                     )? {
-                    let row_index_filter =
-                        (row_indices.len() < rows).then_some(row_indices.as_slice());
-                    let direct_scalar_updated = if let Some(states) = scalar_states.as_mut() {
-                        states.update_direct_from_chunk(
-                            &chunk,
-                            &declared_columns,
-                            row_index_filter,
-                            &mut scalar_numeric_accessor_work,
-                            &mut scalar_execution_ctx,
-                        )?
-                    } else {
-                        false
-                    };
-                    let direct_compact_updated = if let Some(states) = grouped_states.as_mut() {
-                        states.update_compact_direct_from_chunk_profiled(
-                            &chunk,
-                            &declared_columns,
-                            row_index_filter,
-                            &mut aggregate_timing,
-                        )?
-                    } else {
-                        false
-                    };
-                    if direct_scalar_updated || direct_compact_updated || row_indices.is_empty() {
-                        row_indices.len()
-                    } else {
-                        residual_predicate_materialized = true;
-                        let accessors = aggregate_direct_column_accessors_from_chunk(
-                            &chunk,
-                            &declared_columns,
-                            &mut scalar_execution_ctx,
-                        )?;
-                        update_aggregate_states_general_fallback_from_accessors(
-                            &accessors.values,
-                            Some(&row_indices),
-                            rows,
-                            true,
-                            None,
-                            scalar_states.as_mut(),
-                            grouped_states.as_mut(),
-                        )?;
-                        row_indices.len()
-                    }
+                    residual_predicate_materialized |= aggregate_chunk::consume(
+                        &chunk,
+                        declared_columns,
+                        Some(&row_indices),
+                        scalar_states.as_mut(),
+                        grouped_states.as_mut(),
+                        &mut scalar_numeric_accessor_work,
+                        &mut scalar_execution_ctx,
+                        Some(&mut aggregate_timing),
+                        None,
+                    )?;
+                    row_indices.len()
                 } else if let Some(row_indices) = predicate.fast_candidate_row_indices_in_chunk(
                     &chunk,
-                    &declared_columns,
+                    declared_columns,
                     &mut scalar_execution_ctx,
                 )? && row_indices.len() < rows
                 {
                     residual_predicate_materialized = true;
                     let columns = row_export_selected_columns_from_chunk(
                         &chunk,
-                        &declared_columns,
+                        declared_columns,
                         &row_indices,
                         &mut scalar_execution_ctx,
                     )?;
@@ -19277,7 +18975,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                     residual_predicate_materialized = true;
                     let columns = row_export_columns_from_chunk(
                         &chunk,
-                        &declared_columns,
+                        declared_columns,
                         &mut scalar_execution_ctx,
                     )?;
                     let materialized_rows = if columns.is_empty() {
@@ -19342,52 +19040,21 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                     provider_background_workers = count;
                     provider_resume_after_pair_retirement = true;
                 }
-                let direct_scalar_updated = if scalar_worker_updated {
-                    true
-                } else if let Some(states) = scalar_states.as_mut() {
-                    states.update_direct_from_chunk(
+                if !scalar_worker_updated && !worker_updated {
+                    aggregate_chunk::consume(
                         &chunk,
-                        &declared_columns,
-                        None,
-                        &mut scalar_numeric_accessor_work,
-                        &mut scalar_execution_ctx,
-                    )?
-                } else {
-                    false
-                };
-                let direct_compact_updated = if worker_updated {
-                    true
-                } else if let Some(states) = grouped_states.as_mut() {
-                    states.update_compact_direct_from_chunk_profiled(
-                        &chunk,
-                        &declared_columns,
-                        None,
-                        &mut aggregate_timing,
-                    )?
-                } else {
-                    false
-                };
-                let materialized_rows = if direct_scalar_updated || direct_compact_updated {
-                    rows
-                } else {
-                    let accessors = aggregate_direct_column_accessors_from_chunk(
-                        &chunk,
-                        &declared_columns,
-                        &mut scalar_execution_ctx,
-                    )?;
-                    update_aggregate_states_general_fallback_from_accessors(
-                        &accessors.values,
-                        None,
-                        rows,
-                        false,
+                        declared_columns,
                         None,
                         scalar_states.as_mut(),
                         grouped_states.as_mut(),
+                        &mut scalar_numeric_accessor_work,
+                        &mut scalar_execution_ctx,
+                        Some(&mut aggregate_timing),
+                        None,
                     )?;
-                    rows
-                };
+                }
                 pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(materialized_rows)
+                    .checked_add(rows)
                     .ok_or_else(|| {
                         ShardLoomError::InvalidOperation(
                             "local Vortex simple aggregate input row count overflowed usize"
@@ -19424,52 +19091,13 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     {
         states.prepare_numeric_pair_late_measure_second_pass(result_limit)?;
         if !states.numeric_pair_late_measure_retained_keys_is_empty() {
-            let projection = projection_request_from_declared_columns(&declared_columns)?;
-            let mut second_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-            if second_plan.projected_columns != declared_columns {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex numeric-pair late-measure route saw inconsistent second-pass projection; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
-            let mut second_scan = file.scan(session).map_err(vortex_error)?;
-            let retained_pushdown =
-                states.numeric_pair_late_measure_second_pass_pushdown_predicate();
-            let combined_filter = match (pushdown_predicate.as_ref(), retained_pushdown) {
-                (Some(existing), Some(retained)) => {
-                    Some(PredicateExpr::And(vec![existing.clone(), retained]))
-                }
-                (None, Some(retained)) => Some(retained),
-                (Some(existing), None) => Some(existing.clone()),
-                (None, None) => None,
-            };
-            let bound_filter = match combined_filter {
-                Some(expr) => {
-                    let converted = predicate_to_vortex_expr(&expr, file.dtype(), request.kind)
-                        .and_then(|vortex_expr| file.bind(&vortex_expr));
-                    match converted {
-                        Ok(bound) => Some(bound),
-                        Err(_) => pushdown_predicate
-                            .as_ref()
-                            .map(|fallback| {
-                                let vortex_expr =
-                                    predicate_to_vortex_expr(fallback, file.dtype(), request.kind)?;
-                                file.bind(&vortex_expr)
-                            })
-                            .transpose()?,
-                    }
-                }
-                None => None,
-            };
-            if let Some(filter_expr) = bound_filter {
-                second_scan = second_scan.with_filter(filter_expr);
-            }
-            if let Some(projection) = second_plan.projection.take() {
-                second_scan = second_scan.with_projection(file.bind(&projection)?);
-            }
-            second_scan = second_scan
-                .with_residual_evidence(residual_predicate.as_ref())
-                .with_concurrency(policy.scan_concurrency_per_worker());
+            let second_scan = file.rescan(
+                session,
+                plan,
+                request.kind,
+                policy.scan_concurrency_per_worker(),
+                states.numeric_pair_late_measure_second_pass_pushdown_predicate(),
+            )?;
             for chunk in second_scan.into_array_iter(runtime).map_err(vortex_error)? {
                 check_cancelled()?;
                 let chunk = chunk.map_err(vortex_error)?;
@@ -19484,10 +19112,8 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                     chunk.nbuffers(),
                 )?;
                 reader_splits.push(split);
-                states.update_numeric_pair_late_measure_direct_from_chunk(
-                    &chunk,
-                    &declared_columns,
-                )?;
+                states
+                    .update_numeric_pair_late_measure_direct_from_chunk(&chunk, declared_columns)?;
                 max_chunk_rows = max_chunk_rows.max(rows);
                 arrays_read_count += 1;
             }
@@ -19500,25 +19126,13 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             false
         } else {
             states.prepare_numeric_utf8_topk_heavy_hitter_second_pass()?;
-            let projection = projection_request_from_declared_columns(&declared_columns)?;
-            let mut second_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-            if second_plan.projected_columns != declared_columns {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex numeric-UTF8 top-K heavy-hitter route saw inconsistent second-pass projection; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
-            let mut second_scan = file.scan(session).map_err(vortex_error)?;
-            if let Some(filter) = pushdown_predicate.as_ref() {
-                let filter_expr = predicate_to_vortex_expr(filter, file.dtype(), request.kind)?;
-                second_scan = second_scan.with_filter(file.bind(&filter_expr)?);
-            }
-            if let Some(projection) = second_plan.projection.take() {
-                second_scan = second_scan.with_projection(file.bind(&projection)?);
-            }
-            second_scan = second_scan
-                .with_residual_evidence(residual_predicate.as_ref())
-                .with_concurrency(policy.scan_concurrency_per_worker());
+            let second_scan = file.rescan(
+                session,
+                plan,
+                request.kind,
+                policy.scan_concurrency_per_worker(),
+                None,
+            )?;
             for chunk in second_scan.into_array_iter(runtime).map_err(vortex_error)? {
                 check_cancelled()?;
                 let chunk = chunk.map_err(vortex_error)?;
@@ -19535,7 +19149,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                 reader_splits.push(split);
                 if !states.update_numeric_utf8_topk_heavy_hitter_exact_from_chunk(
                     &chunk,
-                    &declared_columns,
+                    declared_columns,
                 )? {
                     return Err(ShardLoomError::InvalidOperation(
                         "local Vortex numeric-UTF8 top-K heavy-hitter exact recount lost its direct accessor contract; no fallback execution was attempted"
@@ -19554,31 +19168,19 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         let mut exact_states = GroupedAggregateStates::new_with_resource_envelope(
             aggregate,
             request.source_order_limit,
-            &declared_columns,
+            declared_columns,
             false,
             false,
             policy.resource_envelope(),
             Some(session),
         )?;
-        let projection = projection_request_from_declared_columns(&declared_columns)?;
-        let mut exact_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-        if exact_plan.projected_columns != declared_columns {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex numeric-UTF8 top-K exact fallback route saw inconsistent projection; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        let mut exact_scan = file.scan(session).map_err(vortex_error)?;
-        if let Some(filter) = pushdown_predicate.as_ref() {
-            let filter_expr = predicate_to_vortex_expr(filter, file.dtype(), request.kind)?;
-            exact_scan = exact_scan.with_filter(file.bind(&filter_expr)?);
-        }
-        if let Some(projection) = exact_plan.projection.take() {
-            exact_scan = exact_scan.with_projection(file.bind(&projection)?);
-        }
-        exact_scan = exact_scan
-            .with_residual_evidence(residual_predicate.as_ref())
-            .with_concurrency(policy.scan_concurrency_per_worker());
+        let exact_scan = file.rescan(
+            session,
+            plan,
+            request.kind,
+            policy.scan_concurrency_per_worker(),
+            None,
+        )?;
         for chunk in exact_scan.into_array_iter(runtime).map_err(vortex_error)? {
             check_cancelled()?;
             let chunk = chunk.map_err(vortex_error)?;
@@ -19596,7 +19198,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             update_grouped_exact_states_from_chunk(
                 &mut exact_states,
                 &chunk,
-                &declared_columns,
+                declared_columns,
                 residual_evaluator.as_ref(),
                 &mut scalar_execution_ctx,
             )?;
@@ -19614,25 +19216,13 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             true
         } else {
             states.prepare_string_count_topk_heavy_hitter_second_pass()?;
-            let projection = projection_request_from_declared_columns(&declared_columns)?;
-            let mut second_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-            if second_plan.projected_columns != declared_columns {
-                return Err(ShardLoomError::InvalidOperation(
-                "local Vortex string top-K heavy-hitter route saw inconsistent second-pass projection; no fallback execution was attempted"
-                    .to_string(),
-            ));
-            }
-            let mut second_scan = file.scan(session).map_err(vortex_error)?;
-            if let Some(filter) = pushdown_predicate.as_ref() {
-                let filter_expr = predicate_to_vortex_expr(filter, file.dtype(), request.kind)?;
-                second_scan = second_scan.with_filter(file.bind(&filter_expr)?);
-            }
-            if let Some(projection) = second_plan.projection.take() {
-                second_scan = second_scan.with_projection(file.bind(&projection)?);
-            }
-            second_scan = second_scan
-                .with_residual_evidence(residual_predicate.as_ref())
-                .with_concurrency(policy.scan_concurrency_per_worker());
+            let second_scan = file.rescan(
+                session,
+                plan,
+                request.kind,
+                policy.scan_concurrency_per_worker(),
+                None,
+            )?;
             for chunk in second_scan.into_array_iter(runtime).map_err(vortex_error)? {
                 check_cancelled()?;
                 let chunk = chunk.map_err(vortex_error)?;
@@ -19650,7 +19240,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                 let residual_row_indices = if let Some(predicate) = residual_evaluator.as_ref() {
                     let Some(row_indices) = predicate.fast_exact_candidate_row_indices_in_chunk(
                         &chunk,
-                        &declared_columns,
+                        declared_columns,
                         &mut scalar_execution_ctx,
                     )?
                     else {
@@ -19668,7 +19258,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                     .filter(|row_indices| row_indices.len() < rows);
                 if !states.update_string_count_topk_heavy_hitter_exact_from_chunk(
                     &chunk,
-                    &declared_columns,
+                    declared_columns,
                     row_index_filter,
                 )? {
                     return Err(ShardLoomError::InvalidOperation(
@@ -19688,31 +19278,19 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         let mut exact_states = GroupedAggregateStates::new_with_resource_envelope(
             aggregate,
             request.source_order_limit,
-            &declared_columns,
+            declared_columns,
             false,
             false,
             policy.resource_envelope(),
             Some(session),
         )?;
-        let projection = projection_request_from_declared_columns(&declared_columns)?;
-        let mut exact_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-        if exact_plan.projected_columns != declared_columns {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex string top-K exact fallback route saw inconsistent projection; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        let mut exact_scan = file.scan(session).map_err(vortex_error)?;
-        if let Some(filter) = pushdown_predicate.as_ref() {
-            let filter_expr = predicate_to_vortex_expr(filter, file.dtype(), request.kind)?;
-            exact_scan = exact_scan.with_filter(file.bind(&filter_expr)?);
-        }
-        if let Some(projection) = exact_plan.projection.take() {
-            exact_scan = exact_scan.with_projection(file.bind(&projection)?);
-        }
-        exact_scan = exact_scan
-            .with_residual_evidence(residual_predicate.as_ref())
-            .with_concurrency(policy.scan_concurrency_per_worker());
+        let exact_scan = file.rescan(
+            session,
+            plan,
+            request.kind,
+            policy.scan_concurrency_per_worker(),
+            None,
+        )?;
         for chunk in exact_scan.into_array_iter(runtime).map_err(vortex_error)? {
             check_cancelled()?;
             let chunk = chunk.map_err(vortex_error)?;
@@ -19730,7 +19308,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             update_grouped_exact_states_from_chunk(
                 &mut exact_states,
                 &chunk,
-                &declared_columns,
+                declared_columns,
                 residual_evaluator.as_ref(),
                 &mut scalar_execution_ctx,
             )?;
@@ -19749,25 +19327,13 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             .string_count_distinct_topk_heavy_hitter_exact_proof_possible(result_limit)?
         {
             states.prepare_string_count_distinct_topk_heavy_hitter_second_pass()?;
-            let projection = projection_request_from_declared_columns(&declared_columns)?;
-            let mut second_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-            if second_plan.projected_columns != declared_columns {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex string count-distinct top-K heavy-hitter route saw inconsistent second-pass projection; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
-            let mut second_scan = file.scan(session).map_err(vortex_error)?;
-            if let Some(filter) = pushdown_predicate.as_ref() {
-                let filter_expr = predicate_to_vortex_expr(filter, file.dtype(), request.kind)?;
-                second_scan = second_scan.with_filter(file.bind(&filter_expr)?);
-            }
-            if let Some(projection) = second_plan.projection.take() {
-                second_scan = second_scan.with_projection(file.bind(&projection)?);
-            }
-            second_scan = second_scan
-                .with_residual_evidence(residual_predicate.as_ref())
-                .with_concurrency(policy.scan_concurrency_per_worker());
+            let second_scan = file.rescan(
+                session,
+                plan,
+                request.kind,
+                policy.scan_concurrency_per_worker(),
+                None,
+            )?;
             for chunk in second_scan.into_array_iter(runtime).map_err(vortex_error)? {
                 check_cancelled()?;
                 let chunk = chunk.map_err(vortex_error)?;
@@ -19784,7 +19350,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
                 reader_splits.push(split);
                 if !states.update_string_count_distinct_topk_heavy_hitter_exact_from_chunk(
                     &chunk,
-                    &declared_columns,
+                    declared_columns,
                 )? {
                     return Err(ShardLoomError::InvalidOperation(
                     "local Vortex string count-distinct top-K heavy-hitter exact recount lost its direct accessor contract; no fallback execution was attempted"
@@ -19805,31 +19371,19 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         let mut exact_states = GroupedAggregateStates::new_with_resource_envelope(
             aggregate,
             request.source_order_limit,
-            &declared_columns,
+            declared_columns,
             false,
             false,
             policy.resource_envelope(),
             Some(session),
         )?;
-        let projection = projection_request_from_declared_columns(&declared_columns)?;
-        let mut exact_plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-        if exact_plan.projected_columns != declared_columns {
-            return Err(ShardLoomError::InvalidOperation(
-                "local Vortex string count-distinct top-K exact fallback route saw inconsistent projection; no fallback execution was attempted"
-                    .to_string(),
-            ));
-        }
-        let mut exact_scan = file.scan(session).map_err(vortex_error)?;
-        if let Some(filter) = pushdown_predicate.as_ref() {
-            let filter_expr = predicate_to_vortex_expr(filter, file.dtype(), request.kind)?;
-            exact_scan = exact_scan.with_filter(file.bind(&filter_expr)?);
-        }
-        if let Some(projection) = exact_plan.projection.take() {
-            exact_scan = exact_scan.with_projection(file.bind(&projection)?);
-        }
-        exact_scan = exact_scan
-            .with_residual_evidence(residual_predicate.as_ref())
-            .with_concurrency(policy.scan_concurrency_per_worker());
+        let exact_scan = file.rescan(
+            session,
+            plan,
+            request.kind,
+            policy.scan_concurrency_per_worker(),
+            None,
+        )?;
         for chunk in exact_scan.into_array_iter(runtime).map_err(vortex_error)? {
             check_cancelled()?;
             let chunk = chunk.map_err(vortex_error)?;
@@ -19847,7 +19401,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             update_grouped_exact_states_from_chunk(
                 &mut exact_states,
                 &chunk,
-                &declared_columns,
+                declared_columns,
                 residual_evaluator.as_ref(),
                 &mut scalar_execution_ctx,
             )?;
@@ -19891,7 +19445,10 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         )?;
     }
     numeric_accessor_work.annotate(&mut result_summary)?;
-    annotate_simple_aggregate_rewrite_summary(&mut result_summary, aggregate_plan)?;
+    annotate_embedded_derived_column_rewrite_summary(
+        &mut result_summary,
+        &plan.embedded_derived_column_rewrites,
+    )?;
     annotate_simple_aggregate_layout_correlation_summary(&mut result_summary, &embedded_layout)?;
     aggregate_timing.annotate_summary(&mut result_summary)?;
     if let Some(stats) = text_scan_stats {
@@ -19970,10 +19527,10 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             ),
             source_order_limit: result_limit,
             embedded_layout,
-            embedded_derived_column_rewrites: aggregate_plan.rewritten_columns.clone(),
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
         },
-        result_summary: result_summary.clone(),
-        state_budget: state_budget.clone(),
+        result_summary,
+        state_budget,
         restored_provider_background_workers: provider_background_workers,
     })
 }
@@ -19995,17 +19552,12 @@ fn update_grouped_exact_states_from_chunk(
                 return Ok(());
             }
             let row_index_filter = (row_indices.len() < rows).then_some(row_indices.as_slice());
-            if !exact_states.update_compact_direct_from_chunk(
-                chunk,
-                declared_columns,
-                row_index_filter,
-            )? {
-                let row_filter = (row_indices.len() < rows).then_some(row_indices.as_slice());
-                let accessors =
-                    aggregate_direct_column_accessors_from_chunk(chunk, declared_columns, ctx)?;
+            if let Some(accessors) =
+                exact_states.try_update_chunk(chunk, declared_columns, row_index_filter, None)?
+            {
                 exact_states.update_general_fallback_from_accessors(
                     &accessors.values,
-                    row_filter,
+                    row_index_filter,
                     rows,
                     false,
                     None,
@@ -20047,8 +19599,7 @@ fn update_grouped_exact_states_from_chunk(
         }
         return Ok(());
     }
-    if !exact_states.update_compact_direct_from_chunk(chunk, declared_columns, None)? {
-        let accessors = aggregate_direct_column_accessors_from_chunk(chunk, declared_columns, ctx)?;
+    if let Some(accessors) = exact_states.try_update_chunk(chunk, declared_columns, None, None)? {
         exact_states.update_general_fallback_from_accessors(
             &accessors.values,
             None,
@@ -20328,7 +19879,7 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
 ) -> Result<LocalVortexAggregateScan> {
     use vortex::io::runtime::BlockingRuntime as _;
 
-    let aggregate = required_simple_aggregate(request)?;
+    required_simple_aggregate(request)?;
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
     let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
@@ -20342,36 +19893,21 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
         })?;
     let (policy, physical_policy) =
         policy.with_physical_policy_for_request_and_dtype(request, Some(first_file.dtype()));
-    let aggregate_plan = rewrite_simple_aggregate_for_embedded_derived_columns(
-        first_file.dtype(),
-        aggregate,
-        request.predicate.as_ref(),
+    let first_schema = first_file.dtype().clone();
+    let lowering = aggregate_lowering::AggregateLowering::new(
+        request,
+        &first_schema,
+        policy.resource_envelope(),
     )?;
-    let aggregate = &aggregate_plan.aggregate;
-    let mut declared_projection_columns = aggregate.projected_columns();
-    let (pushdown_predicate, residual_predicate) = aggregate_plan
-        .predicate
-        .as_ref()
-        .map_or((None, None), |predicate| {
-            split_predicate_for_vortex_pushdown(predicate, request.kind)
-        });
-    if let Some(predicate) = residual_predicate.as_ref() {
-        append_predicate_columns(predicate, &mut declared_projection_columns);
-    }
-    let declared_projection = ProjectionRequest::columns(declared_projection_columns);
-    let declared_plan =
-        projection_scan_plan(first_file.dtype(), &declared_projection, request.kind)?;
-    let declared_columns = if declared_plan.projected_columns.is_empty() {
-        Vec::new()
-    } else {
-        declared_plan.projected_columns.clone()
-    };
+    let aggregate = &lowering.aggregate;
+    let declared_plan = &lowering.plan;
+    let declared_columns = &declared_plan.projected_columns;
     let aggregate_has_grouping =
         !aggregate.group_by.is_empty() || !aggregate.group_expressions.is_empty();
     let mut scalar_states = if aggregate_has_grouping {
         None
     } else {
-        Some(SimpleAggregateStates::new(aggregate, &declared_columns)?)
+        Some(SimpleAggregateStates::new(aggregate, declared_columns)?)
     };
     let mut scalar_numeric_accessor_work = NativeNumericAccessorWork::default();
     let mut scalar_execution_ctx = native_numeric_execution_ctx(&session);
@@ -20379,7 +19915,7 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
         Some(GroupedAggregateStates::new_with_resource_envelope(
             aggregate,
             request.source_order_limit,
-            &declared_columns,
+            declared_columns,
             false,
             false,
             policy.resource_envelope(),
@@ -20396,14 +19932,14 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
     let mut filter_pushdown_applied = false;
     let mut projection_pushdown_applied = false;
     let mut embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::partitioned();
-    let mut residual_predicate_materialized = false;
-    let mut preopened_files: Vec<Option<vortex::file::VortexFile>> = vec![Some(first_file)];
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut preopened_files = vec![first_file];
     #[allow(unused_mut)]
     let mut metadata_completion: Option<footer_aggregate::Completion> = None;
     #[cfg(unix)]
     if request.predicate.is_none()
         && !aggregate_has_grouping
-        && aggregate_plan.rewritten_columns.is_empty()
+        && declared_plan.embedded_derived_column_rewrites.is_empty()
         && footer_aggregate::admitted_shape(request)
         && let Some(states) = scalar_states.as_mut()
     {
@@ -20417,32 +19953,14 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
                         request.kind.as_str()
                     ))
                 })?;
-            preopened_files.push(Some(file));
-        }
-        let opened = preopened_files
-            .iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>();
-        for file in &opened {
-            let projection = ProjectionRequest::columns(aggregate.projected_columns());
-            let plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-            let current_declared_columns = if plan.projected_columns.is_empty() {
-                Vec::new()
-            } else {
-                plan.projected_columns
-            };
-            if current_declared_columns != declared_columns {
-                return Err(ShardLoomError::InvalidOperation(
-                    "partitioned local Vortex aggregate saw inconsistent projected columns; no fallback execution was attempted"
-                        .to_string(),
-                ));
-            }
+            // Metadata completion cannot bypass field validation in a later file.
+            let _ = lowering.partition_plan(&first_schema, file.dtype(), request.kind)?;
+            preopened_files.push(file);
         }
         metadata_completion =
-            footer_aggregate::complete_partitioned(opened.iter(), request, states)?;
+            footer_aggregate::complete_partitioned(preopened_files.iter(), request, states)?;
         if metadata_completion.is_some() {
-            for (source, file) in sources.iter().zip(&opened) {
+            for (source, file) in sources.iter().zip(&preopened_files) {
                 source_row_count = source_row_count
                     .checked_add(file.row_count())
                     .ok_or_else(|| {
@@ -20461,7 +19979,7 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
                 if let Some(context) = context {
                     let observation = native_file_scan_evidence::Observation::file_plan(
                         file,
-                        &declared_plan,
+                        declared_plan,
                         shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
                         context,
                     )?;
@@ -20472,9 +19990,10 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
         }
     }
     if metadata_completion.is_none() {
-        for (source_index, source) in sources.iter().enumerate() {
+        let mut preopened_files = preopened_files.into_iter();
+        for source in sources {
             check_local_vortex_context(context)?;
-            let file = match preopened_files.get_mut(source_index).and_then(Option::take) {
+            let file = match preopened_files.next() {
                 Some(file) => file,
                 None => runtime
                     .block_on(open_local_vortex_file(&session, &source.path, context))
@@ -20493,86 +20012,38 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
                                 .to_string(),
                         )
                     })?;
-            let mut projected_columns = aggregate.projected_columns();
-            if let Some(predicate) = residual_predicate.as_ref() {
-                append_predicate_columns(predicate, &mut projected_columns);
-            }
-            let projection = ProjectionRequest::columns(projected_columns);
-            let mut plan = projection_scan_plan(file.dtype(), &projection, request.kind)?;
-            if let Some(predicate) = pushdown_predicate.as_ref() {
-                plan.filter = Some(predicate_to_vortex_expr(
-                    predicate,
-                    file.dtype(),
-                    request.kind,
-                )?);
-                plan.pushdown_predicate = Some(predicate.clone());
-            }
-            let current_declared_columns = if plan.projected_columns.is_empty() {
-                Vec::new()
-            } else {
-                plan.projected_columns.clone()
-            };
-            if current_declared_columns != declared_columns {
-                return Err(ShardLoomError::InvalidOperation(
-                        "partitioned local Vortex aggregate saw inconsistent projected columns; no fallback execution was attempted"
-                            .to_string(),
-                    ));
-            }
+            let plan = lowering.partition_plan(&first_schema, file.dtype(), request.kind)?;
+            let input = aggregate_scan_source::AggregateScanSource::File(&file);
             filter_pushdown_applied |= plan.filter.is_some();
             projection_pushdown_applied |= plan.projection.is_some();
-            let mut partition_layout = VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
-                &file,
-                request.kind,
-                plan.filter.is_some(),
-                plan.projection.is_some(),
-            );
+            let partition_layout = input.plan_layout(request.kind, &plan)?;
             #[cfg(unix)]
             let scan_observation = context
                 .map(|context| {
-                    let mut observation = native_file_scan_evidence::Observation::file_plan(
+                    native_file_scan_evidence::Observation::file_plan(
                         &file,
                         &plan,
                         shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
                         context,
-                    )?;
-                    observation.residual(residual_predicate.as_ref())?;
-                    Ok::<_, ShardLoomError>(observation)
+                    )
                 })
                 .transpose()?;
             #[cfg(unix)]
             let previous_delivered = pre_limit_result_row_count;
-            if let Some(filter) = plan.filter.as_ref() {
-                let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-                    &file,
-                    filter,
-                    plan.pushdown_predicate.as_ref(),
-                )?;
-                partition_layout.mark_pruning_consulted(metadata_pruned)?;
-                embedded_layout.merge_partition(&partition_layout)?;
-                if metadata_pruned {
-                    #[cfg(unix)]
-                    if let (Some(observation), Some(context)) = (scan_observation, context) {
-                        observation.complete_path(&source.path, context, 0, 0, 1, 1)?;
-                    }
-                    continue;
+            embedded_layout.merge_partition(&partition_layout)?;
+            if partition_layout.metadata_pruned_entire_input {
+                #[cfg(unix)]
+                if let (Some(observation), Some(context)) = (scan_observation, context) {
+                    observation.complete_path(&source.path, context, 0, 0, 1, 1)?;
                 }
-            } else {
-                embedded_layout.merge_partition(&partition_layout)?;
+                continue;
             }
-            let mut scan = file.scan().map_err(vortex_error)?;
-            if let Some(filter) = plan.filter {
-                scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-            }
-            if let Some(projection) = plan.projection {
-                scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-            }
-            scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
-            let residual_evaluator = residual_predicate
-                .as_ref()
-                .map(|predicate| {
-                    MaterializedPredicateEvaluator::compile(predicate, &declared_columns)
-                })
-                .transpose()?;
+            let scan = input.configure_scan(
+                input.scan(&session).map_err(vortex_error)?,
+                &plan,
+                None,
+                policy.scan_concurrency_per_worker(),
+            )?;
             for chunk in scan.into_array_iter(&runtime).map_err(vortex_error)? {
                 check_local_vortex_context(context)?;
                 let chunk = chunk.map_err(vortex_error)?;
@@ -20587,189 +20058,25 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
                     chunk.nbuffers(),
                 )?;
                 reader_splits.push(split);
-                if let Some(predicate) = residual_evaluator.as_ref() {
-                    let selected_rows = if let Some(row_indices) = predicate
-                        .fast_exact_candidate_row_indices_in_chunk(
-                            &chunk,
-                            &declared_columns,
-                            &mut scalar_execution_ctx,
-                        )? {
-                        let row_index_filter =
-                            (row_indices.len() < rows).then_some(row_indices.as_slice());
-                        let direct_scalar_updated = if let Some(states) = scalar_states.as_mut() {
-                            states.update_direct_from_chunk(
-                                &chunk,
-                                &declared_columns,
-                                row_index_filter,
-                                &mut scalar_numeric_accessor_work,
-                                &mut scalar_execution_ctx,
-                            )?
-                        } else {
-                            false
-                        };
-                        let direct_compact_updated = if let Some(states) = grouped_states.as_mut() {
-                            states.update_compact_direct_from_chunk(
-                                &chunk,
-                                &declared_columns,
-                                row_index_filter,
-                            )?
-                        } else {
-                            false
-                        };
-                        if direct_scalar_updated || direct_compact_updated || row_indices.is_empty()
-                        {
-                            row_indices.len()
-                        } else {
-                            residual_predicate_materialized = true;
-                            let accessors = aggregate_direct_column_accessors_from_chunk(
-                                &chunk,
-                                &declared_columns,
-                                &mut scalar_execution_ctx,
-                            )?;
-                            update_aggregate_states_general_fallback_from_accessors(
-                                &accessors.values,
-                                Some(&row_indices),
-                                rows,
-                                true,
-                                context,
-                                scalar_states.as_mut(),
-                                grouped_states.as_mut(),
-                            )?;
-                            row_indices.len()
-                        }
-                    } else if let Some(row_indices) = predicate
-                        .fast_candidate_row_indices_in_chunk(
-                            &chunk,
-                            &declared_columns,
-                            &mut scalar_execution_ctx,
-                        )?
-                        && row_indices.len() < rows
-                    {
-                        residual_predicate_materialized = true;
-                        let columns = row_export_selected_columns_from_chunk(
-                            &chunk,
-                            &declared_columns,
-                            &row_indices,
-                            &mut scalar_execution_ctx,
-                        )?;
-                        let mut selected_rows = 0usize;
-                        for row_index in 0..row_indices.len() {
-                            if row_index.is_multiple_of(4096) {
-                                check_local_vortex_context(context)?;
-                            }
-                            if !predicate.matches(&columns, row_index)? {
-                                continue;
-                            }
-                            if let Some(states) = scalar_states.as_mut() {
-                                states.update_row(&columns, row_index)?;
-                            }
-                            if let Some(states) = grouped_states.as_mut()
-                                && !states.update_compact_direct_from_materialized_columns(
-                                    &columns, row_index,
-                                )?
-                            {
-                                states.update_row(&columns, row_index)?;
-                            }
-                            selected_rows = selected_rows.checked_add(1).ok_or_else(|| {
-                                    ShardLoomError::InvalidOperation(
-                                        "partitioned local Vortex aggregate selected row count overflowed usize"
-                                        .to_string(),
-                                    )
-                                })?;
-                        }
-                        selected_rows
-                    } else {
-                        residual_predicate_materialized = true;
-                        let columns = row_export_columns_from_chunk(
-                            &chunk,
-                            &declared_columns,
-                            &mut scalar_execution_ctx,
-                        )?;
-                        let materialized_rows = if columns.is_empty() {
-                            rows
-                        } else {
-                            row_export_materialized_row_count(&columns, rows)?
-                        };
-                        let mut selected_rows = 0usize;
-                        for row_index in 0..materialized_rows {
-                            if row_index.is_multiple_of(4096) {
-                                check_local_vortex_context(context)?;
-                            }
-                            if !predicate.matches(&columns, row_index)? {
-                                continue;
-                            }
-                            if let Some(states) = scalar_states.as_mut() {
-                                states.update_row(&columns, row_index)?;
-                            }
-                            if let Some(states) = grouped_states.as_mut()
-                                && !states.update_compact_direct_from_materialized_columns(
-                                    &columns, row_index,
-                                )?
-                            {
-                                states.update_row(&columns, row_index)?;
-                            }
-                            selected_rows = selected_rows.checked_add(1).ok_or_else(|| {
-                                    ShardLoomError::InvalidOperation(
-                                        "partitioned local Vortex aggregate selected row count overflowed usize"
-                                            .to_string(),
-                                    )
-                                })?;
-                        }
-                        selected_rows
-                    };
-                    pre_limit_result_row_count = pre_limit_result_row_count
-                            .checked_add(selected_rows)
-                            .ok_or_else(|| {
-                                ShardLoomError::InvalidOperation(
-                                    "partitioned local Vortex aggregate input row count overflowed usize"
-                                        .to_string(),
-                                )
-                            })?;
-                } else {
-                    let direct_scalar_updated = if let Some(states) = scalar_states.as_mut() {
-                        states.update_direct_from_chunk(
-                            &chunk,
-                            &declared_columns,
-                            None,
-                            &mut scalar_numeric_accessor_work,
-                            &mut scalar_execution_ctx,
-                        )?
-                    } else {
-                        false
-                    };
-                    let direct_compact_updated = if let Some(states) = grouped_states.as_mut() {
-                        states.update_compact_direct_from_chunk(&chunk, &declared_columns, None)?
-                    } else {
-                        false
-                    };
-                    let materialized_rows = if direct_scalar_updated || direct_compact_updated {
-                        rows
-                    } else {
-                        let accessors = aggregate_direct_column_accessors_from_chunk(
-                            &chunk,
-                            &declared_columns,
-                            &mut scalar_execution_ctx,
-                        )?;
-                        update_aggregate_states_general_fallback_from_accessors(
-                            &accessors.values,
-                            None,
-                            rows,
-                            false,
-                            context,
-                            scalar_states.as_mut(),
-                            grouped_states.as_mut(),
-                        )?;
-                        rows
-                    };
-                    pre_limit_result_row_count = pre_limit_result_row_count
-                            .checked_add(materialized_rows)
-                            .ok_or_else(|| {
-                                ShardLoomError::InvalidOperation(
-                                    "partitioned local Vortex aggregate input row count overflowed usize"
-                                        .to_string(),
-                                )
-                            })?;
-                }
+                aggregate_chunk::consume(
+                    &chunk,
+                    declared_columns,
+                    None,
+                    scalar_states.as_mut(),
+                    grouped_states.as_mut(),
+                    &mut scalar_numeric_accessor_work,
+                    &mut scalar_execution_ctx,
+                    None,
+                    context,
+                )?;
+                pre_limit_result_row_count = pre_limit_result_row_count
+                    .checked_add(rows)
+                    .ok_or_else(|| {
+                        ShardLoomError::InvalidOperation(
+                            "partitioned local Vortex aggregate input row count overflowed usize"
+                                .to_string(),
+                        )
+                    })?;
                 max_chunk_rows = max_chunk_rows.max(rows);
                 arrays_read_count += 1;
             }
@@ -20790,7 +20097,7 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
     finish_partitioned_aggregate(
         request,
         &sources[0].uri,
-        &aggregate_plan,
+        &lowering,
         policy,
         physical_policy,
         embedded_layout,
@@ -20801,10 +20108,6 @@ fn read_local_vortex_simple_aggregate_partitioned_scan(
             max_chunk_rows,
             filter_pushdown_applied,
             projection_pushdown_applied,
-            residual: ResidualPredicateMaterialization::from_flags(
-                residual_predicate.is_some(),
-                residual_predicate_materialized,
-            ),
             grouped_states,
             scalar_states,
             scalar_numeric_accessor_work,
@@ -20827,7 +20130,6 @@ struct PartitionedAggregateWork<'a> {
     max_chunk_rows: usize,
     filter_pushdown_applied: bool,
     projection_pushdown_applied: bool,
-    residual: ResidualPredicateMaterialization,
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -20835,14 +20137,14 @@ struct PartitionedAggregateWork<'a> {
 fn finish_partitioned_aggregate(
     request: &VortexQueryPrimitiveRequest,
     source_uri: &DatasetUri,
-    aggregate_plan: &AggregateEmbeddedDerivedRewrite,
+    lowering: &aggregate_lowering::AggregateLowering,
     policy: VortexLocalPrimitiveExecutionPolicy,
     physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
     embedded_layout: VortexLocalPrimitiveEmbeddedLayoutReport,
     scan: PartitionedAggregateWork<'_>,
     output: Option<&mut aggregate_owned::AggregateOutput<'_>>,
 ) -> Result<LocalVortexAggregateScan> {
-    let aggregate = &aggregate_plan.aggregate;
+    let aggregate = &lowering.aggregate;
     let PartitionedAggregateWork {
         reader_splits,
         grouped_states,
@@ -20872,14 +20174,17 @@ fn finish_partitioned_aggregate(
         completion.annotate(&mut result_summary)?;
     }
     numeric_accessor_work.annotate(&mut result_summary)?;
-    annotate_simple_aggregate_rewrite_summary(&mut result_summary, aggregate_plan)?;
+    annotate_embedded_derived_column_rewrite_summary(
+        &mut result_summary,
+        &lowering.plan.embedded_derived_column_rewrites,
+    )?;
     annotate_simple_aggregate_layout_correlation_summary(&mut result_summary, &embedded_layout)?;
     let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
     // Native operators consume the original provider arrays. Preserve reader/source
     // certificates without retaining a second, unused set of executable values.
     let reader_generated_prepared_batch_report =
         plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-    Ok(LocalVortexAggregateScan {
+    let mut result = LocalVortexAggregateScan {
         metadata_completed: metadata_completion.is_some(),
         auxiliary_metadata_arrays: 0,
         scan_columns: None,
@@ -20900,15 +20205,20 @@ fn finish_partitioned_aggregate(
             projected_columns: aggregate.output_columns(),
             filter_pushdown_applied: scan.filter_pushdown_applied,
             projection_pushdown_applied: scan.projection_pushdown_applied,
-            residual_predicate_materialization: scan.residual,
+            residual_predicate_materialization: ResidualPredicateMaterialization::None,
             source_order_limit: result_limit,
             embedded_layout,
-            embedded_derived_column_rewrites: aggregate_plan.rewritten_columns.clone(),
+            embedded_derived_column_rewrites: lowering
+                .plan
+                .embedded_derived_column_rewrites
+                .clone(),
         },
         result_summary,
         state_budget,
         restored_provider_background_workers: 0,
-    })
+    };
+    lowering.annotate_scan(&mut result);
+    Ok(result)
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -24190,6 +23500,7 @@ impl SimpleAggregateStates {
         Ok(fused)
     }
 
+    #[cfg(test)]
     fn update_direct_from_chunk(
         &mut self,
         chunk: &vortex::array::ArrayRef,
@@ -24198,6 +23509,19 @@ impl SimpleAggregateStates {
         numeric_work: &mut NativeNumericAccessorWork,
         ctx: &mut vortex::array::ExecutionCtx,
     ) -> Result<bool> {
+        Ok(self
+            .try_update_chunk(chunk, declared_columns, row_indices, numeric_work, ctx)?
+            .is_none())
+    }
+
+    fn try_update_chunk(
+        &mut self,
+        chunk: &vortex::array::ArrayRef,
+        declared_columns: &[String],
+        row_indices: Option<&[usize]>,
+        numeric_work: &mut NativeNumericAccessorWork,
+        ctx: &mut vortex::array::ExecutionCtx,
+    ) -> Result<Option<AggregateAccessorBatch>> {
         if encoded_numeric_reduction::update(
             self,
             chunk,
@@ -24206,16 +23530,16 @@ impl SimpleAggregateStates {
             numeric_work,
             ctx,
         )? {
-            return Ok(true);
+            return Ok(None);
         }
         let accessors = aggregate_direct_column_accessors_from_chunk(chunk, declared_columns, ctx)?;
         numeric_work.add(&accessors.numeric_work)?;
         if !self.direct_update_admitted(&accessors, row_indices) {
-            return Ok(false);
+            return Ok(Some(accessors));
         }
         if self.update_direct_from_utf8_dictionary_counts(&accessors, row_indices)? {
             self.direct_scalar_updates = true;
-            return Ok(true);
+            return Ok(None);
         }
         let fused = self.update_direct_fused_numeric_additive(&accessors, row_indices)?;
         if fused.iter().any(|fused_state| *fused_state) {
@@ -24243,7 +23567,7 @@ impl SimpleAggregateStates {
         {
             self.direct_distinct_updates = true;
         }
-        Ok(true)
+        Ok(None)
     }
 
     fn direct_update_admitted(
@@ -30059,6 +29383,8 @@ fn aggregate_direct_column_accessors_from_chunk(
     declared_columns: &[String],
     ctx: &mut vortex::array::ExecutionCtx,
 ) -> Result<AggregateAccessorBatch> {
+    #[cfg(all(test, debug_assertions, unix))]
+    native_relational_observation::record(|counts| counts.aggregate_accessor_batches += 1);
     let mut out = AggregateAccessorBatch {
         values: Vec::with_capacity(declared_columns.len()),
         numeric_work: NativeNumericAccessorWork::default(),
@@ -34603,48 +33929,6 @@ impl AggregateDistinctValue {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_arguments)]
-fn update_aggregate_states_general_fallback_from_accessors(
-    accessors: &[AggregateDirectColumnAccessor],
-    row_indices: Option<&[usize]>,
-    chunk_rows: usize,
-    allow_compact_grouped: bool,
-    context: Option<&NativeExecutionContext<'_>>,
-    scalar_states: Option<&mut SimpleAggregateStates>,
-    mut grouped_states: Option<&mut GroupedAggregateStates<'_>>,
-) -> Result<()> {
-    if let Some(states) = grouped_states.as_deref_mut()
-        && allow_compact_grouped
-    {
-        states.prepare_general_fallback_from_accessors()?;
-    }
-    let Some(states) = scalar_states else {
-        if let Some(grouped) = grouped_states {
-            grouped.update_general_fallback_from_accessors(
-                accessors,
-                row_indices,
-                chunk_rows,
-                allow_compact_grouped,
-                context,
-            )?;
-        }
-        return Ok(());
-    };
-    let Some(grouped) = grouped_states else {
-        return states.update_general_from_accessors(accessors, row_indices, chunk_rows, context);
-    };
-    // Grouped and scalar states rarely coexist; run scalar first then grouped so each keeps its hot loop.
-    states.update_general_from_accessors(accessors, row_indices, chunk_rows, context)?;
-    grouped.update_general_fallback_from_accessors(
-        accessors,
-        row_indices,
-        chunk_rows,
-        allow_compact_grouped,
-        context,
-    )
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 impl SimpleAggregateState {
     fn new(
         function: SimpleAggregateFunction,
@@ -35632,14 +34916,6 @@ fn deterministic_sample_score(seed: u64, row_index: usize) -> u64 {
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn annotate_simple_aggregate_rewrite_summary(
-    summary: &mut String,
-    rewrite: &AggregateEmbeddedDerivedRewrite,
-) -> Result<()> {
-    annotate_embedded_derived_column_rewrite_summary(summary, &rewrite.rewritten_columns)
 }
 
 #[cfg(feature = "vortex-local-primitives")]

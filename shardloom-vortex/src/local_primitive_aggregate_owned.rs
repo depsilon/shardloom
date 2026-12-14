@@ -77,8 +77,8 @@ impl AggregateOutput<'_> {
         dtype: &DType,
         session: &crate::resident_session::ResidentVortexSession,
     ) -> Result<Self> {
-        if admitted_key_kind(request, dtype, session).is_ok() {
-            return OwnedAggregateFinalizer::new(request, dtype, session)
+        if let Ok(key_kind) = admitted_key_kind(request, dtype, session) {
+            return OwnedAggregateFinalizer::from_key(request, key_kind, session)
                 .map(Box::new)
                 .map(Self::Direct);
         }
@@ -326,13 +326,25 @@ pub(super) struct OwnedAggregateFinalizer {
 }
 
 impl OwnedAggregateFinalizer {
-    #[cfg(unix)]
+    #[cfg(all(unix, test))]
     pub(super) fn new(
         request: &VortexQueryPrimitiveRequest,
         dtype: &DType,
         session: &crate::resident_session::ResidentVortexSession,
     ) -> Result<Self> {
-        let key_kind = admitted_key_kind(request, dtype, session)?;
+        Self::from_key(
+            request,
+            admitted_key_kind(request, dtype, session)?,
+            session,
+        )
+    }
+
+    #[cfg(unix)]
+    fn from_key(
+        request: &VortexQueryPrimitiveRequest,
+        key_kind: KeyKind,
+        session: &crate::resident_session::ResidentVortexSession,
+    ) -> Result<Self> {
         let aggregate = required_simple_aggregate(request)?;
         let limit = request
             .source_order_limit
@@ -600,10 +612,7 @@ fn admitted_key_kind(
         )?,
     )?;
     let count = count_star_admitted(request);
-    if !(count
-        || (workers::request_may_be_admitted(request)
-            && workers::request_schema_may_be_admitted(request, dtype, envelope)))
-    {
+    if !(count || workers::request_schema_may_be_admitted(request, dtype, envelope)) {
         return Err(failed(
             "requires one non-null identity key with integer COUNT(*)/COUNT DISTINCT or UTF8 COUNT(*), ordered by count descending and optional key ascending",
         ));

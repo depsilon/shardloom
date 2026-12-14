@@ -110,9 +110,8 @@ fn failed_compound_fixture_creation_preserves_the_existing_owner() {
 #[test]
 fn actual_compound_worker_admission_denial_restores_same_runtime_provider_drivers() {
     use super::super::{
-        aggregate_count_workers::ADMISSION_TEST_PRESSURE,
-        compound_count_workers::request_schema_may_be_admitted,
-        read_prepared_vortex_simple_aggregate_scan,
+        aggregate_count_workers::ADMISSION_TEST_PRESSURE, aggregate_lowering::AggregateLowering,
+        compound_count_roles, read_prepared_vortex_simple_aggregate_scan,
     };
     let fixture = Fixture::new();
     let query = fixture.query();
@@ -129,11 +128,20 @@ fn actual_compound_worker_admission_denial_restores_same_runtime_provider_driver
         policy.resource_envelope.memory_budget_bytes = 32 << 20;
         let resident = ResidentVortexSession::for_external_cpu_pool(32 << 20, parallelism).unwrap();
         let prepared = resident.prepare_file(&fixture.0).unwrap();
-        assert!(request_schema_may_be_admitted(
-            &query,
-            prepared.dtype(),
-            policy.resource_envelope()
-        ));
+        let envelope = policy.resource_envelope();
+        let lowering = AggregateLowering::new(&query, prepared.dtype(), envelope).unwrap();
+        let states = lowering
+            .worker_states(query.source_order_limit, envelope, false)
+            .unwrap();
+        assert!(
+            compound_count_roles::admit(
+                &states,
+                prepared.dtype(),
+                &lowering.plan.projected_columns
+            )
+            .is_some()
+        );
+        drop(states);
         assert_eq!(resident.snapshot().provider_background_workers, 0);
         // A successful call follows the failed admission too: no retained
         // driver guard or pressure state may leak into the next execution.

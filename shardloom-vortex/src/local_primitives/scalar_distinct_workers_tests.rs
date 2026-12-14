@@ -653,8 +653,14 @@ fn scalar_distinct_workers_filtered_numeric_and_provider_restore() {
     });
 
     assert!(request_may_be_admitted(&filtered));
-    assert!(request_schema_may_be_admitted(
+    let lowering = crate::local_primitives::aggregate_lowering::AggregateLowering::new(
         &filtered,
+        &dtype,
+        policy(2).resource_envelope(),
+    )
+    .unwrap();
+    assert!(schema_admitted(
+        &lowering.plan.projected_columns,
         &dtype,
         policy(2).resource_envelope()
     ));
@@ -672,8 +678,14 @@ fn scalar_distinct_workers_filtered_numeric_and_provider_restore() {
             "n".into(),
         )]),
     );
-    assert!(!request_schema_may_be_admitted(
+    let lowering = crate::local_primitives::aggregate_lowering::AggregateLowering::new(
         &binary_req,
+        &dtype,
+        policy(2).resource_envelope(),
+    )
+    .unwrap();
+    assert!(!schema_admitted(
+        &lowering.plan.projected_columns,
         &dtype,
         policy(2).resource_envelope()
     ));

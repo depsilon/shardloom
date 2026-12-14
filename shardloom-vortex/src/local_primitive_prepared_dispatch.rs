@@ -290,6 +290,36 @@ pub fn request_requires_relational(
     requires_relational_names(source, Some(names))
 }
 
+/// Resolve the caller's name before invoking an external loader. A source
+/// already owned by this session may still name a different file. Retain the
+/// exact alias as well as the open descriptor for later generation checks.
+pub(super) fn load_requested_file(
+    request: &VortexQueryPrimitiveRequest,
+    session: &ResidentVortexSession,
+    cancellation: &CancellationToken,
+    open_source: impl FnOnce(&std::path::Path) -> Result<PreparedVortexSource>,
+    error: fn(&str) -> ShardLoomError,
+) -> Result<PreparedVortexSource> {
+    cancellation.check()?;
+    let uri = request
+        .source_uri
+        .as_ref()
+        .ok_or_else(|| error("source URI is required"))?;
+    let path = super::local_vortex_path(uri, request.kind)?
+        .ok_or_else(|| error("requires one local Vortex file"))?;
+    let absolute = std::path::absolute(&path).map_err(super::vortex_error)?;
+    let source = open_source(&path)?;
+    if !source.retained_session().same_owner(session) {
+        return Err(error(
+            "retained source belongs to a different session owner",
+        ));
+    }
+    cancellation.check()?;
+    let source = source.bind_loaded_path(&absolute, cancellation)?;
+    cancellation.check()?;
+    Ok(source)
+}
+
 pub(super) fn bind_source(
     source: PreparedVortexSource,
     request: &VortexQueryPrimitiveRequest,

@@ -39,6 +39,14 @@ impl<'a> AggregateScanSource<'a> {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn held(file: &'a VortexFile, evidence: Option<&'a FileEvidence<'a>>) -> Self {
+        match evidence {
+            Some(evidence) => Self::ObservedFile(file, evidence),
+            None => Self::File(file),
+        }
+    }
+
     pub(super) fn row_count(self) -> u64 {
         match self {
             Self::File(file) => file.row_count(),
@@ -67,6 +75,55 @@ impl<'a> AggregateScanSource<'a> {
             .map_err(vortex_error)
     }
 
+    /// Reopen the same projection for exact verification. Retained keys
+    /// narrow the read only when the provider accepts the full conjunction.
+    /// The state still checks membership on every row it receives.
+    pub(super) fn rescan(
+        self,
+        session: &VortexSession,
+        plan: &'a super::LocalVortexScanPlan,
+        kind: VortexQueryPrimitiveKind,
+        concurrency: usize,
+        retained: Option<super::PredicateExpr>,
+    ) -> Result<Scan<'a>> {
+        let scan = self.scan(session).map_err(vortex_error)?;
+        let narrowed = retained.and_then(|keys| {
+            let key_expr = super::predicate_to_vortex_expr(&keys, self.dtype(), kind).ok()?;
+            let expr = match (&plan.pushdown_predicate, &plan.filter) {
+                (Some(original), Some(filter))
+                    if super::predicate_conjunct_cost_rank(&keys)
+                        < super::predicate_conjunct_cost_rank(original) =>
+                {
+                    vortex::expr::and(key_expr, filter.clone())
+                }
+                (_, Some(filter)) => vortex::expr::and(filter.clone(), key_expr),
+                (_, None) => key_expr,
+            };
+            self.bind(&expr).ok()
+        });
+        self.configure_scan(scan, plan, narrowed, concurrency)
+    }
+
+    pub(super) fn configure_scan(
+        self,
+        mut scan: Scan<'a>,
+        plan: &'a super::LocalVortexScanPlan,
+        selected: Option<BoundExpression>,
+        concurrency: usize,
+    ) -> Result<Scan<'a>> {
+        if let Some(filter) = selected {
+            scan = scan.with_filter(filter);
+        } else if let Some(filter) = &plan.filter {
+            scan = scan.with_filter(self.bind(filter)?);
+        }
+        if let Some(projection) = &plan.projection {
+            scan = scan.with_projection(self.bind(projection)?);
+        }
+        Ok(scan
+            .with_residual_evidence(plan.residual_predicate.as_ref())
+            .with_concurrency(concurrency))
+    }
+
     pub(super) fn scan_reusing_text(
         self,
         session: &VortexSession,
@@ -81,7 +138,7 @@ impl<'a> AggregateScanSource<'a> {
             Self::File(file) => super::text_scan_reuse::admit(
                 file,
                 &lowering.plan,
-                lowering.pushdown.as_ref(),
+                lowering.plan.pushdown_predicate.as_ref(),
                 memory,
                 cancellation,
             )?,
@@ -89,7 +146,7 @@ impl<'a> AggregateScanSource<'a> {
             Self::ObservedFile(file, _) => super::text_scan_reuse::admit(
                 file,
                 &lowering.plan,
-                lowering.pushdown.as_ref(),
+                lowering.plan.pushdown_predicate.as_ref(),
                 memory,
                 cancellation,
             )?,
@@ -126,6 +183,21 @@ impl<'a> AggregateScanSource<'a> {
             #[cfg(all(feature = "vortex-write", unix))]
             Self::Owned(_) => Ok(None),
         }
+    }
+
+    pub(super) fn plan_layout(
+        self,
+        kind: VortexQueryPrimitiveKind,
+        plan: &super::LocalVortexScanPlan,
+    ) -> Result<VortexLocalPrimitiveEmbeddedLayoutReport> {
+        let mut layout =
+            self.embedded_layout(kind, plan.filter.is_some(), plan.projection.is_some());
+        if let Some(filter) = &plan.filter
+            && let Some(excluded) = self.can_prune(filter, plan.pushdown_predicate.as_ref())?
+        {
+            layout.mark_pruning_consulted(excluded)?;
+        }
+        Ok(layout)
     }
 
     pub(super) fn embedded_layout(

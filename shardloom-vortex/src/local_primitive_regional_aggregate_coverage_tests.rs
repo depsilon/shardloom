@@ -145,11 +145,8 @@ fn regional_aggregate_cross_column_boundaries_only_merge_whole_zones() {
     );
     let request = request();
     let lowering = lowering(&request);
-    let mut states = SimpleAggregateStates::new(
-        &lowering.rewrite.aggregate,
-        &lowering.plan.projected_columns,
-    )
-    .unwrap();
+    let mut states =
+        SimpleAggregateStates::new(&lowering.aggregate, &lowering.plan.projected_columns).unwrap();
     let mut plan = plan(&memory, 10);
     complete(&columns, &lowering, &mut states, None, &mut plan).unwrap();
     assert_eq!(plan.regions, 1);
@@ -190,11 +187,8 @@ fn regional_aggregate_missing_measure_never_commits_half_of_a_region() {
     );
     let request = request();
     let lowering = lowering(&request);
-    let mut states = SimpleAggregateStates::new(
-        &lowering.rewrite.aggregate,
-        &lowering.plan.projected_columns,
-    )
-    .unwrap();
+    let mut states =
+        SimpleAggregateStates::new(&lowering.aggregate, &lowering.plan.projected_columns).unwrap();
     let mut plan = plan(&memory, 8);
     complete(&columns, &lowering, &mut states, None, &mut plan).unwrap();
     assert_eq!(plan.metadata_rows, 4);
@@ -330,11 +324,8 @@ fn regional_aggregate_cancellation_and_bad_coverage_preserve_original_states() {
     );
     let request = request();
     let lowering = lowering(&request);
-    let mut states = SimpleAggregateStates::new(
-        &lowering.rewrite.aggregate,
-        &lowering.plan.projected_columns,
-    )
-    .unwrap();
+    let mut states =
+        SimpleAggregateStates::new(&lowering.aggregate, &lowering.plan.projected_columns).unwrap();
     let before = states.result_summary(&[]).unwrap();
     let mut bad = plan(&memory, 5);
     assert!(complete(&columns, &lowering, &mut states, None, &mut bad).is_err());

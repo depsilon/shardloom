@@ -351,11 +351,9 @@ fn regional_aggregate_native_optional_budget_refusal_does_not_mutate_states() {
             let lowering =
                 AggregateLowering::new(&request, file.dtype(), policy().resource_envelope())
                     .unwrap();
-            let mut states = SimpleAggregateStates::new(
-                &lowering.rewrite.aggregate,
-                &lowering.plan.projected_columns,
-            )
-            .unwrap();
+            let mut states =
+                SimpleAggregateStates::new(&lowering.aggregate, &lowering.plan.projected_columns)
+                    .unwrap();
             let before = states.result_summary(&[]).unwrap();
             let available = session.memory().snapshot().limit_bytes
                 - session.memory().snapshot().reserved_bytes;
@@ -478,7 +476,7 @@ fn regional_aggregate_native_unsupported_measure_and_group_shapes_decline_before
                     AggregateLowering::new(&request, file.dtype(), policy().resource_envelope())
                         .unwrap();
                 let mut states = SimpleAggregateStates::new(
-                    &lowering.rewrite.aggregate,
+                    &lowering.aggregate,
                     &lowering.plan.projected_columns,
                 )
                 .unwrap();

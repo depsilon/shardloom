@@ -486,6 +486,53 @@ admit all 85 selected rows. The star query still evaluates the computed
 predicate before any probe exclusion and requires direct aggregation
 in both orders.
 
+### One file binding through aggregate execution
+
+An admitted file request carries the ordered projection, typed predicate and
+embedded column rewrites through worker selection, file reads, replay and
+typed result construction. An ordinary call borrows this
+[binding](../../shardloom-vortex/src/local_primitive_prepared_aggregate.rs)
+for one execution. A retained call can use it again for the same generation.
+Each execution creates its own state. A pressure retry starts with fresh
+state and retains evidence of earlier reads. Explicit spill consumes one
+pass and cannot replay partial writes.
+
+[Request validation](../../shardloom-vortex/src/local_primitives/request_shape.rs)
+borrows the original fields. Grouping, expression arguments, measures,
+filter inputs and ordering still determine the first occurrence of each
+name. Count and aggregate preparation reject extra operation payloads
+before opening a file. Spill continues to require explicit policy, bounded
+output and an empty diagnostic list. A caller-supplied loader has to return
+the [requested file](../../shardloom-vortex/src/local_primitive_prepared_dispatch.rs)
+in the same session. The binding retains the requested alias so a changed
+symlink invalidates that use of the handle.
+
+These debug controls measure separate operations. The earlier counts were
+observed before each change on the same fixtures. They cover the indicated
+input and consumers only.
+
+| Control | Work counted | Earlier | Current |
+| --- | --- | ---: | ---: |
+| [Three aggregate and two unary preparations](../../shardloom-vortex/src/local_primitive_prepared_aggregate_tests.rs) | Declaration checks | 12 | 5 |
+| [Three occurrences of one file](../../shardloom-vortex/src/local_primitive_aggregate_resource_tests.rs) | Field bindings / accessor batches | 4 / 6 | 1 / 3 |
+| [Transformed scalar measure](../../shardloom-vortex/src/local_primitive_aggregate_resource_tests.rs) | Accessor batches for one chunk | 2 | 1 |
+| [Three typed distinct outputs](../../shardloom-vortex/src/local_primitive_aggregate_owned_tests.rs) | Aggregate input rewrites | 7 | 1 |
+| [Two exact distinct spill executions](../../shardloom-vortex/src/local_primitives/exact_distinct_spill_public_tests.rs) | Input rewrites / field bindings | 6 / 3 | 1 / 1 |
+| [Weighted count with cancellation renewal](../../shardloom-vortex/src/local_primitives/weighted_count_spill_query_tests.rs) | Field bindings | 4 | 1 |
+
+A partition with the first physical schema borrows its scan plan. Other
+schemas must bind the required fields and literals again, even before
+footer completion or exclusion. Every occurrence still contributes rows.
+If an encoded update declines, the general update receives the same
+[accessors](../../shardloom-vortex/src/local_primitives/aggregate_chunk.rs).
+Both spill tests also cancel after finalization, verify cleanup, renew the
+token, and check an independently computed result with one held source
+open. Their certificates record the actual provider projection, pushed
+predicate, delivered rows and pruning checks.
+
+These controls do not measure a speedup. The December 14 comparison
+predates the changes.
+
 ### Carrying key selections into the Parquet payload
 
 [One selected-chunk reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)

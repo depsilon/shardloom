@@ -9,7 +9,6 @@ use super::{
     VortexLocalPrimitiveExecutionReport, VortexLocalPrimitivePhysicalPolicyReport,
     VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest, attach_predicate_to_scan_plan,
     count_where_report, local_primitive_native_io_certificate, local_vortex_path, prepared_scan,
-    project_count_where_predicate_columns,
 };
 use crate::resident_session::{
     NativeExecutionContext, PreparedVortexSource, ResidentSessionSnapshot, ResidentVortexSession,
@@ -261,13 +260,7 @@ pub(super) fn validate_request(
     request: &VortexQueryPrimitiveRequest,
 ) -> Result<(&shardloom_core::DatasetUri, &shardloom_core::PredicateExpr)> {
     if request.kind != VortexQueryPrimitiveKind::CountWhere
-        || request.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic.severity,
-                shardloom_core::DiagnosticSeverity::Error
-                    | shardloom_core::DiagnosticSeverity::Fatal
-            ) || diagnostic.fallback.attempted
-        })
+        || !request.diagnostics_allow_execution()
     {
         return Err(failed(
             "only admitted filtered-count requests are supported",
@@ -281,9 +274,7 @@ pub(super) fn validate_request(
         .predicate
         .as_ref()
         .ok_or_else(|| failed("predicate is required"))?;
-    let mut canonical = VortexQueryPrimitiveRequest::count_where(uri.clone(), predicate.clone());
-    canonical.diagnostics.clone_from(&request.diagnostics);
-    if &canonical != request {
+    if super::request_shape::reduction_projection(request).is_none() {
         return Err(failed(
             "filtered count does not admit projection, limit, or other operation payloads",
         ));
@@ -309,9 +300,7 @@ fn prepare_count_where(
     };
     cancellation.check()?;
     let mut plan = LocalVortexScanPlan::passthrough();
-    let planned_predicate =
-        attach_predicate_to_scan_plan(&mut plan, predicate, source.dtype(), request.kind)?;
-    project_count_where_predicate_columns(&mut plan, &planned_predicate, source.dtype());
+    attach_predicate_to_scan_plan(&mut plan, predicate, source.dtype(), request.kind)?;
     let (policy, physical_policy) = policy.with_physical_policy_for_request(request);
     Ok(PreparedVortexCountWhere {
         request: request.clone(),

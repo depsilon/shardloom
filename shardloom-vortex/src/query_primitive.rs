@@ -1379,42 +1379,43 @@ impl VortexSimpleAggregateRequest {
 
     #[must_use]
     pub fn projected_columns(&self) -> Vec<ColumnRef> {
-        let mut out = Vec::new();
-        for column in &self.group_by {
-            if !out
-                .iter()
-                .any(|existing: &ColumnRef| existing.as_str() == column.as_str())
-            {
-                out.push(column.clone());
-            }
-        }
-        for expression in &self.group_expressions {
-            if !out
-                .iter()
-                .any(|existing: &ColumnRef| existing.as_str() == expression.column.as_str())
-            {
-                out.push(expression.column.clone());
-            }
-            for column in &expression.extra_columns {
-                if !out
-                    .iter()
-                    .any(|existing: &ColumnRef| existing.as_str() == column.as_str())
-                {
-                    out.push(column.clone());
+        self.projected_inputs().cloned().collect()
+    }
+
+    /// Physical inputs in first-use order. Consumers that validate an existing
+    /// projection can borrow names even for a filtered or ordered aggregate.
+    pub(crate) fn projected_inputs(&self) -> impl Iterator<Item = &ColumnRef> {
+        let groups = self
+            .group_expressions
+            .iter()
+            .flat_map(|expr| std::iter::once(&expr.column).chain(&expr.extra_columns));
+        let measures = self
+            .measures
+            .iter()
+            .flat_map(VortexSimpleAggregateMeasure::input_columns);
+        // A few fields need no allocation for membership. Once wider, only
+        // consult the set. Its iteration order never determines the projection.
+        let mut first = [None; 8];
+        let mut count = 0;
+        let mut wide = rustc_hash::FxHashSet::default();
+        self.group_by
+            .iter()
+            .chain(groups)
+            .chain(measures)
+            .filter(move |&column| {
+                if count < first.len() {
+                    if first[..count].contains(&Some(column)) {
+                        return false;
+                    }
+                    first[count] = Some(column);
+                    count += 1;
+                    return true;
                 }
-            }
-        }
-        for measure in &self.measures {
-            for column in measure.input_columns() {
-                if !out
-                    .iter()
-                    .any(|existing: &ColumnRef| existing.as_str() == column.as_str())
-                {
-                    out.push(column.clone());
+                if wide.is_empty() {
+                    wide.extend(first.into_iter().flatten());
                 }
-            }
-        }
-        out
+                wide.insert(column)
+            })
     }
 
     #[must_use]
@@ -1579,6 +1580,17 @@ pub struct VortexQueryPrimitiveRequest {
     pub diagnostics: Vec<Diagnostic>,
 }
 impl VortexQueryPrimitiveRequest {
+    /// The same admission rule applies during planning, native execution and
+    /// certificate validation. Effectful operations can impose stricter rules.
+    pub(crate) fn diagnostics_allow_execution(&self) -> bool {
+        self.diagnostics.iter().all(|diagnostic| {
+            !matches!(
+                diagnostic.severity,
+                DiagnosticSeverity::Error | DiagnosticSeverity::Fatal
+            ) && !diagnostic.fallback.attempted
+        })
+    }
+
     /// Whole-relation selectors bind once to the fields of the previous stage.
     /// A projected list or a file primitive still names literal columns.
     #[must_use]

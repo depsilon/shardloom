@@ -10,9 +10,7 @@ use super::{
     VortexLocalPrimitiveResourceEnvelope, VortexQueryPrimitiveRequest,
     aggregate_chunk_jobs::{AggregateChunkJobs, ChunkWorkerContext, SubmitOutcome},
     aggregate_direct_column_accessors_from_chunk, aggregate_group_column_stat_value_for_direct_row,
-    native_numeric_execution_ctx, required_simple_aggregate,
-    rewrite_simple_aggregate_for_embedded_derived_columns, split_predicate_for_vortex_pushdown,
-    usize_to_u64, vortex_error,
+    native_numeric_execution_ctx, required_simple_aggregate, usize_to_u64, vortex_error,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use shardloom_core::{Result, ShardLoomError, StatValue};
@@ -98,41 +96,16 @@ pub(super) fn request_may_be_admitted(
     !aggregate.group_by.is_empty() || !aggregate.group_expressions.is_empty()
 }
 
-pub(super) fn request_schema_may_be_admitted(
-    request: &VortexQueryPrimitiveRequest,
+pub(super) fn schema_admitted(
+    lowering: &super::aggregate_lowering::AggregateLowering,
     dtype: &DType,
-    envelope: VortexLocalPrimitiveResourceEnvelope,
 ) -> bool {
-    if !request_may_be_admitted(request, envelope) {
-        return false;
-    }
-    let Ok(aggregate) = required_simple_aggregate(request) else {
-        return false;
-    };
-    let Ok(aggregate_plan) = rewrite_simple_aggregate_for_embedded_derived_columns(
-        dtype,
-        aggregate,
-        request.predicate.as_ref(),
-    ) else {
-        return false;
-    };
-    let residual = aggregate_plan
-        .predicate
-        .as_ref()
-        .and_then(|predicate| split_predicate_for_vortex_pushdown(predicate, request.kind).1);
-    if residual.is_some() {
-        return false;
-    }
     let DType::Struct(fields, _) = dtype else {
         return false;
     };
-    let aggregate = &aggregate_plan.aggregate;
-    let projected = aggregate.projected_columns();
-    let projected_names = projected
-        .iter()
-        .map(|column| column.as_str().to_owned())
-        .collect::<Vec<_>>();
-    for column in &projected_names {
+    let aggregate = &lowering.aggregate;
+    let projected_names = &lowering.plan.projected_columns;
+    for column in projected_names {
         let Some(field_dtype) = fields.field(column.as_str()) else {
             return false;
         };
@@ -145,7 +118,7 @@ pub(super) fn request_schema_may_be_admitted(
             return false;
         }
     }
-    if SimpleAggregateStates::new(aggregate, &projected_names).is_err() {
+    if SimpleAggregateStates::new(aggregate, projected_names).is_err() {
         return false;
     }
     for measure in &aggregate.measures {
