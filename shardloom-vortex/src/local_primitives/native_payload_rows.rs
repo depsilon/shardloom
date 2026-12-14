@@ -1,8 +1,8 @@
 //! Ordered row coordinates shared by payload, numeric and dictionary gathers.
 
 use super::{
-    ArrayRef, DType, HostAllocatorRef, NativeExecutionContext, NativeNumericOwner, Nullability,
-    PType, ReservedVec, Result, Value, check, failed, result_batch, vortex_error,
+    ArrayRef, DType, HostAllocatorRef, NativeExecutionContext, NativeNumericOwner, PType,
+    ReservedVec, Result, check, failed, vortex_error,
 };
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
@@ -33,6 +33,25 @@ pub(in crate::local_primitives) fn primitive_leaf(mut array: &ArrayRef) -> Optio
         Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => Some(array),
         Validity::Array(mask) if mask.is::<Bool>() && mask.is_host() => Some(array),
         Validity::Array(_) => None,
+    }
+}
+
+/// Only a directly readable unsigned coordinate leaf can be dispatched to
+/// the typed gather. Keep deferred, encoded and signed inputs on their
+/// original evaluation boundary.
+pub(in crate::local_primitives) fn index_leaf(array: &ArrayRef) -> Option<&ArrayRef> {
+    if matches!(array.dtype(), DType::Primitive(PType::U16 | PType::U64, _)) {
+        primitive_leaf(array)
+    } else {
+        None
+    }
+}
+
+fn position(owner: &NativeNumericOwner, row: usize) -> u64 {
+    match owner.ptype() {
+        PType::U16 => u64::from(owner.primitive().as_slice::<u16>()[row]),
+        PType::U64 => owner.primitive().as_slice::<u64>()[row],
+        _ => unreachable!("admitted unsigned coordinate leaf"),
     }
 }
 
@@ -72,12 +91,10 @@ impl Positions {
         let Some(indices) = indices else {
             return Ok(Self::All(source_len));
         };
-        if matches!(indices.dtype(), DType::Primitive(PType::U64, _))
-            && let Some(array) = primitive_leaf(indices)
-        {
+        if let Some(array) = index_leaf(indices) {
             return Self::host(array, source_len, nullable, BOUNDS, context);
         }
-        // Preserve evaluation order for encoded, deferred and narrower indices.
+        // Preserve evaluation order for deferred indices and other widths.
         let mut execution = context.native_session().create_execution_ctx();
         let mut rows = ReservedVec::new(context.memory())?;
         rows.reserve(indices.len())?;
@@ -117,9 +134,10 @@ impl Positions {
             &mut context.native_session().create_execution_ctx(),
         )?;
         let mut identity = owner.len() == source_len;
-        for (row, &position) in owner.primitive().as_slice::<u64>().iter().enumerate() {
+        for row in 0..owner.len() {
             check(row, context)?;
             if owner.validity().value(row) {
+                let position = position(&owner, row);
                 if usize::try_from(position).map_or(true, |position| position >= source_len) {
                     return Err(failed(bounds));
                 }
@@ -177,10 +195,10 @@ impl Rows<'_> {
         match self {
             Self::All(_) => Some(row),
             Self::Missing(_) => None,
-            Self::Native(owner) => owner.validity().value(row).then(|| {
-                usize::try_from(owner.primitive().as_slice::<u64>()[row])
-                    .expect("checked coordinate")
-            }),
+            Self::Native(owner) => owner
+                .validity()
+                .value(row)
+                .then(|| usize::try_from(position(owner, row)).expect("checked coordinate")),
             Self::Indexed(rows) => rows[row],
         }
     }
@@ -230,19 +248,14 @@ impl Rows<'_> {
                 .take(owner.primitive().clone().into_array())
                 .map_err(vortex_error);
         }
-        let indices = result_batch::build_column(
-            &DType::Primitive(PType::U64, Nullability::from(!self.all_present())),
+        let indices = crate::local_primitives::native_relational_batch::take_indices_in(
+            source.len(),
             self.len(),
+            !self.all_present(),
+            context,
             allocator,
-            |row| {
-                check(row, context)?;
-                Ok(self.at(row).map_or(Value::Null, |i| Value::UInt(i as u64)))
-            },
+            |row| Ok(self.at(row)),
         )?;
-        #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.take_index_bytes += (self.len() * std::mem::size_of::<u64>()) as u64;
-        });
         source.take(indices).map_err(vortex_error)
     }
 }

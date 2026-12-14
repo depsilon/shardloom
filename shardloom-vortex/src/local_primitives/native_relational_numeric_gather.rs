@@ -3,7 +3,7 @@
 use crate::local_primitives::{
     native_capacity::ReservedVec,
     native_numeric_owner::NativeNumericOwner,
-    native_payload::{Positions, Rows, primitive_leaf},
+    native_payload::{Positions, Rows, index_leaf, primitive_leaf},
     result_batch,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -34,13 +34,12 @@ pub(super) fn try_copy<'a>(
         return Ok(None);
     };
     let indices = match indices.into() {
-        Some(array) if matches!(array.dtype(), DType::Primitive(PType::U64, _)) => {
-            let Some(leaf) = primitive_leaf(array) else {
+        Some(array) => {
+            let Some(leaf) = index_leaf(array) else {
                 return Ok(None);
             };
             Some(leaf)
         }
-        Some(_) => return Ok(None),
         None => None,
     };
     if array.dtype().as_nonnullable() != dtype.as_nonnullable()

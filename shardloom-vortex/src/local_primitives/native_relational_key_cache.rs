@@ -11,7 +11,53 @@ const MAX_SLOTS: usize = 16_384;
 #[path = "native_relational_key_cache_inline.rs"]
 mod inline;
 
-/// Both cache forms publish only identities proved by the ordinary row index.
+// Optional lookup state leaves room for the exact index and its output.
+pub(super) fn has_headroom(memory: &LiveMemoryPool, required: u64) -> bool {
+    let budget = memory.snapshot();
+    required <= budget.limit_bytes.saturating_sub(budget.reserved_bytes) / 16
+}
+
+/// Borrow resident identities or unpack one-byte positions for this batch.
+/// Do not read dictionary values or validate later rows to enable reuse.
+pub(in crate::local_primitives) struct BatchIdentities(ReservedVec<KeyColumn>);
+
+impl BatchIdentities {
+    pub(in crate::local_primitives) fn bind(
+        columns: &[vortex::array::ArrayRef],
+        projection: &[usize],
+        rows: usize,
+        context: &crate::resident_session::NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        let memory = context.memory();
+        if !inline::candidate(rows, projection.len())
+            || !has_headroom(memory, bytes::<KeyColumn>(projection.len())?)
+        {
+            return Ok(None);
+        }
+        let Some(mut keys) = ReservedVec::try_with_capacity(memory, projection.len())? else {
+            return Ok(None);
+        };
+        for &index in projection {
+            let Some(array) = columns.get(index).filter(|array| array.len() == rows) else {
+                return Ok(None);
+            };
+            let Some(key) = KeyColumn::try_identity(array, context)? else {
+                return Ok(None);
+            };
+            keys.values.push(key);
+        }
+        Ok(Some(Self(keys)))
+    }
+
+    pub(in crate::local_primitives) fn cache(
+        &self,
+        context: &crate::resident_session::NativeExecutionContext<'_>,
+    ) -> Result<Option<KeyLookupCache<'_>>> {
+        KeyLookupCache::for_columns(&self.0.values, context.memory(), context.cancellation())
+    }
+}
+
+/// Both cache forms publish only identities proved by the owning exact index.
 pub(in crate::local_primitives) enum KeyLookupCache<'a> {
     Directory(Directory<'a>),
     Inline(inline::Cache<'a>),
@@ -127,12 +173,12 @@ impl<'a> Directory<'a> {
         // ReservedVec's initial allocation has at least eight slots. Keep the
         // optional directory small relative to remaining operator/output room.
         let required = bytes::<usize>(slots.max(8))?;
-        let snapshot = memory.snapshot();
-        if required > snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes) / 16 {
+        if !has_headroom(memory, required) {
             return Ok(None);
         }
-        let mut groups = ReservedVec::new(memory)?;
-        groups.reserve(slots)?;
+        let Some(mut groups) = ReservedVec::try_with_capacity(memory, slots.max(8))? else {
+            return Ok(None);
+        };
         groups.values.resize(slots, EMPTY);
         cancellation.check()?;
         #[cfg(all(test, debug_assertions))]

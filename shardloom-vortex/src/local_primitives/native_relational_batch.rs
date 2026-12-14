@@ -634,34 +634,95 @@ impl Table {
     }
 }
 
-/// Build a native take only for an explicit row map. A range comes into
-/// the copier as an already bounded Vortex array.
-pub(super) fn row_indices(
-    rows: &[usize],
-    context: &NativeExecutionContext<'_>,
-) -> Result<ArrayRef> {
-    index_array(rows.len(), false, context, |row| {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        Ok(Some(rows[row]))
-    })
+/// The whole source extent bounds a position. Output cardinality alone
+/// cannot prove that an address fits. Semantic ordinal fields stay U64.
+pub(super) fn index_type(source_len: usize) -> PType {
+    if source_len <= usize::from(u16::MAX) + 1 {
+        PType::U16
+    } else {
+        PType::U64
+    }
 }
 
+pub(crate) fn take_indices(
+    source_len: usize,
+    rows: usize,
+    nullable: bool,
+    context: &NativeExecutionContext<'_>,
+    value: impl FnMut(usize) -> Result<Option<usize>>,
+) -> Result<ArrayRef> {
+    take_indices_in(
+        source_len,
+        rows,
+        nullable,
+        context,
+        &context.native_session().host_allocator(),
+        value,
+    )
+}
+
+/// Nested copies use the same coordinate validation under their own allocator.
+pub(super) fn take_indices_in(
+    source_len: usize,
+    rows: usize,
+    nullable: bool,
+    context: &NativeExecutionContext<'_>,
+    allocator: &vortex::array::memory::HostAllocatorRef,
+    mut value: impl FnMut(usize) -> Result<Option<usize>>,
+) -> Result<ArrayRef> {
+    context.check_cancelled()?;
+    index_column(
+        index_type(source_len),
+        rows,
+        nullable,
+        context,
+        allocator,
+        |row| {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let coordinate = value(row)?;
+            if coordinate.is_some_and(|c| c >= source_len) {
+                return Err(failed("gather index exceeds native input"));
+            }
+            Ok(coordinate)
+        },
+    )
+}
+
+/// Ordinal values and list offsets are part of the logical output.
 pub(crate) fn index_array(
     rows: usize,
     nullable: bool,
     context: &NativeExecutionContext<'_>,
+    value: impl FnMut(usize) -> Result<Option<usize>>,
+) -> Result<ArrayRef> {
+    index_column(
+        PType::U64,
+        rows,
+        nullable,
+        context,
+        &context.native_session().host_allocator(),
+        value,
+    )
+}
+
+fn index_column(
+    ptype: PType,
+    rows: usize,
+    nullable: bool,
+    context: &NativeExecutionContext<'_>,
+    allocator: &vortex::array::memory::HostAllocatorRef,
     mut value: impl FnMut(usize) -> Result<Option<usize>>,
 ) -> Result<ArrayRef> {
     #[cfg(all(test, debug_assertions))]
     super::native_relational_observation::record(|counts| {
         counts.take_index_bytes = counts
             .take_index_bytes
-            .saturating_add((rows as u64).saturating_mul(std::mem::size_of::<u64>() as u64));
+            .saturating_add((rows as u64).saturating_mul(ptype.byte_width() as u64));
     });
     let dtype = DType::Primitive(
-        PType::U64,
+        ptype,
         if nullable {
             Nullability::Nullable
         } else {
@@ -671,7 +732,7 @@ pub(crate) fn index_array(
     result_batch::build_column_with_float_policy(
         &dtype,
         rows,
-        &context.native_session().host_allocator(),
+        allocator,
         context.float_policy(),
         |row| {
             Ok(match value(row)? {
@@ -842,6 +903,35 @@ pub(super) fn promote_float16(
     Ok(output)
 }
 
+/// A selection from an explicit permutation can still be consecutive in
+/// one output batch. Check every position: equal endpoints and cardinality
+/// alone do not exclude interior duplicates, missing rows or reordering.
+pub(super) fn consecutive_start(
+    count: usize,
+    context: &NativeExecutionContext<'_>,
+    at: impl Fn(usize) -> Option<usize>,
+) -> Result<Option<usize>> {
+    context.check_cancelled()?;
+    if count == 0 {
+        return Ok(Some(0));
+    }
+    let Some(first) = at(0) else {
+        return Ok(None);
+    };
+    for row in 1..count {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        let Some(expected) = first.checked_add(row) else {
+            return Ok(None);
+        };
+        if at(row) != Some(expected) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(first))
+}
+
 /// Masks select unique rows in source order. Only matching endpoints and
 /// cardinality prove a single nonempty run. Neither a bare count nor an
 /// arbitrary gather has this property.
@@ -894,8 +984,13 @@ pub(super) fn take_batch_with_policy(
     policy: native_payload::CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let indices = row_indices(rows, context)?;
-    copy_batch(array, fields, Some(&indices), policy, &[], context)
+    let selection = super::native_local_selection::Take::bind(
+        array.len(),
+        super::native_relational_order::Rows::Positions(rows),
+        context,
+    )?;
+    let (array, indices) = selection.parts(array, context)?;
+    copy_batch(&array, fields, indices, policy, &[], context)
 }
 
 /// A full input or an already bounded native slice needs no row index.

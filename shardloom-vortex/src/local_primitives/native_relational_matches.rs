@@ -4,9 +4,11 @@
 use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
+    native_local_selection::Take,
     native_payload,
-    native_relational_batch::{Batch, failed, row_indices},
+    native_relational_batch::{Batch, failed},
     native_relational_keys::{KeyColumn, KeyLookupCache},
+    native_relational_order::Rows as Positions,
     native_relational_rows::Rows,
     result_batch, vortex_error,
 };
@@ -88,45 +90,25 @@ impl Frame {
     }
 }
 
-/// A single native index per source and flush, shared by all deferred
-/// columns. A verified identity can pass the complete value domain through.
-struct Selections(ReservedVec<(usize, Option<ArrayRef>)>);
+/// One checked source interval or gather per flush, shared by all deferred
+/// columns. Equal cardinality alone cannot establish identity.
+struct Selections(ReservedVec<(usize, Take)>);
 
 impl Selections {
-    fn indices(
+    fn bind(
         &mut self,
         source: usize,
         source_len: usize,
         frame: &Frame,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<&ArrayRef>> {
-        let slot = self.0.values.iter().position(|(index, _)| *index == source);
-        let index = if let Some(index) = slot {
-            index
-        } else {
-            let rows = frame.source_rows(source)?;
-            let mut identity = rows.len() == source_len;
-            if identity {
-                for (position, &row) in rows.iter().enumerate() {
-                    if position.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    if row != position {
-                        identity = false;
-                        break;
-                    }
-                }
-            }
-            let indices = if identity {
-                None
-            } else {
-                Some(row_indices(rows, context)?)
-            };
-            let index = self.0.values.len();
-            self.0.push((source, indices))?;
-            index
-        };
-        Ok(self.0.values[index].1.as_ref())
+    ) -> Result<&Take> {
+        if let Some(i) = self.0.values.iter().position(|(index, _)| *index == source) {
+            return Ok(&self.0.values[i].1);
+        }
+        let indices = frame.source_rows(source)?;
+        let selection = Take::bind(source_len, Positions::Positions(indices), context)?;
+        self.0.push((source, selection))?;
+        Ok(&self.0.values.last().expect("published match selection").1)
     }
 }
 
@@ -234,14 +216,14 @@ impl<'a> Input<'a> {
         for &origin in columns {
             context.check_cancelled()?;
             let selected = if let Some(array) = self.column(origin)?.selected() {
-                let indices =
-                    selections.indices(origin.source, array.len(), self.frame, context)?;
+                let batch = selections.bind(origin.source, array.len(), self.frame, context)?;
+                let (array, indices) = batch.parts(array, context)?;
                 if !self.keys.contains(&origin) && !measures.contains(&Some(origin)) {
-                    native_payload::validate_selection(array, indices, array.dtype(), context)?;
+                    native_payload::validate_selection(&array, indices, array.dtype(), context)?;
                     continue;
                 }
                 if !self.selected.values.iter().any(|(key, _)| *key == origin) {
-                    let values = selected_values(array, indices, context)?;
+                    let values = selected_values(&array, indices, context)?;
                     self.selected.push((origin, values))?;
                 }
                 Some(self.resolved(origin)?)
@@ -363,7 +345,7 @@ impl Rows for Input<'_> {
     fn gather(
         &self,
         fields: &[(String, DType)],
-        rows: &[usize],
+        rows: Positions<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         if fields.len() != self.keys.len() {
@@ -381,7 +363,7 @@ impl Rows for Input<'_> {
                     &context.native_session().host_allocator(),
                     context.float_policy(),
                     |position| {
-                        let (key, row) = self.key(origin, rows[position])?;
+                        let (key, row) = self.key(origin, rows.at(position))?;
                         key.borrowed_value(row)
                     },
                 )?);

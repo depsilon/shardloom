@@ -82,6 +82,34 @@ fn resident_leaf(array: &ArrayRef) -> Option<(ArrayRef, Range<usize>)> {
 }
 
 impl KeyColumn {
+    /// Equal positions in one immutable dictionary always name equal values.
+    /// The caller still needs its own exact equality on every new position:
+    /// different positions (including null codes and null values) can alias.
+    pub(super) fn try_identity(
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        context.check_cancelled()?;
+        if !(array.dtype().is_int()
+            || matches!(
+                array.dtype(),
+                DType::Null | DType::Bool(_) | DType::Utf8(_) | DType::Binary(_)
+            ))
+        {
+            return Ok(None);
+        }
+        if let Some((leaf, range)) = resident_leaf(array)
+            && let Some(dictionary) = leaf.as_opt::<Dict>()
+        {
+            if !dictionary.codes().dtype().is_int() {
+                return Ok(None);
+            }
+            let codes = dictionary.codes().slice(range).map_err(vortex_error)?;
+            return compact_identity(&codes, context);
+        }
+        compact_identity(array, context)
+    }
+
     /// This admission performs no value scan, dictionary-code scan, decode or
     /// deferred provider evaluation. A NULL parent cannot be silently ignored:
     /// callers pass the logical field, including its mask, to this method.
@@ -287,4 +315,80 @@ fn variable_domain(
         context.memory(),
     )?
     .map(|values| (values, valid)))
+}
+
+/// Keep only the narrow code, never a canonical integer column or expanded
+/// dictionary values. Equal codes identify equal values within this batch.
+/// The Vortex iterator accounts for a sliced first block and a short tail.
+fn compact_identity(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<KeyColumn>> {
+    use super::super::native_bitpacked;
+    use crate::owned_buffers::{ReservedHostAllocator, allocation_capacity};
+    use vortex::{
+        array::{arrays::PrimitiveArray, match_each_integer_ptype},
+        buffer::Alignment,
+        encodings::fastlanes::BitPacked,
+    };
+    let Some((leaf, range)) = resident_leaf(array) else {
+        return Ok(None);
+    };
+    let Some(bits) = leaf.as_opt::<BitPacked>() else {
+        return KeyColumn::try_borrow(array, context);
+    };
+    if !matches!(native_bitpacked::global_width(&bits), Some(1..=8))
+        || !resident_validity(&leaf.validity().map_err(vortex_error)?)
+    {
+        return Ok(None);
+    }
+    let alignment = Alignment::none();
+    let size = allocation_capacity(array.len(), alignment).map_err(vortex_error)?;
+    if !super::cache::has_headroom(context.memory(), size) {
+        return Ok(None);
+    }
+    let Some(selected) = <BitPacked as SliceReduce>::slice(bits, range).map_err(vortex_error)?
+    else {
+        return Ok(None);
+    };
+    let Some(packed) = selected.as_opt::<BitPacked>() else {
+        return Ok(None);
+    };
+    let Some(mut buffer) = ReservedHostAllocator::new(context.memory().clone())
+        .try_allocate(array.len(), alignment)
+        .map_err(vortex_error)?
+    else {
+        return Ok(None);
+    };
+    let mut cursor = 0_usize;
+    match_each_integer_ptype!(selected.dtype().as_ptype(), |T| {
+        native_bitpacked::visit::<T>(&packed, |chunk| {
+            context.check_cancelled()?;
+            let end = cursor
+                .checked_add(chunk.len())
+                .ok_or_else(|| failed("packed identity extent overflow"))?;
+            let target = buffer
+                .as_mut_slice()
+                .get_mut(cursor..end)
+                .ok_or_else(|| failed("packed identity exceeds its source"))?;
+            for (out, &value) in target.iter_mut().zip(chunk) {
+                // The width proof admits one byte, including signed i8 bits.
+                *out = value.to_le_bytes()[0];
+            }
+            cursor = end;
+            Ok(())
+        })
+    })?;
+    if cursor != array.len() {
+        return Err(failed("packed identity length changed"));
+    }
+    let primitive =
+        PrimitiveArray::new(buffer.freeze(), selected.validity().map_err(vortex_error)?);
+    Ok(Some(KeyColumn::Numeric(
+        NativeNumericOwner::new_with_float_policy(
+            primitive,
+            &mut context.native_session().create_execution_ctx(),
+            context.float_policy(),
+        )?,
+    )))
 }

@@ -16,12 +16,13 @@ use super::{
     ResidentVortexSession, Result, SourceFilterSatisfaction, SourceGroup, failed,
     parquet_decoder::{Decoder, Read},
     predicate_columns,
+    selection::{GroupRows, GroupSelection},
     source::PhysicalParquetFile,
 };
 use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
-        native_relational_batch::{index_array, take_column},
+        native_relational_batch::{mask_run, take_column, take_indices},
         native_relational_probe_filter::{ProbeRuntimeFilter, ProbeSelection, apply_bloom_mask},
         predicate_to_vortex_expr,
     },
@@ -30,7 +31,7 @@ use crate::{
 };
 use arrow_schema::DataType;
 use shardloom_core::{FloatPolicy, PredicateExpr};
-use std::{collections::BTreeSet, ops::Range};
+use std::collections::BTreeSet;
 use vortex::{
     array::{
         ArrayRef, VortexSessionExecute as _,
@@ -58,8 +59,7 @@ pub(super) struct EarlyFilterPlan {
 
 pub(super) struct Stage1Result {
     pub(super) payload_indices: Vec<usize>,
-    pub(super) survivors: u64,
-    pub(super) surviving_ranges: super::GroupRanges,
+    pub(super) positions: GroupSelection,
     pub(super) staged: StagedKeyStream,
 }
 
@@ -345,12 +345,12 @@ pub(super) fn run_stage1(
     let mut predicates = None;
     let allocator = session.native_allocator();
     let mut exec_ctx = context.native_session().create_execution_ctx();
-    let mut survivors = 0_u64;
-    let mut surviving_ranges = ReservedVec::<Range<usize>>::new(context.memory())?;
+    let mut positions = GroupRows::new(source_group.rows, context)?;
     let mut retained = ReservedVec::new(context.memory())?;
     let mut all_filters_satisfied = true;
 
-    while let Some((key_batch, first_row, _)) = key_reader.next(&mut reader.key_sizing, context)? {
+    while let Some((key_batch, position)) = key_reader.next(&mut reader.key_sizing, context)? {
+        let first_row = position.contiguous_first()?;
         let batch_first = first_row
             .checked_sub(source_group.first_row)
             .and_then(|n| usize::try_from(n).ok())
@@ -401,29 +401,25 @@ pub(super) fn run_stage1(
         if selected.len() != n {
             return Err(failed("Stage 1 selection changed the key batch extent"));
         }
-        if count != 0 {
-            let columns = retain_keys(
-                key_array,
-                &selected,
-                &plan.retained_keys,
-                batch_first,
-                &mut surviving_ranges,
-                context,
-            )?;
-            let metadata_bytes = if columns.values.is_empty() {
-                0
-            } else {
-                key_source.columnar_metadata_bytes()
-            };
+        positions.append(batch_first, &selected, session, context)?;
+        if count != 0 && !plan.retained_keys.is_empty() {
+            let columns = retain_keys(key_array, &selected, &plan.retained_keys, context)?;
             retained.push(KeyBatch {
                 rows: count,
                 columns,
-                metadata_bytes,
+                metadata_bytes: key_source.columnar_metadata_bytes(),
             })?;
-            survivors = survivors
-                .checked_add(count as u64)
-                .ok_or_else(|| failed("Stage 1 survivor count overflow"))?;
         }
+    }
+    let positions = positions.finish()?;
+    if positions.count() != 0 && plan.retained_keys.is_empty() {
+        // Filter-only keys have no payload lifetime. One logical extent
+        // verifies composition across all key and payload batch boundaries.
+        retained.push(KeyBatch {
+            rows: usize::try_from(positions.count()).map_err(failed)?,
+            columns: ReservedVec::new(context.memory())?,
+            metadata_bytes: 0,
+        })?;
     }
     let staged = StagedKeyStream::new(
         retained,
@@ -435,11 +431,9 @@ pub(super) fn run_stage1(
         },
     );
 
-    let (ranges, lease) = surviving_ranges.into_parts();
     Ok(Stage1Result {
         payload_indices: plan.payload_indices,
-        survivors,
-        surviving_ranges: super::GroupRanges::new(ranges, lease),
+        positions,
         staged,
     })
 }
@@ -448,8 +442,6 @@ fn retain_keys(
     array: &ArrayRef,
     selected: &Mask,
     keys: &[usize],
-    batch_first: usize,
-    surviving_ranges: &mut ReservedVec<Range<usize>>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ReservedVec<ArrayRef>> {
     let key_struct = array
@@ -457,64 +449,35 @@ fn retain_keys(
         .ok_or_else(|| failed("Stage 1 key batch is not a native struct array"))?;
     let n = array.len();
     let count = selected.true_count();
-    let end = batch_first
-        .checked_add(n)
-        .ok_or_else(|| failed("Stage 1 batch row offset overflow"))?;
     let mut filtered_cols = ReservedVec::new(context.memory())?;
     filtered_cols.reserve(keys.len())?;
-    let mut append = |range: Range<usize>| -> Result<()> {
-        if let Some(last) = surviving_ranges.values.last_mut()
-            && last.end == range.start
-        {
-            last.end = range.end;
-        } else {
-            surviving_ranges.push(range)?;
-        }
-        Ok(())
-    };
-    // Record original row-group offsets even across key batches.
-    // Only a disjoint mask needs a gather, built directly from bits.
-    if let AllOr::Some(bits) = selected.bit_buffer() {
-        let mut contiguous = None;
-        for (index, (start, stop)) in bits.set_slices().enumerate() {
-            if index.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            append(batch_first + start..batch_first + stop)?;
-            if stop - start == count {
-                contiguous = Some(start..stop);
-            }
-        }
-        if let Some(range) = contiguous {
-            for &k in keys {
-                filtered_cols.push(
-                    key_struct
-                        .unmasked_field(k)
-                        .slice(range.clone())
-                        .map_err(failed)?,
-                )?;
-            }
-        } else if !keys.is_empty() {
-            let mut positions = bits.set_indices();
-            let indices = index_array(count, false, context, |row| {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                positions
-                    .next()
-                    .map(Some)
-                    .ok_or_else(|| failed("Stage 1 mask ended early"))
-            })?;
-            for &k in keys {
-                let col = key_struct.unmasked_field(k);
-                filtered_cols.push(take_column(col, &indices, col.dtype(), context)?)?;
-            }
-        }
-    } else {
-        append(batch_first..end)?;
+    if selected.all_true() {
         for &k in keys {
             filtered_cols.push(key_struct.unmasked_field(k).clone())?;
         }
+    } else if let Some(range) = mask_run(selected) {
+        for &k in keys {
+            filtered_cols.push(
+                key_struct
+                    .unmasked_field(k)
+                    .slice(range.clone())
+                    .map_err(failed)?,
+            )?;
+        }
+    } else if let AllOr::Some(bits) = selected.bit_buffer() {
+        let mut positions = bits.set_indices();
+        let indices = take_indices(n, count, false, context, |_| {
+            positions
+                .next()
+                .map(Some)
+                .ok_or_else(|| failed("Stage 1 mask ended early"))
+        })?;
+        for &k in keys {
+            let col = key_struct.unmasked_field(k);
+            filtered_cols.push(take_column(col, &indices, col.dtype(), context)?)?;
+        }
+    } else {
+        return Err(failed("selected keys have no surviving rows"));
     }
     Ok(filtered_cols)
 }

@@ -34,6 +34,82 @@ pub(super) struct RowIndex {
     adaptive: adaptive::State,
 }
 
+/// One exact probe. The mutable borrow keeps the result valid until
+/// the caller has admitted its corresponding source coordinate.
+pub(super) struct Insertion<'a> {
+    index: &'a mut RowIndex,
+    hash: u64,
+    cancellation: &'a CancellationToken,
+    existing: Option<usize>,
+}
+
+impl Insertion<'_> {
+    pub(super) fn insert_unique(
+        self,
+        row: usize,
+        prepare: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<(usize, bool)> {
+        if let Some(position) = self.existing {
+            return Ok((position, false));
+        }
+        self.insert(row, prepare).map(|position| (position, true))
+    }
+
+    fn insert(self, row: usize, prepare: impl FnOnce(usize) -> Result<()>) -> Result<usize> {
+        let Self {
+            index,
+            hash,
+            cancellation,
+            existing,
+        } = self;
+        if existing.is_some() {
+            index.links.reserve_one()?;
+        } else {
+            index.entries.reserve_one()?;
+            index.reserve_entry(cancellation)?;
+        }
+        // Resolve every fallible operation before publishing a row or link.
+        let vacant = existing
+            .is_none()
+            .then(|| vacant_bucket(&index.buckets.values, hash, cancellation))
+            .transpose()?;
+        cancellation.check()?;
+        if let Some(position) = existing {
+            let entry = &mut index.entries.values[position];
+            let link = index.links.values.len();
+            let tail = entry.duplicate_tail;
+            // A circular duplicate list keeps its head in the tail link. The
+            // inline first row therefore needs no link, without growing Entry.
+            let next = if tail == EMPTY {
+                link
+            } else {
+                index.links.values[tail].next
+            };
+            index.links.values.push(Link { row, next });
+            if tail != EMPTY {
+                index.links.values[tail].next = link;
+            }
+            entry.duplicate_tail = link;
+            return Ok(position);
+        }
+        let position = index.entries.values.len();
+        // A set may need to materialize its first gapped coordinate here.
+        // On denial, neither the entry nor the bucket can be observed.
+        prepare(position)?;
+        index.entries.values.push(Entry {
+            hash,
+            first: row,
+            duplicate_tail: EMPTY,
+        });
+        let bucket = vacant.expect("new entry has a vacant bucket");
+        index.buckets.values[bucket] = position;
+        if let Some(controls) = &mut index.controls {
+            publish_control(&mut controls.values, bucket, hash);
+        }
+        Ok(position)
+    }
+}
+
 impl RowIndex {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
@@ -175,77 +251,36 @@ impl RowIndex {
         cancellation: &CancellationToken,
         equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<usize> {
-        self.insert_with_duplicates(hash, row, true, cancellation, equal)
-            .map(|(position, _)| position)
+        self.prepare_insert(hash, cancellation, equal)?
+            .insert(row, |_| Ok(()))
     }
 
-    /// Search once and retain only a new key. The boolean reports publication;
-    /// an existing key acquires no new link or reservation.
-    pub(super) fn insert_unique(
-        &mut self,
+    pub(super) fn prepare_insert<'a>(
+        &'a mut self,
         hash: u64,
-        row: usize,
-        cancellation: &CancellationToken,
+        cancellation: &'a CancellationToken,
         equal: impl FnMut(usize) -> Result<bool>,
-    ) -> Result<(usize, bool)> {
-        self.insert_with_duplicates(hash, row, false, cancellation, equal)
-    }
-
-    fn insert_with_duplicates(
-        &mut self,
-        hash: u64,
-        row: usize,
-        retain_duplicate: bool,
-        cancellation: &CancellationToken,
-        equal: impl FnMut(usize) -> Result<bool>,
-    ) -> Result<(usize, bool)> {
+    ) -> Result<Insertion<'a>> {
         self.ensure_building()?;
         let existing = self.find(hash, cancellation, equal)?;
-        if !retain_duplicate && let Some(position) = existing {
-            return Ok((position, false));
-        }
-        if existing.is_some() {
-            self.links.reserve_one()?;
-        } else {
-            self.entries.reserve_one()?;
-            self.reserve_entry(cancellation)?;
-        }
-        // Resolve every fallible operation before publishing a row or link.
-        let vacant = existing
-            .is_none()
-            .then(|| vacant_bucket(&self.buckets.values, hash, cancellation))
-            .transpose()?;
-        cancellation.check()?;
-        if let Some(position) = existing {
-            let entry = &mut self.entries.values[position];
-            let link = self.links.values.len();
-            let tail = entry.duplicate_tail;
-            // A circular duplicate list keeps its head in the tail link. The
-            // inline first row therefore needs no link, without growing Entry.
-            let next = if tail == EMPTY {
-                link
-            } else {
-                self.links.values[tail].next
-            };
-            self.links.values.push(Link { row, next });
-            if tail != EMPTY {
-                self.links.values[tail].next = link;
-            }
-            entry.duplicate_tail = link;
-            return Ok((position, false));
-        }
-        let position = self.entries.values.len();
-        self.entries.values.push(Entry {
+        Ok(Insertion {
+            index: self,
             hash,
-            first: row,
-            duplicate_tail: EMPTY,
-        });
-        let bucket = vacant.expect("new entry has a vacant bucket");
-        self.buckets.values[bucket] = position;
-        if let Some(controls) = &mut self.controls {
-            publish_control(&mut controls.values, bucket, hash);
-        }
-        Ok((position, true))
+            cancellation,
+            existing,
+        })
+    }
+
+    #[cfg(test)]
+    fn insert_unique(
+        &mut self,
+        hash: u64,
+        row: usize,
+        cancellation: &CancellationToken,
+        equal: impl FnMut(usize) -> Result<bool>,
+    ) -> Result<(usize, bool)> {
+        self.prepare_insert(hash, cancellation, equal)?
+            .insert_unique(row, |_| Ok(()))
     }
 
     fn reserve_entry(&mut self, cancellation: &CancellationToken) -> Result<()> {
@@ -592,6 +627,47 @@ mod tests {
             std::iter::once(usize::MAX).chain(0..9).collect::<Vec<_>>()
         );
         assert_eq!(index.unique_rows(), 1);
+        drop(index);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn first_occurrence_denial_and_duplicate_keep_prepared_bucket_private() {
+        let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        let active = CancellationToken::default();
+        let mut index = RowIndex::new(&memory).unwrap();
+        index.insert_unique(11, 0, &active, |_| Ok(false)).unwrap();
+        let mut called = 0;
+        let error = index
+            .prepare_insert(11, &active, |old| {
+                assert_eq!(old, 0);
+                Ok(false)
+            })
+            .unwrap()
+            .insert_unique(1, |position| {
+                assert_eq!(position, 1);
+                called += 1;
+                Err(failed())
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), failed().to_string());
+        assert_eq!(called, 1);
+        assert_eq!(index.unique_rows(), 1);
+        assert_eq!(index.find(11, &active, |old| Ok(old == 1)).unwrap(), None);
+        assert_eq!(index.rows(0).unwrap().collect::<Vec<_>>(), [0]);
+        assert_eq!(
+            index
+                .prepare_insert(11, &active, |old| Ok(old == 0))
+                .unwrap()
+                .insert_unique(1, |_| panic!("a duplicate cannot add a coordinate"))
+                .unwrap(),
+            (0, false)
+        );
+        assert_eq!(
+            index.insert_unique(11, 1, &active, |_| Ok(false)).unwrap(),
+            (1, true)
+        );
+        assert_eq!(index.rows(1).unwrap().collect::<Vec<_>>(), [1]);
         drop(index);
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }

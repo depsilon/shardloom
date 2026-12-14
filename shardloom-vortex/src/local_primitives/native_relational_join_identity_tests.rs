@@ -176,7 +176,7 @@ fn dense_match_count_cannot_prove_identity_and_a_partial_batch_never_pins_the_pa
                         work.join_build_ordinal_writes,
                         if duplicate { rows } else { 0 }
                     );
-                    assert_eq!(work.take_index_bytes, 8 * rows);
+                    assert_eq!(work.take_index_bytes, 2 * rows);
                 }
                 Ok(())
             })

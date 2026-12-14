@@ -1,14 +1,13 @@
 //! One selected-chunk decoder for ordinary demand, filter keys and surviving payload.
 use super::{
-    BatchRowSelection, ColumnarReader, GroupRanges, MemoryLease, NativeExecutionContext,
-    ProjectionMask, RecordBatch, Result, SourceGroup, WrappedAlignment, batch_work, chunks,
+    BatchRowSelection, ColumnarReader, MemoryLease, NativeExecutionContext, ProjectionMask,
+    RecordBatch, Result, SourceGroup, WrappedAlignment, batch_work, chunks,
     early_filter::{Stage1Result, StagedKeyStream},
     failed, generic,
+    selection::{Cursor, GroupSelection},
 };
-use parquet::arrow::arrow_reader::{
-    ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder, RowSelection,
-};
-use std::{borrow::Cow, sync::Arc};
+use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
+use std::borrow::Cow;
 
 /// Logical demand may include virtual fields. Filter plans resolve both sets of
 /// physical roots before opening either reader.
@@ -21,7 +20,7 @@ pub(super) enum Read<'a> {
 enum Rows {
     Full,
     Prefix(u64),
-    Sparse(GroupRanges, u64),
+    Sparse(GroupSelection),
 }
 
 impl Rows {
@@ -29,7 +28,7 @@ impl Rows {
         self,
         group: SourceGroup,
         mut builder: ParquetRecordBatchReaderBuilder<chunks::SelectedChunks>,
-    ) -> Result<(ParquetRecordBatchReader, u64, Option<SparseRangeCursor>)> {
+    ) -> Result<(ParquetRecordBatchReader, u64, Option<Cursor>)> {
         let mut cursor = None;
         let expected = match self {
             Self::Full => group.rows,
@@ -38,78 +37,15 @@ impl Rows {
                 builder = builder.with_limit(usize::try_from(count).map_err(failed)?);
                 count
             }
-            Self::Sparse(ranges, count) => {
-                let selection = RowSelection::from_consecutive_ranges(
-                    ranges.value().iter().cloned(),
-                    usize::try_from(group.rows).map_err(failed)?,
-                );
+            Self::Sparse(positions) => {
+                let count = positions.count();
+                let (selection, owner) = positions.into_reader(group.first_row, group.rows)?;
                 builder = builder.with_row_selection(selection);
-                cursor = Some(SparseRangeCursor {
-                    group_first_row: group.first_row,
-                    ranges,
-                    range_idx: 0,
-                    range_offset: 0,
-                });
+                cursor = Some(owner);
                 count
             }
         };
         Ok((builder.build().map_err(failed)?, expected, cursor))
-    }
-}
-
-struct SparseRangeCursor {
-    group_first_row: u64,
-    ranges: GroupRanges,
-    range_idx: usize,
-    range_offset: usize,
-}
-
-impl SparseRangeCursor {
-    fn next_batch_selection(&mut self, rows: usize) -> Result<BatchRowSelection> {
-        let mut remaining = rows;
-        let mut out: Vec<std::ops::Range<u64>> = Vec::new();
-        while remaining > 0 {
-            let range = self
-                .ranges
-                .value()
-                .get(self.range_idx)
-                .ok_or_else(|| failed("sparse decoder range cursor exhausted"))?;
-            let start = range.start + self.range_offset;
-            let available = range.end.saturating_sub(start);
-            let take = remaining.min(available);
-            if take == 0 {
-                self.range_idx += 1;
-                self.range_offset = 0;
-                continue;
-            }
-            let end = start + take;
-            let abs_start = self
-                .group_first_row
-                .checked_add(start as u64)
-                .ok_or_else(|| failed("source position overflow"))?;
-            let abs_end = self
-                .group_first_row
-                .checked_add(end as u64)
-                .ok_or_else(|| failed("source position overflow"))?;
-            if let Some(last) = out.last_mut()
-                && last.end == abs_start
-            {
-                last.end = abs_end;
-            } else {
-                out.push(abs_start..abs_end);
-            }
-            remaining -= take;
-            if end == range.end {
-                self.range_idx += 1;
-                self.range_offset = 0;
-            } else {
-                self.range_offset += take;
-            }
-        }
-        Ok(BatchRowSelection::Sparse {
-            ranges: Arc::from(out),
-            rows: rows as u64,
-        })
     }
 }
 
@@ -119,7 +55,7 @@ pub(super) struct Decoder {
     first_row: u64,
     expected_rows: u64,
     emitted_rows: u64,
-    sparse_cursor: Option<SparseRangeCursor>,
+    sparse_cursor: Option<Cursor>,
     pub(super) wrapped_alignment: Option<WrappedAlignment>,
     cost: shardloom_exec::adaptive_work::WorkCost,
     pub(super) staged: Option<StagedKeyStream>,
@@ -171,11 +107,11 @@ impl Decoder {
             }
             Read::Keys(indices) => Cow::Borrowed(indices),
             Read::Payload(filtered) => {
-                if filtered.survivors == 0 || filtered.survivors > group.rows {
+                if filtered.positions.count() == 0 || filtered.positions.count() > group.rows {
                     return Err(failed("invalid surviving payload extent"));
                 }
-                if filtered.survivors < group.rows {
-                    rows = Rows::Sparse(filtered.surviving_ranges, filtered.survivors);
+                if filtered.positions.count() < group.rows {
+                    rows = Rows::Sparse(filtered.positions);
                 }
                 staged = Some(filtered.staged);
                 Cow::Owned(filtered.payload_indices)
@@ -226,7 +162,7 @@ impl Decoder {
         &mut self,
         sizing: &mut batch_work::Sizing,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<(RecordBatch, u64, BatchRowSelection)>> {
+    ) -> Result<Option<(RecordBatch, BatchRowSelection)>> {
         context.check_cancelled()?;
         if self.expected_rows == 0 {
             return Ok(None);
@@ -265,19 +201,15 @@ impl Decoder {
             .ok_or_else(|| failed("decoder exceeded its admitted source extent"))?;
         context.check_cancelled()?;
         let selection = if let Some(cursor) = &mut self.sparse_cursor {
-            cursor.next_batch_selection(batch.num_rows())?
+            cursor.take(batch.num_rows())?
         } else {
-            BatchRowSelection::Contiguous {
-                first_row: sequential_first_row,
-                rows: batch.num_rows() as u64,
-            }
+            BatchRowSelection::contiguous(sequential_first_row, batch.num_rows())
         };
-        let first_row = selection.first_row();
         if let Some(selected) = selected.filter(|_| batch.num_rows() > 0) {
             sizing.complete(selected, &batch);
             context
                 .record_adaptive_work(crate::native_work_sizing::Owner::ColumnarDecode, selected);
         }
-        Ok(Some((batch, first_row, selection)))
+        Ok(Some((batch, selection)))
     }
 }

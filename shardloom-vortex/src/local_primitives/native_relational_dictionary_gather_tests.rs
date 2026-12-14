@@ -15,6 +15,42 @@ use vortex::array::{
 };
 
 #[test]
+fn bound_gather_compact_positions_keep_text_dictionary_and_referenced_order() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let selected = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let source = DictArray::try_new(
+                PrimitiveArray::from_option_iter([Some(1_u8), Some(0), None, Some(0)]).into_array(),
+                VarBinViewArray::from_iter_nullable_str([Some("β"), Some("東京")]).into_array(),
+            )
+            .unwrap()
+            .into_array();
+            let positions =
+                PrimitiveArray::from_option_iter([Some(0_u16), None, Some(3), Some(0), Some(2)])
+                    .into_array();
+            let selected = try_copy(&source, &positions, source.dtype(), context)?
+                .expect("compact dictionary gather");
+            assert_eq!(selected.as_::<Dict>().values().len(), 2);
+            let mut exec = context.native_session().create_execution_ctx();
+            for (slot, value) in [Some("東京"), None, Some("β"), Some("東京"), None]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    result_batch::scalar(&selected, slot, &mut exec)?,
+                    vortex::array::scalar::Scalar::from(value)
+                );
+            }
+            Ok(selected)
+        })
+        .unwrap();
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(selected);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn dictionary_gather_preserves_width_values_nulls_duplicates_and_selected_order() {
     macro_rules! check {
         ($type:ty) => {{

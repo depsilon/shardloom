@@ -4,7 +4,7 @@ use crate::{
     local_primitives::{
         AggregateDistinctValue, NativeNumericOwner,
         native_capacity::ReservedVec,
-        native_payload::{Positions, primitive_leaf},
+        native_payload::{Positions, index_leaf, primitive_leaf},
         native_relational_batch::failed,
         result_batch, vortex_error,
     },
@@ -18,9 +18,7 @@ use shardloom_core::{
 };
 use vortex::array::{
     ArrayRef, IntoArray as _, VortexSessionExecute as _,
-    arrays::{
-        Dict, DictArray, Primitive, PrimitiveArray, VarBinViewArray, dict::DictArraySlotsExt as _,
-    },
+    arrays::{Dict, DictArray, PrimitiveArray, VarBinViewArray, dict::DictArraySlotsExt as _},
     dtype::{DType, PType},
     memory::{HostAllocatorRef, HostMemorySessionExt as _},
 };
@@ -71,14 +69,18 @@ pub(super) fn try_copy<'a>(
     if array.dtype().as_nonnullable() != dtype.as_nonnullable()
         || (!dtype.is_nullable()
             && (array.dtype().is_nullable() || indices.is_some_and(|i| i.dtype().is_nullable())))
-        || indices.is_some_and(|i| {
-            !matches!(i.dtype(), DType::Primitive(PType::U64, _))
-                || !i.is::<Primitive>()
-                || !i.is_host()
-        })
     {
         return decline(NativeIoDecisionReason::RequiredValueEvaluation);
     }
+    let indices = match indices {
+        Some(array) => {
+            let Some(leaf) = index_leaf(array) else {
+                return decline(NativeIoDecisionReason::RequiredValueEvaluation);
+            };
+            Some(leaf)
+        }
+        None => None,
+    };
     let domain = dictionary.values();
     let sparse = crate::local_primitives::dictionary_handoff::sparse_domain(domain.len(), count);
     // Never execute a deferred code array merely to decide whether the new
@@ -102,9 +104,13 @@ pub(super) fn try_copy<'a>(
     // Select before canonicalization, exactly as the existing row copy does.
     // Executing the whole domain first could validate unused malformed text.
     // First-reference order preserves the selected-value error order.
-    let domain_indices = super::index_array(referenced.values.len(), false, context, |slot| {
-        Ok(Some(referenced.values[slot]))
-    })?;
+    let domain_indices = super::take_indices(
+        domain.len(),
+        referenced.values.len(),
+        false,
+        context,
+        |slot| Ok(Some(referenced.values[slot])),
+    )?;
     let mut execution = context.native_session().create_execution_ctx();
     let domain_values = super::select_column(domain, Some(&domain_indices), dtype, &mut execution)?;
     let values = result_batch::VariableValues::try_new(&domain_values, &mut execution)?

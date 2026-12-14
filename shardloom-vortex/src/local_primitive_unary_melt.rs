@@ -261,7 +261,8 @@ fn native_melt(
     context: &NativeExecutionContext<'_>,
 ) -> Result<vortex::array::ArrayRef> {
     use super::super::{
-        native_relational_batch::{index_array, take_column},
+        native_local_selection::Take,
+        native_relational_batch::{take_column, take_indices},
         result_batch,
     };
     use vortex::array::{
@@ -273,17 +274,20 @@ fn native_melt(
         validity::Validity,
     };
     let rows = selected.len();
-    let indices = index_array(rows, false, context, |row| Ok(Some(selected[row].0)))?;
+
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(compiled.fields.len())?;
-    for (index, &column) in compiled.ids.iter().enumerate() {
-        context.check_cancelled()?;
-        columns.values.push(take_column(
-            &batch.column(column)?,
-            &indices,
-            &compiled.fields[index].1,
-            context,
-        )?);
+    if !compiled.ids.is_empty() {
+        let selection = Take::generated(batch.source_rows, rows, context, |row| selected[row].0)?;
+        for (index, &column) in compiled.ids.iter().enumerate() {
+            let (array, indices) = selection.parts(&batch.column(column)?, context)?;
+            columns.values.push(take_column(
+                &array,
+                indices,
+                &compiled.fields[index].1,
+                context,
+            )?);
+        }
     }
     columns
         .values
@@ -309,7 +313,7 @@ fn native_melt(
     let value = if compiled.native_values {
         let mut arrays = ReservedVec::new(context.memory())?;
         arrays.reserve(compiled.values.len())?;
-        let source_rows = batch.column(compiled.values[0])?.len();
+        let source_rows = batch.source_rows;
         for &column in &compiled.values {
             context.check_cancelled()?;
             let array = batch.column(column)?;
@@ -324,7 +328,7 @@ fn native_melt(
         let array = ChunkedArray::try_new(arrays, dtype.clone())
             .map_err(super::vortex_error)?
             .into_array();
-        let indices = index_array(rows, false, context, |row| {
+        let indices = take_indices(array.len(), rows, false, context, |row| {
             let (source, value) = selected[row];
             value
                 .checked_mul(source_rows)

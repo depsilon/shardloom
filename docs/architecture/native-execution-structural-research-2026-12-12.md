@@ -206,6 +206,24 @@ drop a probe row.
    payload ownership and [strict validation of hidden fields](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
    still apply.
 
+   [Membership and grouped keys](../../shardloom-vortex/src/local_primitives/native_relational_set.rs)
+   carry first occurrences in source order. During probing, a new key
+   refers to the pending row in the input. After publication it refers
+   to the same ordinal in the retained table. A duplicate can therefore
+   match either an earlier batch or the current batch without retaining
+   its payload twice.
+
+   The [index](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
+   admits a new position before publishing its bucket. The selection
+   reserves for the source extent before optional caches. It allocates
+   positions only on a gap. Each output chunk can independently prove
+   that its rows form a single interval. The same rule applies to grouped
+   DISTINCT values. Their output group IDs stay 64-bit.
+
+   [Selection checks](../../shardloom-vortex/src/local_primitives/native_relational_set_selection_tests.rs)
+   exercise duplicate runs, gaps at chunk boundaries, null measures,
+   memory denial and both sides of the 65,536-row width boundary.
+
 2. The [join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
    uses the existing [completed-build uniqueness proof](../../shardloom-vortex/src/local_primitives/native_relational_join_matches.rs)
    and [exact integer directory](../../shardloom-vortex/src/local_primitives/native_relational_join_integer.rs).

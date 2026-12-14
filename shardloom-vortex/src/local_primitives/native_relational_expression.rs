@@ -2,7 +2,7 @@
 
 use super::{
     native_capacity::ReservedVec,
-    native_relational_batch::{failed, index_array},
+    native_relational_batch::{failed, index_array, take_indices},
     native_relational_keys::{Cell, KeyColumn},
     result_batch::{self, Value},
     vortex_error,
@@ -651,10 +651,7 @@ impl Expression {
                     let values = ChunkedArray::try_new(arrays, element.as_ref().clone())
                         .map_err(vortex_error)?
                         .into_array();
-                    let indices = index_array(count, false, context, |index| {
-                        if index.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
+                    let indices = take_indices(values.len(), count, false, context, |index| {
                         Ok(Some(
                             index / children.len() + (index % children.len()) * input.len(),
                         ))
@@ -767,7 +764,7 @@ impl Expression {
         let left = keys(&array, context)?;
         let right = keys(&right.evaluate(input, context)?, context)?;
         if super::native_payload::is_nested(&self.dtype) {
-            let indices = index_array(input.len(), true, context, |row| {
+            let indices = take_indices(array.len(), input.len(), true, context, |row| {
                 Ok((!left.equals_at(row, &right, row, false)?).then_some(row))
             })?;
             super::native_relational_batch::take_column(&array, &indices, &self.dtype, context)
@@ -829,32 +826,19 @@ pub(super) fn true_mask(
     array: &ArrayRef,
     context: &NativeExecutionContext<'_>,
 ) -> Result<vortex::mask::Mask> {
-    use crate::native_mask::{mask_bit_word, pack, read_bit_word};
-    use vortex::{
-        array::arrays::bool::BoolArrayExt as _,
-        mask::{AllOr, Mask},
-    };
+    use vortex::mask::Mask;
 
     context.check_cancelled()?;
     let mask = match keys(array, context)? {
         KeyColumn::Null(rows) => Mask::new_false(rows),
-        KeyColumn::Boolean { values, valid } => match valid.bit_buffer() {
-            AllOr::None => Mask::new_false(values.len()),
-            AllOr::All => Mask::from_buffer(values.to_bit_buffer()),
-            AllOr::Some(_) => {
-                let bits = values.bit_buffer_view();
-                pack(
-                    values.len(),
-                    &context.native_session().host_allocator(),
-                    vortex_error,
-                    |start, end| {
-                        context.check_cancelled()?;
-                        Ok(read_bit_word(bits.inner(), bits.offset(), start, end)
-                            & mask_bit_word(&valid, start, end))
-                    },
-                )?
-            }
-        },
+        KeyColumn::Boolean { values, valid } => crate::native_mask::truth(
+            &values,
+            &valid,
+            None,
+            &context.native_session().host_allocator(),
+            vortex_error,
+            || context.check_cancelled(),
+        )?,
         _ => return Err(failed("predicate requires a Boolean input column")),
     };
     context.check_cancelled()?;

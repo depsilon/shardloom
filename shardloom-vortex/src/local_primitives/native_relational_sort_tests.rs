@@ -145,7 +145,9 @@ fn source_order_proof_declines_a_late_inversion_without_repeating_the_check() {
                 assert_eq!(work.order_check_comparisons, 5);
                 assert_eq!(work.order_heap_sorts, 1);
                 assert_eq!(work.sort_retained_ordinals, 6);
-                assert_eq!(work.take_index_bytes, 48);
+                // [0, 1] and [3, 4] are ranges. Only the middle batch
+                // [2, 5] needs explicit positions across its source segments.
+                assert_eq!(work.take_index_bytes, 2 * size_of::<u16>() as u64);
             }
             Ok(())
         })

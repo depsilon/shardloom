@@ -13,6 +13,111 @@ fn batch(rows: usize, context: &NativeExecutionContext<'_>) -> Result<Batch> {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn bound_gather_stream_intervals_do_not_allocate_identity_indices() {
+    use crate::local_primitives::{completed_result::CompletedRows, native_relational_observation};
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let token = CancellationToken::default();
+    let delivered = session
+        .with_native_execution_context(&token, |context| {
+            let column = PrimitiveArray::from_iter([8_u64, 3, 5, 5, 4]).into_array();
+            let array = StructArray::from_fields(&[("key", column)])
+                .unwrap()
+                .into_array();
+            let mut output = Vec::new();
+            let mut store = |batch| {
+                output.push(batch);
+                Ok(())
+            };
+            let mut stream = CompletedRows::streaming_native(
+                vec![(
+                    "key".into(),
+                    DType::Primitive(PType::U64, Nullability::NonNullable),
+                )],
+                &memory,
+                2,
+                token.clone(),
+                context.float_policy(),
+                &mut store,
+            )?;
+            let work = native_relational_observation::Session::start();
+            stream.push_native(array, context)?;
+            stream.finish_stream()?;
+            drop(stream);
+            assert_eq!(work.finish().take_index_bytes, 0);
+            assert_eq!(
+                output.iter().map(ArrayRef::len).collect::<Vec<_>>(),
+                [2, 2, 1]
+            );
+            let mut actual = Vec::new();
+            for array in &output {
+                let batch = Batch::new(array.clone(), &["key".into()], context)?;
+                for row in 0..array.len() {
+                    actual.push(batch.raw_cell(row, 0)?);
+                }
+            }
+            assert_eq!(actual, [8, 3, 5, 5, 4].map(Cell::NonnegativeInteger));
+            Ok(output)
+        })
+        .unwrap();
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(delivered);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn bound_gather_detaches_consecutive_rows_and_sizes_gaps_by_source_extent() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let fields = vec![(
+        "key".to_owned(),
+        DType::Primitive(PType::U64, Nullability::NonNullable),
+    )];
+    let keys = vec!["key".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for len in [13_usize, 65536, 65537] {
+                let column = PrimitiveArray::from_iter(0..len as u64).into_array();
+                let array = StructArray::from_fields(&[("key", column)])
+                    .unwrap()
+                    .into_array();
+                for (rows, gather) in [
+                    (&[1, 2, 3][..], false),
+                    (&[len - 2, len - 1], false),
+                    (&[], false),
+                    (&[len - 1, 0, len - 1], true),
+                    (&[len - 1, 0, 4, 1], true),
+                ] {
+                    #[cfg(debug_assertions)]
+                    let work =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let result = take_batch(&array, &fields, rows, context)?;
+                    let batch = Batch::new(result, &keys, context)?;
+                    assert_eq!(batch.array.len(), rows.len());
+                    for (slot, &row) in rows.iter().enumerate() {
+                        assert_eq!(
+                            batch.raw_cell(slot, 0)?,
+                            Cell::NonnegativeInteger(row as u64)
+                        );
+                    }
+                    #[cfg(debug_assertions)]
+                    {
+                        let width = if len <= 65536 { 2 } else { 8 };
+                        let expected = if gather { rows.len() as u64 * width } else { 0 };
+                        assert_eq!(work.finish().take_index_bytes, expected, "{len} {rows:?}");
+                    }
+                    #[cfg(not(debug_assertions))]
+                    let _ = gather;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn row_coordinates_follow_real_extents_through_partial_and_irregular_batches() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();

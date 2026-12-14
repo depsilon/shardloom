@@ -102,16 +102,6 @@ impl Usage {
 
 pub(super) use super::super::native_relational_probe_filter::SourceFilterSatisfaction;
 
-/// Owned native batch emitted by a local or worker source producer together
-/// with its coordinate identity and early filter/selection witnesses.
-#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-pub(crate) struct OwnedSourceBatch {
-    pub(crate) source: ResidentMemorySource,
-    pub(crate) transport_bounds: bool,
-    pub(crate) first_row: u64,
-    pub(crate) filter_status: SourceFilterSatisfaction,
-}
-
 type ColumnProvider<'a> =
     dyn FnMut(&ResidentVortexSession) -> Result<Option<ResidentMemorySource>> + 'a;
 
@@ -821,10 +811,8 @@ impl<'p, 'i> Execution<'p, 'i> {
                 *owner = Some(source.open(context)?);
             }
             let reader = owner.as_mut().expect("local reader initialized");
-            if let Some((batch, _selection, satisfaction)) =
-                reader.next_native_with_selection(&self.prepared.session, context)?
-            {
-                return Ok((Some((batch, satisfaction)), false));
+            if let Some(batch) = reader.next_native_batch(&self.prepared.session, context)? {
+                return Ok((Some((batch.source, batch.filter_status)), false));
             }
             let observed = reader.report()?;
             // A visible table batch crosses the Arrow boundary even if every

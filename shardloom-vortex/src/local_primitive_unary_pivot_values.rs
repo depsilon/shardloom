@@ -7,7 +7,7 @@ use super::super::values::{ByteCount, OwnedScalar, SharedKeyColumn, shared_key};
 use super::{
     NativeBatch, NativeExecutionContext, PivotValue, Result, ScalarValue, failed, vortex_error,
 };
-use crate::local_primitives::{native_payload, native_relational_batch};
+use crate::local_primitives::native_payload;
 use shardloom_core::{FloatPolicy, float_policy::float_key_bits};
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use vortex::array::{ArrayRef, VortexSessionExecute as _};
@@ -57,8 +57,7 @@ impl Datum {
         let Self::Nested { array, row, .. } = self else {
             return Ok(self.clone());
         };
-        let indices = native_relational_batch::index_array(1, false, context, |_| Ok(Some(*row)))?;
-        let selected = native_payload::take(array, &indices, array.dtype(), context)?;
+        let selected = native_payload::take_range(array, *row..*row + 1, array.dtype(), context)?;
         let mut execution = context.native_session().create_execution_ctx();
         let key = shared_key(
             &selected,

@@ -2,8 +2,10 @@
 
 use super::{
     native_capacity::ReservedVec,
+    native_local_selection::Take,
     native_payload,
-    native_relational_batch::{failed, row_indices},
+    native_relational_batch::failed,
+    native_relational_order::Rows,
     native_relational_sort,
     result_batch::{self, Value},
     vortex_error,
@@ -52,16 +54,19 @@ pub(super) fn projected_payload(
             |_| Ok(Value::Bool(false)),
         );
     }
-    let indices = positions
-        .map(|positions| row_indices(positions, context))
-        .transpose()?;
+    let selection = Take::bind(
+        input.len(),
+        positions.map_or_else(|| Rows::all(input.len()), Rows::Positions),
+        context,
+    )?;
     let mut execution = context.native_session().create_execution_ctx();
     let source = input
         .clone()
         .execute::<StructArray>(&mut execution)
         .map_err(vortex_error)?;
     let projected = source.project(names).map_err(vortex_error)?.into_array();
-    native_payload::take_record_with_policy(&projected, indices.as_ref(), dtype, policy, context)
+    let (projected, indices) = selection.parts(&projected, context)?;
+    native_payload::take_record_with_policy(&projected, indices, dtype, policy, context)
 }
 
 pub(super) fn order(

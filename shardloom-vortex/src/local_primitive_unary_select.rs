@@ -29,15 +29,23 @@ impl Keys {
         })
     }
 
+    fn repeat(&mut self, index: usize, ordinal: usize) -> Result<(usize, bool)> {
+        let entry = self
+            .entries
+            .values
+            .get_mut(index)
+            .ok_or_else(|| failed("unary key identity exceeds its group domain"))?;
+        entry.last = ordinal;
+        entry.count = entry
+            .count
+            .checked_add(1)
+            .ok_or_else(|| failed("key count overflow"))?;
+        Ok((index, false))
+    }
+
     fn observe(&mut self, key: Budgeted<String>, ordinal: usize) -> Result<(usize, bool)> {
         if let Some(&index) = self.index.values.get(key.value()) {
-            let entry = &mut self.entries.values[index];
-            entry.last = ordinal;
-            entry.count = entry
-                .count
-                .checked_add(1)
-                .ok_or_else(|| failed("key count overflow"))?;
-            return Ok((index, false));
+            return self.repeat(index, ordinal);
         }
         self.index.reserve_one()?;
         self.entries.reserve_one()?;
@@ -301,14 +309,13 @@ impl Selector {
         plan: &BoundUnary,
         batch: &mut NativeBatch,
         row: usize,
-        key: Budgeted<String>,
+        (index, first): (usize, bool),
         context: &NativeExecutionContext<'_>,
         buffers: &mut SelectionBuffers<'_>,
     ) -> Result<bool> {
         let kind = plan.request.kind;
         let keep = plan.request.duplicate_keep;
         let limit = plan.request.source_order_limit.unwrap_or(usize::MAX);
-        let (index, first) = self.keys.observe(key, self.ordinal)?;
         let mut complete = false;
         match kind {
             Kind::DistinctRows => {
@@ -406,6 +413,12 @@ impl Selector {
             output.emit_selected(plan, batch, rows, context, |row| row)?;
             return Ok(false);
         }
+        // Keep predicates and prefix limits ahead of every key read. Parallel
+        // extraction already owns exact keys and has nothing to re-evaluate.
+        let reuse = (precomputed_keys.is_none()
+            && plan.predicate.is_none()
+            && plan.request.source_order_limit.is_none())
+        .then_some(plan.key_indices.as_slice());
         let mut precomputed = precomputed_keys.map(|keys| {
             let (values, lease) = keys.into_parts();
             (values.into_iter(), lease)
@@ -418,27 +431,49 @@ impl Selector {
             output_rows: output.rows,
             has_payload: output.payload.is_some(),
         };
-        let mut complete = false;
-        for row in 0..rows {
-            if row % 256 == 0 {
-                context.check_cancelled()?;
+        let complete = batch.with_key_cache(reuse, rows, context, |batch, mut cache| {
+            for row in 0..rows {
+                if row % 256 == 0 {
+                    context.check_cancelled()?;
+                }
+                if let Some(predicate) = &plan.predicate
+                    && !predicate.matches_with(&mut |column| batch.stat(column, row))?
+                {
+                    continue;
+                }
+                let probe = cache
+                    .as_ref()
+                    .map(|cache| cache.probe(row))
+                    .transpose()?
+                    .flatten();
+                let observed = if let Some(hit) = probe
+                    && let Some(index) = hit.group()
+                {
+                    #[cfg(all(test, debug_assertions))]
+                    crate::local_primitives::native_relational_observation::record(|counts| {
+                        counts.key_cache_hits += 1;
+                    });
+                    self.keys.repeat(index, self.ordinal)?
+                } else {
+                    let key = if let Some((keys, _)) = precomputed.as_mut() {
+                        keys.next().ok_or_else(|| {
+                            failed("precomputed unary key iterator exhausted early")
+                        })?
+                    } else {
+                        batch.key(&plan.key_indices, row)?
+                    };
+                    let exact = self.keys.observe(key, self.ordinal)?;
+                    if let (Some(cache), Some(probe)) = (&mut cache, probe) {
+                        cache.insert(probe, exact.0);
+                    }
+                    exact
+                };
+                if self.record_observed_row(plan, batch, row, observed, context, &mut buffers)? {
+                    return Ok(true);
+                }
             }
-            if let Some(predicate) = &plan.predicate
-                && !predicate.matches_with(&mut |column| batch.stat(column, row))?
-            {
-                continue;
-            }
-            let key = if let Some((keys, _)) = precomputed.as_mut() {
-                keys.next()
-                    .ok_or_else(|| failed("precomputed unary key iterator exhausted early"))?
-            } else {
-                batch.key(&plan.key_indices, row)?
-            };
-            complete = self.record_observed_row(plan, batch, row, key, context, &mut buffers)?;
-            if complete {
-                break;
-            }
-        }
+            Ok(false)
+        })?;
         if kind == Kind::DuplicateMaskRows {
             output.emit(mask.values.len(), |row, _| {
                 Ok(Value::Bool(mask.values[row]))

@@ -2,7 +2,7 @@
 
 use super::{
     ArrayRef, DType, NativeExecutionContext, Nullability, ReservedVec, Result, Value, failed,
-    index_array, integer, keys, parent_validity, result_batch, vortex_error,
+    index_array, integer, keys, parent_validity, result_batch, take_indices, vortex_error,
 };
 use crate::{
     local_primitives::native_payload::{self, CopyPolicy},
@@ -186,8 +186,7 @@ fn element(
 ) -> Result<ArrayRef> {
     let list = input::List::new(&args[0], context)?;
     let controls = keys(&args[1], context)?;
-    let indices = index_array(args[0].len(), true, context, |row| {
-        check(row, context)?;
+    let indices = take_indices(list.elements.len(), args[0].len(), true, context, |row| {
         let Some((from, count)) = list.at(row)? else {
             return Ok(None);
         };

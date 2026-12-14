@@ -3,8 +3,9 @@
 use super::records::{DATA, HASH};
 use super::{Batch, NativeExecutionContext, ReservedVec, Result, Spec, Table, failed};
 use crate::local_primitives::{
-    logical_field_from_native_array, native_payload,
-    native_relational_batch::row_indices,
+    logical_field_from_native_array,
+    native_local_selection::LocalSelection,
+    native_payload,
     native_relational_expression::keys,
     native_relational_keys::{Cell, KeyColumn},
     native_relational_spill::{StoredBlock, StoredOrder},
@@ -133,11 +134,12 @@ impl<'a, 's> Search<'a, 's> {
             table: Table::new(context.memory())?,
             positions: ReservedVec::new(context.memory())?,
         };
-        output.positions.reserve(limit)?;
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(limit.min(self.source.block_rows()))?;
         let spec = self.spec;
-        while range.start < range.end && output.positions.values.len() < limit {
+        let track = spec.tracks_build_matches();
+        if track {
+            output.positions.reserve(limit)?;
+        }
+        while range.start < range.end && output.table.rows() < limit {
             let held = self.load(range.start, context)?;
             if held.payload.is_none() {
                 held.payload = Some(Batch::new(
@@ -151,24 +153,34 @@ impl<'a, 's> Search<'a, 's> {
                 .as_ref()
                 .ok_or_else(|| failed("join payload keys are absent"))?;
             let end = range.end.min(held.start + payload.array.len() as u64);
-            selected.values.clear();
-            while range.start < end && output.positions.values.len() < limit {
-                let local = usize::try_from(range.start - held.start)
-                    .map_err(|_| failed("ordered join candidate block offset overflow"))?;
-                if spec.left_keys.is_empty() || payload.equal(local, left, left_row, false)? {
-                    selected.values.push(local);
-                    output.positions.values.push(range.start);
-                }
-                range.start += 1;
-            }
-            if !selected.values.is_empty() {
-                let indices = row_indices(&selected.values, context)?;
-                let compact = native_payload::take_record(
-                    &payload.array,
-                    &indices,
-                    payload.array.dtype(),
-                    context,
-                )?;
+            let selected = LocalSelection::from_increasing(
+                payload.array.len(),
+                limit - output.table.rows(),
+                context,
+                || {
+                    while range.start < end {
+                        let position = range.start;
+                        let local = usize::try_from(position - held.start)
+                            .map_err(|_| failed("ordered join candidate block offset overflow"))?;
+                        if local.is_multiple_of(1024) {
+                            context.check_cancelled()?;
+                        }
+                        let exact = spec.left_keys.is_empty()
+                            || payload.equal(local, left, left_row, false)?;
+                        range.start += 1;
+                        if exact {
+                            if track {
+                                output.positions.values.push(position);
+                            }
+                            return Ok(Some(local));
+                        }
+                    }
+                    Ok(None)
+                },
+            )?;
+            if !selected.is_empty() {
+                let view = selected.select(&payload.array, context)?;
+                let compact = native_payload::detach(&view, context)?;
                 output.table.push(Batch::new(compact, &[], context)?)?;
             }
         }

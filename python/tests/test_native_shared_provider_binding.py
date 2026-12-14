@@ -2534,6 +2534,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_surfaces
         check_surfaces(self)
 
+    def test_residual_join_keeps_exact_candidates_across_all_surfaces_and_formats(self):
+        if __package__:
+            from .native_join_selection_cases import check_residual_join
+        else:
+            from native_join_selection_cases import check_residual_join
+        check_residual_join(self)
+
     def test_wrapped_mixed_join_preserves_source_demand_and_validation(self):
         if __package__:
             from .native_join_selection_cases import check_wrapped_probe

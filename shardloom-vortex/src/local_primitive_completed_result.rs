@@ -285,15 +285,8 @@ impl<'consumer> CompletedRows<'consumer> {
                         let mut count = (array.len() - start).min(*batch_rows);
                         let batch = loop {
                             cancellation.check()?;
-                            let indices = super::native_relational_batch::index_array(
-                                count,
-                                false,
-                                context,
-                                |row| Ok(Some(start + row)),
-                            )?;
-                            let batch = super::native_payload::take_record(
-                                &array, &indices, &dtype, context,
-                            )?;
+                            let view = array.slice(start..start + count).map_err(vortex_error)?;
+                            let batch = super::native_payload::detach(&view, context)?;
                             if batch.nbytes() <= MAX_BYTES as u64 || count == 1 {
                                 // A complete large value is already native and
                                 // credited. The terminal consumer admits its

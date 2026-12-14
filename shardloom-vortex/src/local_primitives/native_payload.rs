@@ -39,7 +39,7 @@ use copying::copy_rows;
 
 #[path = "native_payload_rows.rs"]
 mod rows;
-pub(super) use rows::{Positions, Rows, primitive_leaf};
+pub(super) use rows::{Positions, Rows, index_leaf, primitive_leaf};
 
 #[path = "native_payload_storage.rs"]
 mod storage;
@@ -164,7 +164,7 @@ pub(super) fn is_nested(dtype: &DType) -> bool {
 
 /// Copy one bounded native payload, retaining schema credits on every child.
 pub(crate) fn detach(array: &ArrayRef, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
-    detach_with_policy(array, CopyPolicy::ValidateValues, context)
+    take_record(array, None, array.dtype(), context)
 }
 
 pub(super) fn detach_with_policy(
@@ -288,9 +288,9 @@ pub(super) fn take_with_policy<'a>(
 }
 
 /// Gather a whole row record whose top-level width uses shared admission.
-pub(super) fn take_record(
+pub(super) fn take_record<'a>(
     source: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
@@ -440,14 +440,12 @@ pub(super) fn retained_column(
         .map_err(vortex_error)?
         .into_array();
     let indices = match positions {
-        Coordinates::Explicit(positions) => Some(super::native_relational_batch::index_array(
+        Coordinates::Explicit(positions) => Some(super::native_relational_batch::take_indices(
+            array.len(),
             rows,
             dtype.is_nullable(),
             context,
-            |row| {
-                check(row, context)?;
-                Ok(positions.values[row])
-            },
+            |row| Ok(positions.values[row]),
         )?),
         Coordinates::Range(range) if range == (0..rows) => None,
         _ => {

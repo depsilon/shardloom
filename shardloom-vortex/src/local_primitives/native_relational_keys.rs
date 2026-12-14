@@ -27,7 +27,7 @@ mod nested;
 
 #[path = "native_relational_key_cache.rs"]
 mod cache;
-pub(super) use cache::KeyLookupCache;
+pub(super) use cache::{BatchIdentities, KeyLookupCache};
 
 #[path = "native_relational_selected_dictionary.rs"]
 mod selected_dictionary;

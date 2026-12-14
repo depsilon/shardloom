@@ -12,6 +12,44 @@ use vortex::array::{
 };
 
 #[test]
+fn bound_gather_compact_positions_keep_masks_bounds_and_duplicate_numeric_values() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let output = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let values =
+                PrimitiveArray::from_option_iter([None, Some(u64::MAX), Some(7)]).into_array();
+            let positions =
+                PrimitiveArray::from_option_iter([Some(2_u16), None, Some(0), Some(1), Some(2)])
+                    .into_array();
+            let selected = try_copy(&values, &positions, values.dtype(), context)?
+                .expect("compact native gather");
+            let bad = PrimitiveArray::from_iter([2_u16, 3]).into_array();
+            let error = try_copy(&values, &bad, values.dtype(), context).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("gather index exceeds native input")
+            );
+            let mut exec = context.native_session().create_execution_ctx();
+            for (slot, value) in [Some(7_u64), None, None, Some(u64::MAX), Some(7)]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    result_batch::scalar(&selected, slot, &mut exec)?,
+                    Scalar::from(value)
+                );
+            }
+            Ok(selected)
+        })
+        .unwrap();
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(output);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn numeric_gather_writes_original_width_nullable_duplicate_rows_into_owned_buffers() {
     macro_rules! check {
         ($type:ty, $values:expr) => {{

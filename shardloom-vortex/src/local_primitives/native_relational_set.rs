@@ -2,6 +2,7 @@
 
 use super::{
     native_capacity::ReservedVec,
+    native_local_selection::{LocalSelection, OrderedSelection},
     native_relational_batch::{Batch, Gather, Table, failed},
     native_relational_index::RowIndex,
     native_relational_rows::Rows,
@@ -14,6 +15,10 @@ use vortex::array::{ArrayRef, dtype::DType};
 #[path = "native_relational_set_dictionary.rs"]
 mod dictionary;
 use dictionary::EpochDomainMap;
+
+#[cfg(test)]
+#[path = "native_relational_set_selection_tests.rs"]
+mod selection_tests;
 
 #[cfg(test)]
 #[path = "native_relational_set_cache_tests.rs"]
@@ -300,7 +305,7 @@ impl<'a> RowSet<'a> {
         batch: &impl Rows,
         row: usize,
         hash: u64,
-        selected: &mut ReservedVec<usize>,
+        selected: &mut OrderedSelection,
         context: &NativeExecutionContext<'_>,
     ) -> Result<usize> {
         let prior_rows = self.table.rows();
@@ -310,28 +315,28 @@ impl<'a> RowSet<'a> {
                 batch.equal_batch(row, old_batch, old_row, self.nulls_equal)
             } else {
                 let selected_row = selected
-                    .values
+                    .rows()
                     .get(old - prior_rows)
                     .ok_or_else(|| failed("pending set ordinal is absent"))?;
-                batch.equal(*selected_row, row, self.nulls_equal)
+                batch.equal(selected_row, row, self.nulls_equal)
             }
         };
         let ordinal = prior_rows
-            .checked_add(selected.values.len())
+            .checked_add(selected.rows().len())
             .ok_or_else(|| failed("set cardinality overflow"))?;
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.key_exact_lookups += 1);
-        let (group, inserted) =
-            self.index
-                .insert_unique(hash, ordinal, context.cancellation(), equal)?;
-        if inserted {
+        let insertion = self
+            .index
+            .prepare_insert(hash, context.cancellation(), equal)?;
+        let (group, _) = insertion.insert_unique(ordinal, |group| {
             if group != ordinal {
                 return Err(failed(
                     "interned group ordinal differs from insertion order",
                 ));
             }
-            selected.values.push(row);
-        }
+            selected.append(row, batch.len() - row, context)
+        })?;
         Ok(group)
     }
 
@@ -392,8 +397,7 @@ impl<'a> RowSet<'a> {
         if batch_rows == 0 {
             return Err(failed("set output batch rows must be positive"));
         }
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(batch.len())?;
+        let mut selected = OrderedSelection::admitted(batch.len(), context)?;
         if other.is_none()
             && self.fields.len() == 1
             && matches!(self.fields[0].1, DType::Utf8(_) | DType::Binary(_))
@@ -416,8 +420,13 @@ impl<'a> RowSet<'a> {
                 mapping,
             )?;
             let next = slots.into_reusable();
-            let result =
-                self.publish_selected_rows(batch, &selected.values, context, batch_rows, consume)?;
+            let result = self.publish_selected_rows(
+                batch,
+                &selected.finish(),
+                context,
+                batch_rows,
+                consume,
+            )?;
             self.epoch_domain = next;
             return Ok(result);
         }
@@ -460,14 +469,14 @@ impl<'a> RowSet<'a> {
             }
         }
         drop(cache);
-        self.publish_selected_rows(batch, &selected.values, context, batch_rows, consume)
+        self.publish_selected_rows(batch, &selected.finish(), context, batch_rows, consume)
     }
 
     fn intern_row(
         &mut self,
         batch: &impl Rows,
         row: usize,
-        selected: &mut ReservedVec<usize>,
+        selected: &mut OrderedSelection,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<usize>> {
         let Some(hash) = batch.hash(row, self.nulls_equal)? else {
@@ -480,12 +489,14 @@ impl<'a> RowSet<'a> {
     fn publish_selected_rows(
         &mut self,
         batch: &impl Rows,
-        selected: &[usize],
+        selected: &LocalSelection,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         mut consume: Option<PublishedBatch<'_>>,
     ) -> Result<u64> {
-        for rows in selected.chunks(batch_rows) {
+        for start in (0..selected.len()).step_by(batch_rows) {
+            let end = start.saturating_add(batch_rows).min(selected.len());
+            let rows = selected.rows().slice(start..end);
             context.check_cancelled()?;
             let array = batch.gather(&self.fields, rows, context)?;
             // The index already owns the full hash of every retained key.

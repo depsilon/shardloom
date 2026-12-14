@@ -4,7 +4,7 @@ use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload,
-    native_relational_batch::{Batch, failed, index_array},
+    native_relational_batch::{Batch, failed, take_indices},
     native_relational_keys::Cell,
     result_batch::{self, Value},
     vortex_error,
@@ -203,7 +203,10 @@ impl<'a> GapFill<'a> {
             let mut columns = ReservedVec::new(context.memory())?;
             columns.reserve(self.spec.fields.len())?;
             let repeated = anchor
-                .map(|(_, row)| index_array(rows, false, context, |_| Ok(Some(row))))
+                .filter(|_| !self.spec.partition.is_empty())
+                .map(|(batch, row)| {
+                    take_indices(batch.array.len(), rows, false, context, |_| Ok(Some(row)))
+                })
                 .transpose()?;
             for (column, (name, dtype)) in self.spec.fields.iter().enumerate() {
                 context.check_cancelled()?;
