@@ -210,7 +210,12 @@ impl<'a> Join<'a> {
         need_bloom: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Vec<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
-        debug_assert_eq!(keys.len(), self.spec.left_keys.len());
+        if !self.build_finished {
+            return Err(failed("probe filters require a completed join build"));
+        }
+        if keys.len() != self.spec.left_keys.len() {
+            return Err(failed("probe filter key count differs from the bound join"));
+        }
         let (table, index) = match &self.membership {
             Some(membership) => (membership.table(), membership.index()),
             None => (&self.right, &self.index),

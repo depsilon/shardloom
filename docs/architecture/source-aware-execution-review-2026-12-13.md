@@ -152,6 +152,25 @@ unsupported features when they reject them. Both transports report
 retain `SL_INVALID_INPUT`. The public regression tests exercise both outcomes.
 No diagnostic depends on matching a fragment of the reason text.
 
+### Sharing a completed join filter
+
+The [join index](../../shardloom-vortex/src/local_primitives/native_relational_index_adaptive.rs)
+owns the Bloom filter for its completed set of non-null keys. The
+[probe scan](../../shardloom-vortex/src/local_primitives/native_relational_probe_filter.rs)
+can share the same bits through an alias or a worker handoff. A definite
+miss can exclude a row only for eligible join kinds. A possible match
+still needs exact key equality. The join can publish a filter only
+after the build finishes. Remapping must preserve the number of keys.
+
+With 128 distinct keys the index reserves 256 bytes for the bits. The
+[ownership tests](../../shardloom-vortex/src/local_primitives/native_relational_join_identity_tests.rs)
+check that asking for a scan filter takes no second reservation, even
+when there is no remaining credit. The last consumer releases it. At 127
+keys the index declines a lookup filter. A scan that requests one can
+still reserve it under the same memory policy. Predicate-only consumers
+keep the bounds without requesting a Bloom filter. Scan decisions and
+post-validation index probes remain separate observations.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

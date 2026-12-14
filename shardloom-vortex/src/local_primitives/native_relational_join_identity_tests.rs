@@ -347,6 +347,165 @@ fn hidden_join_payloads_still_validate_only_matched_rows_in_source_order() {
 }
 
 #[test]
+fn composite_probe_filter_only_publishes_completed_keys_and_survives_worker_handoff() {
+    use crate::local_primitives::native_relational_probe_filter::apply_bloom_mask;
+    use std::sync::Arc;
+
+    let mut binding = signed_spec(Kind::Inner);
+    binding.left_keys.push("id".into());
+    binding.right_keys.push("id".into());
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut join = Join::new(&binding, context.memory())?;
+            let mut keys = dense();
+            keys.push(None);
+            join.build(signed_input(&keys, 0, 2), context, 32)?;
+            assert!(join.probe_runtime_filters(context).is_err());
+            join.build(signed_input(&[Some(0), Some(1)], 0, 1), context, 32)?;
+            join.finish_build(context)?;
+            assert_eq!(join.join_work()?.runtime_filter.build_keys, 128);
+            assert!(
+                join.probe_filters_for(binding.left_keys[..1].iter(), true, context)
+                    .is_err()
+            );
+            assert!(
+                join.probe_filters_for(binding.left_keys.iter(), false, context)?
+                    .is_empty()
+            );
+            let source = join.probe_runtime_filters(context)?;
+            assert!(source[0].key_predicate.is_none());
+            let fields = [
+                (
+                    "key".to_owned(),
+                    DType::Primitive(PType::I64, Nullability::Nullable),
+                ),
+                (
+                    "id".to_owned(),
+                    DType::Primitive(PType::U32, Nullability::NonNullable),
+                ),
+            ];
+            let shared = join.into_shared(&fields, context)?;
+            let worker = shared.probe_runtime_filters(context)?;
+            assert!(Arc::ptr_eq(
+                source[0].bloom.as_ref().unwrap(),
+                worker[0].bloom.as_ref().unwrap(),
+            ));
+            let array = signed_input(&keys, 0, 0);
+            let mask = apply_bloom_mask(&array, &source, None, context)?.into_mask();
+            assert_eq!(mask.true_count(), 128);
+            assert!(!mask.value(128));
+            let mut output = Vec::new();
+            shared.consume_shared(array, context, 16, &mut |batch| {
+                output.extend(pairs(&batch));
+                Ok(())
+            })?;
+            let expected: Vec<_> = (0..128)
+                .flat_map(|id| {
+                    std::iter::repeat_n((Some(id), Some(id)), if id < 2 { 2 } else { 1 })
+                })
+                .collect();
+            assert_eq!(output, expected);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn sealed_join_probe_filter_reuses_hashes_under_pressure_for_ordinary_and_membership_builds() {
+    use crate::local_primitives::native_relational_probe_filter::apply_bloom_mask;
+    use std::sync::Arc;
+
+    for kind in [Kind::Inner, Kind::Right, Kind::LeftSemi] {
+        let binding = signed_spec(kind);
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut join = Join::new(&binding, context.memory())?;
+                join.build(signed_input(&dense(), 0, 1), context, 32)?;
+                join.build(
+                    signed_input(&[Some(37), None, Some(127)], 128, 2),
+                    context,
+                    32,
+                )?;
+                join.finish_build(context)?;
+                let work = join.join_work()?.runtime_filter;
+                assert_eq!(
+                    (work.build_keys, work.admitted, work.retained_bytes),
+                    (128, 1, 256)
+                );
+                let before = memory.snapshot();
+                let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+                let filters = join.probe_runtime_filters(context)?;
+                let alias = ["renamed".to_owned()];
+                let named = join.probe_filters_for(alias.iter(), true, context)?;
+                assert_eq!(named[0].probe_columns, alias);
+                assert!(Arc::ptr_eq(
+                    filters[0]
+                        .bloom
+                        .as_ref()
+                        .expect("sealed build already paid for membership"),
+                    named[0].bloom.as_ref().unwrap()
+                ));
+                let bounds = join.probe_filters_for(alias.iter(), false, context)?;
+                assert!(bounds[0].key_predicate.is_some() && bounds[0].bloom.is_none());
+                drop(pressure);
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                let mut keys = dense();
+                keys.push(None);
+                let array = signed_input(&keys, 0, 0);
+                let mask = apply_bloom_mask(&array, &filters, None, context)?.into_mask();
+                assert_eq!(mask.true_count(), 128);
+                assert!(!mask.value(128));
+                assert_eq!(join.join_work()?.runtime_filter.probe_rows, 0);
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn sealed_join_probe_filter_keeps_optional_small_build_admission() {
+    let binding = signed_spec(Kind::Inner);
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut join = Join::new(&binding, context.memory())?;
+            join.build(signed_input(&dense()[..127], 0, 0), context, 32)?;
+            join.finish_build(context)?;
+            assert_eq!(join.join_work()?.runtime_filter.declined_small, 1);
+            let before = memory.snapshot();
+            let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+            #[cfg(debug_assertions)]
+            let work = native_relational_observation::Session::start();
+            let declined = join.probe_runtime_filters(context)?;
+            assert!(declined[0].key_predicate.is_some() && declined[0].bloom.is_none());
+            drop(pressure);
+            let admitted = join.probe_runtime_filters(context)?;
+            assert!(admitted[0].bloom.is_some());
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().source_bloom_builds, 1);
+            assert_eq!(
+                memory.snapshot().reserved_bytes,
+                before.reserved_bytes + 256
+            );
+            drop(admitted);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
     use crate::local_primitives::native_relational_probe_filter::apply_bloom_mask;
     use std::sync::Arc;
@@ -360,9 +519,14 @@ fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
             join.build(signed_input(&dense(), 0, 0), context, 32)?;
             join.finish_build(context)?;
             let before = memory.snapshot().reserved_bytes;
+            #[cfg(debug_assertions)]
+            let work = native_relational_observation::Session::start();
+            let bytes = join.join_work()?.runtime_filter.retained_bytes;
+            assert_eq!(bytes, 256);
             let original = join.probe_runtime_filters(context)?;
-            let bytes = memory.snapshot().reserved_bytes - before;
-            assert!(bytes > 0);
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().source_bloom_builds, 0);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
             let remapped = original[0]
                 .remap(|key| (key == "key").then(|| "alias".to_owned()))
                 .unwrap();
@@ -371,7 +535,7 @@ fn remapped_runtime_filter_keeps_one_credit_after_join_release() {
                 remapped.bloom.as_ref().unwrap()
             ));
             let last = remapped.clone();
-            assert_eq!(memory.snapshot().reserved_bytes, before + bytes);
+            assert_eq!(memory.snapshot().reserved_bytes, before);
             drop((join, original));
             assert_eq!(memory.snapshot().reserved_bytes, baseline + bytes);
             let input = StructArray::new(
