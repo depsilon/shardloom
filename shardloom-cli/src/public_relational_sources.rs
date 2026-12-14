@@ -9,9 +9,8 @@ use super::{
 use crate::native::NativeRelationDeclaration;
 use shardloom_core::DatasetUri;
 use shardloom_exec::compute_pool::CancellationToken;
-use shardloom_vortex::relational_query::{
-    NATIVE_SOURCE_LIMIT, NATIVE_SOURCE_URI_BYTES, is_memory_source_uri,
-};
+use shardloom_vortex::local_primitives::prepared_relational::validate_memory_source_uri;
+use shardloom_vortex::relational_query::{NATIVE_SOURCE_LIMIT, NATIVE_SOURCE_URI_BYTES};
 use std::{collections::BTreeMap, path::Path};
 
 #[path = "public_relational_native_declaration.rs"]
@@ -346,13 +345,7 @@ fn register_memory_inputs(
 ) -> Result<(), ShardLoomError> {
     for (uri, binding) in request.source_bindings.iter() {
         if let Some(input) = &binding.memory_input {
-            if matches!(
-                input,
-                crate::native_memory_input::MemoryInput::Batches {
-                    streaming: true,
-                    ..
-                }
-            ) {
+            if binding.streams_batches() {
                 schemas.register_batch_source(DatasetUri::new(uri)?, |session| {
                     build(uri, input, session)
                 })?;
@@ -403,9 +396,7 @@ fn validate_bound_sources(
             }));
         }
         if binding.input_format == "memory" {
-            if !is_memory_source_uri(uri) {
-                return Err(failed("memory inputs require a nonempty memory URI"));
-            }
+            validate_memory_source_uri(uri, binding.streams_batches())?;
             memory_sources += 1;
             if memory_sources > NATIVE_SOURCE_LIMIT {
                 return Err(failed("memory inputs exceed 128 declared sources"));

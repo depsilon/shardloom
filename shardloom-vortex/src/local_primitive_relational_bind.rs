@@ -75,6 +75,30 @@ pub(super) struct Binder<'a> {
     recursion: Option<retained::Scope>,
 }
 
+/// Check a declaration before opening any producer. Use the registration
+/// diagnostic for its input kind even when checking the URI in isolation.
+///
+/// # Errors
+/// Rejects missing names and non-memory references. The shared source limits
+/// apply independently to all formats. Registration also checks uniqueness
+/// and the execution state.
+pub fn validate_memory_source_uri(reference: &str, streaming: bool) -> Result<()> {
+    if !is_memory_source_uri(reference) {
+        return Err(invalid_memory_source(streaming));
+    }
+    Ok(())
+}
+
+fn invalid_memory_source(streaming: bool) -> shardloom_core::ShardLoomError {
+    if streaming {
+        super::batch_input::failed(
+            "streaming input requires a unique bounded memory URI before execution",
+        )
+    } else {
+        failed("memory source requires a unique bounded memory URI before execution")
+    }
+}
+
 pub(super) struct BoundSources {
     pub(super) sources: Vec<PreparedVortexSource>,
     pub(super) source_paths: Vec<PathBuf>,
@@ -281,9 +305,7 @@ impl<'a> Binder<'a> {
         build: impl FnOnce(&ResidentVortexSession) -> Result<ResidentMemorySource>,
     ) -> Result<()> {
         if !self.accepts_memory_source(&uri) {
-            return Err(failed(
-                "memory source requires a unique bounded memory URI before execution",
-            ));
+            return Err(invalid_memory_source(false));
         }
         self.charge(uri.as_str().len() * 8 + 4096)?;
         self.memory_sources.reserve_one()?;
@@ -323,9 +345,7 @@ impl<'a> Binder<'a> {
         build_schema: impl FnOnce(&ResidentVortexSession) -> Result<ResidentMemorySource>,
     ) -> Result<()> {
         if !self.accepts_memory_source(&uri) {
-            return Err(super::batch_input::failed(
-                "streaming input requires a unique bounded memory URI before execution",
-            ));
+            return Err(invalid_memory_source(true));
         }
         self.charge(uri.as_str().len() * 8 + 4096)?;
         self.batch_sources.reserve_one()?;

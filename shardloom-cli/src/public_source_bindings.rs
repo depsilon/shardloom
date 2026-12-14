@@ -31,6 +31,19 @@ pub(super) struct PublicSourceBinding {
     pub(super) table_snapshot: Option<PublicTableSnapshot>,
 }
 
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+impl PublicSourceBinding {
+    pub(super) fn streams_batches(&self) -> bool {
+        matches!(
+            self.memory_input,
+            Some(crate::native_memory_input::MemoryInput::Batches {
+                streaming: true,
+                ..
+            })
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PublicTableSnapshot {

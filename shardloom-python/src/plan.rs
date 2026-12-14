@@ -119,6 +119,14 @@ impl PlanCore {
         if let Some(kinds) = self.source_kinds.get() {
             return Ok(*kinds);
         }
+        // Classification takes names only. Check each producer while its
+        // registration mode is still known, before opening any reader.
+        for input in &self.inputs.batches {
+            shardloom_vortex::local_primitives::prepared_relational::validate_memory_source_uri(
+                &input.reference,
+                input.streaming,
+            )?;
+        }
         let kinds = native::BoundSourceKinds::bind(
             relation,
             self.inputs.bindings.iter().map(Arc::as_ref),

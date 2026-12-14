@@ -209,9 +209,21 @@ class NativeInputOwnershipTests(unittest.TestCase):
                 session.sql("SELECT x FROM 'memory://a' UNION ALL SELECT x FROM 'memory://b'",
                             batches=bad)
             self.assertEqual(opened, [])
+            # Preflight must identify the same registration owner as execution,
+            # even though it now rejects the URI before consuming either reader.
+            batch_error = "SL-NATIVE-BATCH: streaming input requires"
+            action_error = batch_error if streaming else "native relational execution: memory source requires"
+            for name in ("memory://", "events.parquet"):
+                with self.subTest(streaming=streaming, name=name):
+                    plan = union(name, fields, streaming)
+                    # Schema inspection always registers just the batch schema.
+                    with self.assertRaisesRegex(RuntimeError, f"SL_INVALID_INPUT: {batch_error}"):
+                        plan.schema_json()
+                    for action in (plan.prepare, plan.collect):
+                        with self.assertRaisesRegex(RuntimeError, f"SL_INVALID_INPUT: {action_error}"):
+                            action()
+                    self.assertEqual(opened, [])
             for name, schema, reason in (
-                ("memory://", fields, "memory URI"),
-                ("events.parquet", fields, "memory URI"),
                 ("memory://" + "b" * 16376, fields, "16384 bytes"),
                 ("memory://z", [], "at least one field"),
                 ("memory://z", fields * 2, "nonempty and distinct"),

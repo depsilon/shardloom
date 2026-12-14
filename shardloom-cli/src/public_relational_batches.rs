@@ -52,15 +52,11 @@ fn execute(
         float_policy,
         recursion_limit,
     )?;
-    if request.source_bindings.values().any(|binding| {
-        matches!(
-            binding.memory_input,
-            Some(crate::native_memory_input::MemoryInput::Batches {
-                streaming: true,
-                ..
-            })
-        )
-    }) {
+    if request
+        .source_bindings
+        .values()
+        .any(super::super::PublicSourceBinding::streams_batches)
+    {
         return execute_streaming(request, plan, &operation, normalized, transport);
     }
     let mut fields = execution_attachment_fields("run", request, plan);
