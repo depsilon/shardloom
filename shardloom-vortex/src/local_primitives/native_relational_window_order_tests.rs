@@ -298,8 +298,9 @@ fn projected_window_keys_skip_the_order_column_and_find_long_peer_runs() {
             })?;
             let work = observer.finish();
             assert_eq!(received, N);
-            assert_eq!(work.key_inline_cache_batches, 2);
-            assert!(work.key_cache_hits > 8000, "{work:?}");
+            assert_eq!(work.key_cache_batches, 2);
+            assert_eq!(work.key_cache_slots, 2 * 3 * 2);
+            assert_eq!(work.key_cache_hits, N as u64 - 8, "{work:?}");
             assert!(work.window_boundary_comparisons < 100, "{work:?}");
             assert!(work.window_peer_comparisons < 320, "{work:?}");
             Ok(())

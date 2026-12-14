@@ -35,7 +35,10 @@ fn unary(
     VortexRelationalPlan::Unary(Box::new(VortexRelationalUnary { input, request }))
 }
 
-fn project(input: VortexRelationalPlan, fields: &[(&str, &str)]) -> VortexRelationalPlan {
+pub(super) fn project(
+    input: VortexRelationalPlan,
+    fields: &[(&str, &str)],
+) -> VortexRelationalPlan {
     VortexRelationalPlan::Project(Box::new(VortexRelationalProject {
         input,
         expressions: fields
@@ -64,7 +67,11 @@ fn sort(input: VortexRelationalPlan, column: &str, descending: bool) -> VortexRe
     }))
 }
 
-fn range(input: VortexRelationalPlan, offset: usize, count: usize) -> VortexRelationalPlan {
+pub(super) fn range(
+    input: VortexRelationalPlan,
+    offset: usize,
+    count: usize,
+) -> VortexRelationalPlan {
     VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
         input,
         offset,

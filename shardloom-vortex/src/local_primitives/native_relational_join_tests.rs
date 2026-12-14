@@ -293,7 +293,7 @@ fn outer_match_storage_charges_one_bit_per_build_row_rounded_to_words() {
                 let binding = spec(kind);
                 let mut join = Join::new(&binding, context.memory())?;
                 join.build(array.clone(), context, 64)?;
-                join.finish_build(context)?;
+                join.finish_build(None, context)?;
                 Ok(memory.snapshot().reserved_bytes - initial)
             };
             let base = credit(Kind::Left)?;

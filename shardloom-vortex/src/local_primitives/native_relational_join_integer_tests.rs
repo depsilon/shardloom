@@ -4,6 +4,8 @@ use vortex::array::arrays::{ChunkedArray, DictArray};
 
 #[path = "native_relational_join_identity_tests.rs"]
 mod identity_tests;
+#[path = "native_relational_join_ordinal_tests.rs"]
+mod ordinal_tests;
 
 fn signed_spec(kind: Kind) -> Spec {
     let mut binding = spec(kind);
@@ -119,7 +121,7 @@ fn dense_integer_join_ordinary_kinds_preserve_complete_order_across_encodings_an
                         for (batch, keys) in right.chunks(17).enumerate() {
                             join.build(signed_input(keys, batch * 17, encoding), context, 19)?;
                         }
-                        join.finish_build(context)?;
+                        join.finish_build(None, context)?;
                         let scope = node.scope(Phase::ProbeMatch);
                         // An empty callback must not spend or freeze optional admission.
                         join.consume(signed_input(&[], 0, 0), context, 19, &mut |_| {
@@ -348,7 +350,7 @@ fn dense_integer_join_memory_decline_keeps_results_and_does_not_retry_after_gran
                 context,
                 1,
             )?;
-            join.finish_build(context)?;
+            join.finish_build(None, context)?;
             let snapshot = context.memory().snapshot();
             // The session's grant is intentionally fixed. Hold an ordinary
             // credited owner, then release it to restore available headroom.
@@ -397,7 +399,7 @@ fn dense_integer_join_consumer_failure_and_cancellation_release_published_state(
                 context,
                 1,
             )?;
-            join.finish_build(context)?;
+            join.finish_build(None, context)?;
             if mode == "cancel_before" {
                 cancellation.cancel();
             }

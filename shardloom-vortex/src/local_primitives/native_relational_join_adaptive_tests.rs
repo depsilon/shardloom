@@ -86,7 +86,7 @@ fn adaptive_join_all_keyed_kinds_keep_complete_values_nulls_and_hot_duplicate_or
                             17,
                         )?;
                     }
-                    join.finish_build(context)?;
+                    join.finish_build(None, context)?;
                     assert!(join.build(input(&[], &[]), context, 17).is_err());
                     let mut output = |array| {
                         retained.push(array);
@@ -171,7 +171,7 @@ fn adaptive_join_keeps_full_key_validation_cancellation_and_terminal_consumer_er
                 context,
                 16,
             )?;
-            join.finish_build(context)?;
+            join.finish_build(None, context)?;
             assert_eq!(join.join_work()?.runtime_filter.admitted, 1);
             if failure == 1 {
                 cancellation.cancel();

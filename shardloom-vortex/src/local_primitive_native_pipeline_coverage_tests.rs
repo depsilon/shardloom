@@ -258,7 +258,7 @@ fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases
                     op: ComparisonOp::LtEq,
                     value: StatValue::UInt64(high),
                 }),
-                bloom: None,
+                membership: None,
             };
             let filters = [range];
             let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
@@ -280,7 +280,7 @@ fn native_pipeline_judges_probe_selectivity_on_the_physical_column_after_aliases
                 probe_columns: vec![alias.into()],
                 empty_build: true,
                 key_predicate: None,
-                bloom: None,
+                membership: None,
             };
             let filters = [empty];
             let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();
@@ -323,7 +323,7 @@ fn native_pipeline_long_flat_alias_chain_is_lowered_without_rebuilding_a_tree() 
             probe_columns: vec![name.into()],
             empty_build: true,
             key_predicate: None,
-            bloom: None,
+            membership: None,
         },
     ];
     let path = source_path::ScanPath::build(&prepared, root, &filters).unwrap();

@@ -160,8 +160,11 @@ fn unary_key_reuse_dictionary_aliases_nulls_and_changed_epochs_have_exact_first_
     let expected =
         [None, Some("alpha"), Some("beta"), Some("gamma"), Some("")].map(|s| json!({"n":7,"s":s}));
     assert_eq!(actual, expected);
-    assert_eq!(counts.key_inline_cache_batches, 2);
-    assert!(counts.key_inline_cache_hits > 2000);
+    assert_eq!(counts.key_cache_batches, 2);
+    assert_eq!(counts.key_cache_slots, 2 * 2 * 5);
+    assert_eq!(counts.key_cache_hits, 2048 - 10);
+    assert_eq!(counts.unary_key_writes, 10);
+    assert_eq!(counts.unary_key_copies, 5);
     req.source_order_limit = Some(2);
     let session = Session::start();
     assert_eq!(observe_distinct(&batches, &req).unwrap(), expected[..2]);

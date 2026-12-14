@@ -224,8 +224,8 @@ impl<'a> Plan<'a> {
                     .values
                     .iter()
                     .map(|origin| &self.fact.fields[origin.column].0);
-                let need_bloom = !direct || target != FactProbeFilterTarget::FileOrRetained;
-                let filters = join.probe_filters_for(keys, need_bloom, context)?;
+                let need_membership = !direct || target != FactProbeFilterTarget::FileOrRetained;
+                let filters = join.probe_filters_for(keys, need_membership, context)?;
                 if used_footer && !filters.is_empty() {
                     metrics.pipeline.finite_join_filter.set(true);
                 }
@@ -328,7 +328,10 @@ impl<'a> Plan<'a> {
                     )
                 },
             )?;
-            join.finish_build(context)?;
+            let NodeKind::Join { left, .. } = &stage.node.kind else {
+                return Err(failed("join stage requires its bound probe input"));
+            };
+            join.finish_build(Some(&left.fields), context)?;
             joins.values.push(join);
         }
         joins.values.reverse();

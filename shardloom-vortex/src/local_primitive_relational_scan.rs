@@ -1,7 +1,7 @@
 //! Ordered source delivery preserves native payload until an operator consumes it.
 
 use super::super::native_relational_probe_filter::{
-    ProbeRuntimeFilter, apply_bloom_mask, is_infallible_key_dtype,
+    ProbeRuntimeFilter, apply_membership_mask, is_infallible_key_dtype,
 };
 use super::{
     ArrayRef, DType, LocalSelection, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
@@ -95,7 +95,7 @@ impl Delivery<'_> {
             .scan_batches
             .checked_add(1)
             .ok_or_else(|| failed("scan batch counter overflow"))?;
-        let mask = apply_bloom_mask(array, probe_filters, None, context)?.into_mask();
+        let mask = apply_membership_mask(array, probe_filters, None, context)?.into_mask();
         if mask.all_false() {
             return Ok(());
         }
@@ -274,7 +274,7 @@ pub(super) fn empty_probe(
 pub(super) enum FileProbe {
     Unchanged,
     Exclude,
-    Bloom,
+    Membership,
     Narrow(Box<LocalVortexScanPlan>),
 }
 
@@ -304,9 +304,9 @@ impl FileProbe {
             Self::Narrow(Box::new(runtime.apply(plan)))
         } else if probes
             .iter()
-            .any(|probe| probe.admitted_bloom(source.dtype()).is_some())
+            .any(|probe| probe.admitted_membership(source.dtype()).is_some())
         {
-            Self::Bloom
+            Self::Membership
         } else {
             Self::Unchanged
         }
@@ -534,7 +534,7 @@ pub(super) fn with_file(
     let plan = match probe {
         FileProbe::Exclude => return prune_empty_file(source, plan, context, metrics),
         FileProbe::Narrow(updated) => updated.as_ref(),
-        FileProbe::Unchanged | FileProbe::Bloom => plan,
+        FileProbe::Unchanged | FileProbe::Membership => plan,
     };
     source.with_admitted_native_execution(context, |file, context| {
         let observation = super::super::native_file_scan_evidence::Observation::plan(
@@ -733,7 +733,7 @@ pub(super) fn run_owned_source_pushdown(
         if array.len() > SCAN_ROWS {
             return Err(failed("scan exceeded its admitted batch size"));
         }
-        let mask = apply_bloom_mask(&array, probe_filters, None, context)?.into_mask();
+        let mask = apply_membership_mask(&array, probe_filters, None, context)?.into_mask();
         LocalSelection::from_mask(&mask, context)?.for_each_batch(
             &array,
             fields,

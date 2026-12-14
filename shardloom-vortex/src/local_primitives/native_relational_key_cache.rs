@@ -90,19 +90,45 @@ impl<'a> KeyLookupCache<'a> {
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>> {
-        let mut keys = keys.into_iter().peekable();
-        let Some(key) = keys.next() else {
+        cancellation.check()?;
+        let mut keys = keys.into_iter();
+        let Some(first) = keys.next() else {
             return Ok(None);
         };
-        if keys.peek().is_none()
-            && (matches!(key, KeyColumn::Numeric(_))
-                || matches!(key, KeyColumn::Variable(values) if values.codes.is_some()))
-        {
-            // Preserve the established single numeric/dictionary admission.
-            return Self::new(key, memory, cancellation);
+        let second = keys.next();
+        if keys.next().is_some() {
+            return Ok(None);
         }
-        let keys = std::iter::once(key).chain(keys);
-        Ok(inline::Cache::new(keys, memory, cancellation)?.map(Self::Inline))
+        if second.is_none()
+            && (matches!(first, KeyColumn::Numeric(_))
+                || matches!(first, KeyColumn::Variable(values) if values.codes.is_some()))
+        {
+            return Self::new(first, memory, cancellation);
+        }
+        if let (KeyColumn::Numeric(left), Some(KeyColumn::Numeric(right))) = (first, second)
+            && inline::candidate(left.len(), 2)
+            && left.len() == right.len()
+            && left.is_integer()
+            && right.is_integer()
+            && let Some(directory) = Directory::pair(left, right, memory, cancellation)?
+        {
+            return Ok(Some(Self::Directory(directory)));
+        }
+        // Sampling unchecked codebooks could observe errors ahead of a
+        // predicate. Borrowed dictionary positions enter as integers only
+        // when the caller has confined them to this batch.
+        let encoded =
+            |key: &KeyColumn| matches!(key, KeyColumn::Variable(values) if values.codes.is_some());
+        if encoded(first) || second.is_some_and(encoded) {
+            return Ok(None);
+        }
+        Ok(inline::Cache::from_views(
+            KeyView::Direct(first),
+            second.map(KeyView::Direct),
+            memory,
+            cancellation,
+        )?
+        .map(Self::Inline))
     }
 
     /// The join has checked each referenced value in match order. Do not
@@ -148,11 +174,45 @@ impl<'a> KeyLookupCache<'a> {
     }
 }
 
-enum Domain<'a> {
-    Integer {
+struct Integer<'a> {
+    values: &'a NativeNumericOwner,
+    min: i128,
+    slots: usize,
+}
+
+impl<'a> Integer<'a> {
+    fn bound(
         values: &'a NativeNumericOwner,
-        min: i128,
-    },
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        // Slot zero is reserved for NULL, even in an all-null batch.
+        let Some(span_limit) = limit.checked_sub(1) else {
+            return Ok(None);
+        };
+        Ok(values
+            .bounded_integer_range(span_limit, cancellation)?
+            .map(|(min, span)| Self {
+                values,
+                min,
+                slots: span + 1,
+            }))
+    }
+
+    fn slot(&self, row: usize) -> Result<usize> {
+        let Some(value) = self.values.integer_ordinal(row)? else {
+            return Ok(0);
+        };
+        usize::try_from(value - self.min + 1)
+            .ok()
+            .filter(|&slot| slot > 0 && slot < self.slots)
+            .ok_or_else(|| failed("integer key directory offset exceeds its domain"))
+    }
+}
+
+enum Domain<'a> {
+    Integer(Integer<'a>),
+    Pair(Integer<'a>, Integer<'a>),
     Dictionary(&'a VariableColumn),
 }
 
@@ -178,12 +238,11 @@ impl<'a> Directory<'a> {
         let max_slots = MAX_SLOTS.min(key.len() / 4);
         let (domain, slots) = match key {
             KeyColumn::Numeric(values) if values.is_integer() => {
-                let Some((min, span)) =
-                    values.bounded_integer_range(max_slots - 1, cancellation)?
-                else {
+                let Some(domain) = Integer::bound(values, max_slots, cancellation)? else {
                     return Ok(None);
                 };
-                (Domain::Integer { values, min }, span + 1)
+                let slots = domain.slots;
+                (Domain::Integer(domain), slots)
             }
             KeyColumn::Variable(values) if values.codes.is_some() => {
                 let Some(slots) = values.values.len().checked_add(1) else {
@@ -196,6 +255,40 @@ impl<'a> Directory<'a> {
             }
             _ => return Ok(None),
         };
+        Self::allocate(domain, slots, memory, cancellation)
+    }
+
+    /// Two complete resident integer columns can share the same directory.
+    /// The product bounds every pair, including NULL on either side. Never
+    /// inspect unselected dictionary values or a joined source to prove it.
+    fn pair(
+        left: &'a NativeNumericOwner,
+        right: &'a NativeNumericOwner,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        // Keep at most as many entries as the inline table it replaces.
+        let limit = inline::SLOTS.min(left.len() / 4);
+        if !has_headroom(memory, bytes::<usize>(8)?) {
+            return Ok(None);
+        }
+        let Some(a) = Integer::bound(left, limit, cancellation)? else {
+            return Ok(None);
+        };
+        let Some(b) = Integer::bound(right, limit / a.slots, cancellation)? else {
+            return Ok(None);
+        };
+        // The division above proves the product fits the cache and usize.
+        let slots = a.slots * b.slots;
+        Self::allocate(Domain::Pair(a, b), slots, memory, cancellation)
+    }
+
+    fn allocate(
+        domain: Domain<'a>,
+        slots: usize,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
         // ReservedVec's initial allocation has at least eight slots. Keep the
         // optional directory small relative to remaining operator/output room.
         let required = bytes::<usize>(slots.max(8))?;
@@ -217,12 +310,8 @@ impl<'a> Directory<'a> {
 
     pub(in crate::local_primitives) fn slot(&self, row: usize) -> Result<usize> {
         let slot = match &self.domain {
-            Domain::Integer { values, min } => values
-                .integer_ordinal(row)?
-                .map(|value| usize::try_from(value - min + 1))
-                .transpose()
-                .map_err(|_| failed("integer key directory offset exceeds its domain"))?
-                .unwrap_or(0),
+            Domain::Integer(single) => single.slot(row)?,
+            Domain::Pair(left, right) => left.slot(row)? * right.slots + right.slot(row)?,
             Domain::Dictionary(values) => values.index(row)?.map_or(0, |index| index + 1),
         };
         if slot >= self.groups.values.len() {

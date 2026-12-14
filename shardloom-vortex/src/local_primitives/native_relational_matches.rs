@@ -67,6 +67,40 @@ pub(super) trait ProbeRows: Rows {
     fn first_key(&self) -> Result<(&KeyColumn, Option<&[usize]>)>;
 }
 
+/// Validated signed values share the same logical coordinates through the
+/// reader, direct joins and joins over matches from an earlier stage.
+pub(super) struct IntegerKey<'a> {
+    values: &'a [i64],
+    valid: &'a vortex::mask::Mask,
+    selection: Option<&'a [usize]>,
+}
+
+impl<'a> IntegerKey<'a> {
+    pub(super) fn bind(batch: &'a impl ProbeRows) -> Result<Option<Self>> {
+        let (KeyColumn::Numeric(owner), selection) = batch.first_key()? else {
+            return Ok(None);
+        };
+        let Some((values, valid)) = owner.i64_values_with_validity() else {
+            return Ok(None);
+        };
+        if selection.map_or(values.len(), <[usize]>::len) != batch.len()
+            || valid.len() != values.len()
+        {
+            return Err(failed("integer join key owner changed row count"));
+        }
+        Ok(Some(Self {
+            values,
+            valid,
+            selection,
+        }))
+    }
+
+    pub(super) fn value(&self, row: usize) -> Option<i64> {
+        let row = self.selection.map_or(row, |rows| rows[row]);
+        self.valid.value(row).then(|| self.values[row])
+    }
+}
+
 impl ProbeRows for Batch {
     fn first_key(&self) -> Result<(&KeyColumn, Option<&[usize]>)> {
         Ok((self.key(0)?, None))

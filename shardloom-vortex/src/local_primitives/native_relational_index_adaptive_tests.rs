@@ -17,7 +17,7 @@ fn adaptive_filter_preserves_every_member_and_exact_hash_collision_checks() {
                 .insert(hash(row), row, &active, |old| Ok(old == row))
                 .unwrap();
         }
-        index.seal_join(true, &active).unwrap();
+        index.seal_join(JoinKeys::Rows(None), &active).unwrap();
         let before = index.join_work().unwrap();
         assert_eq!(before.runtime_filter.admitted, u64::from(count >= 128));
         assert_eq!(before.runtime_filter.declined_small, u64::from(count < 128));
@@ -47,7 +47,7 @@ fn adaptive_filter_preserves_every_member_and_exact_hash_collision_checks() {
                 .is_err()
         );
         assert!(index.insert_unique(0, 0, &active, |_| Ok(true)).is_err());
-        index.seal_join(true, &active).unwrap();
+        index.seal_join(JoinKeys::Rows(None), &active).unwrap();
         assert_eq!(index.join_work().unwrap(), after);
         drop(index);
         assert_eq!(memory.snapshot().reserved_bytes, 0);
@@ -59,7 +59,7 @@ fn adaptive_filter_preserves_every_member_and_exact_hash_collision_checks() {
             .insert(u64::MAX, row, &active, |old| Ok(old == row))
             .unwrap();
     }
-    index.seal_join(true, &active).unwrap();
+    index.seal_join(JoinKeys::Rows(None), &active).unwrap();
     for row in 0..128 {
         assert_eq!(
             index.find(u64::MAX, &active, |old| Ok(old == row)).unwrap(),
@@ -109,7 +109,7 @@ fn adaptive_skew_preserves_interleaved_duplicate_order_and_counts_consumed_rows(
                 .unwrap()
         });
         let prior = memory.snapshot().reserved_bytes;
-        index.seal_join(true, &active).unwrap();
+        index.seal_join(JoinKeys::Rows(None), &active).unwrap();
         let work = index.join_work().unwrap();
         assert_eq!((work.skew.hot_groups, work.skew.hot_rows), (2, 129));
         assert_eq!(work.skew.admitted_groups, if pressure { 0 } else { 2 });
@@ -145,7 +145,7 @@ fn adaptive_admission_refuses_pressure_and_cancelled_build_is_not_published() {
     let before = memory.snapshot().reserved_bytes;
     let cancelled = CancellationToken::default();
     cancelled.cancel();
-    assert!(index.seal_join(true, &cancelled).is_err());
+    assert!(index.seal_join(JoinKeys::Rows(None), &cancelled).is_err());
     assert_eq!(memory.snapshot().reserved_bytes, before);
     assert_eq!(index.join_work().unwrap(), NativeJoinWork::default());
     index
@@ -154,7 +154,7 @@ fn adaptive_admission_refuses_pressure_and_cancelled_build_is_not_published() {
     let held = memory
         .reserve(memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes)
         .unwrap();
-    index.seal_join(true, &active).unwrap();
+    index.seal_join(JoinKeys::Rows(None), &active).unwrap();
     assert_eq!(index.join_work().unwrap().runtime_filter.declined_memory, 1);
     assert_eq!(
         index

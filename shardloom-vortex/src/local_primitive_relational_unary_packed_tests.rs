@@ -80,11 +80,18 @@ fn unary_key_reuse_bitpacked_values_and_codes_keep_slices_nulls_and_aliases() {
         let result = observe_distinct(&[input], &request(Kind::DistinctRows, &["n", "s"])).unwrap();
         let counts = session.finish();
         assert_eq!(result, expected, "{range:?}");
-        assert_eq!(counts.key_inline_cache_batches, 1, "{range:?}");
-        assert!(
-            counts.key_cache_hits > range.len() as u64 * 3 / 4,
-            "{range:?} {}",
-            counts.key_cache_hits
+        let distinct_positions = range
+            .clone()
+            .map(|row| (numbers[row], codes[row]))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len() as u64;
+        assert_eq!(counts.key_cache_batches, 1, "{range:?}");
+        assert_eq!(counts.key_cache_slots, 11 * 5, "{range:?}");
+        assert_eq!(counts.unary_key_writes, distinct_positions, "{range:?}");
+        assert_eq!(
+            counts.key_cache_hits,
+            range.len() as u64 - distinct_positions,
+            "{range:?}"
         );
     }
 }
@@ -177,6 +184,84 @@ fn unary_key_reuse_stored_packed_pairs_keep_the_first_late_row() {
 }
 
 #[test]
+fn unary_key_reuse_ordered_projection_on_stored_number_and_dictionary_pairs() {
+    use crate::{
+        local_primitives::prepared_relational::tests::unary_tests::{project, range},
+        relational_query::{
+            VortexRelationalNullOrder, VortexRelationalOrderKey, VortexRelationalSort,
+        },
+    };
+    let labels = ["", " a ", "shared-alpha", "shared-beta", "xyz", "0"];
+    let numbers = pack(
+        &PrimitiveArray::from_iter((0..8192_i64).map(|i| i % 10)).into_array(),
+        4,
+    );
+    let codes = pack(
+        &PrimitiveArray::from_iter((0..8192_u32).map(|i| (i / 10) % 6)).into_array(),
+        3,
+    );
+    let strings = DictArray::try_new(codes, VarBinViewArray::from_iter_str(labels).into_array())
+        .unwrap()
+        .into_array();
+    let file = Fixture::new(
+        StructArray::new(
+            FieldNames::from(["n", "s"]),
+            vec![numbers, strings],
+            8192,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        8192,
+    );
+    let names = ["group_key", "short_text"];
+    let input = project(file.scan(), &[("n", names[0]), ("s", names[1])]);
+    let distinct = unary(input, request(Kind::DistinctRows, &names));
+    let sorted = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input: distinct,
+        keys: names
+            .map(|name| VortexRelationalOrderKey {
+                column: ColumnRef::new(name).unwrap(),
+                descending: false,
+                nulls: Some(VortexRelationalNullOrder::Last),
+            })
+            .into(),
+    }));
+    let prepared = prepare_relational(&range(sorted, 0, 127), policy()).unwrap();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let mut ordered = labels;
+    ordered.sort_unstable();
+    let expected = (0..10)
+        .flat_map(|n| ordered.map(|s| json!({"group_key":n, "short_text":s})))
+        .collect::<Vec<_>>();
+    let session = Session::start();
+    let output = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let counts = session.finish();
+    assert_eq!(json_rows(&output), expected);
+    assert!(output.execution.native_io_certificate.is_certified());
+    assert!(!output.execution.native_io_certificate.fallback_attempted);
+    // A fresh physical batch can have a different codebook. Only the
+    // selector's exact owned keys persist across that boundary.
+    let batches = counts.key_cache_batches;
+    assert!(batches > 0);
+    assert_eq!(
+        (
+            counts.key_cache_slots,
+            counts.key_cache_hits,
+            counts.unary_key_writes,
+            counts.unary_key_copies
+        ),
+        (11 * 7 * batches, 8192 - 60 * batches, 60 * batches, 60)
+    );
+    drop(output);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+}
+
+#[test]
 fn unary_key_reuse_rejects_blocked_and_too_wide_codes() {
     let values = PrimitiveArray::from_iter((0..1025_u32).map(|i| if i == 1024 { 257 } else { 1 }))
         .into_array();
@@ -205,8 +290,16 @@ fn unary_key_reuse_rejects_blocked_and_too_wide_codes() {
 
 #[test]
 fn unary_key_reuse_returns_optional_credits_before_exact_misses() {
+    use crate::local_primitives::native_relational_keys::KeyLookupCache;
     use crate::local_primitives::prepared_unary::values::{NativeBatch, UnaryInput};
-    for (budget, distinct) in [(8 << 20, true), (128 << 10, false), (8 << 20, false)] {
+    // Eight slots and the two packed identities fit in 128 KiB. Retain
+    // a tighter denial as well as the separate high-cardinality decline.
+    for (budget, distinct, admitted) in [
+        (8 << 20, true, false),
+        (8 << 10, false, false),
+        (128 << 10, false, true),
+        (8 << 20, false, true),
+    ] {
         let n = pack(
             &PrimitiveArray::from_iter(
                 (0..1024_u32).map(|i| if distinct { i % 256 } else { i % 3 }),
@@ -229,11 +322,14 @@ fn unary_key_reuse_returns_optional_credits_before_exact_misses() {
             let before = pool.snapshot().reserved_bytes;
             let mut bound = UnaryInput::bind(batch, Some(&[0, 1]), context)?;
             bound.with_key_cache(context, |_, cache| {
-                if !distinct && budget == 8 << 20 {
-                    assert!(cache.is_some());
+                if admitted {
+                    assert!(
+                        matches!(cache, Some(KeyLookupCache::Directory(_))),
+                        "budget {budget}"
+                    );
                     assert!(pool.snapshot().reserved_bytes >= before + 2048);
                 } else {
-                    assert!(cache.is_none());
+                    assert!(cache.is_none(), "budget {budget}, distinct {distinct}");
                     assert_eq!(pool.snapshot().reserved_bytes, before);
                 }
                 Ok(())

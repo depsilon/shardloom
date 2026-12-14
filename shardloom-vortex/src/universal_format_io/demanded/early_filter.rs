@@ -1,7 +1,7 @@
 //! Two-stage key-first Parquet filtering for runtime join filters.
 //!
 //! Stage 1 decodes only key/filter columns for a row group, validates their
-//! native intake, and evaluates runtime key predicates plus Bloom filters.
+//! native intake, and evaluates runtime key predicates plus membership filters.
 //! Zero-survivor row groups skip payload column chunks completely; positive
 //! survivors use `RowSelection` on infallible payload-only columns and compose
 //! filtered native keys with surviving payload batches under ordinary credit.
@@ -23,7 +23,9 @@ use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
         native_relational_batch::{mask_run, take_column, take_indices},
-        native_relational_probe_filter::{ProbeRuntimeFilter, ProbeSelection, apply_bloom_mask},
+        native_relational_probe_filter::{
+            ProbeRuntimeFilter, ProbeSelection, apply_membership_mask,
+        },
         predicate_to_vortex_expr,
     },
     query_primitive::VortexQueryPrimitiveKind,
@@ -394,7 +396,8 @@ pub(super) fn run_stage1(
             )?);
         }
 
-        let selection = apply_bloom_mask(key_array, &reader.probe_filters, pred_mask, context)?;
+        let selection =
+            apply_membership_mask(key_array, &reader.probe_filters, pred_mask, context)?;
         all_filters_satisfied &= matches!(selection, ProbeSelection::Complete(_));
         let selected = selection.into_mask();
         let count = selected.true_count();
