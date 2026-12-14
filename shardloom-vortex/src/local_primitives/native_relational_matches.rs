@@ -5,7 +5,7 @@ use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload,
-    native_relational_batch::{Batch, failed, index_array},
+    native_relational_batch::{Batch, failed, row_indices},
     native_relational_keys::{KeyColumn, KeyLookupCache},
     native_relational_rows::Rows,
     result_batch, vortex_error,
@@ -120,12 +120,7 @@ impl Selections {
             let indices = if identity {
                 None
             } else {
-                Some(index_array(rows.len(), false, context, |row| {
-                    if row.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    Ok(Some(rows[row]))
-                })?)
+                Some(row_indices(rows, context)?)
             };
             let index = self.0.values.len();
             self.0.push((source, indices))?;

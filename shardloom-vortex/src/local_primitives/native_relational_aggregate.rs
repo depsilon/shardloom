@@ -67,7 +67,7 @@ use super::{
     native_decimal_reduce,
     native_numeric_owner::NativeNumericOwner,
     native_payload,
-    native_relational_batch::{failed, index_array},
+    native_relational_batch::failed,
     native_relational_expression::{keys, parent_validity},
     native_relational_keys::{Cell, KeyColumn, compare_cells, validate_finite_scalar},
     native_relational_set::{RowSet, SharedRef},
@@ -1753,8 +1753,7 @@ fn update_native_extreme(
         }
     };
     if replace {
-        let indices = index_array(1, false, context, |_| Ok(Some(row)))?;
-        let selected = native_payload::take(array, &indices, &measure.dtype, context)?;
+        let selected = native_payload::take_range(array, row..row + 1, &measure.dtype, context)?;
         let key = keys(&selected, context)?;
         // Construct while the previous owner is still credited. Only selected
         // child buffers survive the input batch, and replacement then drops it.

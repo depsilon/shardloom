@@ -232,13 +232,26 @@ pub(super) fn take_record_with_scalar_count<'a>(
     Ok((output, scalars.get()))
 }
 
-pub(super) fn take(
+pub(super) fn take<'a>(
     source: &ArrayRef,
-    indices: &ArrayRef,
+    indices: impl Into<Option<&'a ArrayRef>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     take_with_policy(source, indices, dtype, CopyPolicy::ValidateValues, context)
+}
+
+/// Compact just the selected domain. The Vortex slice borrows the input
+/// until the payload copier has produced a separately credited column.
+pub(super) fn take_range(
+    source: &ArrayRef,
+    range: std::ops::Range<usize>,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    context.check_cancelled()?;
+    let view = source.slice(range).map_err(vortex_error)?;
+    take(&view, None, dtype, context)
 }
 
 pub(super) fn take_with_policy<'a>(

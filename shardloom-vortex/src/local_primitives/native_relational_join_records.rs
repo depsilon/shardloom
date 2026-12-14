@@ -3,7 +3,6 @@
 use super::{Batch, DType, NativeExecutionContext, ReservedVec, Result, Side, Spec, failed};
 use crate::local_primitives::{
     native_payload,
-    native_relational_batch::index_array,
     native_relational_records::{self as records, ORDINAL},
     native_relational_sort,
     result_batch::{self, Value},
@@ -11,8 +10,7 @@ use crate::local_primitives::{
 };
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
-    ArrayRef, IntoArray as _, VortexSessionExecute as _,
-    arrays::StructArray,
+    ArrayRef,
     dtype::{FieldName, Nullability},
     memory::HostMemorySessionExt as _,
 };
@@ -127,31 +125,14 @@ impl Layout {
                 .checked_add((range.start + row) as u64)
                 .ok_or_else(|| failed("ordered join build ordinal overflow"))
         })?);
-        let payload = if self.payload_names.is_empty() {
-            result_batch::build_column_with_float_policy(
-                &self.payload_dtype,
-                rows,
-                &context.native_session().host_allocator(),
-                context.float_policy(),
-                |_| Ok(Value::Bool(false)),
-            )?
-        } else {
-            let indices = index_array(rows, false, context, |row| Ok(Some(range.start + row)))?;
-            let mut execution = context.native_session().create_execution_ctx();
-            let source = input
-                .array
-                .clone()
-                .execute::<StructArray>(&mut execution)
-                .map_err(vortex_error)?;
-            // Project unmasked children while retaining root validity. Hidden or
-            // unreferenced children are never copied merely to retain a join row.
-            let projected = source
-                .project(&self.payload_names)
-                .map_err(vortex_error)?
-                .into_array();
-            native_payload::take_record(&projected, &indices, &self.payload_dtype, context)?
-        };
-        columns.values.push(payload);
+        columns.values.push(records::projected_payload(
+            &input.array.slice(range).map_err(vortex_error)?,
+            &self.payload_names,
+            &self.payload_dtype,
+            None,
+            native_payload::CopyPolicy::ValidateValues,
+            context,
+        )?);
         records::structure(&self.build.fields, columns, rows, context)
     }
 }

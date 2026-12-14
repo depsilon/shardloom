@@ -32,7 +32,7 @@ mod partition;
 #[path = "native_relational_window_records.rs"]
 mod records;
 
-use lookup::Lookup;
+use lookup::{Lookup, Selection};
 use records::{DATA, Kind, Layout};
 
 #[cfg(test)]
@@ -314,12 +314,8 @@ fn output(
             .values
             .push(Lookup::<2>::new(store, &layout.source.names, context)?);
     }
-    let mut positions = ReservedVec::new(context.memory())?;
-    positions.reserve(limit)?;
     for start in (0..rows).step_by(limit) {
         let end = start.saturating_add(limit).min(rows);
-        positions.values.clear();
-        positions.values.extend((start..end).map(Some));
         for row in start..end {
             if input.unsigned(row, 0, context)? != row {
                 return Err(failed("window original input ordinal changed"));
@@ -334,7 +330,7 @@ fn output(
         columns.reserve(spec.fields.len())?;
         for (name, (_, dtype)) in spec.columns.iter().zip(&spec.fields) {
             columns.values.push(input.gather(
-                &positions.values,
+                Selection::Range(start..end),
                 Some(DATA),
                 name,
                 dtype,
@@ -348,7 +344,7 @@ fn output(
                 .position(|group| group.functions.contains(&index))
                 .ok_or_else(|| failed("window function has no ordering group"))?;
             let values = results.values[group].gather(
-                &positions.values,
+                Selection::Range(start..end),
                 None,
                 &result.name,
                 &result.kind.dtype(),
@@ -403,7 +399,7 @@ fn result_column(
                 frame.separator.as_deref(),
                 |rows, dtype| {
                     input.gather(
-                        rows,
+                        Selection::Positions(rows),
                         Some(DATA),
                         selected_column(spec, index)?,
                         dtype,
@@ -434,7 +430,7 @@ fn result_column(
                 });
             }
             input.gather(
-                &selected.values,
+                Selection::Positions(&selected.values),
                 Some(DATA),
                 selected_column(spec, index)?,
                 dtype,

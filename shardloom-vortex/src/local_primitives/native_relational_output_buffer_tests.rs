@@ -117,6 +117,9 @@ fn output_compaction_applies_pressure_and_bounded_regrowth_with_retained_output(
             let mut pressure =
                 Some(memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - keep)?);
             let (mut observed, mut sizes, mut held) = (Vec::new(), Vec::new(), None);
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
             output.flush(context, &mut |batch| {
                 observed.extend(values(&batch, context)?);
                 sizes.push(batch.len());
@@ -126,6 +129,8 @@ fn output_compaction_applies_pressure_and_bounded_regrowth_with_retained_output(
                 }
                 Ok(())
             })?;
+            #[cfg(debug_assertions)]
+            assert_eq!(observation.finish().take_index_bytes, 0);
             assert_eq!(observed, (0..12).collect::<Vec<_>>());
             assert_eq!(sizes[0], 2);
             assert!(sizes.iter().any(|size| *size > sizes[0]), "{sizes:?}");

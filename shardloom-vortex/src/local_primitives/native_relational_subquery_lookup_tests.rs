@@ -7,6 +7,7 @@ use crate::{
         native_relational_records as private,
         native_relational_spill::{Ordering as NativeOrder, State},
         result_batch::{self, Value},
+        vortex_error,
     },
     relational_query::VortexRelationalSpillPolicy,
     resident_session::ResidentVortexSession,
@@ -32,6 +33,52 @@ fn rows(groups: &[u64], first: &[Option<u64>], second: &[Option<u64>]) -> ArrayR
         Validity::NonNullable,
     )
     .into_array()
+}
+
+#[test]
+fn subquery_append_preserves_outer_order_with_no_identity_take() {
+    use vortex::array::arrays::Primitive;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input = rows(&[31, 20, 10, 9], &[None; 4], &[Some(0); 4])
+                .slice(1..4)
+                .map_err(vortex_error)?;
+            let spec = Spec {
+                kind: Kind::Scalar {
+                    column: "s".to_owned(),
+                },
+                guard: None,
+                fields: vec![
+                    ("g".into(), private::u64_type()),
+                    ("s".into(), private::u64_type()),
+                ],
+                left_keys: vec![],
+                right_keys: vec![],
+                correlation: 0,
+                negated: false,
+            };
+            let extra = private::unsigned(3, context, |row| Ok(row as u64 + 77))?;
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let output = spec.append(&input, extra, context)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(observation.finish().take_index_bytes, 0);
+            drop(input);
+            for (field, values) in [("g", [20, 10, 9]), ("s", [77, 78, 79])] {
+                let column = logical_field_from_native_array(&output, field)?;
+                assert_eq!(
+                    column.as_opt::<Primitive>().unwrap().as_slice::<u64>(),
+                    values
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

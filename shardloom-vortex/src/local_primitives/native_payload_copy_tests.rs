@@ -714,6 +714,36 @@ fn payload_copy_continuations_complete_private_defaults_validation_and_cleanup_o
 }
 
 #[test]
+fn nonnullable_record_validation_needs_no_row_sized_parent_mask() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let count = 1_usize << 18;
+            let input = StructArray::new(
+                FieldNames::from(["n"]),
+                vec![PrimitiveArray::from_iter(0_u64..count as u64).into_array()],
+                count,
+                Validity::NonNullable,
+            )
+            .into_array();
+            // Input is already resident. Validation may use schema and traversal
+            // storage, but even one extra byte per row would exceed this grant.
+            let snapshot = memory.snapshot();
+            let hold =
+                memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - (64 << 10))?;
+            let baseline = memory.snapshot().reserved_bytes;
+            super::super::validate_selection(&input, None, input.dtype(), context)?;
+            assert_eq!(memory.snapshot().reserved_bytes, baseline);
+            drop(hold);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn payload_copy_continuations_refund_denial_and_preserve_cancellation() {
     let source = deep_array(2, 16, false);
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();

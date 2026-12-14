@@ -4,7 +4,7 @@ use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload,
-    native_relational_batch::{Batch, failed, index_array, take_batch},
+    native_relational_batch::{Batch, failed, take_batch},
     native_relational_expression::keys,
     native_relational_keys::Cell,
     native_relational_record_output::Results,
@@ -156,14 +156,16 @@ impl Layout {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         let rows = range.len();
-        let indices = index_array(rows, false, context, |row| Ok(Some(range.start + row)))?;
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.keys.fields.len())?;
         for (name, dtype) in fields {
             let column = logical_field_from_native_array(array, name)?;
-            columns
-                .values
-                .push(native_payload::take(&column, &indices, dtype, context)?);
+            columns.values.push(native_payload::take_range(
+                &column,
+                range.clone(),
+                dtype,
+                context,
+            )?);
         }
         columns
             .values

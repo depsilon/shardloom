@@ -278,8 +278,7 @@ fn slice(
     )
     .map_err(vortex_error)?
     .into_array();
-    let rows = index_array(args[0].len(), false, context, |row| Ok(Some(row)))?;
-    native_payload::take_with_policy(&view, &rows, dtype, CopyPolicy::PreserveUnobserved, context)
+    native_payload::take_with_policy(&view, None, dtype, CopyPolicy::PreserveUnobserved, context)
 }
 
 fn bound(value: i128, count: usize) -> Result<usize> {

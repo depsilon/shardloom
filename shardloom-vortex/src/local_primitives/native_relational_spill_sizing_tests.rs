@@ -354,6 +354,159 @@ fn adaptive_spill_denial_precedes_run_creation_and_keeps_cleanup_owned() {
 }
 
 #[test]
+fn stored_window_lookup_keeps_ranges_and_explicit_positions_distinct_across_blocks() {
+    use crate::local_primitives::native_relational_window::spill::lookup::{Lookup, Selection};
+    use vortex::array::arrays::Primitive;
+
+    let workspace = workspace();
+    let policy = VortexRelationalSpillPolicy::new(&workspace, 32 << 20, 8 << 20).unwrap();
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let array = fixture(19);
+    let spec = binding(&array);
+    let mut expected = (0..19_u64).collect::<Vec<_>>();
+    expected.sort_by_key(|row| ((18 - row) / 3, *row));
+    #[cfg(debug_assertions)]
+    let mut take_bytes = None;
+    let held = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let state = State::new(&policy, context)?;
+            let mut order = Ordering::new(&spec, &state, 5, context)?;
+            order.build(native_payload::detach(&array, context)?, context)?;
+            order.flush(context)?;
+            let stored = order.retain(context)?;
+            let mut lookup = Lookup::<1>::new(&stored, &spec.names, context)?;
+            let dtype = &spec.fields[1].1;
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let mut held = Vec::new();
+            for range in [0..1, 3..5, 4..8, 5..15, 2..19, 18..19] {
+                let column =
+                    lookup.gather(Selection::Range(range.clone()), None, "id", dtype, context)?;
+                held.push((range, column));
+            }
+            #[cfg(debug_assertions)]
+            {
+                take_bytes = Some(observation.finish().take_index_bytes);
+            }
+            // One cache slot forces an eviction. Check repeated and missing rows
+            // in the caller's order even when they span the same stored blocks.
+            let requested = [Some(18), Some(2), None, Some(2), Some(8), Some(0)];
+            let column = lookup.gather(
+                Selection::Positions(&requested),
+                None,
+                "id",
+                &dtype.as_nullable(),
+                context,
+            )?;
+            let mut execution = context.native_session().create_execution_ctx();
+            for (row, requested) in requested.into_iter().enumerate() {
+                let value = column
+                    .execute_scalar(row, &mut execution)
+                    .map_err(vortex_error)?;
+                if let Some(index) = requested {
+                    assert_eq!(value.as_primitive().as_::<u64>(), Some(expected[index]));
+                } else {
+                    assert!(value.is_null());
+                }
+            }
+            for invalid in [
+                Selection::Positions(&[Some(19)]),
+                Selection::Positions(&[None]),
+                Selection::Range(18..20),
+                Selection::Range(std::ops::Range { start: 5, end: 3 }),
+            ] {
+                assert!(lookup.gather(invalid, None, "id", dtype, context).is_err());
+            }
+            for empty in [Selection::Positions(&[]), Selection::Range(19..19)] {
+                let column = lookup.gather(empty, None, "id", dtype, context)?;
+                assert!(column.is_empty());
+                assert_eq!(column.dtype(), dtype);
+            }
+            drop(lookup);
+            stored.finish(context)?;
+            assert!(state.finish()?.owned_cleanup_completed);
+            Ok(held)
+        })
+        .unwrap();
+    drop((array, session));
+    assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
+    std::fs::remove_dir(workspace).unwrap();
+    assert!(memory.snapshot().reserved_bytes > 0);
+    for (range, column) in held {
+        assert_eq!(
+            column.as_opt::<Primitive>().unwrap().as_slice::<u64>(),
+            &expected[range]
+        );
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    #[cfg(debug_assertions)]
+    assert_eq!(take_bytes, Some(0));
+}
+
+#[test]
+fn spill_finish_compacts_borrowed_ranges_without_an_identity_take() {
+    use vortex::array::arrays::Primitive;
+
+    let workspace = workspace();
+    let policy = VortexRelationalSpillPolicy::new(&workspace, 32 << 20, 8 << 20).unwrap();
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let keys = [3_u64, 0, 4, 1, 1, 1, 2, 7, 2];
+    let input = StructArray::new(
+        FieldNames::from(["key", "id"]),
+        vec![
+            PrimitiveArray::from_iter(keys).into_array(),
+            PrimitiveArray::from_iter(0..keys.len() as u64).into_array(),
+        ],
+        keys.len(),
+        Validity::NonNullable,
+    )
+    .into_array();
+    let spec = binding(&input);
+    #[cfg(debug_assertions)]
+    let mut take_bytes = None;
+    let held = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let state = State::new(&policy, context)?;
+            let mut order = Ordering::new(&spec, &state, 5, context)?;
+            order.build(native_payload::detach(&input, context)?, context)?;
+            order.flush(context)?;
+            assert_eq!(order.runs.values.len(), 1);
+            let mut held = Vec::new();
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            order.finish(context, 2, &mut |batch| {
+                held.push(batch);
+                Ok(())
+            })?;
+            assert!(state.finish()?.owned_cleanup_completed);
+            #[cfg(debug_assertions)]
+            {
+                take_bytes = Some(observation.finish().take_index_bytes);
+            }
+            Ok(held)
+        })
+        .unwrap();
+    drop((input, session));
+    assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 0);
+    std::fs::remove_dir(workspace).unwrap();
+    assert!(memory.snapshot().reserved_bytes > 0);
+    let mut actual = Vec::new();
+    for batch in held {
+        assert!((1..=2).contains(&batch.len()));
+        let ids = logical_field_from_native_array(&batch, "id").unwrap();
+        actual.extend_from_slice(ids.as_opt::<Primitive>().unwrap().as_slice::<u64>());
+    }
+    assert_eq!(actual, [1, 3, 4, 5, 6, 8, 0, 2, 7]);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    #[cfg(debug_assertions)]
+    assert_eq!(take_bytes, Some(0));
+}
+
+#[test]
 fn adaptive_spill_merges_different_run_geometries_with_stable_ties_and_complete_values() {
     let workspace = workspace();
     let policy = VortexRelationalSpillPolicy::new(&workspace, 32 << 20, 8 << 20).unwrap();

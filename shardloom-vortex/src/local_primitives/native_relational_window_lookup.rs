@@ -2,18 +2,16 @@
 
 use super::{NativeExecutionContext, Result, failed};
 use crate::local_primitives::{
-    logical_field_from_native_array,
-    native_capacity::ReservedVec,
-    native_payload,
-    native_relational_batch::{Batch, index_array},
+    native_relational_batch::Batch,
     native_relational_keys::Cell,
     native_relational_spill::{StoredBlock, StoredOrder},
     native_relational_window_frame::Input,
-    vortex_error,
 };
 use shardloom_exec::live_memory::MemoryLease;
 use std::{cmp::Ordering, ops::Range};
-use vortex::array::{ArrayRef, IntoArray as _, arrays::ChunkedArray, dtype::DType};
+#[path = "native_relational_window_gather.rs"]
+mod gather;
+pub(in crate::local_primitives) use gather::Selection;
 
 struct Held {
     batch: Batch,
@@ -199,95 +197,6 @@ impl<'a, 's, const N: usize> Lookup<'a, 's, N> {
             right - right_held.start,
             key,
         )
-    }
-
-    /// Compact each touched block before loading another. Sorting this bounded
-    /// selection only groups I/O; the final take restores requested row order.
-    pub(in crate::local_primitives) fn gather(
-        &mut self,
-        rows: &[Option<usize>],
-        parent: Option<&str>,
-        name: &str,
-        dtype: &DType,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        let mut ordered = ReservedVec::new(context.memory())?;
-        ordered.reserve(rows.len())?;
-        ordered
-            .values
-            .extend(rows.iter().copied().zip(0..rows.len()));
-        ordered.values.sort_unstable();
-        let mut restore = ReservedVec::new(context.memory())?;
-        restore.reserve(rows.len())?;
-        restore.values.resize(rows.len(), 0);
-        for (position, &(_, original)) in ordered.values.iter().enumerate() {
-            restore.values[original] = position;
-        }
-        let mut chunks = ReservedVec::new(context.memory())?;
-        chunks.reserve(rows.len())?;
-        let mut begin = 0;
-        while begin < ordered.values.len() {
-            context.check_cancelled()?;
-            let mut end = begin + 1;
-            if let Some(first) = ordered.values[begin].0 {
-                let slot = self.load(first, None, context)?;
-                let held = self.held(slot)?;
-                let limit = held.start + held.batch.array.len();
-                while end < ordered.values.len()
-                    && ordered.values[end].0.is_some_and(|row| row < limit)
-                {
-                    end += 1;
-                }
-                let indices = index_array(end - begin, false, context, |row| {
-                    ordered.values[begin + row]
-                        .0
-                        .map(|row| {
-                            row.checked_sub(held.start)
-                                .ok_or_else(|| failed("stored window gather block moved backwards"))
-                        })
-                        .transpose()
-                })?;
-                let source = if let Some(parent) = parent {
-                    logical_field_from_native_array(&held.batch.array, parent)?
-                } else {
-                    held.batch.array.clone()
-                };
-                let column = logical_field_from_native_array(&source, name)?;
-                // These pieces are private movement. Validate only after the
-                // final take restores the caller's selection and field order.
-                chunks.values.push(native_payload::take_with_policy(
-                    &column,
-                    &indices,
-                    dtype,
-                    native_payload::CopyPolicy::PreserveUnobserved,
-                    context,
-                )?);
-            } else {
-                while end < ordered.values.len() && ordered.values[end].0.is_none() {
-                    end += 1;
-                }
-                if !dtype.is_nullable() {
-                    return Err(failed("missing window value requires a nullable output"));
-                }
-                chunks
-                    .values
-                    .push(native_payload::defaults(dtype, end - begin, context)?);
-            }
-            begin = end;
-        }
-        if chunks.values.is_empty() {
-            return native_payload::defaults(dtype, 0, context);
-        }
-        let (chunks, ownership) = chunks.into_parts();
-        let chunked = ChunkedArray::try_new(chunks, dtype.clone())
-            .map_err(vortex_error)?
-            .into_array();
-        let indices = index_array(rows.len(), false, context, |row| {
-            Ok(Some(restore.values[row]))
-        })?;
-        let output = native_payload::take(&chunked, &indices, dtype, context)?;
-        drop((chunked, ownership));
-        Ok(output)
     }
 }
 

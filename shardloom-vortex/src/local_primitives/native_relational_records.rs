@@ -3,7 +3,7 @@
 use super::{
     native_capacity::ReservedVec,
     native_payload,
-    native_relational_batch::failed,
+    native_relational_batch::{failed, row_indices},
     native_relational_sort,
     result_batch::{self, Value},
     vortex_error,
@@ -16,9 +16,9 @@ use shardloom_core::{ColumnRef, Result};
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::{
     array::{
-        ArrayRef, IntoArray as _,
+        ArrayRef, IntoArray as _, VortexSessionExecute as _,
         arrays::{Primitive, PrimitiveArray, StructArray},
-        dtype::{DType, FieldNames, Nullability, PType},
+        dtype::{DType, FieldName, FieldNames, Nullability, PType},
         memory::HostMemorySessionExt as _,
         validity::Validity,
     },
@@ -29,6 +29,39 @@ pub(super) const ORDINAL: &str = "ordinal";
 
 pub(super) fn u64_type() -> DType {
     DType::Primitive(PType::U64, Nullability::NonNullable)
+}
+
+/// Project the requested children with their original parent validity.
+/// A contiguous caller lends a bounded view. Only a filtered caller
+/// supplies explicit positions. Both detach through the same record copy.
+pub(super) fn projected_payload(
+    input: &ArrayRef,
+    names: &[FieldName],
+    dtype: &DType,
+    positions: Option<&[usize]>,
+    policy: native_payload::CopyPolicy,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    context.check_cancelled()?;
+    if names.is_empty() {
+        return result_batch::build_column_with_float_policy(
+            dtype,
+            positions.map_or(input.len(), <[usize]>::len),
+            &context.native_session().host_allocator(),
+            context.float_policy(),
+            |_| Ok(Value::Bool(false)),
+        );
+    }
+    let indices = positions
+        .map(|positions| row_indices(positions, context))
+        .transpose()?;
+    let mut execution = context.native_session().create_execution_ctx();
+    let source = input
+        .clone()
+        .execute::<StructArray>(&mut execution)
+        .map_err(vortex_error)?;
+    let projected = source.project(names).map_err(vortex_error)?.into_array();
+    native_payload::take_record_with_policy(&projected, indices.as_ref(), dtype, policy, context)
 }
 
 pub(super) fn order(
@@ -238,3 +271,7 @@ fn structure_inner(
     .map(vortex::array::IntoArray::into_array)
     .map_err(vortex_error)
 }
+
+#[cfg(test)]
+#[path = "native_relational_records_tests.rs"]
+mod tests;

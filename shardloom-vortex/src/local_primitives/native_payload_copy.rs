@@ -15,6 +15,7 @@ use vortex::array::{
     arrays::{ExtensionArray, FixedSizeListArray, ListArray, StructArray},
     dtype::{DType, Nullability, PType},
     memory::HostAllocatorRef,
+    validity::Validity,
 };
 
 #[derive(Clone, Copy)]
@@ -351,31 +352,45 @@ fn enter_struct<'a, const RETAIN: bool>(
     // Only masked parents need explicit child coordinates.
     let mut active = None;
     let mut valid = ReservedVec::new(context.memory())?;
-    valid.reserve(rows.len())?;
-    for (row, original) in rows.iter().enumerate() {
-        check(row, context)?;
-        let present = if original.is_some() {
-            selected
-                .as_ref()
-                .expect("selected source")
-                .struct_validity()
-                .execute_is_valid(row, &mut inner_execution)
-                .map_err(vortex_error)?
-        } else {
-            false
-        };
-        if active.is_none() && !present {
-            let mut positions = ReservedVec::new(context.memory())?;
-            positions.reserve(rows.len())?;
-            positions.values.extend((0..row).map(Some));
-            active = Some(positions);
+    // Nonnullable records already prove every parent present. In this
+    // case validity() emits NonNullable without inspecting a per-row mask.
+    // Missing coordinates, nullable outputs and masked parents still use
+    // the full parent/child masking rules below.
+    let all_valid = !visit.dtype.is_nullable()
+        && selected.as_ref().is_some_and(|array| {
+            matches!(
+                array.struct_validity(),
+                Validity::NonNullable | Validity::AllValid
+            )
+        })
+        && rows.all_present();
+    if !all_valid {
+        valid.reserve(rows.len())?;
+        for (row, original) in rows.iter().enumerate() {
+            check(row, context)?;
+            let present = if original.is_some() {
+                selected
+                    .as_ref()
+                    .expect("selected source")
+                    .struct_validity()
+                    .execute_is_valid(row, &mut inner_execution)
+                    .map_err(vortex_error)?
+            } else {
+                false
+            };
+            if active.is_none() && !present {
+                let mut positions = ReservedVec::new(context.memory())?;
+                positions.reserve(rows.len())?;
+                positions.values.extend((0..row).map(Some));
+                active = Some(positions);
+            }
+            if let Some(positions) = &mut active {
+                positions.values.push(present.then_some(row));
+            }
+            valid
+                .values
+                .push(present || (original.is_none() && !visit.dtype.is_nullable()));
         }
-        if let Some(positions) = &mut active {
-            positions.values.push(present.then_some(row));
-        }
-        valid
-            .values
-            .push(present || (original.is_none() && !visit.dtype.is_nullable()));
     }
     let mut children = ReservedVec::new(context.memory())?;
     children.reserve(fields.nfields())?;

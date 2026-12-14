@@ -4,7 +4,7 @@ use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload, native_relational_aggregate as aggregate,
-    native_relational_batch::{Batch, failed, index_array, take_batch},
+    native_relational_batch::{Batch, failed, take_batch},
     native_relational_expression::keys,
     native_relational_keys::{Cell, KeyColumn},
     native_relational_record_output::Results,
@@ -263,7 +263,6 @@ impl Reducer<'_> {
         let mut emit = |values: Option<ArrayRef>| {
             let mut columns = ReservedVec::new(context.memory())?;
             columns.reserve(self.layout.results.fields.len())?;
-            let indices = index_array(1, false, context, |_| Ok(Some(0)))?;
             for (index, (_, dtype)) in self.spec.groups.iter().enumerate() {
                 let value = logical_field_from_native_array(
                     &group.key.array,
@@ -271,7 +270,7 @@ impl Reducer<'_> {
                 )?;
                 columns
                     .values
-                    .push(native_payload::take(&value, &indices, dtype, context)?);
+                    .push(native_payload::take_range(&value, 0..1, dtype, context)?);
             }
             for (name, _) in &self.layout.scalar.fields {
                 let array = values
@@ -394,8 +393,7 @@ fn consume_values(
     }
     // Keep only the final value across a batch boundary, while the prior owner
     // remains credited during replacement. Do not retain the whole run block.
-    let indices = index_array(1, false, context, |_| Ok(Some(end - 1)))?;
-    let selected = native_payload::take(&column, &indices, &entry.dtype, context)?;
+    let selected = native_payload::take_range(&column, end - 1..end, &entry.dtype, context)?;
     let key = keys(&selected, context)?;
     group.previous = Some(PreviousDistinct {
         kind,

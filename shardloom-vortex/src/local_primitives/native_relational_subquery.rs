@@ -1,9 +1,8 @@
 //! SQL subquery predicates and cardinality-checked values over native row owners.
 
 use super::{
-    logical_field_from_native_array,
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, Table, failed, take_batch},
+    native_relational_batch::{Batch, Table, copy_columns, failed},
     native_relational_expression::{Expression, keys},
     native_relational_index::RowIndex,
     native_relational_keys::Cell,
@@ -480,18 +479,17 @@ impl Spec {
                 "subquery result differs from its bound schema or cardinality",
             ));
         }
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(array.len())?;
-        rows.values.extend(0..array.len());
-        let fields = &self.fields[..self.fields.len() - 1];
-        let input = take_batch(array, fields, &rows.values, context)?;
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.fields.len())?;
-        for (name, _) in fields {
-            columns
-                .values
-                .push(logical_field_from_native_array(&input, name)?);
-        }
+        copy_columns(
+            array,
+            &self.fields[..self.fields.len() - 1],
+            None,
+            super::native_payload::CopyPolicy::ValidateValues,
+            &[],
+            &mut columns,
+            context,
+        )?;
         columns.values.push(column);
         let (columns, _ownership) = columns.into_parts();
         StructArray::try_new(
