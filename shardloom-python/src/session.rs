@@ -477,13 +477,13 @@ impl NativeSession {
         let parents = declaration
             .input_indices()
             .map(|index| &*relations[index].1)
-            .collect();
+            .collect::<Vec<_>>();
         NativePlan::relation(
             Arc::clone(&self.owner),
             declaration,
             bindings,
             batches.into_iter().map(Into::into).collect(),
-            parents,
+            &parents,
             spill,
         )
     }
@@ -512,7 +512,7 @@ impl NativeSession {
             Arc::clone(&relation.declaration),
             source_bindings(files, tables, sources, ranges).map_err(native_error)?,
             batches.into_iter().map(Into::into).collect(),
-            inputs.iter().map(|input| &**input).collect(),
+            &inputs.iter().map(|input| &**input).collect::<Vec<_>>(),
             spill,
         )
     }

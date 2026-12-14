@@ -66,13 +66,9 @@ pub(super) struct BatchReaders<'a> {
 
 impl<'a> BatchReaders<'a> {
     pub(super) fn reserve(
-        declarations: &[&BatchDeclaration],
+        capacity: usize,
         session: &ResidentVortexSession,
     ) -> Result<Option<Self>> {
-        let capacity = declarations
-            .iter()
-            .filter(|declaration| declaration.streaming)
-            .count();
         if capacity == 0 {
             return Ok(None);
         }

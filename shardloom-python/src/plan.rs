@@ -17,7 +17,7 @@ use std::{
 
 #[path = "plan_inputs.rs"]
 mod inputs;
-use inputs::{InputOwners, Inputs};
+use inputs::InputOwners;
 
 struct Prepared {
     resources: ExecutionResources,
@@ -53,18 +53,10 @@ impl NativePlan {
         declaration: Arc<native::NativeRelationDeclaration>,
         bindings: Vec<SqlSourceBinding>,
         batches: Vec<BatchDeclaration>,
-        parents: Vec<&NativePlan>,
+        parents: &[&Self],
         spill: Option<String>,
     ) -> PyResult<Self> {
-        let inputs = InputOwners::new(
-            bindings,
-            batches,
-            parents
-                .into_iter()
-                .map(|plan| Arc::clone(&plan.inputs))
-                .collect(),
-        )
-        .map_err(native_error)?;
+        let inputs = InputOwners::new(bindings, batches, parents).map_err(native_error)?;
         Ok(Self {
             core: Arc::new(PlanCore {
                 session,
@@ -117,7 +109,7 @@ impl PlanCore {
     /// A producer declaration remains effectful/one-shot even when preparation
     /// has collected its current values into a native memory source.
     pub(super) fn output_window_source_allowed(&self) -> bool {
-        !self.inputs.has_batches
+        !self.inputs.has_batches()
     }
 
     pub(super) fn with_prepared<T>(
@@ -145,14 +137,14 @@ impl PlanCore {
                 cancellation.check()?;
                 native::validate_sql_spill(self.spill.as_deref(), resources)?;
                 preflight()?;
-                let inputs = self.inputs.inputs(cancellation)?;
+                let inputs = &self.inputs;
                 let mut prepared = self
                     .prepared
                     .lock()
                     .map_err(|_| failed("prepared plan ownership poisoned"))?;
                 let reused = prepared.as_ref().is_some_and(|entry| {
                     entry.resources == resources && entry.operation.permits_reuse()
-                }) && inputs.batches.iter().all(|input| input.streaming);
+                }) && inputs.streaming_batches == inputs.batches.len();
                 if !reused {
                     *prepared = None;
                 }
@@ -167,10 +159,11 @@ impl PlanCore {
                 let mut bindings = if reused {
                     Vec::new()
                 } else {
-                    Self::bindings_in_session(&inputs, session, cancellation)?
+                    Self::bindings_in_session(inputs, session, cancellation)?
                 };
-                let mut streaming = BatchReaders::reserve(&inputs.batches, session)?;
+                let mut streaming = BatchReaders::reserve(inputs.streaming_batches, session)?;
                 for declaration in &inputs.batches {
+                    cancellation.check()?;
                     let reader = BatchReader::new(declaration, session, cancellation, &errors)?;
                     let source = if declaration.streaming {
                         let schema = reader.schema();
@@ -228,21 +221,22 @@ impl PlanCore {
     }
 
     fn bindings_in_session(
-        inputs: &Inputs<'_>,
+        inputs: &InputOwners,
         session: &shardloom_vortex::resident_session::ResidentVortexSession,
         cancellation: &CancellationToken,
     ) -> Result<Vec<SqlSourceBinding>> {
-        let mut bindings = inputs
+        inputs
             .bindings
             .iter()
-            .map(|binding| (*binding).clone())
-            .collect::<Vec<_>>();
-        for binding in &mut bindings {
-            if let SqlSource::Memory(source) = &binding.source {
-                binding.source = SqlSource::Memory(source.in_session(session, cancellation)?);
-            }
-        }
-        Ok(bindings)
+            .map(|owner| {
+                cancellation.check()?;
+                let mut binding = owner.as_ref().clone();
+                if let SqlSource::Memory(source) = &binding.source {
+                    binding.source = SqlSource::Memory(source.in_session(session, cancellation)?);
+                }
+                Ok(binding)
+            })
+            .collect()
     }
 
     pub(super) fn controller(
@@ -263,7 +257,7 @@ impl NativePlan {
     /// schemas, acquire readers or invoke a batch producer.
     fn declaration_fields(&self) -> PyResult<std::collections::BTreeMap<&'static str, String>> {
         let mut fields = self.declaration(&self.session)?.declaration_fields();
-        fields.insert("has_batch_input", self.inputs.has_batches.to_string());
+        fields.insert("has_batch_input", self.inputs.has_batches().to_string());
         Ok(fields)
     }
 
@@ -295,10 +289,11 @@ impl NativePlan {
             *kinds
         } else {
             let cancellation = self.session.begin().map_err(native_error)?;
-            let inputs = self.inputs.inputs(&cancellation).map_err(native_error)?;
+            cancellation.check().map_err(native_error)?;
+            let inputs = &self.inputs;
             let kinds = native::BoundSourceKinds::bind(
                 &relation,
-                inputs.bindings,
+                inputs.bindings.iter().map(Arc::as_ref),
                 inputs.batches.iter().map(|input| input.reference.as_str()),
             )
             .map_err(native_error)?;
@@ -328,7 +323,7 @@ impl NativePlan {
             .map(|mut fields| {
                 fields.push((
                     "has_batch_input".into(),
-                    self.inputs.has_batches.to_string(),
+                    self.inputs.has_batches().to_string(),
                 ));
                 super::result::fields_dict(py, fields)
             })
@@ -379,7 +374,7 @@ impl NativePlan {
             Arc::new(mapped),
             vec![],
             vec![],
-            vec![self],
+            &[self],
             self.spill.clone(),
         )
     }
@@ -394,7 +389,7 @@ impl NativePlan {
             Arc::new(observed),
             vec![],
             vec![],
-            vec![self],
+            &[self],
             self.spill.clone(),
         )
     }
@@ -419,15 +414,17 @@ impl NativePlan {
                 resources,
                 &cancellation,
                 |session, resources, _| {
-                    let inputs = self.inputs.inputs(&cancellation)?;
+                    cancellation.check()?;
+                    let inputs = &self.inputs;
                     let admission = declaration.admit(session, &cancellation)?;
                     let mut bindings =
-                        PlanCore::bindings_in_session(&inputs, session, &cancellation)?;
+                        PlanCore::bindings_in_session(inputs, session, &cancellation)?;
                     let errors = Arc::new(Mutex::new(None));
                     // Readers retain only their declared schema. Their lazy
                     // factories are never invoked, including one-shot inputs.
                     let mut readers = Vec::with_capacity(inputs.batches.len());
                     for input in &inputs.batches {
+                        cancellation.check()?;
                         let reader = BatchReader::new(input, session, &cancellation, &errors)?;
                         bindings.push(SqlSourceBinding {
                             reference: input.reference.clone(),

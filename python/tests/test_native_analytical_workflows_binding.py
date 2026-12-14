@@ -172,6 +172,32 @@ class NativeAnalyticalWorkflowTests(unittest.TestCase):
                 ))
         self.assertIn("JOIN", joined.statement)
 
+    def test_typed_file_filter_does_not_import_schema_construction_or_sql_rendering(self):
+        source, _ = self.source(self.pa.table({"id": [3, 1, 2]}), "keys")
+        seen = []
+        original = __import__
+
+        def record(name, globals=None, locals=None, fromlist=(), level=0):
+            if level == 1 and (globals or {}).get("__package__") == "shardloom":
+                seen.append(name)
+            return original(name, globals, locals, fromlist, level)
+
+        with patch("builtins.__import__", record):
+            frame = source.filter(self.sl.col("id") > 1).select("id").sort("id")
+            result = frame.collect()
+            constant = self.context.sql("SELECT 8 AS id").collect()
+            parameter = self.context.sql("SELECT :n AS id", parameters={"n": 9}).collect()
+        self.assertEqual(result.to_rows(), ({"id": 2}, {"id": 3}))
+        self.assertEqual(constant.to_rows(), ({"id": 8},))
+        self.assertEqual(parameter.to_rows(), ({"id": 9},))
+        self.assertFalse(set(seen) & {"types", "_input_schema", "_relational_sql"}, seen)
+        # Real SQL fragments still enter the same native binder.
+        seen.clear()
+        with patch("builtins.__import__", record):
+            raw = source.select("id + 2 AS shifted").collect()
+        self.assertIn("_relational_sql", seen)
+        self.assertEqual(raw.to_rows(), ({"shifted": 5}, {"shifted": 3}, {"shifted": 4}))
+
     def test_native_dag_binds_each_shared_source_once_and_retains_the_root(self):
         from shardloom import _connected
 
