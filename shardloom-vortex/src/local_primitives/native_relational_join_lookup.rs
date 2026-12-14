@@ -4,7 +4,7 @@ use super::records::{DATA, HASH};
 use super::{Batch, NativeExecutionContext, ReservedVec, Result, Spec, Table, failed};
 use crate::local_primitives::{
     logical_field_from_native_array, native_payload,
-    native_relational_batch::index_array,
+    native_relational_batch::row_indices,
     native_relational_expression::keys,
     native_relational_keys::{Cell, KeyColumn},
     native_relational_spill::{StoredBlock, StoredOrder},
@@ -162,9 +162,7 @@ impl<'a, 's> Search<'a, 's> {
                 range.start += 1;
             }
             if !selected.values.is_empty() {
-                let indices = index_array(selected.values.len(), false, context, |row| {
-                    Ok(Some(selected.values[row]))
-                })?;
+                let indices = row_indices(&selected.values, context)?;
                 let compact = native_payload::take_record(
                     &payload.array,
                     &indices,

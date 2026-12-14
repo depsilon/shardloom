@@ -2,7 +2,7 @@
 
 use super::{
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, RowPair, Table, failed, take_batch_with_unobserved_fields},
+    native_relational_batch::{Batch, RowPair, Table, copy_batch, failed},
     native_relational_sort::{self, Sort, Spec},
     query_run_store::{
         self, NativeQueryRun, QueryRunBlock, QueryRunReader, QueryRunSpec, QueryRunStore,
@@ -307,6 +307,25 @@ impl<'p, 's> Ordering<'p, 's> {
         Ok(())
     }
 
+    /// Only the view borrows the input. The sort and downstream consumers
+    /// retain independent native buffers under the same field policies.
+    fn compact(
+        &self,
+        array: &ArrayRef,
+        range: std::ops::Range<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        let view = array.slice(range).map_err(super::vortex_error)?;
+        copy_batch(
+            &view,
+            &self.spec.fields,
+            None,
+            self.spec.copy_policy,
+            &self.spec.unobserved_fields,
+            context,
+        )
+    }
+
     pub(super) fn build(
         &mut self,
         array: ArrayRef,
@@ -319,23 +338,12 @@ impl<'p, 's> Ordering<'p, 's> {
             // when retention crosses the threshold, compact selected native rows
             // instead of rejecting an otherwise small logical batch.
             self.flush(context)?;
-            let mut rows = ReservedVec::new(context.memory())?;
-            rows.reserve(self.block_rows)?;
             let mut start = 0;
             while start < array.len() {
-                let mut end = (start + self.block_rows).min(array.len());
+                let mut end = start.saturating_add(self.block_rows).min(array.len());
                 loop {
                     context.check_cancelled()?;
-                    rows.values.clear();
-                    rows.values.extend(start..end);
-                    let compact = take_batch_with_unobserved_fields(
-                        &array,
-                        &self.spec.fields,
-                        &rows.values,
-                        self.spec.copy_policy,
-                        &self.spec.unobserved_fields,
-                        context,
-                    )?;
+                    let compact = self.compact(&array, start..end, context)?;
                     let bytes = self.sort.incoming_bytes(&compact, context)?;
                     if bytes <= self.buffer_bytes {
                         self.build_admitted(compact, bytes, context)?;
@@ -555,25 +563,13 @@ impl<'p, 's> Ordering<'p, 's> {
         let work = self.work(context)?;
         let mut reader = self.state.open(&run, self.spec, context, &work)?;
         let step = batch_rows.max(1);
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(step.min(run.block_rows))?;
         while let Some(block) = reader.next_block(context.runtime())? {
             let len = block.array().len();
             for start in (0..len).step_by(step) {
                 context.check_cancelled()?;
-                let end = (start + step).min(len);
-                rows.values.clear();
-                rows.values.extend(start..end);
-                // Do not detach the store's borrowed array from its work/path credits.
-                // Compact into the shared allocator before a downstream node retains it.
-                consume(take_batch_with_unobserved_fields(
-                    block.array(),
-                    &self.spec.fields,
-                    &rows.values,
-                    self.spec.copy_policy,
-                    &self.spec.unobserved_fields,
-                    context,
-                )?)?;
+                let end = start.saturating_add(step).min(len);
+                // Detach while the store still owns its work and path credits.
+                consume(self.compact(block.array(), start..end, context)?)?;
                 context.check_cancelled()?;
             }
         }

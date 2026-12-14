@@ -1,0 +1,163 @@
+//! Read a known run or explicit window coordinates from the same held blocks.
+//! Retain only private copies while a later load may evict the current block.
+
+use super::{Lookup, NativeExecutionContext, Result, failed};
+use crate::local_primitives::{
+    logical_field_from_native_array,
+    native_capacity::ReservedVec,
+    native_payload::{self, CopyPolicy},
+    native_relational_batch::{index_array, row_indices},
+    vortex_error,
+};
+use std::ops::Range;
+use vortex::array::{ArrayRef, IntoArray as _, arrays::ChunkedArray, dtype::DType};
+
+pub(in crate::local_primitives) enum Selection<'a> {
+    Range(Range<usize>),
+    Positions(&'a [Option<usize>]),
+}
+
+/// A caller's order may contain holes, duplicates and inversions. Group I/O
+/// by source position, then restore exactly that order before validation.
+struct Permutation {
+    ordered: ReservedVec<(Option<usize>, usize)>,
+    restore: ReservedVec<usize>,
+}
+
+impl Permutation {
+    fn new(rows: &[Option<usize>], context: &NativeExecutionContext<'_>) -> Result<Self> {
+        let mut ordered = ReservedVec::new(context.memory())?;
+        ordered.reserve(rows.len())?;
+        ordered
+            .values
+            .extend(rows.iter().copied().zip(0..rows.len()));
+        ordered.values.sort_unstable();
+        let mut restore = ReservedVec::new(context.memory())?;
+        restore.reserve(rows.len())?;
+        restore.values.resize(rows.len(), 0);
+        for (position, &(_, original)) in ordered.values.iter().enumerate() {
+            restore.values[original] = position;
+        }
+        Ok(Self { ordered, restore })
+    }
+
+    fn block(
+        &self,
+        begin: usize,
+        block: Range<usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(usize, ArrayRef)> {
+        let mut end = begin + 1;
+        while end < self.ordered.values.len()
+            && self.ordered.values[end]
+                .0
+                .is_some_and(|row| row < block.end)
+        {
+            end += 1;
+        }
+        let indices = index_array(end - begin, false, context, |row| {
+            self.ordered.values[begin + row]
+                .0
+                .map(|row| {
+                    row.checked_sub(block.start)
+                        .ok_or_else(|| failed("stored window gather block moved backwards"))
+                })
+                .transpose()
+        })?;
+        Ok((end, indices))
+    }
+}
+
+impl<const N: usize> Lookup<'_, '_, N> {
+    pub(in crate::local_primitives) fn gather(
+        &mut self,
+        selection: Selection<'_>,
+        parent: Option<&str>,
+        name: &str,
+        dtype: &DType,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<ArrayRef> {
+        context.check_cancelled()?;
+        let (domain, permutation) = match selection {
+            Selection::Range(range) => {
+                if range.start > range.end || range.end > self.rows()? {
+                    return Err(failed("stored window lookup exceeds its row count"));
+                }
+                (range, None)
+            }
+            Selection::Positions(rows) => (0..rows.len(), Some(Permutation::new(rows, context)?)),
+        };
+        let mut chunks = ReservedVec::new(context.memory())?;
+        let mut begin = domain.start;
+        while begin < domain.end {
+            context.check_cancelled()?;
+            let first = if let Some(order) = &permutation {
+                let positions = &order.ordered.values;
+                let Some(row) = positions[begin].0 else {
+                    if !dtype.is_nullable() {
+                        return Err(failed("missing window value requires a nullable output"));
+                    }
+                    let end = positions[begin..].partition_point(|(row, _)| row.is_none()) + begin;
+                    chunks.push(native_payload::defaults(dtype, end - begin, context)?)?;
+                    begin = end;
+                    continue;
+                };
+                row
+            } else {
+                begin
+            };
+
+            let slot = self.load(first, None, context)?;
+            let held = self.held(slot)?;
+            let limit = held
+                .start
+                .checked_add(held.batch.array.len())
+                .ok_or_else(|| failed("stored window block end overflow"))?;
+            if !(held.start..limit).contains(&first) {
+                return Err(failed(
+                    "stored window block does not cover the requested row",
+                ));
+            }
+            let source = if let Some(parent) = parent {
+                logical_field_from_native_array(&held.batch.array, parent)?
+            } else {
+                held.batch.array.clone()
+            };
+            let column = logical_field_from_native_array(&source, name)?;
+            let (end, input, indices) = if let Some(order) = &permutation {
+                let (end, indices) = order.block(begin, held.start..limit, context)?;
+                (end, column, Some(indices))
+            } else {
+                let end = domain.end.min(limit);
+                let local = begin - held.start..end - held.start;
+                // A single block already has final order and can detach once.
+                if begin == domain.start && end == domain.end {
+                    return native_payload::take_range(&column, local, dtype, context);
+                }
+                (end, column.slice(local).map_err(vortex_error)?, None)
+            };
+            chunks.push(native_payload::take_with_policy(
+                &input,
+                indices.as_ref(),
+                dtype,
+                CopyPolicy::PreserveUnobserved,
+                context,
+            )?)?;
+            begin = end;
+        }
+        if chunks.values.is_empty() {
+            return native_payload::defaults(dtype, 0, context);
+        }
+        let (chunks, ownership) = chunks.into_parts();
+        let chunked = ChunkedArray::try_new(chunks, dtype.clone())
+            .map_err(vortex_error)?
+            .into_array();
+        let restore = permutation
+            .as_ref()
+            .map(|order| row_indices(&order.restore.values, context))
+            .transpose()?;
+        let output = native_payload::take(&chunked, restore.as_ref(), dtype, context)?;
+        drop((chunked, ownership));
+        Ok(output)
+    }
+}

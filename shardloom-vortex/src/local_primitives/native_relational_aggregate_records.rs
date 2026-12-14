@@ -7,7 +7,7 @@ use crate::{
         native_capacity::ReservedVec,
         native_payload,
         native_relational_aggregate::Function,
-        native_relational_batch::index_array,
+        native_relational_batch::row_indices,
         native_relational_expression::{keys, parent_validity},
         native_relational_records::{order, u64_type},
         native_relational_sort,
@@ -315,8 +315,7 @@ impl Layout {
         ordinal: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        let indices = index_array(array.len(), false, context, |row| Ok(Some(row)))?;
-        self.record(array, &indices, None, ordinal, None, context)
+        self.record(array, None, ordinal, None, context)
     }
 
     pub(super) fn ordered_value_record(
@@ -353,18 +352,8 @@ impl Layout {
         if rows.values.is_empty() {
             return Ok(None);
         }
-        let indices = index_array(rows.values.len(), false, context, |row| {
-            Ok(Some(rows.values[row]))
-        })?;
-        self.record(
-            array,
-            &indices,
-            Some(kind),
-            ordinal,
-            Some(&rows.values),
-            context,
-        )
-        .map(Some)
+        self.record(array, Some(kind), ordinal, Some(&rows.values), context)
+            .map(Some)
     }
 
     pub(super) fn collection_record(
@@ -425,12 +414,8 @@ impl Layout {
                 }
             }
         }
-        let indices = index_array(rows.values.len(), false, context, |row| {
-            Ok(Some(rows.values[row]))
-        })?;
         self.record(
             array,
-            &indices,
             Some(self.values.len() + collection),
             ordinal,
             Some(&rows.values),
@@ -439,17 +424,21 @@ impl Layout {
         .map(Some)
     }
 
-    #[allow(clippy::too_many_arguments)] // One typed record shares its selection and original source ordinals.
     fn record(
         &self,
         array: &ArrayRef,
-        indices: &ArrayRef,
         kind: Option<usize>,
         ordinal: u64,
         source_rows: Option<&[usize]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        let rows = indices.len();
+        // This same ordered selection controls payload and input ordinals.
+        // The complete base batch has no row map.
+        let rows = source_rows.map_or(array.len(), <[usize]>::len);
+        let indices = source_rows
+            .map(|positions| row_indices(positions, context))
+            .transpose()?;
+        let indices = indices.as_ref();
         let collection = kind
             .and_then(|kind| kind.checked_sub(self.values.len()))
             .and_then(|index| self.collections.get(index));
@@ -474,7 +463,8 @@ impl Layout {
                                 if row.is_multiple_of(1024) {
                                     context.check_cancelled()?;
                                 }
-                                Ok(if valid.value(row) {
+                                let source_row = source_rows.map_or(row, |rows| rows[row]);
+                                Ok(if valid.value(source_row) {
                                     Value::Bool(true)
                                 } else {
                                     Value::Null

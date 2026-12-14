@@ -634,6 +634,20 @@ impl Table {
     }
 }
 
+/// Build a native take only for an explicit row map. A range comes into
+/// the copier as an already bounded Vortex array.
+pub(super) fn row_indices(
+    rows: &[usize],
+    context: &NativeExecutionContext<'_>,
+) -> Result<ArrayRef> {
+    index_array(rows.len(), false, context, |row| {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        Ok(Some(rows[row]))
+    })
+}
+
 pub(crate) fn index_array(
     rows: usize,
     nullable: bool,
@@ -880,24 +894,59 @@ pub(super) fn take_batch_with_policy(
     policy: native_payload::CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    take_batch_with_unobserved_fields(array, fields, rows, policy, &[], context)
+    let indices = row_indices(rows, context)?;
+    copy_batch(array, fields, Some(&indices), policy, &[], context)
 }
 
-pub(super) fn take_batch_with_unobserved_fields(
+/// A full input or an already bounded native slice needs no row index.
+/// An explicit take retains its original order, multiplicity and nulls.
+pub(super) fn copy_batch(
     array: &ArrayRef,
     fields: &[(String, DType)],
-    rows: &[usize],
+    indices: Option<&ArrayRef>,
     policy: native_payload::CopyPolicy,
     unobserved_fields: &[usize],
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let indices = index_array(rows.len(), false, context, |row| Ok(Some(rows[row])))?;
     let mut columns = ReservedVec::new(context.memory())?;
+    copy_columns(
+        array,
+        fields,
+        indices,
+        policy,
+        unobserved_fields,
+        &mut columns,
+        context,
+    )?;
+    let (columns, _ownership) = columns.into_parts();
+    StructArray::try_new(
+        fields
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<FieldNames>(),
+        columns,
+        indices.map_or(array.len(), ArrayRef::len),
+        Validity::NonNullable,
+    )
+    .map_err(vortex_error)
+    .map(vortex::array::IntoArray::into_array)
+}
+
+pub(super) fn copy_columns(
+    array: &ArrayRef,
+    fields: &[(String, DType)],
+    indices: Option<&ArrayRef>,
+    policy: native_payload::CopyPolicy,
+    unobserved_fields: &[usize],
+    columns: &mut ReservedVec<ArrayRef>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    context.check_cancelled()?;
     columns.reserve(fields.len())?;
     for (index, (name, dtype)) in fields.iter().enumerate() {
         columns.values.push(take_column_with_policy(
             &logical_field_from_native_array(array, name)?,
-            Some(&indices),
+            indices,
             dtype,
             if unobserved_fields.contains(&index) {
                 native_payload::CopyPolicy::PreserveUnobserved
@@ -907,16 +956,5 @@ pub(super) fn take_batch_with_unobserved_fields(
             context,
         )?);
     }
-    let (columns, _ownership) = columns.into_parts();
-    StructArray::try_new(
-        fields
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<FieldNames>(),
-        columns,
-        rows.len(),
-        Validity::NonNullable,
-    )
-    .map_err(vortex_error)
-    .map(vortex::array::IntoArray::into_array)
+    Ok(())
 }

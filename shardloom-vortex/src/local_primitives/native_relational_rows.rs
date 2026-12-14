@@ -3,7 +3,7 @@
 
 use super::{
     native_numeric_owner::NativeNumericOwner,
-    native_relational_batch::{Batch, failed, index_array, take_batch, take_column},
+    native_relational_batch::{Batch, failed, index_array, row_indices, take_batch, take_column},
     native_relational_keys::{Cell, KeyColumn, KeyLookupCache, VariableDomain},
     native_relational_set::IndexedBatch,
     vortex_error,
@@ -205,7 +205,7 @@ where
         let ordinals = index_array(rows.len(), false, context, |row| {
             Ok(Some((self.group_at)(rows[row])?.0))
         })?;
-        let selection = index_array(rows.len(), false, context, |row| Ok(Some(rows[row])))?;
+        let selection = row_indices(rows, context)?;
         let value_dtype = fields
             .get(1)
             .map(|(_, dtype)| dtype)

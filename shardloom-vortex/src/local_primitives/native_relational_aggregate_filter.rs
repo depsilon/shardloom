@@ -5,7 +5,7 @@ use crate::{
     local_primitives::{
         logical_field_from_native_array,
         native_capacity::ReservedVec,
-        native_relational_batch::{failed, index_array},
+        native_relational_batch::{failed, row_indices},
         native_relational_expression::keys,
         native_relational_keys::Cell,
         vortex_error,
@@ -77,9 +77,7 @@ pub(super) fn select(
             GroupOrdinals::Grouped(selected)
         }
     };
-    let indices = index_array(rows.values.len(), false, context, |row| {
-        Ok(Some(rows.values[row]))
-    })?;
+    let indices = row_indices(&rows.values, context)?;
     Ok(Some(Selected {
         array: array.take(indices).map_err(vortex_error)?,
         groups: selected_groups,

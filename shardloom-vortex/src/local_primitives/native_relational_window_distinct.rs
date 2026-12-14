@@ -4,7 +4,7 @@ use super::{
     Layout, NativeExecutionContext, Report, Result, State, StoredOrder, add,
     bounds::{Bounds, Inversion},
     failed, frame,
-    lookup::{Lookup, Partition},
+    lookup::{Lookup, Partition, Selection},
     records::Values,
 };
 use crate::local_primitives::{
@@ -160,7 +160,7 @@ fn flush_intervals(
         positions.values.push(Some(input.range.start + position));
     }
     columns.values.push(input.lookup.gather(
-        &positions.values,
+        Selection::Positions(&positions.values),
         None,
         name,
         &spec.fields[2].1,

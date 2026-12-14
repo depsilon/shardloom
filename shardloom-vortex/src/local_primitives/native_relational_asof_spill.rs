@@ -8,7 +8,7 @@ use crate::{
     local_primitives::{
         native_payload, native_relational_sort,
         native_relational_spill::{Ordering, State},
-        native_relational_window::spill::lookup::Lookup,
+        native_relational_window::spill::lookup::{Lookup, Selection},
         vortex_error,
     },
     relational_query::{VortexRelationalNullOrder, VortexRelationalOrderKey},
@@ -117,7 +117,7 @@ pub(in crate::local_primitives) fn run(
                     |name, dtype, rows, retained| {
                         search
                             .lookup
-                            .gather(rows, None, name, dtype, context)
+                            .gather(Selection::Positions(rows), None, name, dtype, context)
                             .map(|array| retained.then_some(array))
                     },
                 )?;
@@ -132,7 +132,7 @@ pub(in crate::local_primitives) fn run(
             |name, dtype, rows, retained| {
                 search
                     .lookup
-                    .gather(rows, None, name, dtype, context)
+                    .gather(Selection::Positions(rows), None, name, dtype, context)
                     .map(|array| retained.then_some(array))
             },
         )?;

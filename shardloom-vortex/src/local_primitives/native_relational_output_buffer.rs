@@ -1,10 +1,7 @@
 //! Bounded native record compaction shared by expanding and stored operators.
 
 use super::{
-    native_capacity::ReservedVec,
-    native_payload,
-    native_relational_batch::{failed, index_array},
-    vortex_error,
+    native_capacity::ReservedVec, native_payload, native_relational_batch::failed, vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
@@ -202,15 +199,16 @@ impl OutputBuffer {
                 .map_err(vortex_error)?
                 .into_array();
             let cost = self.cost(rows, payload, 0, false)?;
-            let mut start = 0;
+            let mut start = 0usize;
             while start < rows {
                 context.check_cancelled()?;
                 let count = usize::try_from(shape.units()).map_err(|_| capacity_error())?;
-                let indices = index_array(count, false, context, |row| Ok(Some(start + row)))?;
+                let end = start.checked_add(count).ok_or_else(capacity_error)?;
+                let selected = chunked.slice(start..end).map_err(vortex_error)?;
                 let compact = if let Some((bytes, scalars)) = &mut self.copy_counts {
                     let (compact, count) = native_payload::take_record_with_scalar_count(
-                        &chunked,
-                        &indices,
+                        &selected,
+                        None,
                         &self.dtype,
                         self.copy_policy,
                         context,
@@ -222,8 +220,8 @@ impl OutputBuffer {
                     compact
                 } else {
                     native_payload::take_record_with_policy(
-                        &chunked,
-                        &indices,
+                        &selected,
+                        None,
                         &self.dtype,
                         self.copy_policy,
                         context,
@@ -235,11 +233,11 @@ impl OutputBuffer {
                     .saturating_mul(2)
                     .saturating_add(self.gather_scratch_per_row)
                     .saturating_add(64);
-                drop(indices);
+                drop(selected);
                 self.sizing.complete(shape, Some(observed));
                 context.record_adaptive_work(crate::native_work_sizing::Owner::Output, shape);
                 consume(compact)?;
-                start += count;
+                start = end;
                 if start < rows {
                     match self.decide_compaction(context, cost, limits(rows - start))? {
                         WorkDecision::Selected(next) => shape = next,
@@ -328,7 +326,7 @@ impl OutputBuffer {
                 .and_then(|bytes| bytes.checked_add(4096))
                 .ok_or_else(capacity_error)?,
             // Pending payloads are already held. Charge new output/builders and
-            // simultaneous index/selection storage, using actual input widths.
+            // nested selection scratch, using actual input widths.
             bytes_per_unit: payload
                 .div_ceil(rows as u64)
                 .checked_mul(2)

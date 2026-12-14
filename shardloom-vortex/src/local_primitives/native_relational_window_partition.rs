@@ -3,7 +3,7 @@
 use super::{
     Group, Layout, NativeExecutionContext, Report, Result, Spec, State, StoredOrder, add, bounds,
     distinct, extrema, failed, frame,
-    lookup::{Lookup, Partition},
+    lookup::{Lookup, Partition, Selection},
     records::{self, Kind, Values},
 };
 use crate::local_primitives::{
@@ -380,12 +380,8 @@ fn assemble(
     report: &mut Report,
 ) -> Result<()> {
     let rows = input.range.len();
-    let mut positions = ReservedVec::new(context.memory())?;
-    positions.reserve(limit)?;
     for start in (0..rows).step_by(limit) {
         let end = start.saturating_add(limit).min(rows);
-        positions.values.clear();
-        positions.values.extend((start..end).map(Some));
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(result_spec.fields.len())?;
         columns
@@ -413,7 +409,7 @@ fn assemble(
             }
             let kind = layout.results[index].kind;
             let values = lookup.gather(
-                &positions.values,
+                Selection::Range(start..end),
                 None,
                 records::VALUE,
                 &kind.dtype(),

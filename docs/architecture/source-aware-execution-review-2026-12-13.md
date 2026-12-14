@@ -326,6 +326,31 @@ check input detachment independently of output selections. Batch readers
 still release their input owners before advancing. These are correctness
 and work checks. They establish no engine-time result.
 
+### Carrying the same rows through retained operators
+
+A caller that already has a contiguous range lends a bounded Vortex view
+to the [payload copy](../../shardloom-vortex/src/local_primitives/native_payload.rs).
+The copy detaches the selected values before delivery or eviction. No list
+of row numbers is needed to name the same rows again. A nonnullable record
+with every parent present also needs no row-sized parent mask.
+A filtered aggregate still carries its chosen rows and original ordinals.
+Joins, subqueries and windows [project retained fields](../../shardloom-vortex/src/local_primitives/native_relational_records.rs)
+under the original parent validity. Windows preserve unobserved values until
+the selected result is due for validation.
+
+[Stored window lookups](../../shardloom-vortex/src/local_primitives/native_relational_window_gather.rs)
+read the same held blocks for both kinds of selection. A contiguous request
+can cross several blocks in source order. Explicit navigation requests can
+repeat rows, supply missing positions or reverse the order. Those requests
+group reads by block and restore the requested order before validating the
+values. A cached block still has to pass the storage checks.
+
+The [spill checks](../../shardloom-vortex/src/local_primitives/native_relational_spill_sizing_tests.rs)
+force eviction and read the returned values after the store is gone. The
+[record checks](../../shardloom-vortex/src/local_primitives/native_relational_records_tests.rs)
+cover masked parents, hidden nonfinite values, repeated positions, empty
+projections and refunds after denial.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

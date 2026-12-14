@@ -175,16 +175,10 @@ impl<'a> GapFill<'a> {
     ) -> Result<()> {
         if let Some(start) = start.take() {
             context.check_cancelled()?;
-            let indices = index_array(end - start, false, context, |row| Ok(Some(start + row)))?;
-            // Gather with the source's exact child types first. Only these
-            // already validated rows lose time nullability; payload columns
-            // widen to nullable for the generated records in this operator.
-            let owned = native_payload::take_record(
-                &source.array,
-                &indices,
-                source.array.dtype(),
-                context,
-            )?;
+            // Detach using the source's exact child types before dropping
+            // time nullability and widening payloads for generated rows.
+            let selected = source.array.slice(start..end).map_err(vortex_error)?;
+            let owned = native_payload::detach(&selected, context)?;
             consume(owned.cast(self.spec.dtype.clone()).map_err(vortex_error)?)?;
             context.check_cancelled()?;
         }

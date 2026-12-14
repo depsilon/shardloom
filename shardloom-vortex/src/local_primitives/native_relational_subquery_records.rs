@@ -4,16 +4,12 @@ use super::{ArrayRef, Batch, DType, Kind, NativeExecutionContext, Result, Spec, 
 use crate::local_primitives::{
     native_capacity::ReservedVec,
     native_payload,
-    native_relational_batch::index_array,
     native_relational_records::{self as records, ORDINAL},
     native_relational_sort,
     result_batch::{self, Value},
-    vortex_error,
 };
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
-    IntoArray as _, VortexSessionExecute as _,
-    arrays::StructArray,
     dtype::{FieldName, Nullability},
     memory::HostMemorySessionExt as _,
 };
@@ -126,29 +122,14 @@ impl Layout {
                 .checked_add(selected.values[row] as u64)
                 .ok_or_else(|| failed("subquery source ordinal overflow"))
         })?);
-        let payload = if self.names.is_empty() {
-            result_batch::build_column_with_float_policy(
-                &self.payload_dtype,
-                rows,
-                &context.native_session().host_allocator(),
-                context.float_policy(),
-                |_| Ok(Value::Bool(false)),
-            )?
-        } else {
-            let indices = index_array(rows, false, context, |row| Ok(Some(selected.values[row])))?;
-            let mut execution = context.native_session().create_execution_ctx();
-            let source = input
-                .array
-                .clone()
-                .execute::<StructArray>(&mut execution)
-                .map_err(vortex_error)?;
-            let projected = source
-                .project(&self.names)
-                .map_err(vortex_error)?
-                .into_array();
-            native_payload::take_record(&projected, &indices, &self.payload_dtype, context)?
-        };
-        columns.values.push(payload);
+        columns.values.push(records::projected_payload(
+            &input.array,
+            &self.names,
+            &self.payload_dtype,
+            Some(&selected.values),
+            native_payload::CopyPolicy::ValidateValues,
+            context,
+        )?);
         records::structure(&self.order.fields, columns, rows, context)
     }
 }
