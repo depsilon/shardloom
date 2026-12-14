@@ -16,6 +16,7 @@ from unittest.mock import patch
 import ci_release_package as package
 import merge_release_evidence_artifacts as merger
 import release_provenance_dry_run as producer
+from check_ci_gate_matrix import workflow_job_section
 from check_package_channel_readiness import validate_github_prerelease_asset_bundle
 
 
@@ -65,7 +66,7 @@ class ReleasePackageTests(unittest.TestCase):
     def compact(self) -> Path:
         """Select the actual workflow upload globs, then apply the production merger."""
         workflow = (package.ROOT / ".github/workflows/ci.yml").read_text()
-        block = workflow.split("  python-package:\n", 1)[1].split("\n  dependency-security:", 1)[0]
+        block = workflow_job_section(workflow, "python-package")
         paths = re.search(r"name: release-local-smoke-evidence\s+path: \|\n((?:            .+\n)+)", block)
         self.assertIsNotNone(paths)
         root = self.root / "consumer"
@@ -81,6 +82,41 @@ class ReleasePackageTests(unittest.TestCase):
         self.assertEqual(merger.merge_artifact(root, proof)["status"], "passed")
         self.assertFalse((root / self.installed).exists())
         return root
+
+    def test_user_surface_receives_only_the_installation_transcript(self) -> None:
+        workflow = (package.ROOT / ".github/workflows/ci.yml").read_text()
+        publisher = workflow_job_section(workflow, "python-package")
+        consumer = workflow_job_section(workflow, "release-user-surface")
+        self.assertIn("name: release-smoke-transcript\n          path: " + package.TRANSCRIPT.as_posix(), publisher)
+        self.assertIn("name: release-smoke-transcript", consumer)
+        self.assertIn("--artifact target/downloads/release-smoke-transcript", consumer)
+        self.assertNotIn("release-local-smoke-evidence", consumer)
+        root = self.root / "user"
+        download = root / "target/downloads/release-smoke-transcript"
+        download.mkdir(parents=True)
+        shutil.copy2(self.source / package.TRANSCRIPT, download)
+        self.assertEqual(merger.merge_artifact(root, download)["status"], "passed")
+        self.assertEqual((root / package.TRANSCRIPT).read_bytes(), (self.source / package.TRANSCRIPT).read_bytes())
+        self.assertFalse((root / package.PROOF).exists())
+
+    def test_audit_and_package_are_independent_until_governance(self) -> None:
+        workflow = (package.ROOT / ".github/workflows/ci.yml").read_text()
+        audit = workflow_job_section(workflow, "dependency-security")
+        self.assertNotIn("release_provenance_dry_run.py", workflow)
+        self.assertNotIn("cargo build", audit)
+        self.assertNotIn("python-package", audit)
+        self.assertEqual(workflow.count("python scripts/release_dry_run_proof.py"), 1)
+        self.assertEqual(workflow.count("python scripts/check_release_security_gate.py"), 1)
+        for job, command in (("release-package-governance", "check_release_security_gate.py"),
+                             ("release-readiness", "final_release_rehearsal.py")):
+            with self.subTest(job=job):
+                section = workflow_job_section(workflow, job)
+                self.assertIn("PACKAGE_SHA256: ${{ needs.python-package.outputs.package_sha256 }}", section)
+                restore = 'python scripts/ci_release_package.py --restore "$PACKAGE_SHA256"'
+                self.assertEqual(section.count(restore), 1)
+                for artifact in ("dependency-security-evidence", "release-local-smoke-evidence"):
+                    self.assertLess(section.index("--artifact target/downloads/" + artifact), section.index(restore))
+                self.assertLess(section.index(restore), section.index(command))
 
     def test_transfers_one_copy_and_restores_exact_tested_assets(self) -> None:
         root = self.compact()
@@ -107,8 +143,8 @@ class ReleasePackageTests(unittest.TestCase):
         other = "shardloom/bin/foreign/shardloom"
         relocated = "shardloom-1.data/purelib/" + member
         wheel = self.source / self.wheel
-        cli = json.loads((self.source / package.RECEIPT).read_bytes())["staged_asset_refs"][2]
-        self.assertEqual(cli["kind"], "release_binary")
+        refs = json.loads((self.source / package.RECEIPT).read_bytes())["staged_asset_refs"]
+        cli = next(row for row in refs if row["kind"] == "release_binary")
         for files in ({member: b"foreign CLI"}, {other: b"bundled CLI"},
                       {member: b"bundled CLI", relocated: b"bundled CLI"}, {}):
             with self.subTest(files=files), zipfile.ZipFile(wheel, "w") as archive:

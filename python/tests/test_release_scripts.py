@@ -7537,6 +7537,28 @@ jobs:
             self.assertEqual(redacted[3], "external-path:python3")
             self.assertNotIn(str(repo_root), " ".join(redacted))
 
+    @unittest.skipIf(sys.platform == "win32", "symlink creation requires Windows privileges")
+    def test_release_dry_run_preserves_virtualenv_python_for_explicit_and_path_selection(self) -> None:
+        module = self._load_script_module(
+            "release_dry_run_proof.py", "release_dry_run_proof_venv_python_for_test"
+        )
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir).resolve()
+            python = root / "venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            seen = []
+
+            def check(command, **_kwargs):  # type: ignore[no-untyped-def]
+                seen.append(Path(command[0]))
+                return subprocess.CompletedProcess(command, 0, stdout="Python 3.11.5", stderr="")
+
+            with mock.patch.dict(os.environ, {"PATH": str(python.parent)}):
+                for candidate in (python, Path("python")):
+                    self.assertEqual(module.select_package_python([candidate], runner=check),
+                                     (python, "3.11.5"))
+            self.assertEqual(seen, [python] * 4)
+
     def test_release_dry_run_selects_package_python_satisfying_requires_python(self) -> None:
         module = self._load_script_module(
             "release_dry_run_proof.py", "release_dry_run_proof_python_selection_for_test"

@@ -335,10 +335,14 @@ def version_satisfies_minimum(
 
 def resolve_python_candidate(candidate: Path) -> Path | None:
     candidate_text = str(candidate)
-    if candidate.is_absolute() or os.sep in candidate_text or (os.altsep and os.altsep in candidate_text):
-        return candidate.resolve() if candidate.exists() else None
-    found = shutil.which(candidate_text)
-    return Path(found).resolve() if found else None
+    if not candidate.is_absolute() and os.sep not in candidate_text and not (os.altsep and os.altsep in candidate_text):
+        found = shutil.which(candidate_text)
+        if not found:
+            return None
+        candidate = Path(found)
+    # Resolving a venv's final symlink launches the base interpreter without
+    # the selected environment's build backend.
+    return candidate.parent.resolve() / candidate.name if candidate.is_file() else None
 
 
 def candidate_package_pythons(explicit: Path | None) -> list[Path]:
