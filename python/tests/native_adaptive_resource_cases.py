@@ -122,6 +122,44 @@ def write_matrix(test, root, paths, wanted, memory, lanes, owner, client):
                 destination.unlink()
 
 
+def check_staged_keys(test):
+    """Payload rows combine three disjoint batches of nullable filter keys."""
+    import pyarrow.parquet as parquet
+    import shardloom as sl
+
+    rows = 18_031
+    keys = [None if i % 23 == 0 else i % 97 for i in range(rows)]
+    tags = [f"payload-{i}-λ" if i % 11 else None for i in range(rows)]
+    expected = [{"n": i, "k": key, "tag": tags[i]} for i, key in enumerate(keys)
+                if key is not None and key < 3]
+    data = test.pa.table({"n": range(rows), "unused": ["unused"] * rows,
+                          "k": keys, "tag": tags})
+    with tempfile.TemporaryDirectory(prefix="shardloom-staged-keys-") as directory, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        path = Path(directory) / "keys.parquet"
+        parquet.write_table(data, path, row_group_size=rows, use_dictionary=["tag"])
+        frame = ctx.read(path).filter("k < 3").select("n", "k", "tag").sort("n")
+        expr = test.native.Expression
+        typed = test.native.Relation.scan(str(path)).filter(
+            expr.column("k") < expr.literal(3)).project(
+                [(name, expr.column(name)) for name in ("n", "k", "tag")]).sort([("n", False, None)])
+        sql = f"SELECT n,k,tag FROM '{path}' WHERE k < 3 ORDER BY n"
+        evidence = {
+            "native_source_demand_available_columns": "4",
+            "native_source_demand_projected_columns": "3",
+            "native_input_parquet_key_filter_rows_decoded": str(rows),
+            "native_input_parquet_key_filter_rows_selected": str(len(expected)),
+            "native_input_parquet_payload_rows_decoded": str(len(expected)),
+            "external_engine_invoked": "false",
+            "fallback_attempted": "false",
+        }
+        tables = test.all_surfaces(frame, typed, sql, evidence, file_binding=(path, "parquet"))
+        test.assertEqual(len(tables), 5)
+        for table in tables:
+            test.assertEqual(table.schema, tables[0].schema)
+            test.assertEqual(table.to_pylist(), expected)
+
+
 def check_projection(test):
     """Change both output and hidden filter columns on the same admitted files."""
     import shardloom as sl

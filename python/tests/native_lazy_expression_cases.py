@@ -6,9 +6,9 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .native_optimization_breadth_cases import public_source, write_fixture
+    from .native_optimization_breadth_cases import assert_source_fields, public_source, write_fixture
 else:
-    from native_optimization_breadth_cases import public_source, write_fixture
+    from native_optimization_breadth_cases import assert_source_fields, public_source, write_fixture
 
 
 def check_reuse(test):
@@ -138,14 +138,9 @@ def check_lazy_selection(test):
                 frame = public_source(path, ext, client).select(*projections)
                 relation = native.Relation.scan(str(path)).project([(name, item) for name, _, item in columns])
                 statement = f"SELECT {', '.join(projections)} FROM '{path}'"
+
                 def check_demand(get):
-                    if ext == "vortex":
-                        scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
-                        test.assertEqual(len(scans), 1)
-                        test.assertCountEqual(scans[0]["projected_columns"], set(data.column_names) - {"unused"})
-                    else:
-                        test.assertEqual(get("native_source_demand_available_columns"), "8")
-                        test.assertEqual(get("native_source_demand_projected_columns"), "7")
+                    assert_source_fields(test, get, ext, data, set(data.column_names) - {"unused"})
 
                 tables = test.all_surfaces(
                     frame, relation, statement, report_check=check_demand,

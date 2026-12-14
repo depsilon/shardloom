@@ -1,12 +1,13 @@
 //! Join completed native fields to newly decoded fields by original coordinates.
 //! The selected-column decoder and native intake remain the only realization path.
 
+use super::parquet_decoder::{Decoder, Read};
 use super::{
     Arc, ColumnarReader, NativeExecutionContext, PreparedColumnarSource, ResidentMemorySource,
     ResidentVortexSession, Result, SourceGroup, batch_work, failed,
 };
 use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
-use vortex::array::{ArrayRef, IntoArray as _, arrays::ChunkedArray};
+use vortex::array::ArrayRef;
 
 impl super::LocalColumnarSource {
     /// Realize and validate selected columns through the ordinary native reader.
@@ -54,29 +55,16 @@ impl super::LocalColumnarSource {
 pub(super) struct ReaderCoverage {
     acquired: Acquisition,
     ticket: Option<Ticket>,
-    first_row: u64,
-    group_rows: u64,
+    region: Region,
     expected_rows: u64,
     emitted_rows: u64,
-    filtered_selection: bool,
 }
 
 impl ReaderCoverage {
-    fn begin(
+    fn acquire(
         prepared: &PreparedColumnarSource,
         group: SourceGroup,
         remaining: u64,
-        context: &NativeExecutionContext<'_>,
-    ) -> Option<Self> {
-        Self::begin_with_selection(prepared, group, remaining, false, None, context)
-    }
-
-    pub(super) fn begin_with_selection(
-        prepared: &PreparedColumnarSource,
-        group: SourceGroup,
-        remaining: u64,
-        filtered_selection: bool,
-        selected_rows: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) -> Option<Self> {
         if !prepared.source.collection.is_single_file()
@@ -93,22 +81,40 @@ impl ReaderCoverage {
             rows: group.rows,
         };
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
-        let expected_rows = selected_rows.unwrap_or_else(|| group.rows.min(remaining));
-        let ticket = (!filtered_selection && expected_rows == group.rows)
-            .then(|| store.begin(identity, region, &acquired.missing, operation))
-            .flatten();
+        let expected_rows = group.rows.min(remaining);
         Some(Self {
             acquired,
-            ticket,
-            first_row: group.first_row,
-            group_rows: group.rows,
+            ticket: None,
+            region,
             expected_rows,
             emitted_rows: 0,
-            filtered_selection,
         })
     }
 
-    fn hit_fields(&self) -> usize {
+    // A sparse pass may consume keys, but it must never reserve a complete
+    // publication ticket. Wait for the actual unfiltered decoder decision.
+    fn start_publication(
+        &mut self,
+        prepared: &PreparedColumnarSource,
+        context: &NativeExecutionContext<'_>,
+    ) {
+        if self.expected_rows == self.region.rows
+            && !self.acquired.missing.is_empty()
+            && let Some((store, operation)) = context.columnar_coverage()
+        {
+            self.ticket = store.begin(
+                &prepared.source.files[0].identity,
+                self.region,
+                &self.acquired.missing,
+                operation,
+            );
+        }
+    }
+    pub(super) fn missing(&self) -> &[usize] {
+        &self.acquired.missing
+    }
+
+    pub(super) fn hit_fields(&self) -> usize {
         self.acquired.hits.len() - self.acquired.missing.len()
     }
 
@@ -158,7 +164,9 @@ impl ReaderCoverage {
                         missing_position += 1;
                         vec![field.clone()]
                     };
-                    columns.push(owned_chunks(chunks, metadata)?);
+                    columns.push(ResidentMemorySource::retain_columnar_fragments(
+                        chunks, metadata,
+                    )?);
                 }
                 Ok(columns)
             },
@@ -263,31 +271,6 @@ fn covered_chunks(
     Ok(chunks)
 }
 
-fn owned_chunks(
-    mut chunks: Vec<ArrayRef>,
-    metadata: &Arc<shardloom_exec::live_memory::MemoryLease>,
-) -> Result<ArrayRef> {
-    if chunks.len() == 1 {
-        return crate::resident_memory_source::retain_columnar_metadata(
-            &chunks.remove(0),
-            metadata,
-        );
-    }
-    for chunk in &mut chunks {
-        *chunk = crate::resident_memory_source::retain_columnar_metadata(chunk, metadata)?;
-    }
-    let dtype = chunks
-        .first()
-        .ok_or_else(|| failed("native coverage field has no fragments"))?
-        .dtype()
-        .clone();
-    ChunkedArray::try_new(chunks, dtype)
-        .map_err(failed)?
-        .into_array()
-        .with_retained_owner(metadata.clone())
-        .map_err(failed)
-}
-
 fn eligible_fields(prepared: &PreparedColumnarSource) -> bool {
     use arrow_schema::DataType;
     let schema = prepared.source.schema();
@@ -322,7 +305,6 @@ impl ColumnarReader {
                 break;
             };
             let file = self.prepared.source.parquet_file(group.file);
-            #[cfg(all(feature = "vortex-local-primitives", unix))]
             if let Some((pred, _)) = &self.mandatory_predicate
                 && super::statistics::excluded(
                     file.metadata,
@@ -384,12 +366,15 @@ impl ColumnarReader {
                 return Ok(Some((source, first_row)));
             }
             if let Some(active) = &mut self.active {
-                let filtered = active.filtered_selection;
+                if active.staged.is_some() && self.coverage.is_some() {
+                    return Err(failed(
+                        "staged payload cannot publish complete column coverage",
+                    ));
+                }
                 if let Some((batch, first_row, selection)) =
                     active.next(&mut self.sizing, context)?
                 {
                     self.last_batch_selection = selection;
-                    #[cfg(all(feature = "vortex-local-primitives", unix))]
                     if let Some(staged) = active.staged.as_mut() {
                         let rows = batch.num_rows();
                         self.rows = self
@@ -412,18 +397,8 @@ impl ColumnarReader {
                             crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledParquet,
                         )?;
                         let source =
-                            staged.compose_batch(payload_source, rows, session, context)?;
+                            staged.compose_batch(&payload_source, rows, session, context)?;
                         return Ok(Some((source, first_row)));
-                    }
-                    if filtered
-                        && self
-                            .coverage
-                            .as_ref()
-                            .is_some_and(|cov| !cov.filtered_selection || cov.ticket.is_some())
-                    {
-                        return Err(failed(
-                            "partial selection active unexpectedly alongside Chrysalis coverage",
-                        ));
                     }
                     let rows = batch.num_rows();
                     self.rows = self
@@ -451,7 +426,7 @@ impl ColumnarReader {
             }
             if let Some(coverage) = self.coverage.take() {
                 if coverage.emitted_rows != coverage.expected_rows
-                    || coverage.expected_rows > coverage.group_rows
+                    || coverage.expected_rows > coverage.region.rows
                 {
                     return Err(failed(
                         "native coverage did not complete its admitted extent",
@@ -500,12 +475,11 @@ impl ColumnarReader {
                 .prepared
                 .max_rows
                 .map_or(u64::MAX, |limit| limit.saturating_sub(self.served_rows));
-            let mut coverage = ReaderCoverage::begin(&self.prepared, group, remaining, context);
+            let mut coverage = ReaderCoverage::acquire(&self.prepared, group, remaining, context);
             let hit_fields = coverage.as_ref().map_or(0, ReaderCoverage::hit_fields);
             let all_covered = coverage
                 .as_ref()
                 .is_some_and(|cov| cov.acquired.missing.is_empty());
-            #[cfg(all(feature = "vortex-local-primitives", unix))]
             if !all_covered
                 && !self.early_filter_disabled
                 && let Some(early_plan) = super::early_filter::plan(
@@ -521,29 +495,9 @@ impl ColumnarReader {
                     context.float_policy(),
                 )
             {
-                if let Some(mut cov) = coverage.take()
-                    && let Some(ticket) = cov.ticket.take()
-                    && let Some((store, _)) = context.columnar_coverage()
-                {
-                    store.discard(ticket);
-                }
-                let decode_meta = file.encoded_metadata.unwrap_or(file.metadata).clone();
-                let group_meta = decode_meta.metadata().row_group(group.index);
-                let mut bytes_read = 0_u64;
-                let stage1 = super::early_filter::run_stage1(
-                    self,
-                    &early_plan,
-                    group,
-                    group_meta,
-                    &decode_meta,
-                    &mut bytes_read,
-                    session,
-                    context,
-                )?;
-                self.selected_chunk_bytes_read = self
-                    .selected_chunk_bytes_read
-                    .checked_add(bytes_read)
-                    .ok_or_else(|| failed("selected chunk bytes overflow"))?;
+                drop(coverage);
+                let stage1 =
+                    super::early_filter::run_stage1(self, early_plan, group, session, context)?;
                 self.key_filter_rows_decoded = self
                     .key_filter_rows_decoded
                     .checked_add(group.rows)
@@ -569,31 +523,8 @@ impl ColumnarReader {
                     self.next_group += 1;
                     continue;
                 }
-                let (selection, sparse_ranges) = if stage1.survivors < group.rows {
-                    let total = usize::try_from(group.rows).expect("row group size fits usize");
-                    (
-                        Some((
-                            parquet::arrow::arrow_reader::RowSelection::from_consecutive_ranges(
-                                stage1.surviving_ranges.value().iter().cloned(),
-                                total,
-                            ),
-                            stage1.survivors,
-                        )),
-                        Some(stage1.surviving_ranges),
-                    )
-                } else {
-                    (None, None)
-                };
-                let payload_indices = early_plan.payload_indices;
-                self.open_decoder_with_staged(
-                    group,
-                    &payload_indices,
-                    selection,
-                    sparse_ranges,
-                    stage1.staged,
-                    context,
-                )?;
-                self.coverage = None;
+                self.active = Some(Decoder::open(self, group, Read::Payload(stage1), context)?);
+                self.decoded_groups += 1;
                 self.next_group += 1;
                 continue;
             }
@@ -603,28 +534,26 @@ impl ColumnarReader {
                     .checked_add(1)
                     .ok_or_else(|| failed("coverage region counter overflow"))?;
             }
+            if let Some(pending) = &mut coverage {
+                pending.start_publication(&self.prepared, context);
+            }
             self.coverage = coverage;
-            let decode_projection = self
-                .coverage
-                .as_ref()
-                .map(|cov| cov.acquired.missing.clone());
-            let open_result = match decode_projection {
-                Some(missing) if missing.is_empty() => Ok(()),
-                Some(missing) => self.open_decoder(group, &missing, context),
-                None => {
-                    // Clone is covered by the prepared source-demand metadata lease.
-                    let projection = self.prepared.projection.clone();
-                    self.open_decoder(group, &projection, context)
+            if !all_covered {
+                match Decoder::open(self, group, Read::Demand, context) {
+                    Ok(decoder) => {
+                        self.active = Some(decoder);
+                        self.decoded_groups += 1;
+                    }
+                    Err(error) => {
+                        if let Some(mut cov) = self.coverage.take()
+                            && let Some(ticket) = cov.ticket.take()
+                            && let Some((store, _)) = context.columnar_coverage()
+                        {
+                            store.discard(ticket);
+                        }
+                        return Err(error);
+                    }
                 }
-            };
-            if let Err(error) = open_result {
-                if let Some(mut cov) = self.coverage.take()
-                    && let Some(ticket) = cov.ticket.take()
-                    && let Some((store, _)) = context.columnar_coverage()
-                {
-                    store.discard(ticket);
-                }
-                return Err(error);
             }
             self.next_group += 1;
         }
@@ -647,6 +576,7 @@ impl ColumnarReader {
         )
         .map_err(failed)?;
         let first_row = coverage
+            .region
             .first_row
             .checked_add(coverage.emitted_rows)
             .ok_or_else(|| failed("native coverage source position overflow"))?;
@@ -686,7 +616,7 @@ impl ColumnarReader {
                 .ok_or_else(|| failed("coverage exceeded its admitted extent"))?;
             // Delivery metadata must be separate from optional cache metadata.
             // This preserves the existing per-batch consumer-release witness.
-            if !coverage.filtered_selection && (hit_fields > 0 || coverage.ticket.is_some()) {
+            if hit_fields > 0 || coverage.ticket.is_some() {
                 coverage.compose(
                     &self.prepared,
                     session,

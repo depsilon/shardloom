@@ -7,6 +7,80 @@ use vortex::{
     mask::{AllOr, Mask},
 };
 
+/// Apply a bound native predicate on its original rows. Folding in an
+/// earlier decision while packing avoids an uncredited intermediate AND mask.
+pub(crate) fn bound_predicate(
+    array: &vortex::array::ArrayRef,
+    filter: &vortex::expr::BoundExpression,
+    prior: Option<&Mask>,
+    context: &mut vortex::array::ExecutionCtx,
+    allocator: &HostAllocatorRef,
+    fail: impl Fn(String) -> ShardLoomError,
+) -> Result<Mask> {
+    use vortex::array::arrays::{BoolArray, bool::BoolArrayExt};
+    if prior.is_some_and(|mask| mask.len() != array.len()) {
+        return Err(fail(
+            "native predicate mask changed its input extent".into(),
+        ));
+    }
+    let predicate = array
+        .clone()
+        .apply_bound(filter)
+        .and_then(|evaluated| evaluated.execute::<BoolArray>(context))
+        .map_err(|e| fail(e.to_string()))?;
+    if predicate.len() != array.len() || !predicate.as_ref().is_host() {
+        return Err(fail(
+            "native predicate must return one host Boolean per row".into(),
+        ));
+    }
+    let valid = BoolArrayExt::validity(&predicate)
+        .execute_mask(predicate.len(), context)
+        .map_err(|e| fail(e.to_string()))?;
+    truth(&predicate, &valid, prior, allocator, fail, || Ok(()))
+}
+
+/// Keep the native Boolean allocation for a complete valid input. When
+/// validity or a prior selection is sparse, combine the three words in
+/// the one allocation owned by the caller's session.
+pub(crate) fn truth(
+    values: &vortex::array::arrays::BoolArray,
+    valid: &Mask,
+    prior: Option<&Mask>,
+    allocator: &HostAllocatorRef,
+    fail: impl Fn(String) -> ShardLoomError,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<Mask> {
+    use vortex::array::arrays::bool::BoolArrayExt as _;
+    let rows = values.len();
+    if !values.as_ref().is_host()
+        || valid.len() != rows
+        || prior.is_some_and(|mask| mask.len() != rows)
+    {
+        return Err(fail(
+            "native predicate needs aligned host values and masks".into(),
+        ));
+    }
+    check()?;
+    if valid.all_false() || prior.is_some_and(Mask::all_false) {
+        return Ok(Mask::new_false(rows));
+    }
+    if valid.all_true() && prior.is_none_or(Mask::all_true) {
+        return Ok(Mask::from_buffer(values.to_bit_buffer()));
+    }
+    let bits = values.bit_buffer_view();
+    pack(
+        rows,
+        allocator,
+        |e| fail(e.to_string()),
+        |start, end| {
+            check()?;
+            let present = mask_bit_word(valid, start, end);
+            let active = prior.map_or(u64::MAX, |mask| mask_bit_word(mask, start, end));
+            Ok(active & present & read_bit_word(bits.inner(), bits.offset(), start, end))
+        },
+    )
+}
+
 pub(crate) fn pack(
     rows: usize,
     allocator: &HostAllocatorRef,

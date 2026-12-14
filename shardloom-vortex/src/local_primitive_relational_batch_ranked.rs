@@ -4,8 +4,7 @@ use super::{
     Consumption, Execution, NativeExecutionContext, RankedConsumer, Result, checked_add, failed,
     verify_released,
 };
-use crate::universal_format_io::demanded::{ColumnarReadReport, PreparedColumnarSource};
-use std::sync::Arc;
+use crate::universal_format_io::demanded::{ColumnarReadReport, Ranking};
 
 impl Execution<'_, '_> {
     pub(super) fn consume_ranked(
@@ -32,14 +31,14 @@ impl Execution<'_, '_> {
         let Some(source) = &declaration.local else {
             return Ok(false);
         };
-        let Some(rank) = source.prepare_ranking(columns, prefix, context)? else {
+        let Some(mut rank) = source.prepare_ranking(columns, prefix, context)? else {
             return Ok(false);
         };
         context.check_cancelled()?;
         if state.started.replace(true) {
             return Err(failed("a ranked producer cannot be opened twice"));
         }
-        let ranked = self.rank_phase(&rank, context, &mut |array, first| {
+        let ranked = self.rank_phase(&mut rank, context, &mut |array, first| {
             consume.rank(array, first, context)
         })?;
         // The previous reader and every original batch are closed before the
@@ -49,9 +48,8 @@ impl Execution<'_, '_> {
             return Err(failed("ranked selection exceeds its admitted prefix"));
         }
         let selected_rows = positions.len() as u64;
-        let payload = source.prepare_selected(positions, context)?;
-        drop(rank);
-        let mut selected = self.rank_phase(&payload, context, &mut |array, first| {
+        rank.select(positions, context)?;
+        let selected = self.rank_phase(&mut rank, context, &mut |array, first| {
             consume.payload(array, first, context)
         })?;
         consume.complete()?;
@@ -83,24 +81,18 @@ impl Execution<'_, '_> {
             )?;
             checked_add(&mut report.ranked_selected_rows, selected_rows)?;
         }
-        // Payload groups are a subset of rank groups; count distinct groups and
-        // source/metadata facts once, but include every actual read and decode.
-        selected.row_groups_read = ranked.row_groups_read;
-        checked_add(&mut selected.rows_decoded, ranked.rows_decoded)?;
-        checked_add(&mut selected.data_read_bytes, ranked.data_read_bytes)?;
-        checked_add(&mut selected.data_read_requests, ranked.data_read_requests)?;
-        self.record_columnar_input(selected)?;
+        self.record_columnar_input(rank.finish(&ranked, selected)?)?;
         self.finish_producer(state, None, Consumption::Query)?;
         Ok(true)
     }
 
     fn rank_phase(
         &self,
-        source: &Arc<PreparedColumnarSource>,
+        source: &mut Ranking<'_>,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(&super::ArrayRef, u64) -> Result<()>,
     ) -> Result<ColumnarReadReport> {
-        let mut reader = source.open(context)?;
+        let mut reader = source.phase.open(context)?;
         loop {
             context.check_cancelled()?;
             let owner = self
@@ -112,6 +104,7 @@ impl Execution<'_, '_> {
             else {
                 return reader.report();
             };
+            source.observe(&reader)?;
             if !batch.belongs_to_session(&self.prepared.session) {
                 return Err(failed("ranked input changed its native memory owner"));
             }

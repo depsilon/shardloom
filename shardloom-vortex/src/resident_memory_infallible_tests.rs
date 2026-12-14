@@ -1,5 +1,5 @@
 use super::*;
-use vortex::array::arrays::{ChunkedArray, ConstantArray};
+use vortex::array::arrays::{BoolArray, ChunkedArray, ConstantArray};
 
 #[test]
 fn integer_boolean_proof_accepts_only_bounded_canonical_owners() {

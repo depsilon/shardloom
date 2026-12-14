@@ -36,13 +36,13 @@ pub(super) enum Groups<'a> {
     Scalar(usize),
     Grouped {
         rows: Ordinals<'static>,
-        groups: &'a GroupOrdinals,
+        groups: &'a GroupOrdinals<'a>,
     },
 }
 
 impl<'a> Groups<'a> {
     pub(super) fn new(
-        groups: &'a GroupOrdinals,
+        groups: &'a GroupOrdinals<'a>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         if let GroupOrdinals::Scalar(rows) = groups {

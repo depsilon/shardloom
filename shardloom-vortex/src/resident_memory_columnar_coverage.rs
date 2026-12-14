@@ -62,6 +62,27 @@ impl ResidentMemorySource {
     pub(crate) fn columnar_metadata_bytes(&self) -> u64 {
         self.0.metadata.as_ref().map_or(0, |credit| credit.bytes())
     }
+    /// Recompose already admitted field fragments without flattening them.
+    /// A retained child or detached offset buffer keeps the composition grant.
+    pub(crate) fn retain_columnar_fragments(
+        mut chunks: Vec<ArrayRef>,
+        metadata: &Arc<MemoryLease>,
+    ) -> Result<ArrayRef> {
+        let first = chunks
+            .first()
+            .ok_or_else(|| memory_error("native coverage field has no fragments"))?;
+        if chunks.len() == 1 {
+            return super::retain_columnar_metadata(first, metadata);
+        }
+        let dtype = first.dtype().clone();
+        for chunk in &mut chunks {
+            *chunk = super::retain_columnar_metadata(chunk, metadata)?;
+        }
+        super::batches::owned_chunks(chunks.into_iter(), dtype, metadata)?
+            .with_retained_owner(metadata.clone())
+            .map_err(native_error)
+    }
+
     /// The caller provides only slices of validated, credited native intake.
     /// Each independent field wrapper retains the new composition metadata.
     pub(crate) fn from_columnar_coverage(

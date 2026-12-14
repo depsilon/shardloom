@@ -493,6 +493,84 @@ fn completed_selection_rejects_malformed_cross_session_and_unfunded_work() {
 }
 
 #[test]
+fn native_mask_truth_keeps_unaligned_valid_bits_and_their_grant() {
+    use vortex::{
+        array::arrays::{BoolArray, bool::BoolArrayExt as _},
+        mask::{AllOr, Mask},
+    };
+
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let flags = (0_usize..160)
+        .map(|i| Some(i.is_multiple_of(3)))
+        .collect::<Vec<_>>();
+    let source = ResidentMemorySource::from_columns(
+        &session,
+        &[MemoryColumn {
+            name: "flag",
+            values: MemoryColumnValues::Bool(&flags),
+        }],
+        MemorySourceBounds::default(),
+    )
+    .unwrap();
+    let result = {
+        let slice = source.0.array.slice(11..151).unwrap();
+        let bound = get_item("flag", root()).bind(source.dtype()).unwrap();
+        let provider = VortexSession::default();
+        let mut ctx = provider.create_execution_ctx();
+        let values = slice
+            .clone()
+            .apply_bound(&bound)
+            .unwrap()
+            .execute::<BoolArray>(&mut ctx)
+            .unwrap();
+        let bits = values.to_bit_buffer();
+        assert_ne!(bits.offset(), 0);
+        let prior = Mask::new_true(slice.len());
+        let state = memory.snapshot();
+        let held = memory
+            .reserve(state.limit_bytes - state.reserved_bytes)
+            .unwrap();
+        let result = crate::native_mask::bound_predicate(
+            &slice,
+            &bound,
+            Some(&prior),
+            &mut ctx,
+            &session.native_allocator(),
+            native_error,
+        )
+        .unwrap();
+        let AllOr::Some(actual) = result.bit_buffer() else {
+            panic!("mixed predicate lost its bits");
+        };
+        assert_eq!(actual.inner().as_ptr(), bits.inner().as_ptr());
+        assert_eq!(actual.offset(), bits.offset());
+        let none = Mask::new_false(slice.len());
+        let empty = crate::native_mask::bound_predicate(
+            &slice,
+            &bound,
+            Some(&none),
+            &mut ctx,
+            &session.native_allocator(),
+            native_error,
+        )
+        .unwrap();
+        assert!(empty.all_false());
+        assert_eq!(empty.len(), slice.len());
+        drop(held);
+        result
+    };
+    drop(source);
+    drop(session);
+    assert!(memory.snapshot().reserved_bytes > 0);
+    for i in 0..result.len() {
+        assert_eq!(result.value(i), (11 + i).is_multiple_of(3));
+    }
+    drop(result);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn native_mask_truth_excludes_nulls_across_unaligned_word_and_tail_slices() {
     use vortex::array::arrays::struct_::StructArrayExt as _;
 
@@ -528,6 +606,34 @@ fn native_mask_truth_excludes_nulls_across_unaligned_word_and_tail_slices() {
         for len in [0, 1, 7, 8, 9, 63, 64, 65, 127, 128, 129] {
             let range = offset..offset + len;
             let slice = source.0.array.slice(range.clone()).unwrap();
+            let prior = vortex::mask::Mask::from_iter((0..len).map(|i| i % 3 != 0));
+            let intersection = crate::native_mask::bound_predicate(
+                &slice,
+                &bound,
+                Some(&prior),
+                &mut context,
+                &session.native_allocator(),
+                native_error,
+            )
+            .unwrap();
+            for row in 0..len {
+                assert_eq!(
+                    intersection.value(row),
+                    row % 3 != 0 && admitted[offset + row] == Some(true)
+                );
+            }
+            let wrong = vortex::mask::Mask::new_true(len + 1);
+            assert!(
+                crate::native_mask::bound_predicate(
+                    &slice,
+                    &bound,
+                    Some(&wrong),
+                    &mut context,
+                    &session.native_allocator(),
+                    native_error
+                )
+                .is_err()
+            );
             let filtered =
                 filter_bound_array(&slice, &bound, &mut context, &session.native_allocator())
                     .unwrap()

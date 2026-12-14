@@ -5,8 +5,10 @@ use crate::{
     local_primitives::{
         logical_field_from_native_array,
         native_capacity::ReservedVec,
-        native_collection_result, native_payload,
-        native_relational_batch::{Batch, Table as Batches, take_batch},
+        native_collection_result,
+        native_local_selection::LocalSelection,
+        native_payload,
+        native_relational_batch::{Batch, Table as Batches, copy_batch},
         native_relational_expression::parent_validity,
         native_relational_order::{self, Ordinals, Rows},
     },
@@ -82,8 +84,8 @@ impl Table {
         let state = self.states.values[index]
             .as_mut()
             .ok_or_else(|| failed("collection state is absent"))?;
-        let validity = if measure.function == Function::StringAgg {
-            Some(parent_validity(
+        let selected = if measure.function == Function::StringAgg {
+            let validity = parent_validity(
                 &logical_field_from_native_array(
                     array,
                     measure
@@ -92,21 +94,12 @@ impl Table {
                         .ok_or_else(|| failed("collection value is absent"))?,
                 )?,
                 context,
-            )?)
+            )?;
+            LocalSelection::from_mask(&validity, context)?
         } else {
-            None
+            LocalSelection::all(array.len())
         };
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(array.len())?;
-        for row in 0..array.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if validity.as_ref().is_none_or(|validity| validity.value(row)) {
-                selected.values.push(row);
-            }
-        }
-        if selected.values.is_empty() {
+        if selected.is_empty() {
             return Ok(());
         }
         // Stored records have already been ordered. Retain only their values;
@@ -117,10 +110,17 @@ impl Table {
             &spec.fields
         };
         let names = if self.ordered { &[][..] } else { &spec.names };
-        let compact = take_batch(array, fields, &selected.values, context)?;
+        let compact = copy_batch(
+            &selected.select(array, context)?,
+            fields,
+            None,
+            native_payload::CopyPolicy::ValidateValues,
+            &[],
+            context,
+        )?;
         let batch = Batch::for_ordering(compact, names, context)?;
         if !self.ordered {
-            for row in 0..selected.values.len() {
+            for row in 0..selected.len() {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
@@ -135,7 +135,7 @@ impl Table {
             }
         }
         let range = state.batches.push(batch)?;
-        for (local, &row) in selected.values.iter().enumerate() {
+        for (local, row) in selected.iter().enumerate() {
             if local.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }

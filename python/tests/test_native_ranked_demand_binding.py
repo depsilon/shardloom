@@ -90,6 +90,8 @@ class NativeRankedDemandTests(unittest.TestCase):
                 rank_bytes = int(fields["native_source_ranked_rank_read_bytes"])
                 payload_bytes = int(fields["native_source_ranked_payload_read_bytes"])
                 self.assertEqual(int(fields["native_source_demand_data_read_bytes"]), rank_bytes + payload_bytes)
+                self.assertEqual(int(fields["native_input_parquet_selected_chunk_bytes_read"]),
+                                 rank_bytes + payload_bytes)
                 self.assertLess(int(fields["native_source_ranked_payload_group_visits"]),
                                 int(fields["native_source_ranked_rank_group_visits"]))
                 self.assertIn("rank_failure_precedes_payload_failure", fields["native_source_ranked_validation_scope"])

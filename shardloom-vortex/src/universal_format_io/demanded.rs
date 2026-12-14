@@ -12,12 +12,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::DataType;
 use bytes::Bytes;
 use parquet::{
-    arrow::{
-        ProjectionMask,
-        arrow_reader::{
-            ArrowReaderMetadata, ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder,
-        },
-    },
+    arrow::{ProjectionMask, arrow_reader::ArrowReaderMetadata},
     errors::{ParquetError, Result as ParquetResult},
     file::reader::{ChunkReader, Length},
 };
@@ -43,13 +38,15 @@ mod coverage;
 #[cfg(test)]
 mod coverage_tests;
 mod decisions;
-#[cfg(all(feature = "vortex-local-primitives", unix))]
 mod early_filter;
 mod generic;
 mod ipc;
 mod metadata_count;
+mod parquet_decoder;
+use parquet_decoder::Decoder;
 mod orc;
 mod ranked;
+pub(crate) use ranked::Ranking;
 mod source;
 mod statistics;
 #[cfg(test)]
@@ -247,25 +244,9 @@ impl PreparedColumnarSource {
         self: &Arc<Self>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ColumnarReader> {
-        self.open_with_runtime_filters(None, false, context)
+        self.open_row_group_range(0..self.row_groups.len(), None, false, true, context)
     }
 
-    pub(crate) fn open_with_runtime_filters(
-        self: &Arc<Self>,
-        runtime_predicate: Option<PredicateExpr>,
-        empty_short_circuit: bool,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ColumnarReader> {
-        self.open_row_group_range(
-            0..self.row_groups.len(),
-            runtime_predicate,
-            empty_short_circuit,
-            true,
-            context,
-        )
-    }
-
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_with_filters(
         self: &Arc<Self>,
@@ -298,87 +279,18 @@ impl PreparedColumnarSource {
         record_region_selection: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ColumnarReader> {
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
-        {
-            self.open_row_group_range_with_probe_filters(
-                group_range,
-                runtime_predicate,
-                empty_short_circuit,
-                Arc::from([]),
-                false,
-                record_region_selection,
-                context,
-            )
-        }
-        #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-        {
-            context.check_cancelled()?;
-            let start = group_range.start.min(self.row_groups.len());
-            let end = group_range.end.clamp(start, self.row_groups.len());
-            let metrics = Arc::new(LocalReadMetrics::default());
-            Ok(ColumnarReader {
-                prepared: Arc::clone(self),
-                input: None,
-                metrics,
-                next_group: start,
-                end_group: end,
-                active: None,
-                rows: 0,
-                ended: false,
-                other: (!self.is_parquet()).then(generic::Reader::new),
-                binding: generic::schema::Binding::default(),
-                sizing: batch_work::Sizing::default(),
-                decisions_recorded: !record_region_selection,
-                coverage: None,
-                served_rows: 0,
-                decoded_groups: 0,
-                coverage_field_rows: 0,
-                coverage_regions: 0,
-                coverage_retained_bytes: 0,
-                runtime_predicate,
-                empty_short_circuit,
-                key_filter_rows_decoded: 0,
-                key_filter_rows_selected: 0,
-                payload_rows_decoded: 0,
-                row_groups_pruned: 0,
-                payload_columns_skipped_row_groups: 0,
-                selected_chunk_bytes_read: 0,
-                last_batch_selection: BatchRowSelection::Contiguous {
-                    first_row: 0,
-                    rows: 0,
-                },
-                last_batch_filter_satisfaction: SourceFilterSatisfaction::default(),
-            })
-        }
-    }
-
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_row_group_range_with_probe_filters(
-        self: &Arc<Self>,
-        group_range: std::ops::Range<usize>,
-        runtime_predicate: Option<PredicateExpr>,
-        empty_short_circuit: bool,
-        probe_filters: Arc<
-            [crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter],
-        >,
-        residual_present: bool,
-        record_region_selection: bool,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ColumnarReader> {
         self.open_row_group_range_with_filters(
             group_range,
             None,
             runtime_predicate,
             empty_short_circuit,
-            probe_filters,
-            residual_present,
+            Arc::from([]),
+            false,
             record_region_selection,
             context,
         )
     }
 
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_row_group_range_with_filters(
         self: &Arc<Self>,
@@ -409,6 +321,7 @@ impl PreparedColumnarSource {
             other: (!self.is_parquet()).then(generic::Reader::new),
             binding: generic::schema::Binding::default(),
             sizing: batch_work::Sizing::default(),
+            key_sizing: batch_work::Sizing::default(),
             decisions_recorded: !record_region_selection,
             coverage: None,
             served_rows: 0,
@@ -586,6 +499,8 @@ pub(crate) struct ColumnarReader {
     other: Option<generic::Reader>,
     binding: generic::schema::Binding,
     sizing: batch_work::Sizing,
+    // Key widths must not inherit the high-water mark of a wide payload.
+    key_sizing: batch_work::Sizing,
     decisions_recorded: bool,
     coverage: Option<coverage::ReaderCoverage>,
     served_rows: u64,
@@ -593,7 +508,6 @@ pub(crate) struct ColumnarReader {
     coverage_field_rows: u64,
     coverage_regions: u64,
     coverage_retained_bytes: u64,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     mandatory_predicate: Option<(PredicateExpr, bool)>,
     runtime_predicate: Option<PredicateExpr>,
     empty_short_circuit: bool,
@@ -603,14 +517,10 @@ pub(crate) struct ColumnarReader {
     row_groups_pruned: u64,
     payload_columns_skipped_row_groups: u64,
     selected_chunk_bytes_read: u64,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     probe_filters:
         Arc<[crate::local_primitives::native_relational_probe_filter::ProbeRuntimeFilter]>,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     residual_present: bool,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     early_filter_disabled: bool,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     early_filter_groups_evaluated: usize,
     last_batch_selection: BatchRowSelection,
     last_batch_filter_satisfaction: SourceFilterSatisfaction,
@@ -624,135 +534,6 @@ struct WrappedAlignment {
 // One owner follows the original group coordinates from key filtering to
 // the last decoded payload batch. Never duplicate the backing vector.
 type GroupRanges = shardloom_exec::live_memory::Budgeted<Vec<std::ops::Range<usize>>>;
-
-struct SparseRangeCursor {
-    group_first_row: u64,
-    ranges: GroupRanges,
-    range_idx: usize,
-    range_offset: usize,
-}
-
-impl SparseRangeCursor {
-    fn next_batch_selection(&mut self, rows: usize) -> Result<BatchRowSelection> {
-        let mut remaining = rows;
-        let mut out: Vec<std::ops::Range<u64>> = Vec::new();
-        while remaining > 0 {
-            let range = self
-                .ranges
-                .value()
-                .get(self.range_idx)
-                .ok_or_else(|| failed("sparse decoder range cursor exhausted"))?;
-            let start = range.start + self.range_offset;
-            let available = range.end.saturating_sub(start);
-            let take = remaining.min(available);
-            if take == 0 {
-                self.range_idx += 1;
-                self.range_offset = 0;
-                continue;
-            }
-            let end = start + take;
-            let abs_start = self
-                .group_first_row
-                .checked_add(start as u64)
-                .ok_or_else(|| failed("source position overflow"))?;
-            let abs_end = self
-                .group_first_row
-                .checked_add(end as u64)
-                .ok_or_else(|| failed("source position overflow"))?;
-            if let Some(last) = out.last_mut()
-                && last.end == abs_start
-            {
-                last.end = abs_end;
-            } else {
-                out.push(abs_start..abs_end);
-            }
-            remaining -= take;
-            if end == range.end {
-                self.range_idx += 1;
-                self.range_offset = 0;
-            } else {
-                self.range_offset += take;
-            }
-        }
-        Ok(BatchRowSelection::Sparse {
-            ranges: Arc::from(out),
-            rows: rows as u64,
-        })
-    }
-}
-
-struct Decoder {
-    reader: ParquetRecordBatchReader,
-    _credit: MemoryLease,
-    first_row: u64,
-    group_rows: u64,
-    expected_rows: u64,
-    emitted_rows: u64,
-    filtered_selection: bool,
-    sparse_cursor: Option<SparseRangeCursor>,
-    wrapped_alignment: Option<WrappedAlignment>,
-    cost: shardloom_exec::adaptive_work::WorkCost,
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    staged: Option<early_filter::StagedKeyStream>,
-}
-
-impl Decoder {
-    fn next(
-        &mut self,
-        sizing: &mut batch_work::Sizing,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<(RecordBatch, u64, BatchRowSelection)>> {
-        context.check_cancelled()?;
-        if self.expected_rows == 0 {
-            return Ok(None);
-        }
-        let selected = sizing.select(
-            context.memory(),
-            self.cost,
-            self.expected_rows - self.emitted_rows,
-            batch_work::MAX_ROWS,
-        )?;
-        if let Some(selected) = selected {
-            self.reader
-                .set_batch_size(usize::try_from(selected.units()).map_err(failed)?)
-                .map_err(failed)?;
-        }
-        let Some(batch) = self.reader.next() else {
-            if self.emitted_rows != self.expected_rows || self.expected_rows > self.group_rows {
-                return Err(failed(
-                    "decoder did not complete its admitted source extent",
-                ));
-            }
-            return Ok(None);
-        };
-        let batch = batch.map_err(failed)?;
-        let sequential_first_row = self
-            .first_row
-            .checked_add(self.emitted_rows)
-            .ok_or_else(|| failed("source position overflow"))?;
-        self.emitted_rows = self
-            .emitted_rows
-            .checked_add(batch.num_rows() as u64)
-            .filter(|rows| *rows <= self.expected_rows)
-            .ok_or_else(|| failed("decoder exceeded its admitted source extent"))?;
-        context.check_cancelled()?;
-        let selection = if let Some(cursor) = &mut self.sparse_cursor {
-            cursor.next_batch_selection(batch.num_rows())?
-        } else {
-            BatchRowSelection::Contiguous {
-                first_row: sequential_first_row,
-                rows: batch.num_rows() as u64,
-            }
-        };
-        let first_row = selection.first_row();
-        if let Some(selected) = selected.filter(|_| batch.num_rows() > 0) {
-            sizing.complete(selected, &batch);
-            context
-                .record_adaptive_work(crate::native_work_sizing::Owner::ColumnarDecode, selected);
-        }
-        Ok(Some((batch, first_row, selection)))
-    }
-}
 
 impl ColumnarReader {
     /// Consume private reader output before it can escape or be replaced by a
@@ -858,173 +639,6 @@ impl ColumnarReader {
         Ok(next)
     }
 
-    fn open_decoder(
-        &mut self,
-        source_group: SourceGroup,
-        projection: &[usize],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        self.open_decoder_with_selection(source_group, projection, None, context)
-    }
-
-    fn open_decoder_with_selection(
-        &mut self,
-        source_group: SourceGroup,
-        projection: &[usize],
-        selection: Option<(parquet::arrow::arrow_reader::RowSelection, u64)>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        self.open_decoder_inner(
-            source_group,
-            projection,
-            selection,
-            None,
-            #[cfg(all(feature = "vortex-local-primitives", unix))]
-            None,
-            context,
-        )
-    }
-
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
-    #[allow(clippy::too_many_arguments)]
-    fn open_decoder_with_staged(
-        &mut self,
-        source_group: SourceGroup,
-        physical_payload_projection: &[usize],
-        selection: Option<(parquet::arrow::arrow_reader::RowSelection, u64)>,
-        sparse_ranges: Option<GroupRanges>,
-        staged: Option<early_filter::StagedKeyStream>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        self.open_decoder_inner(
-            source_group,
-            physical_payload_projection,
-            selection,
-            sparse_ranges,
-            staged,
-            context,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn open_decoder_inner(
-        &mut self,
-        source_group: SourceGroup,
-        projection: &[usize],
-        selection: Option<(parquet::arrow::arrow_reader::RowSelection, u64)>,
-        sparse_ranges: Option<GroupRanges>,
-        #[cfg(all(feature = "vortex-local-primitives", unix))] staged: Option<
-            early_filter::StagedKeyStream,
-        >,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
-        let filtered_selection = selection.is_some() || staged.is_some();
-        #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-        let filtered_selection = selection.is_some();
-        if let Some((_, 0)) = selection {
-            // Zero surviving rows: close extent cleanly without opening payload reader.
-            return Ok(());
-        }
-        let file_index = source_group.file;
-        let group_index = source_group.index;
-        let file = self.prepared.source.parquet_file(file_index);
-        let input = &self.input.as_ref().expect("selected file reader").1;
-        let decode_meta = if self.coverage.is_some() {
-            file.metadata
-        } else {
-            file.encoded_metadata.unwrap_or(file.metadata)
-        };
-        let logical_schema = self.prepared.source.schema();
-        let is_wrapped = self.prepared.source.other.is_some();
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
-        let has_staged = staged.is_some();
-        #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
-        let has_staged = false;
-        let (physical_projection, wrapped_alignment) = if !has_staged && is_wrapped {
-            let physical = generic::schema::local_projection(
-                file.metadata.schema(),
-                &logical_schema,
-                projection,
-            );
-            let target = self
-                .binding
-                .target(&self.prepared, projection, context.memory())?;
-            (physical, Some(WrappedAlignment { target, file_index }))
-        } else {
-            (projection.to_vec(), None)
-        };
-        let mask = ProjectionMask::roots(
-            decode_meta.parquet_schema(),
-            physical_projection.iter().copied(),
-        );
-        let group = decode_meta.metadata().row_group(group_index);
-        // Admission is based on declared uncompressed selected chunks. It
-        // precedes decoder construction but does not intercept allocations
-        // inside the upstream decoder and is not an RSS bound.
-        let workspace = batch_work::parquet_workspace(group, &mask)?;
-        let credit = context.memory().reserve(workspace)?;
-        let chunks = chunks::SelectedChunks::read(input, group, &mask, context.memory())?;
-        self.selected_chunk_bytes_read = self
-            .selected_chunk_bytes_read
-            .checked_add(chunks.total_bytes())
-            .ok_or_else(|| failed("selected chunk bytes overflow"))?;
-        let cost = batch_work::projected_cost(
-            decode_meta.schema(),
-            &physical_projection,
-            wrapped_alignment
-                .as_ref()
-                .map(|binding| binding.target.schema.as_ref()),
-            file.partitions,
-        )?;
-        let mut builder =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(chunks, decode_meta.clone())
-                .with_projection(mask)
-                .with_row_groups(vec![group_index])
-                .with_batch_size(batch_work::MAX_ROWS);
-        let sparse_cursor =
-            sparse_ranges
-                .filter(|_| selection.is_some())
-                .map(|ranges| SparseRangeCursor {
-                    group_first_row: source_group.first_row,
-                    ranges,
-                    range_idx: 0,
-                    range_offset: 0,
-                });
-        let expected_rows = if let Some((row_selection, selected_rows)) = selection {
-            builder = builder.with_row_selection(row_selection);
-            selected_rows
-        } else {
-            if let Some(limit) = self.prepared.max_rows {
-                builder = builder.with_limit(
-                    usize::try_from(limit.saturating_sub(self.served_rows)).map_err(failed)?,
-                );
-            }
-            self.prepared.max_rows.map_or(source_group.rows, |limit| {
-                source_group
-                    .rows
-                    .min(limit.saturating_sub(self.served_rows))
-            })
-        };
-        let reader = builder.build().map_err(failed)?;
-        self.active = Some(Decoder {
-            reader,
-            _credit: credit,
-            first_row: source_group.first_row,
-            group_rows: source_group.rows,
-            expected_rows,
-            emitted_rows: 0,
-            filtered_selection,
-            sparse_cursor,
-            wrapped_alignment,
-            cost,
-            #[cfg(all(feature = "vortex-local-primitives", unix))]
-            staged,
-        });
-        self.decoded_groups += 1;
-        Ok(())
-    }
-
     pub(crate) fn report(&self) -> Result<ColumnarReadReport> {
         if let Some(other) = &self.other {
             return other.report(&self.prepared, &self.metrics);
@@ -1086,7 +700,11 @@ impl ColumnarReader {
             row_groups_pruned: self.row_groups_pruned,
             payload_columns_skipped_row_groups: self.payload_columns_skipped_row_groups,
             selected_chunk_bytes_read: self.selected_chunk_bytes_read,
-            adaptive_decode: self.sizing.report(),
+            adaptive_decode: {
+                let mut report = self.sizing.report();
+                report.merge(&self.key_sizing.report());
+                report
+            },
         })
     }
 }
