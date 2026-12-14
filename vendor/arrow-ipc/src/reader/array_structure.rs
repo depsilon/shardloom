@@ -325,6 +325,11 @@ impl Encoded<'_, '_> {
         }
         let encoded = nodes.get(self.nodes);
         self.nodes += 1;
+        if depth == 1 && encoded.length() != self.decoder.batch.length() {
+            return Err(invalid(
+                "IPC top-level field length differs from batch length",
+            ));
+        }
         let rows =
             usize::try_from(encoded.length()).map_err(|_| invalid("negative IPC field length"))?;
         if encoded.null_count() < 0 || encoded.null_count() > encoded.length() {

@@ -16,6 +16,11 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[path = "ipc_count_tests.rs"]
+mod count_tests;
+#[path = "ipc_transfer_tests.rs"]
+mod transfer_tests;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(bytes: &[u8]) -> Self {
@@ -71,6 +76,15 @@ fn batches() -> Vec<RecordBatch> {
         .to_vec()
 }
 
+// The decoder fixture also has a bufferless Null field. Native source
+// admission requires each field to have a supported logical data type.
+fn native_batches() -> Vec<RecordBatch> {
+    batches()
+        .iter()
+        .map(|batch| batch.project(&[0, 1]).unwrap())
+        .collect()
+}
+
 fn encode(
     batches: &[RecordBatch],
     stream: bool,
@@ -112,7 +126,7 @@ fn open(
 ) -> Reader {
     let input = fixture.open(pool, token);
     let metadata = discover(&input, pool, token).unwrap();
-    Reader::new(input, metadata, projection, pool, token).unwrap()
+    Reader::new(input, metadata, projection, pool, token, true).unwrap()
 }
 
 #[test]
@@ -142,6 +156,102 @@ fn native_owned_ipc_file_stream_codecs_and_bufferless_projection_keep_complete_v
                 drop(actual);
                 assert_eq!(pool.snapshot().reserved_bytes, 0);
             }
+        }
+    }
+}
+
+#[test]
+fn native_owned_ipc_file_projection_reads_only_directory_and_required_buffers() {
+    let expected = batches();
+    for compression in [
+        None,
+        Some(CompressionType::LZ4_FRAME),
+        Some(CompressionType::ZSTD),
+    ] {
+        let bytes = encode(&expected, false, compression, false);
+        let fixture = Fixture::new(&bytes);
+        for projection in [&[0, 0][..], &[2, 0], &[2], &[]] {
+            let pool = LiveMemoryPool::new(32 << 20).unwrap();
+            let mut reader = open(&fixture, &pool, &CancellationToken::default(), projection);
+            let metrics = reader.input.metrics().clone();
+            let observed = metrics.completed_ranges.get_or_init(Default::default);
+            let Layout::File { batches, .. } = &reader.metadata.layout else {
+                unreachable!()
+            };
+            let mut wanted = Vec::new();
+            for block in batches {
+                let start = u64::try_from(block.offset()).unwrap();
+                let metadata = u64::try_from(block.metaDataLength()).unwrap();
+                wanted.push((start, metadata));
+                // The writer emits the continuation marker. Read the directory
+                // from the fixture independently of the adapter's file reads.
+                let body = start + metadata;
+                let message = arrow_ipc::root_as_message(
+                    &bytes[usize::try_from(start + 8).unwrap()..usize::try_from(body).unwrap()],
+                )
+                .unwrap();
+                let batch = message.header_as_record_batch().unwrap();
+                assert_eq!(batch.length(), 32);
+                if projection.contains(&0) {
+                    // Only the integer's validity and values have buffers.
+                    // Repeating its ordinal must not cause a second read.
+                    for buf in batch.buffers().unwrap().iter().take(2) {
+                        if buf.length() > 0 {
+                            wanted.push((
+                                body + u64::try_from(buf.offset()).unwrap(),
+                                u64::try_from(buf.length()).unwrap(),
+                            ));
+                        }
+                    }
+                }
+            }
+            let actual = (0..expected.len())
+                .map(|_| reader.next().unwrap().unwrap())
+                .collect::<Vec<_>>();
+            assert!(reader.next().unwrap().is_none());
+            drop(reader);
+            for (result, original) in actual.iter().zip(&expected) {
+                assert_eq!(&**result, &original.project(projection).unwrap());
+            }
+            assert_eq!(*observed.lock().unwrap(), wanted);
+            assert!(pool.snapshot().reserved_bytes > 0);
+            drop(actual);
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn native_owned_ipc_projected_file_can_skip_an_oversized_sibling_under_one_grant() {
+    let input = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from(vec![42])) as ArrayRef),
+        (
+            "text",
+            Arc::new(StringArray::from(vec!["x".repeat(1 << 20)])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    for stream in [false, true] {
+        let fixture = Fixture::new(&encode(std::slice::from_ref(&input), stream, None, false));
+        for projection in [&[0][..], &[1], &[0, 1]] {
+            let pool = LiveMemoryPool::new(256 << 10).unwrap();
+            let mut reader = open(&fixture, &pool, &CancellationToken::default(), projection);
+            let result = reader.next();
+            assert!(reader.next().unwrap().is_none());
+            drop(reader);
+            if !stream && projection == [0] {
+                let batch = result.unwrap().unwrap();
+                assert_eq!(&*batch, &input.project(projection).unwrap());
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("memory reservation denied")
+                );
+            }
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+            assert!(pool.snapshot().peak_reserved_bytes <= pool.snapshot().limit_bytes);
         }
     }
 }
@@ -184,31 +294,44 @@ fn native_owned_ipc_dictionary_replacement_and_deltas_survive_reader_drop() {
             assert_eq!(pool.snapshot().reserved_bytes, 0);
         }
     }
-    // File dictionaries are loaded from the retained footer index.
-    let fixture = Fixture::new(&encode(&expected[..1], false, None, false));
-    let pool = LiveMemoryPool::new(1 << 20).unwrap();
-    let mut reader = open(&fixture, &pool, &CancellationToken::default(), &[0]);
-    let batch = reader.next().unwrap().unwrap();
-    drop(reader);
-    assert_eq!(&*batch, &expected[0]);
-    drop(batch);
-    assert_eq!(pool.snapshot().reserved_bytes, 0);
+    // Projected records still depend on the complete file dictionary.
+    let extra = RecordBatch::try_from_iter([
+        (
+            "unused",
+            Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef,
+        ),
+        ("label", expected[0].column(0).clone()),
+    ])
+    .unwrap();
+    for (input, key) in [(&expected[0], 0), (&extra, 1)] {
+        let fixture = Fixture::new(&encode(std::slice::from_ref(input), false, None, false));
+        let pool = LiveMemoryPool::new(1 << 20).unwrap();
+        let mut reader = open(&fixture, &pool, &CancellationToken::default(), &[key]);
+        let batch = reader.next().unwrap().unwrap();
+        drop(reader);
+        assert_eq!(&*batch, &expected[0]);
+        drop(batch);
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
 }
 
 #[test]
 fn native_owned_ipc_denial_cancellation_and_source_change_are_terminal_and_refund() {
     let expected = batches();
-    for stream in [false, true] {
+    let all = &[0, 1, 2][..];
+    let compressed = Some(CompressionType::ZSTD);
+    for (stream, projection, compression) in [
+        (false, all, compressed),
+        (false, &[][..], compressed),
+        (false, &[1][..], compressed),
+        (false, &[1][..], None),
+        (true, all, compressed),
+    ] {
         for cause in ["denial", "cancellation", "mutation"] {
-            let fixture = Fixture::new(&encode(
-                &expected,
-                stream,
-                Some(CompressionType::ZSTD),
-                false,
-            ));
+            let fixture = Fixture::new(&encode(&expected, stream, compression, false));
             let pool = LiveMemoryPool::new(8 << 20).unwrap();
             let token = CancellationToken::default();
-            let mut reader = open(&fixture, &pool, &token, &[0, 1, 2]);
+            let mut reader = open(&fixture, &pool, &token, projection);
             let retained = reader.next().unwrap().unwrap();
             let pressure = if cause == "denial" {
                 Some(
@@ -234,7 +357,7 @@ fn native_owned_ipc_denial_cancellation_and_source_change_are_terminal_and_refun
             assert!(reader.next().unwrap().is_none());
             drop(pressure);
             drop(reader);
-            assert_eq!(&*retained, &expected[0]);
+            assert_eq!(&*retained, &expected[0].project(projection).unwrap());
             assert!(pool.snapshot().reserved_bytes > 0);
             drop(retained);
             assert_eq!(pool.snapshot().reserved_bytes, 0);
@@ -269,7 +392,7 @@ fn native_owned_ipc_discovery_and_truncated_message_fail_without_leaked_credits(
         let truncated = Fixture::new(&bytes[..length]);
         let input = truncated.open(&pool, &token);
         if let Ok(metadata) = discover(&input, &pool, &token) {
-            let mut reader = Reader::new(input, metadata, &[0], &pool, &token).unwrap();
+            let mut reader = Reader::new(input, metadata, &[0], &pool, &token, false).unwrap();
             assert!(reader.next().is_err());
             assert!(reader.next().unwrap().is_none());
         } else {
@@ -289,10 +412,7 @@ fn native_owned_ipc_discovery_and_truncated_message_fail_without_leaked_credits(
 
 #[test]
 fn native_owned_ipc_complete_ingestion_keeps_schema_and_payload_through_prefetch() {
-    let expected = batches()
-        .iter()
-        .map(|batch| batch.project(&[0, 1]).unwrap())
-        .collect::<Vec<_>>();
+    let expected = native_batches();
     for stream in [false, true] {
         let fixture = Fixture::new(&encode(
             &expected,
@@ -333,10 +453,7 @@ fn native_owned_ipc_complete_ingestion_keeps_schema_and_payload_through_prefetch
 
 #[test]
 fn native_owned_ipc_prefix_reports_full_physical_decode_and_zero_prefix_does_no_read() {
-    let expected = batches()
-        .iter()
-        .map(|batch| batch.project(&[0, 1]).unwrap())
-        .collect::<Vec<_>>();
+    let expected = native_batches();
     for stream in [false, true] {
         let fixture = Fixture::new(&encode(&expected, stream, None, false));
         for limit in [0, 2] {

@@ -499,7 +499,7 @@ fn public_compatibility_format_directories_count_only_admitted_metadata() {
                 "{format}"
             );
             let input = result.execution.input.as_ref().unwrap();
-            let metadata_count = format == "orc";
+            let metadata_count = matches!(format, "orc" | "arrow-ipc");
             assert_eq!(
                 input.metadata_count_sources,
                 u64::from(metadata_count),

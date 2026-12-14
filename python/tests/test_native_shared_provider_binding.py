@@ -92,6 +92,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_source_fact_cases import check_owned_and_changed_source
         check_owned_and_changed_source(self)
 
+    def test_ipc_projection_requires_only_bound_buffers_on_all_five_surfaces(self):
+        if __package__:
+            from .native_optimization_breadth_cases import check_ipc_projection
+        else:
+            from native_optimization_breadth_cases import check_ipc_projection
+        check_ipc_projection(self)
+
     def test_cast_comparison_literals_match_all_five_surfaces(self):
         if __package__:
             from .native_optimization_breadth_cases import check_cast_comparisons
@@ -3111,6 +3118,20 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         else:
             from native_dictionary_text_cases import check_owned_and_changed_source
         check_owned_and_changed_source(self)
+
+    def test_ipc_file_counts_across_all_five_surfaces(self):
+        if __package__:
+            from .native_metadata_count_cases import check_ipc_file_counts
+        else:
+            from native_metadata_count_cases import check_ipc_file_counts
+        check_ipc_file_counts(self)
+
+    def test_ipc_count_boundaries_across_all_five_surfaces(self):
+        if __package__:
+            from .native_metadata_count_cases import check_ipc_count_boundaries
+        else:
+            from native_metadata_count_cases import check_ipc_count_boundaries
+        check_ipc_count_boundaries(self)
 
     def test_direct_parquet_metadata_count_declines_other_aggregate_domains(self):
         if __package__:

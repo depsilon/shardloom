@@ -48,13 +48,13 @@ class NativeReaderTransferTests(unittest.TestCase):
         transferred = int(fields.get("native_input_columnar_buffer_bytes_transferred", "0"))
         regions = int(fields.get("native_input_columnar_buffer_regions_transferred", "0"))
         capacity = int(fields.get("native_input_columnar_allocation_bytes_transferred", "0"))
-        if extension == "parquet":
+        if extension in ("parquet", "arrow"):
             self.assertGreaterEqual(transferred, 0)
             self.assertEqual(transferred > 0, regions > 0)
             self.assertEqual(transferred > 0, capacity > 0)
             self.assertGreaterEqual(capacity, transferred)
             if transferred:
-                self.activated_surfaces.add(surface)
+                self.activated_surfaces.add((extension, surface))
             self.assertEqual(fields["native_input_end_observed"], "true")
             self.assertEqual(fields["native_input_output_ownership_detached"], "true")
             self.assertEqual(fields["native_source_demand_prepared_input_bytes_written"], "0")
@@ -96,9 +96,9 @@ class NativeReaderTransferTests(unittest.TestCase):
                                     actual, report = execute(item.relation, sources, surface, **kwargs)
                             self.checked(wanted, actual, item.contract, report,
                                          label=item.id, extension=extension, surface=surface)
-                if extension == "parquet":
+                if extension in ("parquet", "arrow"):
                     self.assertFalse((root / ".shardloom").exists())
-        self.assertEqual(self.activated_surfaces, set(SURFACES))
+        self.assertEqual(self.activated_surfaces, {(ext, surface) for ext in ("parquet", "arrow") for surface in SURFACES})
 
 
 if __name__ == "__main__":

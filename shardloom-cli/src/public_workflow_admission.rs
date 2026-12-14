@@ -59,12 +59,12 @@ pub(super) fn validate_source_materialization(
 ) -> Result<(), ShardLoomError> {
     if request.materialization_policy == "zero_decode"
         && format != "vortex"
-        && !(matches!(format, "parquet" | "orc")
+        && !(matches!(format, "parquet" | "orc" | "arrow-ipc")
             && request.execution_policy == "vortex_middle"
             && request.requested_output != "prepare")
     {
         return Err(ShardLoomError::InvalidOperation(
-            "zero_decode requires a native Vortex input or direct Parquet or ORC metadata count; choose bounded materialization for conversion".into(),
+            "zero_decode requires a native Vortex input or an exact metadata count from Parquet, ORC or an Arrow IPC file; choose bounded materialization for conversion".into(),
         ));
     }
     Ok(())

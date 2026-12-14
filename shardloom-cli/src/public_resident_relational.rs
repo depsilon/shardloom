@@ -964,7 +964,7 @@ fn append_batch_input(fields: &mut Vec<(String, String)>, result: &ExecutedVorte
         ("native_source_demand_data_read_requests", input.columnar_data_read_requests.to_string()),
         ("native_source_metadata_count_sources", input.metadata_count_sources.to_string()),
         ("native_source_metadata_count_rows", input.metadata_count_rows.to_string()),
-        ("native_source_metadata_count_validation_scope", "when_active:exact_nonnegative_file_and_row_group_counts;checked_u64_accumulation;complete_held_inventory;generation_before_completion_and_after_final_consumer;metadata_only;no_data_page_or_value_validation".into()),
+        ("native_source_metadata_count_validation_scope", "when_active:exact_nonnegative_file_counts_from_parquet_row_groups_or_orc_stripes_or_ipc_batch_headers;checked_u64_accumulation;complete_held_inventory;generation_before_completion_and_after_final_consumer;metadata_only;no_data_page_or_value_validation".into()),
         ("native_source_ranked_sources", input.ranked_sources.to_string()),
         ("native_source_ranked_rank_columns", input.ranked_rank_columns.to_string()),
         ("native_source_ranked_rank_rows", input.ranked_rank_rows.to_string()),
@@ -1138,7 +1138,7 @@ fn append_columnar_input_scope(
         (
             "native_source_demand_validation_scope",
             if metadata_only {
-                "exact_file_and_row_group_cardinality;complete_held_inventory;held_generation_before_completion_and_after_final_consumer;metadata_only;no_data_page_or_value_validation;not_full_ingest_certification"
+                "exact_file_cardinality_from_row_groups_stripes_or_ipc_batch_headers;complete_held_inventory;held_generation_before_completion_and_after_final_consumer;metadata_only;no_data_page_or_value_validation;not_full_ingest_certification"
             } else {
                 "metadata;demanded_columns_and_regions;metadata_count_sources_validate_cardinality_only;held_generation_before_reads_and_after_final_consumer;not_full_ingest_certification"
             },
@@ -1157,7 +1157,7 @@ fn append_columnar_input_scope(
             if parquet_only {
                 "owned_demand_reader_sources_only;excludes_other_inputs_and_output_writes;actual_execution_positional_read_bytes;metadata_bytes_are_initial_admission_measurements_repeated_with_cached_descriptors;not_unique_bytes_or_decoded_bytes;source_counts_summed"
             } else {
-                "owned_demand_reader_sources_only;actual_execution_read_bytes_including_provider_metadata_rereads_and_readahead;initial_metadata_and_complete_text_schema_discovery_reported_separately;projection_does_not_imply_byte_pruning;row_group_counts_only_for_parquet;not_unique_or_decoded_bytes"
+                "owned_demand_reader_sources_only;actual_execution_read_bytes_including_provider_metadata_rereads_and_readahead;initial_metadata_and_complete_text_schema_discovery_reported_separately;metadata_counts_include_ipc_batch_headers_in_metadata_bytes;projection_does_not_imply_byte_pruning;region_counts_for_parquet_groups_and_orc_stripes;not_unique_or_decoded_bytes"
             },
         ),
     ] {

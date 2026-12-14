@@ -41,7 +41,7 @@ struct Credit {
 }
 impl DecoderMemoryReservation for Credit {}
 
-fn external(error: impl std::error::Error + Send + Sync + 'static) -> ArrowError {
+pub(super) fn external(error: impl std::error::Error + Send + Sync + 'static) -> ArrowError {
     ArrowError::ExternalError(Box::new(error))
 }
 

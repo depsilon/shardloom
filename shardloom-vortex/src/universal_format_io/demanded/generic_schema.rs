@@ -138,34 +138,23 @@ pub(in crate::universal_format_io::demanded) fn local_projection(
     columns
 }
 
-pub(super) fn align(
-    input: OwnedBatch,
-    target: SchemaRef,
-    partitions: &[(String, Option<String>)],
-    memory: &LiveMemoryPool,
-    credited_input: bool,
-) -> Result<OwnedBatch> {
-    align_with_handoff(input, target, partitions, memory, credited_input, false)
-}
-
-/// The sealed native Parquet ingest reader retains the payload lease with its
-/// batch, leaving standard buffer allocations eligible for the existing unique
-/// allocation/alignment proof. Ordinary Arrow export still uses buffer owners.
-pub(in crate::universal_format_io::demanded) fn align_owned_parquet(
-    input: OwnedBatch,
-    target: SchemaRef,
-    partitions: &[(String, Option<String>)],
-    memory: &LiveMemoryPool,
-) -> Result<OwnedBatch> {
-    align_with_handoff(input, target, partitions, memory, false, true)
+/// An ordinary Arrow child can outlive the batch. Private inputs instead keep
+/// the batch envelope through validated native intake. Only the Parquet reader
+/// has permission to supply encoded text for a plain schema field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::universal_format_io::demanded) enum Handoff {
+    Arrow,
+    CreditedArrow,
+    PrivateParquet,
+    PrivateRanges,
 }
 
 fn accepts_encoded_utf8_representation(
-    retain_standard_allocations: bool,
+    handoff: Handoff,
     actual: &DataType,
     expected: &DataType,
 ) -> bool {
-    if !retain_standard_allocations {
+    if handoff != Handoff::PrivateParquet {
         return false;
     }
     match (actual, expected) {
@@ -179,14 +168,14 @@ fn accepts_encoded_utf8_representation(
     }
 }
 
-fn align_with_handoff(
+pub(in crate::universal_format_io::demanded) fn align(
     input: OwnedBatch,
     target: SchemaRef,
     partitions: &[(String, Option<String>)],
     memory: &LiveMemoryPool,
-    credited_input: bool,
-    retain_standard_allocations: bool,
+    handoff: Handoff,
 ) -> Result<OwnedBatch> {
+    let credited_input = matches!(handoff, Handoff::CreditedArrow | Handoff::PrivateRanges);
     let batch = &*input;
     let rows = batch.num_rows();
     let source_schema = batch.schema();
@@ -223,7 +212,7 @@ fn align_with_handoff(
             let column = batch.column(index);
             if column.data_type() != field.data_type() {
                 if !accepts_encoded_utf8_representation(
-                    retain_standard_allocations,
+                    handoff,
                     column.data_type(),
                     field.data_type(),
                 ) {
@@ -272,7 +261,7 @@ fn align_with_handoff(
         .checked_sub(credited_buffers)
         .ok_or_else(|| failed("credited source buffers exceed aligned output ownership"))?;
     credit.resize(retained)?;
-    let output = if retain_standard_allocations {
+    let output = if matches!(handoff, Handoff::PrivateParquet | Handoff::PrivateRanges) {
         OwnedBatch::with_owner(output, Arc::new(credit))
     } else {
         crate::universal_format_io::text_stream::credited_batch(output, credit)?

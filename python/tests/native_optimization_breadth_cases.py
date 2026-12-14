@@ -28,6 +28,70 @@ def public_source(path, extension, client):
         path, client=client)
 
 
+def check_ipc_projection(test):
+    """A hidden predicate needs its column, but no consumer needs the wide sibling."""
+    import shardloom as sl
+
+    pa, native = test.pa, test.native
+    data = pa.table({
+        "id": [1, None, 3, 4, 5, 6],
+        "unused": ["x" * (64 << 10)] * 6,
+        "gate": [0, 1, None, -1, 7, 0],
+    })
+    expected = data.select(["id"]).take([1, 4])
+    with tempfile.TemporaryDirectory() as directory, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        path = Path(directory) / "orders.arrow"
+        write_fixture(test, path, data, "arrow")
+        # A writer may retain more integer values in the first batch than
+        # its row count exposes. Compare against the actual IPC buffers.
+        with pa.memory_map(str(path), "r") as stored:
+            reader = pa.ipc.open_file(stored)
+            capacities = [
+                buffer.size
+                for i in range(reader.num_record_batches)
+                for column in reader.get_batch(i).select(["id", "gate"]).columns
+                for buffer in column.buffers() if buffer is not None
+            ]
+        source = ctx.read_arrow_ipc(path)
+        col = native.Expression.column
+        relation = (native.Relation.scan(str(path))
+                    .filter(col("gate") > native.Expression.literal(0))
+                    .project([("id", col("id"))]))
+        reads = []
+
+        def check_input(get):
+            reads.append(int(get("native_source_demand_data_read_bytes")))
+            transferred = int(get("native_input_columnar_buffer_bytes_transferred"))
+            copied = int(get("native_input_columnar_buffer_bytes_copied"))
+            # Two i64 columns and two one-byte presence maps. The full text
+            # payload belongs to a different, unrequested field.
+            test.assertEqual(copied + transferred, 2 * 6 * 8 + 2)
+            test.assertEqual(copied, 0)
+            test.assertEqual(int(get("native_input_columnar_buffer_regions_transferred")), len(capacities))
+            test.assertEqual(int(get("native_input_columnar_allocation_bytes_transferred")), sum(capacities))
+
+        tables = test.all_surfaces(
+            source.filter("gate > 0").select("id"), relation,
+            f"SELECT id FROM '{path}' WHERE gate > 0",
+            {"native_source_demand_available_columns": "3",
+             "native_source_demand_projected_columns": "2",
+             "native_source_demand_rows_decoded": "6"},
+            file_binding=(path, "arrow-ipc"),
+            report_check=check_input)
+        for table in tables:
+            test.assertEqual(table.schema, expected.schema)
+            test.assertEqual(table.to_pylist(), expected.to_pylist())
+        test.assertEqual(len(reads), 5)
+        test.assertGreater(min(reads), 0)
+        test.assertEqual(len(set(reads)), 1)
+        test.assertLess(max(reads), 64 << 10, reads)
+        complete = source.collect(check=True)
+        test.assertTrue(complete.to_arrow().equals(data))
+        test.assertEqual(complete.envelope.field("native_input_columnar_buffer_bytes_transferred"), "0")
+        test.assertGreaterEqual(int(complete.envelope.field("native_source_demand_data_read_bytes")), 6 * (64 << 10))
+
+
 def check_cast_comparisons(test):
     """Exercise the same literal domains directly and via SQL token binding."""
     import shardloom as sl

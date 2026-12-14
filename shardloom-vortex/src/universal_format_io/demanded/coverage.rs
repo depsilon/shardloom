@@ -431,11 +431,12 @@ impl ColumnarReader {
                         .checked_add(rows as u64)
                         .ok_or_else(|| failed("source row count overflow"))?;
                     let source = if let Some(alignment) = active.wrapped_alignment.as_ref() {
-                        let aligned = super::generic::schema::align_owned_parquet(
+                        let aligned = super::generic::schema::align(
                             crate::universal_format_io::owned_batch::OwnedBatch::from(batch),
                             std::sync::Arc::clone(&alignment.target_schema),
                             &alignment.partitions,
                             context.memory(),
+                            super::generic::schema::Handoff::PrivateParquet,
                         )?;
                         let (aligned, owner) = aligned.into_parts();
                         let source = self.accept_decoded(aligned, first_row, session, context)?;

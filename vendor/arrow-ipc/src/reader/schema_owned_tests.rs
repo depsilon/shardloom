@@ -51,6 +51,7 @@ fn owned_schema_preserves_nested_types_names_and_metadata_across_clones() {
     let retained = decoded.clone();
     drop(decoded);
     assert_eq!(retained.schema().as_ref(), &schema);
+    assert_eq!(retained.dictionary_field_count(), 1);
     assert!(memory.current() > 0);
     drop(retained);
     assert_eq!(memory.current(), 0);
@@ -61,6 +62,7 @@ fn schema_admission_uses_real_width_names_and_metadata_before_construction() {
     let schema = Schema::new(vec![Field::new("n", DataType::Null, true)]);
     let memory = Memory::new(1 << 20);
     let small = decode(&schema, &memory).unwrap();
+    assert_eq!(small.dictionary_field_count(), 0);
     let small_size = memory.current();
     drop(small);
     let named = Schema::new(vec![Field::new(

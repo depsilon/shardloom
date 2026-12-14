@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Direct Parquet metadata cardinality across the five public entry points."""
+"""Direct file metadata cardinality across the five public entry points."""
 
 from pathlib import Path
 import tempfile
@@ -128,7 +128,7 @@ def check_declines(test):
     import pyarrow.parquet as parquet
     import shardloom as sl
 
-    pa, native = test.pa, test.native
+    pa = test.pa
     client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
     test.addCleanup(client.close)
     with tempfile.TemporaryDirectory(prefix="shardloom-count-domains-") as directory:
@@ -136,24 +136,139 @@ def check_declines(test):
         parquet.write_table(pa.table({"entity": pa.array([None, 0, 9], type=pa.int64())}),
                             path, row_group_size=1)
         frame = sl.read_parquet(path, client=client)
-        relation = native.Relation.scan(str(path))
-        for query, plan, sql, expected in (
-            (frame.agg("COUNT(entity) AS present"), relation.aggregate([], [("count", "entity", "present")]),
-             f"SELECT COUNT(entity) AS present FROM '{path}'", [{"present": 2}]),
-            (frame.agg("COUNT(*) AS rows", "SUM(entity) AS total"),
-             relation.aggregate([], [("count", None, "rows"), ("sum", "entity", "total")]),
-             f"SELECT COUNT(*) AS rows,SUM(entity) AS total FROM '{path}'", [{"rows": 3, "total": 9.0}]),
-            (frame.filter("entity = 9").agg("COUNT(*) AS rows"),
-             relation.filter(native.Expression.column("entity") == native.Expression.literal(9)).aggregate([], [("count", None, "rows")]),
-             f"SELECT COUNT(*) AS rows FROM '{path}' WHERE entity = 9", [{"rows": 1}]),
-        ):
-            checks = {"native_source_metadata_count_sources": "0"}
-            if " WHERE " in sql:
-                checks.update({DECISIONS + "metadata_count_declined": "1",
-                               DECISIONS + "metadata_count_executed": "0",
-                               DECISIONS + "metadata_count_decline_reasons": "required_value_evaluation"})
-            for actual in test.all_surfaces(query, plan, sql, checks):
-                test.assertEqual(actual.to_pylist(), expected)
+        check_value_domains(test, frame, path, "parquet")
+
+
+def check_ipc_file_counts(test):
+    """Exact IPC counts read the footer and batch headers once, without a carrier."""
+    import shardloom as sl
+
+    pa, native = test.pa, test.native
+    data = pa.table({"entity": [None, 0, 9, 12, None], "large": ["abc" * 8192] * 5})
+    with tempfile.TemporaryDirectory() as directory, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        root = Path(directory)
+        sizes = []
+        files = []
+        for name, table, compression in (("empty", data.slice(0, 0), None),
+                                          ("raw", data, None), ("zipped", data, "zstd")):
+            path = root / f"{name}.arrow"
+            files.append(path)
+            options = pa.ipc.IpcWriteOptions(compression=compression)
+            with path.open("wb") as sink, pa.ipc.new_file(sink, data.schema, options=options) as writer:
+                writer.write_table(table, max_chunksize=2)
+            # Independent framing oracle. The writer uses the eight-byte continuation
+            # prefix. The adapter reads the two magic markers and the footer length.
+            raw = path.read_bytes()
+            metadata = 16 + int.from_bytes(raw[-10:-6], "little")
+            with pa.BufferReader(raw[8:]) as source:
+                for message in pa.ipc.MessageReader.open_stream(source):
+                    if message.type == "record batch":
+                        metadata += 8 + message.metadata.size
+            sizes.append(metadata)
+
+        for path, rows, members, metadata in (
+                (files[0], 0, 1, sizes[0]), (files[1], 5, 1, sizes[1]),
+                (files[2], 5, 1, sizes[2]), (root, 10, 3, sum(sizes))):
+            with test.subTest(source=path.name):
+                frame = ctx.read_arrow_ipc(path).agg("COUNT(*) AS total", "COUNT(*) AS again")
+                plan = native.Relation.scan(str(path)).aggregate(
+                    [], [("count", None, "total"), ("count", None, "again")])
+                sql = f"SELECT COUNT(*) AS total, COUNT(*) AS again FROM '{path}'"
+                checks = {**count_decisions(rows), "native_source_metadata_count_sources": "1",
+                          "native_source_metadata_count_rows": str(rows),
+                          "native_source_demand_files": str(members),
+                          "native_source_demand_metadata_read_bytes": str(metadata),
+                          "native_input_end_observed": "true"}
+                checks.update({f"native_source_demand_{name}": "0" for name in (
+                    "projected_columns", "physical_leaf_columns", "rows_decoded",
+                    "row_groups_read", "data_read_bytes", "data_read_requests")})
+                checks.update({"native_input_batches": "0", "native_input_batch_rows": "0"})
+
+                def proof(get):
+                    test.assertIn("ipc_requires_dictionary_free_files_and_checked_batch_headers_without_body_reads",
+                                  get("local_primitive_native_io_pushdown_proof_basis"))
+                    test.assertIn("no_data_page_or_value_validation", get("native_source_demand_validation_scope"))
+                    test.assertIn("metadata_counts_include_ipc_batch_headers_in_metadata_bytes",
+                                  get("native_source_demand_byte_scope"))
+
+                for table in test.all_surfaces(frame, plan, sql, checks,
+                        file_binding=(path, "arrow-ipc"), report_check=proof):
+                    test.assertEqual(table.to_pylist(), [{"total": rows, "again": rows}])
+                    for field in table.schema:
+                        test.assertEqual(field.type, pa.uint64())
+                        test.assertFalse(field.nullable)
+
+
+def check_ipc_count_boundaries(test):
+    """A complete source and the ordinary bound count must both qualify."""
+    import shardloom as sl
+
+    pa, native = test.pa, test.native
+    data = pa.table({"entity": pa.array([None, 0, 9], type=pa.int64())})
+    with tempfile.TemporaryDirectory() as directory, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        root = Path(directory) / "mixed"
+        root.mkdir()
+        path = root / "a.arrow"
+        stream = root / "b.arrow"
+        dictionary = root.parent / "labels.arrow"
+        labels = pa.table({"entity": pa.array(["left", None, "right"]).dictionary_encode()})
+        with dictionary.open("wb") as sink, pa.ipc.new_file(sink, labels.schema) as out:
+            out.write_table(labels)
+        for target, writer in ((path, pa.ipc.new_file), (stream, pa.ipc.new_stream)):
+            with target.open("wb") as sink, writer(sink, data.schema) as out:
+                out.write_table(data, max_chunksize=2)
+
+        def strict(source, where=""):
+            return test.session.workflow([
+                "sql", "--sql", f"SELECT COUNT(*) AS total FROM '{source}'{where}",
+                "--input", str(source), "--input-format", "arrow-ipc", "--request", "collect",
+                "--bounded", "true", "--materialization-policy", "zero_decode",
+                "--memory-bytes", str(128 << 20), "--max-parallelism", "2"]).collect()
+
+        exact = strict(path)
+        test.assertEqual(test.table(exact).to_pylist(), [{"total": 3}])
+        test.assertEqual(exact.report["native_source_demand_data_read_bytes"], "0")
+        with test.assertRaisesRegex(RuntimeError, "metadata count|materialization|zero_decode"):
+            strict(path, " WHERE entity = 9")
+        for source, rows in ((stream, 3), (root, 6), (dictionary, 3)):
+            with test.subTest(decline=source.name):
+                with test.assertRaisesRegex(RuntimeError, "zero_decode count requires exact held source metadata"):
+                    strict(source)
+                frame = ctx.read_arrow_ipc(source).agg("COUNT(*) AS total")
+                plan = native.Relation.scan(str(source)).aggregate([], [("count", None, "total")])
+                sql = f"SELECT COUNT(*) AS total FROM '{source}'"
+                checks = {"native_source_metadata_count_sources": "0",
+                          "native_source_demand_rows_decoded": str(rows),
+                          DECISIONS + "metadata_count_decline_reasons": "source_capability_unavailable"}
+                for table in test.all_surfaces(frame, plan, sql, checks, file_binding=(source, "arrow-ipc")):
+                    test.assertEqual(table.to_pylist(), [{"total": rows}])
+        check_value_domains(test, ctx.read_arrow_ipc(path), path, "arrow-ipc")
+
+
+def check_value_domains(test, frame, path, source_format):
+    native = test.native
+    relation = native.Relation.scan(str(path))
+    for query, plan, sql, expected in (
+        (frame.limit(2).agg("COUNT(*) AS rows"), relation.limit(2).aggregate([], [("count", None, "rows")]),
+         f"SELECT COUNT(*) AS rows FROM (SELECT entity FROM '{path}' LIMIT 2) AS prefix", [{"rows": 2}]),
+        (frame.agg("COUNT(entity) AS present"), relation.aggregate([], [("count", "entity", "present")]),
+         f"SELECT COUNT(entity) AS present FROM '{path}'", [{"present": 2}]),
+        (frame.agg("COUNT(*) AS rows", "SUM(entity) AS total"),
+         relation.aggregate([], [("count", None, "rows"), ("sum", "entity", "total")]),
+         f"SELECT COUNT(*) AS rows,SUM(entity) AS total FROM '{path}'", [{"rows": 3, "total": 9.0}]),
+        (frame.filter("entity = 9").agg("COUNT(*) AS rows"),
+         relation.filter(native.Expression.column("entity") == native.Expression.literal(9)).aggregate([], [("count", None, "rows")]),
+         f"SELECT COUNT(*) AS rows FROM '{path}' WHERE entity = 9", [{"rows": 1}]),
+    ):
+        checks = {"native_source_metadata_count_sources": "0"}
+        if " WHERE " in sql:
+            checks.update({DECISIONS + "metadata_count_declined": "1",
+                           DECISIONS + "metadata_count_executed": "0",
+                           DECISIONS + "metadata_count_decline_reasons": "required_value_evaluation"})
+        for actual in test.all_surfaces(query, plan, sql, checks, file_binding=(path, source_format)):
+            test.assertEqual(actual.to_pylist(), expected)
 
 
 def check_mapped_sources(test):

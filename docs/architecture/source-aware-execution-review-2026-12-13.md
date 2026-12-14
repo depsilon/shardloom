@@ -171,6 +171,142 @@ still reserve it under the same memory policy. Predicate-only consumers
 keep the bounds without requesting a Bloom filter. Scan decisions and
 post-validation index probes remain separate observations.
 
+### Applying field demand to Arrow IPC files
+
+The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)
+included 159 Arrow IPC requests. Their source reports counted
+59,179,504,208 data bytes. Each request selected one to eight fields across
+its sources. The projection reached the decoder, but each record batch
+arrived there with its entire body. Narrow projection could still exceed
+the memory grant because of a large unused field.
+
+The [universal I/O envelope](../rfcs/0031-universal-native-io-envelope.md)
+and [IPC ownership rules](native-adaptive-execution-2026-11-01.md#ipc-ownership-continuation)
+apply at this boundary. Vortex 0.93 offers positioned reads, its own IPC
+messages and Arrow array conversion. Apache Arrow IPC block framing,
+dictionary generations, compression and projected field traversal belong to
+the [pinned Arrow IPC provider](../../vendor/arrow-ipc/README.shardloom.md).
+Keep the same source identity, byte accounting, cancellation and pool in
+[the demanded reader](../../shardloom-vortex/src/universal_format_io/demanded/ipc.rs).
+Only the file adapter supplies ranges. The shared decoder validates the
+whole message directory, including skipped buffer extents, before asking
+for selected buffers. Each request must return exactly the admitted bytes.
+All selected values still use the same array, codec and ownership checks.
+
+A file with a complete projection can keep its contiguous read. Streams
+still consume complete messages and dictionary updates remain ordered.
+Projection can reduce body bytes for a seekable file. It cannot shrink a
+record batch's physical row count or turn a sliced result into an adaptive
+decode. No SQL special case, external execution, additional scheduler or
+alternate native conversion is involved. Check the actual read ranges,
+complete values and final release separately. A change in read volume
+alone establishes no timing result.
+
+In the [public projection check](../../python/tests/native_optimization_breadth_cases.py),
+six rows span two uncompressed batches. The query needs an identifier and
+a hidden filter field on opposite sides of a large text column. All five
+interfaces kept the same two rows, including a null identifier. The source
+reported 393,920 data bytes in two requests before the change and 658
+bytes in eight requests after it. Each read 304 metadata bytes separately
+and decoded six rows. Asking for all fields still returns the full text.
+The extra requests matter when evaluating the change on different storage.
+
+The [range and memory controls](../../shardloom-vortex/src/universal_format_io/demanded/ipc_tests.rs)
+also check an omitted one MiB column under a 256 KiB grant. Reading only
+the identifier succeeds for the file. Asking for the wide field or reading
+the complete stream still requires the original physical unit. Denied and
+cancelled readers release their credits without invalidating held results.
+
+### Carrying a private allocation into native intake
+
+The [controlled reader contract](native-shared-performance-2026-10-29.md#candidate-3-controlled-reader-buffer-transfer-at-shared-intake)
+requires a new decoder to prove ownership independently. A private reader
+can retain each independently acquired, uncompressed IPC buffer with its
+batch until validation. Wrapping it first for general
+Arrow export hides its full capacity. A reported visible length can never
+replace the allocation proof.
+
+* Use the held reader's exact admitted allocation and its original grant.
+  Retain the input reservation through decoding, alignment and checked
+  conversion. Do this only for the private query consumer of a projected
+  file. A stream, compressed buffer, complete message, dictionary and
+  public producer retain their existing owners.
+* The [shared intake](../../shardloom-vortex/src/ingest_arrow_ownership.rs)
+  must recover the unique standard allocation, prove offsets, alignment
+  and capacity, and reserve the full charge before adoption. It keeps the
+  existing copy for a shared, misaligned or oversized region. For a
+  zero-offset prefix, compare the full capacity to the actual copy
+  charge. A shorter visible range never reduces that capacity. A denied
+  reservation fails. Native Vortex validation and import, float semantics
+  and the lifetime of surviving children stay unchanged. The transfer
+  permission leaves field conversions unchanged.
+* Verify values, validity, counts, complete allocation charges and final
+  release, including a retained child after reader and session closure.
+  Pair the positive case with compressed files, a stream, a short prefix,
+  ordinary Arrow delivery, Parquet and Vortex controls. Use the same
+  [five-interface checks](../../python/tests/test_native_reader_transfer_binding.py)
+  across all formats.
+
+On the six-row public fixture, all five interfaces went from copying 98
+visible bytes to transferring them across six regions without another
+intake copy. The retained allocations total 146 bytes. An independent
+PyArrow read confirmed that the first batch has two 48-byte integer
+buffers even though it exposes only three rows. The read ranges stayed
+the same. These observations apply to this fixture and intake boundary.
+
+The [ownership tests](../../shardloom-vortex/src/universal_format_io/demanded/ipc_transfer_tests.rs)
+compare buffer addresses before and after native conversion. A unique
+allocation keeps its address. A second live reference forces a copy.
+With a 512-byte allocation and 256 bytes of alignment allowance, retaining
+the first 32 integers and copying them cost the same capacity. Retaining
+31 would exceed the copy charge. The tests check both decisions and
+verify release when the final child drops on another thread.
+
+### Counting IPC file rows from checked message headers
+
+The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests
+at positions 127, 280 and 545. Together they decoded 1,104,100 rows and
+read 577,404,208 data bytes. Projection can remove sibling columns, but a
+carrier column still reads values that cannot affect this answer.
+
+The [shared count operation](../../shardloom-vortex/src/local_primitive_relational_metadata_count.rs)
+already owns the eligibility of an independent, complete, unfiltered
+scalar count. The file adapter can supply one more fact to that operation.
+IPC footers index batches without giving their row counts. Keep the
+general planning hint unknown. Only on an eligible count, check the entire
+held collection for file framing and absence of dictionaries before any
+batch reads. Use the same IPC file decoder with an empty projection.
+Admit and check each encapsulated header, the declared body extent, the
+node and buffer directories and the agreement of all top-level field
+lengths with the batch length. Children can have different lengths.
+Forbid body requests and add the batch counts with checked arithmetic.
+Charge header reads as metadata alongside the initial footer reads and
+report fingerprint work separately. Recheck the held generation through
+completion. This validates cardinality, without certifying payload values.
+
+Streams, dictionary inputs and incomplete source domains keep the existing
+decline and strict `zero_decode` behavior. Filters, nullable column counts,
+mixed measures and input limits keep their ordinary semantics. No file
+format branch belongs in the aggregate or in a user interface. Verify the
+exact read ranges, disagreement errors, empty inputs, multi-file grants,
+cancellation, and identical results and decisions across all five surfaces.
+
+The [five-interface control](../../python/tests/native_metadata_count_cases.py)
+counts ten rows twice under separate aliases. A directory contains an
+empty file and two three-batch files, one compressed with Zstandard. With
+field projection alone the reader requested one column and reported
+764 metadata bytes, 1,511 data bytes and ten decoded rows. The count now
+reads the same 764 metadata bytes plus 1,320 bytes of batch headers.
+That is 2,084 bytes in total, down from 2,275. It reads no buffers from
+the batch bodies and decodes no rows. An independent PyArrow framing
+check accounts for every header. Ordinary stream, dictionary and mixed
+file/stream counts still decode their rows.
+
+The [native controls](../../shardloom-vortex/src/universal_format_io/demanded/ipc_count_tests.rs)
+exercise a one-MiB field under a 512-KiB grant, a separate full-byte
+fingerprint, a malformed final header, and replacement after the scalar
+has been computed. A late generation failure invalidates the operation.
+
 ## History and limits of the evidence
 
 The history inventory through `c52f978d6` covered 3,344 reachable commits,

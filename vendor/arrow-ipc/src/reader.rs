@@ -77,12 +77,22 @@ use DataType::*;
 /// compression does not yield appreciable savings.
 fn read_buffer(
     buf: &crate::Buffer,
-    a_data: &Buffer,
+    body: &mut MessageBody<'_>,
     compression_codec: Option<CompressionCodec>,
     decompression_context: &mut DecompressionContext,
 ) -> Result<Buffer, ArrowError> {
-    let (start_offset, length) = checked_buffer_extent(buf, a_data.len())?;
-    let buf_data = a_data.slice_with_length(start_offset, length);
+    let (start, length) = checked_buffer_extent(buf, body.len())?;
+    let buf_data = match body {
+        MessageBody::Contiguous(bytes) => bytes.slice_with_length(start, length),
+        MessageBody::Ranges { .. } if length == 0 => Buffer::default(),
+        MessageBody::Ranges { read, .. } => {
+            let bytes = read(start, length, compression_codec.is_some())?;
+            if bytes.len() != length {
+                return Err(decoder_memory::invalid("IPC range length mismatch"));
+            }
+            bytes
+        }
+    };
     // corner case: empty buffer
     match (buf_data.is_empty(), compression_codec) {
         (true, _) | (_, None) => Ok(buf_data),
@@ -541,6 +551,25 @@ impl RecordBatchDecoder<'_> {
     }
 }
 
+// Buffer acquisition is the only difference between a contiguous message
+// and a held file. Directory validation, projection and decoding stay shared.
+enum MessageBody<'a> {
+    Contiguous(&'a Buffer),
+    Ranges {
+        length: usize,
+        read: &'a mut (dyn FnMut(usize, usize, bool) -> Result<Buffer, ArrowError> + Send + Sync),
+    },
+}
+
+impl MessageBody<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Contiguous(bytes) => bytes.len(),
+            Self::Ranges { length, .. } => *length,
+        }
+    }
+}
+
 /// State for decoding Arrow arrays from an [IPC RecordBatch] structure to
 /// [`RecordBatch`]
 ///
@@ -559,8 +588,8 @@ pub struct RecordBatchDecoder<'a> {
     decompression_context: DecompressionContext,
     /// The format version
     version: MetadataVersion,
-    /// The raw data buffer
-    data: &'a Buffer,
+    /// The complete physical extent, with eager or requested bytes.
+    body: MessageBody<'a>,
     /// The fields comprising this array
     nodes: VectorIter<'a, FieldNode>,
     /// The buffers comprising this array
@@ -588,6 +617,22 @@ impl<'a> RecordBatchDecoder<'a> {
         dictionaries_by_id: &'a HashMap<i64, ArrayRef>,
         metadata: &'a MetadataVersion,
     ) -> Result<Self, ArrowError> {
+        Self::from_body(
+            MessageBody::Contiguous(buf),
+            batch,
+            schema,
+            dictionaries_by_id,
+            metadata,
+        )
+    }
+
+    fn from_body(
+        body: MessageBody<'a>,
+        batch: crate::RecordBatch<'a>,
+        schema: SchemaRef,
+        dictionaries_by_id: &'a HashMap<i64, ArrayRef>,
+        metadata: &MetadataVersion,
+    ) -> Result<Self, ArrowError> {
         let buffers = batch.buffers().ok_or_else(|| {
             ArrowError::IpcError("Unable to get buffers from IPC RecordBatch".to_string())
         })?;
@@ -597,7 +642,7 @@ impl<'a> RecordBatchDecoder<'a> {
         usize::try_from(batch.length())
             .map_err(|_| decoder_memory::invalid("negative IPC batch length"))?;
         for buffer in buffers.iter() {
-            checked_buffer_extent(buffer, buf.len())?;
+            checked_buffer_extent(buffer, body.len())?;
         }
 
         let batch_compression = batch.compression();
@@ -612,7 +657,7 @@ impl<'a> RecordBatchDecoder<'a> {
             compression,
             decompression_context: DecompressionContext::new(),
             version: *metadata,
-            data: buf,
+            body,
             nodes: field_nodes.iter(),
             buffers: buffers.iter(),
             projection: None,
@@ -777,7 +822,7 @@ impl<'a> RecordBatchDecoder<'a> {
         })?;
         read_buffer(
             buffer,
-            self.data,
+            &mut self.body,
             self.compression,
             &mut self.decompression_context,
         )
@@ -1134,10 +1179,18 @@ fn block_lengths(block: &Block) -> Result<(usize, usize), ArrowError> {
     Ok((metadata, body))
 }
 
-fn block_body(block: &Block, buf: &Buffer) -> Result<Buffer, ArrowError> {
+fn block_directory(block: &Block, buf: &[u8]) -> Result<(usize, usize), ArrowError> {
     let (metadata, body) = block_lengths(block)?;
     let (prefix, length) = message_extent(buf)?;
-    if metadata != prefix + length || metadata.checked_add(body) != Some(buf.len()) {
+    if metadata != prefix + length {
+        return Err(decoder_memory::invalid("IPC block/message extent mismatch"));
+    }
+    Ok((metadata, body))
+}
+
+fn block_body(block: &Block, buf: &Buffer) -> Result<Buffer, ArrowError> {
+    let (metadata, body) = block_directory(block, buf)?;
+    if metadata.checked_add(body) != Some(buf.len()) {
         return Err(decoder_memory::invalid("IPC block/message extent mismatch"));
     }
     let message = parse_message(buf)?;

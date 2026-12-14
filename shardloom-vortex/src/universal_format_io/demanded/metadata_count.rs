@@ -20,6 +20,7 @@ impl PreparedColumnarSource {
         }
         self.source
             .validate_generation_controlled(context.cancellation())?;
+        let mut metadata_read_bytes = self.source.metadata_read_bytes;
         let (rows, format) = if self.source.is_parquet() {
             (
                 count_files(
@@ -43,11 +44,20 @@ impl PreparedColumnarSource {
                 let Some(count) = metadata.exact_number_of_rows().map_err(failed)? else {
                     return Ok(None);
                 };
-                rows = rows.checked_add(count).ok_or_else(|| {
-                    failed("metadata count exceeds the unsigned 64-bit result domain")
-                })?;
+                rows = add_rows(rows, count)?;
             }
             (rows, "orc")
+        } else if let Some(source) = &self.source.other
+            && source.format == "arrow-ipc"
+            && source.table.is_none()
+        {
+            let Some((rows, headers)) = super::ipc::count_files(&source.files, context)? else {
+                return Ok(None);
+            };
+            metadata_read_bytes = metadata_read_bytes
+                .checked_add(headers)
+                .ok_or_else(|| failed("IPC metadata read byte count overflow"))?;
+            (rows, source.format)
         } else {
             return Ok(None);
         };
@@ -71,7 +81,7 @@ impl PreparedColumnarSource {
             files: self.source.collection.files.len(),
             fingerprint_read_bytes: self.source.fingerprint_read_bytes,
             content_fingerprints: self.source.content_fingerprints.clone(),
-            metadata_read_bytes: self.source.metadata_read_bytes,
+            metadata_read_bytes,
             schema_discovery_read_bytes: 0,
             data_read_bytes: 0,
             data_read_requests: 0,
@@ -86,6 +96,11 @@ impl PreparedColumnarSource {
     }
 }
 
+pub(super) fn add_rows(rows: u64, count: u64) -> Result<u64> {
+    rows.checked_add(count)
+        .ok_or_else(|| failed("metadata count exceeds the unsigned 64-bit result domain"))
+}
+
 fn count_files<'a>(
     files: impl Iterator<Item = &'a ParquetMetaData>,
     cancellation: &CancellationToken,
@@ -93,9 +108,7 @@ fn count_files<'a>(
     let mut rows = 0_u64;
     for metadata in files {
         cancellation.check()?;
-        rows = rows
-            .checked_add(file_rows(metadata, cancellation)?)
-            .ok_or_else(|| failed("metadata count exceeds the unsigned 64-bit result domain"))?;
+        rows = add_rows(rows, file_rows(metadata, cancellation)?)?;
     }
     cancellation.check()?;
     Ok(rows)

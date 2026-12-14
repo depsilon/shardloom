@@ -35,11 +35,21 @@ impl Decoder {
         }
     }
 
-    pub(super) fn credited_input(&self) -> bool {
-        matches!(
-            self,
-            Self::Text(_) | Self::Orc(_) | Self::Avro(_) | Self::Ipc(_)
-        )
+    /// Only a concrete private reader can keep its allocations unwrapped.
+    /// A declared source format alone cannot confer either permission.
+    pub(super) fn handoff(&self, private_parquet: bool) -> Result<super::schema::Handoff> {
+        use super::schema::Handoff;
+        match self {
+            Self::Parquet(_) if private_parquet => Ok(Handoff::PrivateParquet),
+            _ if private_parquet => Err(failed(
+                "owned Parquet handoff requires its physical provider",
+            )),
+            Self::Parquet(_) => Ok(Handoff::Arrow),
+            Self::Ipc(reader) if reader.retains_ranges() => Ok(Handoff::PrivateRanges),
+            Self::Text(_) | Self::Orc(_) | Self::Avro(_) | Self::Ipc(_) => {
+                Ok(Handoff::CreditedArrow)
+            }
+        }
     }
 
     pub(super) fn can_resize(&self) -> bool {
