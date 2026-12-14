@@ -12,6 +12,7 @@ const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 
 #[path = "native_relational_index_adaptive.rs"]
 mod adaptive;
+pub(super) use adaptive::ProbeBloomFilter;
 
 struct Entry {
     hash: u64,
@@ -332,16 +333,6 @@ impl RowIndex {
             .iter()
             .enumerate()
             .map(|(entry, value)| (entry, value.first))
-    }
-
-    pub(super) fn representative_rows_with_hashes(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (usize, usize, u64)> {
-        self.entries
-            .values
-            .iter()
-            .enumerate()
-            .map(|(entry, value)| (entry, value.first, value.hash))
     }
 
     pub(super) fn has_adaptive_headroom(&self, bytes: u64) -> bool {

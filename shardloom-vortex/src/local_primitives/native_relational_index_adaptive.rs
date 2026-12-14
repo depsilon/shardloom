@@ -4,15 +4,32 @@ use super::super::native_capacity::{ReservedVec, bytes};
 use super::{EMPTY, RowIndex, failed};
 use shardloom_core::{Result, ShardLoomError, native_join_work::NativeJoinWork};
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 const FILTER_MIN_KEYS: usize = 128;
 const HOT_MIN_ROWS: usize = 64;
 
+/// The scan and the index test the same completed native key hashes. The
+/// last consumer releases the single reservation, even across a scan remap.
+pub(crate) struct ProbeBloomFilter {
+    words: ReservedVec<u64>,
+}
+
+impl ProbeBloomFilter {
+    pub(crate) fn contains(&self, hash: u64) -> bool {
+        positions(hash, self.words.values.len())
+            .into_iter()
+            .all(|(word, mask)| self.words.values[word] & mask != 0)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     sealed: bool,
-    filter: Option<ReservedVec<u64>>,
+    filter: Option<Arc<ProbeBloomFilter>>,
     hot: Option<Hot>,
     work: NativeJoinWork,
     runtime_filter_probe_rows: AtomicU64,
@@ -62,29 +79,10 @@ impl RowIndex {
         if self.unique_rows() < FILTER_MIN_KEYS {
             work.runtime_filter.declined_small = 1;
         } else {
-            let words = self
-                .unique_rows()
-                .checked_mul(16)
-                .and_then(|bits| bits.checked_add(63))
-                .map(|bits| bits / 64)
-                .and_then(usize::checked_next_power_of_two)
-                .ok_or_else(failed)?;
-            let bytes = bytes::<u64>(words)?;
-            if has_headroom(&self.memory, bytes) {
-                state.filter = ReservedVec::try_with_capacity(&self.memory, words)?;
-            }
-            if let Some(filter) = &mut state.filter {
-                filter.values.resize(words, 0);
-                for (row, entry) in self.entries.values.iter().enumerate() {
-                    if row.is_multiple_of(1024) {
-                        cancellation.check()?;
-                    }
-                    for (word, mask) in positions(entry.hash, words) {
-                        filter.values[word] |= mask;
-                    }
-                }
+            state.filter = self.build_bloom(cancellation)?;
+            if let Some(filter) = &state.filter {
                 work.runtime_filter.admitted = 1;
-                work.runtime_filter.retained_bytes = bytes;
+                work.runtime_filter.retained_bytes = bytes::<u64>(filter.words.values.len())?;
             } else {
                 work.runtime_filter.declined_memory = 1;
             }
@@ -123,6 +121,57 @@ impl RowIndex {
         state.sealed = true;
         self.adaptive = state;
         Ok(())
+    }
+
+    /// A small build can still be worth filtering at the source even when
+    /// the lookup table declined a filter. Keep that admission independent.
+    pub(in super::super) fn source_bloom(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Arc<ProbeBloomFilter>>> {
+        cancellation.check()?;
+        if let Some(filter) = &self.adaptive.filter {
+            return Ok(Some(Arc::clone(filter)));
+        }
+        let filter = self.build_bloom(cancellation)?;
+        #[cfg(all(test, debug_assertions))]
+        if filter.is_some() {
+            super::super::native_relational_observation::record(|counts| {
+                counts.source_bloom_builds += 1
+            });
+        }
+        Ok(filter)
+    }
+
+    fn build_bloom(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Arc<ProbeBloomFilter>>> {
+        if self.unique_rows() == 0 {
+            return Ok(None);
+        }
+        // Sixteen bits per distinct key, rounded up to a power of two words.
+        let len = self
+            .unique_rows()
+            .div_ceil(4)
+            .checked_next_power_of_two()
+            .ok_or_else(failed)?;
+        if !has_headroom(&self.memory, bytes::<u64>(len)?) {
+            return Ok(None);
+        }
+        let Some(mut words) = ReservedVec::try_with_capacity(&self.memory, len)? else {
+            return Ok(None);
+        };
+        words.values.resize(len, 0);
+        for (row, entry) in self.entries.values.iter().enumerate() {
+            if row.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+            for (word, mask) in positions(entry.hash, len) {
+                words.values[word] |= mask;
+            }
+        }
+        Ok(Some(Arc::new(ProbeBloomFilter { words })))
     }
 
     fn group_len(&self, position: usize, cancellation: &CancellationToken) -> Result<usize> {
@@ -236,9 +285,7 @@ impl State {
         let Some(filter) = &self.filter else {
             return Ok(true);
         };
-        let possible = positions(hash, filter.values.len())
-            .into_iter()
-            .all(|(word, mask)| filter.values[word] & mask != 0);
+        let possible = filter.contains(hash);
         increment_atomic(&self.runtime_filter_probe_rows)?;
         if !possible {
             increment_atomic(&self.runtime_filter_rejected_rows)?;

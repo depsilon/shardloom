@@ -1,9 +1,9 @@
 //! Build-side runtime min/max, `InList`, and 3-bit Bloom filters pushed onto probe scans.
 
 use super::{
-    native_capacity::{ReservedVec, bytes as reserved_bytes},
+    native_capacity::ReservedVec,
     native_relational_batch::{Batch, Table},
-    native_relational_index::RowIndex,
+    native_relational_index::{ProbeBloomFilter, RowIndex},
     native_relational_keys::Cell,
     vortex_error,
 };
@@ -42,59 +42,6 @@ pub(crate) fn is_infallible_key_dtype(dtype: &DType) -> bool {
 
 const IN_LIST_LIMIT: usize = 64;
 const MAX_UTF8_IN_LIST_BYTES: usize = 128;
-
-pub(crate) struct ProbeBloomFilter {
-    words: ReservedVec<u64>,
-}
-
-impl ProbeBloomFilter {
-    fn new(
-        unique_keys: usize,
-        hashes: impl IntoIterator<Item = Result<Option<u64>>>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<Self>> {
-        if unique_keys == 0 {
-            return Ok(None);
-        }
-        let words_len = unique_keys
-            .saturating_mul(16)
-            .div_ceil(64)
-            .next_power_of_two()
-            .max(1);
-        let bytes = reserved_bytes::<u64>(words_len)?;
-        let capacity = context.memory().snapshot();
-        let available = capacity.limit_bytes.saturating_sub(capacity.reserved_bytes);
-        if bytes > available / 16 {
-            return Ok(None);
-        }
-        let Some(mut words) = ReservedVec::<u64>::try_with_capacity(context.memory(), words_len)?
-        else {
-            return Ok(None);
-        };
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| counts.source_bloom_builds += 1);
-        words.values.resize(words_len, 0);
-        for (index, hash) in hashes.into_iter().enumerate() {
-            if index.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let Some(hash) = hash? else {
-                continue;
-            };
-            for (word, bit) in positions(hash, words_len) {
-                words.values[word] |= bit;
-            }
-        }
-        Ok(Some(Self { words }))
-    }
-
-    pub(crate) fn contains(&self, hash: u64) -> bool {
-        let words = self.words.values.len();
-        positions(hash, words)
-            .into_iter()
-            .all(|(word, bit)| (self.words.values[word] & bit) != 0)
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct ProbeRuntimeFilter {
@@ -162,59 +109,28 @@ pub(super) fn build_probe_filters<'a>(
     if !matches!(kind, Kind::Inner | Kind::LeftSemi | Kind::Right) || has_asof || width == 0 {
         return Ok(Vec::new());
     }
-    let mut non_null_keys = 0usize;
-    let mut summary = if width == 1 {
-        SingleKeySummary::Empty
-    } else {
-        SingleKeySummary::Incompatible
-    };
-    for (step, (_, first_row, _hash)) in index.representative_rows_with_hashes().enumerate() {
-        if step.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        if has_null_key(table, first_row, width)? {
-            continue;
-        }
-        if !need_bloom && matches!(summary, SingleKeySummary::Incompatible) {
-            // This consumer can exploit only an empty build or a key predicate.
-            return Ok(Vec::new());
-        }
-        non_null_keys += 1;
-        if width == 1 && !matches!(summary, SingleKeySummary::Incompatible) {
-            let (column, local_row) = table.key(first_row, 0)?;
-            if column.is_nested() {
-                summary = SingleKeySummary::Incompatible;
-            } else {
-                let cell = column.raw_cell(local_row)?;
-                summary.observe(cell, column.prefers_unsigned_predicate())?;
-            }
-        }
-    }
-    let probe_columns: Vec<_> = keys.cloned().collect();
-    if non_null_keys == 0 {
+    context.check_cancelled()?;
+    // Ordinary joins and membership joins both index with nulls_equal=false.
+    // A retained table may contain NULL rows that never entered this index.
+    if index.unique_rows() == 0 {
         return Ok(vec![ProbeRuntimeFilter {
-            probe_columns,
+            probe_columns: keys.cloned().collect(),
             empty_build: true,
             key_predicate: None,
             bloom: None,
         }]);
     }
-    let key_predicate = summary.into_predicate(&probe_columns[0])?;
+    if width > 1 && !need_bloom {
+        return Ok(Vec::new());
+    }
+    let probe_columns: Vec<_> = keys.cloned().collect();
+    let key_predicate = if width == 1 {
+        SingleKeySummary::for_index(index, table, context)?.into_predicate(&probe_columns[0])?
+    } else {
+        None
+    };
     let bloom = if need_bloom {
-        ProbeBloomFilter::new(
-            non_null_keys,
-            index
-                .representative_rows_with_hashes()
-                .map(|(_, first_row, hash)| {
-                    if has_null_key(table, first_row, width)? {
-                        Ok(None)
-                    } else {
-                        Ok(Some(hash))
-                    }
-                }),
-            context,
-        )?
-        .map(Arc::new)
+        index.source_bloom(context.cancellation())?
     } else {
         None
     };
@@ -350,15 +266,6 @@ pub(crate) fn apply_bloom_mask(
     })
 }
 
-fn has_null_key(table: &Table, row: usize, keys: usize) -> Result<bool> {
-    for key in 0..keys {
-        if table.key_is_null(row, key)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn remap_predicate(
     predicate: &PredicateExpr,
     map: &mut impl FnMut(&str) -> Option<String>,
@@ -450,6 +357,31 @@ enum SingleKeySummary {
 }
 
 impl SingleKeySummary {
+    fn for_index(
+        index: &RowIndex,
+        table: &Table,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let mut summary = Self::Empty;
+        for (entry, first_row) in index.representative_rows() {
+            if entry.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let (column, local_row) = table.key(first_row, 0)?;
+            if column.is_nested() {
+                return Ok(Self::Incompatible);
+            }
+            summary.observe(
+                column.raw_cell(local_row)?,
+                column.prefers_unsigned_predicate(),
+            )?;
+            if matches!(summary, Self::Incompatible) {
+                break;
+            }
+        }
+        Ok(summary)
+    }
+
     fn observe(&mut self, cell: Cell, prefers_unsigned: bool) -> Result<()> {
         match cell {
             Cell::Null => Ok(()),
@@ -735,11 +667,6 @@ fn push_small<T>(small: &mut Option<Vec<T>>, value: T) {
             *small = None;
         }
     }
-}
-
-fn positions(hash: u64, words: usize) -> [(usize, u64); 3] {
-    [hash, hash.rotate_left(21), hash.rotate_left(42)]
-        .map(|h| ((h >> 6) as usize & (words - 1), 1u64 << (h & 63)))
 }
 
 #[cfg(test)]
