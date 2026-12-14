@@ -819,54 +819,10 @@ fn take_column_with_policy(
         context.check_cancelled()?;
         return Ok(selected);
     }
-    // Compact final selected values into allocator-owned native buffers. This
-    // explicit copy prevents small string views retaining whole source domains;
-    // buffer credits then survive output clones, slices and the producer.
-    // As at the native payload-copy boundary, prepare selected numeric storage
-    // and validity once. Selection, casts and finite-value validation retain
-    // their existing boundaries; unsupported leaves keep scalar diagnostics.
-    let numeric = if matches!(dtype, DType::Primitive(..))
-        || crate::native_payload_schema::temporal_storage(dtype).is_some()
-    {
-        let primitive = result_batch::scalar_storage(&selected, &mut execution)?
-            .execute::<PrimitiveArray>(&mut execution)
-            .map_err(vortex_error)?;
-        Some(NativeNumericOwner::new(primitive, &mut execution)?)
-    } else {
-        None
-    };
-    let output = if let Some(numeric) = &numeric {
-        result_batch::copy_numeric_column(
-            dtype,
-            numeric.primitive(),
-            numeric.validity(),
-            &execution.host_allocator(),
-            context.float_policy(),
-            || context.check_cancelled(),
-        )?
-    } else {
-        let variable = result_batch::VariableValues::try_new(&selected, &mut execution)?;
-        #[cfg(test)]
-        super::native_relational_join_cost::leaf_copy(selected.len(), variable.is_some());
-        if let Some(variable) = variable {
-            variable.copy_column(dtype, selected.len(), &mut execution, || {
-                context.check_cancelled()
-            })?
-        } else {
-            result_batch::build_column_with_float_policy(
-                dtype,
-                selected.len(),
-                &execution.host_allocator(),
-                context.float_policy(),
-                |row| {
-                    if row.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    result_batch::scalar_value(&selected, row, &mut execution)
-                },
-            )?
-        }
-    };
+    // Keep provider selection and casts here. Complete leaves share one
+    // checked copy with retained records and nested payloads.
+    let (output, _) =
+        native_payload::copy_selected(&selected, dtype, &mut execution, context, None)?;
     context.check_cancelled()?;
     Ok(output)
 }

@@ -525,13 +525,31 @@ borrows its actual positions. A resident [as-of join](../../shardloom-vortex/src
 admits positions as the build grows and releases them at seal only after
 checking both order and the exact source coordinates.
 
-A limit does not excuse errors in unobserved rows. When the input payload
-has not already been validated, [sort delivery](../../shardloom-vortex/src/local_primitives/native_relational_sort.rs)
-keeps the original validation batches, including any rows beyond the prefix.
-[Gathers](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
-share column validation and ownership across contiguous and reordered output.
-A bounded top-k still keeps its winners. Nothing here asserts global order
-across source generations or authorizes early group retirement.
+### Applying a limit after evaluating a projection
+
+Consider a request that computes a value, sorts on a hidden column and
+returns 31 rows after skipping five. A bad expression on the last input
+row must still fail. The [sort](../../shardloom-vortex/src/local_primitives/native_relational_sort.rs)
+first receives the evaluated records and checks every key and null policy.
+The [coverage check](../../shardloom-vortex/src/local_primitives/native_relational_sort_validation.rs)
+then inspects their physical fields. Already checked keys can cover
+integer, boolean, text, binary and timestamp fields with matching types.
+A different payload field must be an exact, directly readable integer.
+A deferred payload, parent mask, conversion, unobserved field or mixed
+comparison domain keeps the original validation batches and error order.
+
+For a small limit within the existing bound, a proven order can lend the
+requested range in either direction. Disordered records need just the 36
+winning positions. This saves the full permutation and a second pass over
+losing values. It still retains the input records until selection finishes.
+The [operator checks](../../shardloom-vortex/src/local_primitives/native_relational_sort_prefix_proof_tests.rs)
+measure these positions separately from payload storage. The
+[prepared-file check](../../shardloom-vortex/src/local_primitive_relational_provider_payload_tests.rs)
+covers an overflow outside the requested range. The
+[public cases](../../python/tests/test_native_bounded_ordering_binding.py)
+compare arithmetic, null replacement, UTF-8 byte counts and calendar
+extraction with independent results across five surfaces and three formats.
+The December 14 timing pass predates this change.
 
 ### Reusing exact keys during duplicate selection
 
@@ -715,6 +733,31 @@ a streamed result split into three deliveries. The [Parquet control](../../shard
 pairs two batches of selected keys with three different payload boundaries.
 A complete sequence of staged keys needs no identity index. A mask with
 gaps still needs exact survivor coordinates.
+
+### Copying selected values into owned records
+
+Both a standalone column and a retained record reach the same
+[selected leaf copier](../../shardloom-vortex/src/local_primitives/native_payload_leaf.rs)
+once the original field, type, valid parents and row positions agree.
+A selected integer, timestamp or finite float can use its native storage
+and validity directly. Text and binary size the selected values once and
+copy their bytes into the credited output. A retained record supplies
+the allocator that holds its schema alive after the source closes.
+
+Missing coordinates still need explicit defaults. Unobserved floating
+values and extended floats preserve their raw bits. Hidden fields still
+cross the observation checks in field and selected-row order. The
+[reference comparison](../../shardloom-vortex/src/local_primitives/native_payload_copy_tests.rs)
+checks encoded output, type, retained bytes, diagnostics and the separate
+change in adapter scalar counts.
+
+The [writer control](../../shardloom-vortex/src/local_primitive_native_sink_batches_tests.rs)
+compacts integer and raw floating storage without constructing adapter
+scalars. The [replay control](../../scripts/native_streaming_replay_pressure_cases.py)
+checks the opposite case. Each compacted text value incurs one sizing
+visit. The count must agree with the copied integer, text, offsets and
+validity buffers. The readback checks all 8,193 rows under the original
+grant. Forwarding an existing array adds no copy or scalar charge.
 
 ## History and limits of the evidence
 

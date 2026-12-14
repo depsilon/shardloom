@@ -165,6 +165,118 @@ fn prepared_wide_prefix_keeps_earlier_ties_and_checks_the_last_loser() {
     }
 }
 
+fn computed_order_fixture(bad_last: bool) -> (Fixture, Vec<serde_json::Value>) {
+    use vortex::array::{
+        arrays::{ExtensionArray, VarBinViewArray},
+        dtype::Nullability,
+        extension::datetime::{TimeUnit, Timestamp},
+    };
+    const N: usize = 1031;
+    let ids = (0..N).map(|i| {
+        if bad_last && i + 1 == N {
+            i64::MIN
+        } else {
+            i64::try_from(i).unwrap()
+        }
+    });
+    let ranks = (0..N)
+        .map(|i| i64::try_from((i * 7 + 4) % 11).unwrap())
+        .collect::<Vec<_>>();
+    let numeric = PrimitiveArray::from_iter(ranks.iter().copied()).into_array();
+    let temporal = ExtensionArray::new(
+        Timestamp::new(TimeUnit::Microseconds, Nullability::NonNullable).erased(),
+        numeric.clone(),
+    )
+    .into_array();
+    let labels = ranks
+        .iter()
+        .map(|rank| format!("projected order {rank:02}"))
+        .collect::<Vec<_>>();
+    let fixture = Fixture::new(
+        StructArray::new(
+            ["rank", "id", "instant", "text"].into(),
+            vec![
+                numeric,
+                PrimitiveArray::from_iter(ids).into_array(),
+                temporal,
+                VarBinViewArray::from_iter_str(labels.iter().map(String::as_str)).into_array(),
+            ],
+            N,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        113,
+    );
+    let mut expected = (0..N).collect::<Vec<_>>();
+    expected.sort_by_key(|&row| (ranks[row], row));
+    let answer = expected[5..36]
+        .iter()
+        .map(|&id| serde_json::json!({"id": id, "value": i64::try_from(id).unwrap() - 3}))
+        .collect::<Vec<_>>();
+    (fixture, answer)
+}
+
+#[test]
+fn prepared_order_after_computed_projection_uses_offset_and_checks_discarded_expressions() {
+    for bad_last in [false, true] {
+        let (fixture, answer) = computed_order_fixture(bad_last);
+        for key in ["rank", "instant", "text"] {
+            let input = project(
+                fixture.scan(),
+                vec![
+                    ("id", column("id")),
+                    ("value", subtract("id", 3)),
+                    ("ordering", column(key)),
+                ],
+            );
+            let mut ordered = sort(input, "ordering");
+            let VortexRelationalPlan::Sort(ref mut binding) = ordered else {
+                unreachable!()
+            };
+            binding.keys.push(VortexRelationalOrderKey {
+                column: ColumnRef::new("id").unwrap(),
+                descending: false,
+                nulls: None,
+            });
+            let plan = project(
+                range(ordered, 31, 5),
+                vec![("id", column("id")), ("value", column("value"))],
+            );
+            for compiled in [true, false] {
+                let mut prepared = prepare_relational(&plan, policy()).unwrap();
+                if !compiled {
+                    prepared.remove_file_kernels_for_reference().unwrap();
+                }
+                let initial = prepared.snapshot().reserved_without_source_segment_cache();
+                #[cfg(debug_assertions)]
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                let result = prepared.collect_jsonl(&CancellationToken::default());
+                #[cfg(debug_assertions)]
+                let counters = work.finish();
+                if bad_last {
+                    let error = result.err().unwrap().to_string();
+                    assert!(error.contains("overflow"), "{error}");
+                } else {
+                    let result = result.unwrap();
+                    assert_eq!(json_rows(&result), answer, "{key} {compiled}");
+                    #[cfg(debug_assertions)]
+                    {
+                        assert_eq!(
+                            counters.sort_retained_ordinals, 36,
+                            "{key} {compiled} {counters:?}"
+                        );
+                        assert_eq!(counters.sort_output_rows_constructed, 36);
+                    }
+                }
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    initial
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn projection_before_sort_retains_file_kernel_with_unobserved_source_payload() {
     let fixture = payload_fixture(10, 0);

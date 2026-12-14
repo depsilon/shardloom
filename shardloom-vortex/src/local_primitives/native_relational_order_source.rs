@@ -118,32 +118,56 @@ pub(in crate::local_primitives) fn order_source<'a>(
     input: Rows<'a>,
     context: &NativeExecutionContext<'_>,
     validate_domain: impl FnOnce() -> Result<bool>,
-    mut compare: impl FnMut(usize, usize) -> Result<Ordering>,
+    compare: impl FnMut(usize, usize) -> Result<Ordering>,
     partition: impl FnOnce(&mut ReservedVec<usize>) -> Result<bool>,
 ) -> Result<Ordinals<'a>> {
     let count = input.len();
     let headroom = ReservedVec::<usize>::hold_initial(context.memory(), count)?;
+    order_with_view(
+        input,
+        context,
+        validate_domain()?,
+        compare,
+        |outcome, compare| {
+            let mut ordinals = ReservedVec::from_initial(headroom, count)?;
+            for row in 0..count {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                ordinals.values.push(input.at(row));
+            }
+            if outcome == ExistingOrder::UnprovenDomain || !partition(&mut ordinals)? {
+                sort(&mut ordinals.values, context.cancellation(), compare)?;
+            }
+            Ok(ordinals)
+        },
+    )
+}
+
+/// Reuse the ordered source, including descending slices, before paying for
+/// positions. Only a validated owner may substitute a bounded permutation.
+pub(in crate::local_primitives) fn order_with_view<'a, C>(
+    input: Rows<'a>,
+    context: &NativeExecutionContext<'_>,
+    comparisons_validated: bool,
+    mut compare: C,
+    permutation: impl FnOnce(ExistingOrder, C) -> Result<ReservedVec<usize>>,
+) -> Result<Ordinals<'a>>
+where
+    C: FnMut(usize, usize) -> Result<Ordering>,
+{
     let outcome = classify_order(
         input.iter(),
         context.cancellation(),
-        validate_domain()?,
+        comparisons_validated,
         &mut compare,
     )?;
-    if let Some(view) = Ordinals::view(input, outcome) {
-        drop(headroom);
-        record_order(context, outcome, count)?;
-        return Ok(view);
-    }
-    let mut ordinals = ReservedVec::from_initial(headroom, count)?;
-    for row in 0..count {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        ordinals.values.push(input.at(row));
-    }
-    if outcome == ExistingOrder::UnprovenDomain || !partition(&mut ordinals)? {
-        sort(&mut ordinals.values, context.cancellation(), compare)?;
-    }
-    record_order(context, outcome, count)?;
-    Ok(Ordinals::Permutation(ordinals))
+    let order = if let Some(view) = Ordinals::view(input, outcome) {
+        drop(permutation);
+        view
+    } else {
+        Ordinals::Permutation(permutation(outcome, compare)?)
+    };
+    record_order(context, outcome, input.len())?;
+    Ok(order)
 }

@@ -145,7 +145,14 @@ def run(harness):
         target = harness.output / "replay-pressure.vortex"
         result = frame.write_vortex(target, spill=spill, **policy)
         verify("replay-pressure-written", result.envelope, trace)
-        assert result.envelope.field_int("native_vortex_array_sink_scalar_values_materialized") > ROWS
+        sized = result.envelope.field_int("native_vortex_array_sink_scalar_values_materialized")
+        copied = result.envelope.field_int("native_vortex_array_sink_adapter_payload_bytes_copied")
+        arrays = result.envelope.field_int("native_vortex_array_sink_arrays_submitted")
+        # Only compacted rows size text. Count one i64, u64 offset and UTF-8
+        # payload per row, plus terminal offsets and up to three validity masks.
+        assert copied > grant and 0 < arrays < ROWS // 8 and 0 < sized <= ROWS
+        payload = sized * (WIDTH + 16)
+        assert payload <= copied <= payload + 8 * arrays + 3 * (sized // 8 + arrays)
         assert result.envelope.field("decode_materialization_boundary") == (
             "native_scan_arrays_to_native_flat_writer;bounded_adapter_scalar_copy;"
             "no_arrow_conversion;provider_decode_may_occur"

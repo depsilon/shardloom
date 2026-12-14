@@ -77,6 +77,7 @@ pub(crate) struct Counts {
     pub(crate) aggregate_float_extrema_admission_groups: u64,
     pub(crate) numeric_output_copy_batches: u64,
     pub(crate) numeric_output_copy_rows: u64,
+    pub(crate) variable_output_copy_rows: u64,
     pub(crate) numeric_gather_direct_batches: u64,
     pub(crate) numeric_gather_direct_rows: u64,
     pub(crate) dictionary_mapping_bytes: u64,

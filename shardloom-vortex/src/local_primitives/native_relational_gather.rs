@@ -2,7 +2,7 @@
 //! borrows its segments. A permutation or a nullable mapping owns indices.
 
 use super::{
-    NativeNumericOwner, ReservedVec, Segment, Table, consecutive_start, failed, float16_promotion,
+    ReservedVec, Segment, Table, consecutive_start, failed, float16_promotion,
     logical_field_from_native_array, native_payload, result_batch, select_column,
     take_column_with_policy, vortex_error,
 };
@@ -13,11 +13,12 @@ use crate::{
 use shardloom_core::Result;
 use std::ops::Range;
 use vortex::array::{
-    ArrayRef, IntoArray as _, VortexSessionExecute as _,
-    arrays::{ChunkedArray, PrimitiveArray},
-    dtype::DType,
+    ArrayRef, IntoArray as _, VortexSessionExecute as _, arrays::ChunkedArray, dtype::DType,
     memory::HostMemorySessionExt as _,
 };
+
+#[cfg(test)]
+use vortex::array::arrays::PrimitiveArray;
 
 #[cfg(test)]
 #[path = "native_relational_gather_tests.rs"]
@@ -224,14 +225,8 @@ impl Gather<'_> {
                 dtype
             };
             let selected = select_column(&array, self.indices(), selected_dtype, &mut execution)?;
-            let numeric = if selected_dtype == dtype
-                && (matches!(dtype, DType::Primitive(..))
-                    || crate::native_payload_schema::temporal_storage(dtype).is_some())
-            {
-                let primitive = result_batch::scalar_storage(&selected, &mut execution)?
-                    .execute::<PrimitiveArray>(&mut execution)
-                    .map_err(vortex_error)?;
-                Some(NativeNumericOwner::new(primitive, &mut execution)?)
+            let numeric = if selected_dtype == dtype {
+                native_payload::selected_numeric(&selected, dtype, &mut execution)?
             } else {
                 None
             };

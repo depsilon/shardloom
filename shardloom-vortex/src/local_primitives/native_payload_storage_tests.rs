@@ -288,9 +288,10 @@ fn native_payload_scalar_counter_covers_nested_values_and_preserves_raw_storage(
             .into_array();
             let (output, scalars) =
                 detach_with_scalar_count(&source, CopyPolicy::PreserveUnobserved, context)?;
-            // 3 ordinals + 3 decimal values + 2 text passes * 3 rows + 4 visible
-            // list elements. Float storage, metadata and the hidden 999 do not count.
-            assert_eq!(scalars, 16);
+            // Three decimals and one sizing pass over three text values.
+            // Numeric buffers, visible list elements and the hidden 999
+            // require no adapter scalar construction.
+            assert_eq!(scalars, 6);
             assert_eq!(output.dtype(), source.dtype());
             verify(&field(&output, "raw")?, 0..3, context)?;
             let mut execution = context.native_session().create_execution_ctx();

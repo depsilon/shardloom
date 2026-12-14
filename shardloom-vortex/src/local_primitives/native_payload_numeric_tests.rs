@@ -234,6 +234,99 @@ fn source(rows: usize) -> ArrayRef {
 }
 
 #[test]
+fn retained_values_copy_only_the_selected_typed_buffers_and_size_text_once() {
+    use vortex::array::arrays::VarBinViewArray;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let output = session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let labels = [
+                "",
+                "λ",
+                "a longer owned label",
+                "四",
+                "x",
+                "ab",
+                "é",
+                "last",
+            ];
+            let scores = PrimitiveArray::from_iter(
+                (0..=4096_u16).map(|i| if i == 0 { -0.0_f32 } else { f32::from(i) }),
+            );
+            let count = scores.len();
+            let source = validation_tests::record(
+                vec![
+                    ("ts", timestamps(count)),
+                    (
+                        "id",
+                        dictionary(PrimitiveArray::from_option_iter(DOMAIN).into_array(), count),
+                    ),
+                    ("score", scores.into_array()),
+                    (
+                        "name",
+                        dictionary(VarBinViewArray::from_iter_str(labels).into_array(), count),
+                    ),
+                ],
+                Validity::NonNullable,
+            );
+            let request = [4096, 5, 2, 1, 1, 0, 128, 2383];
+            let indices = index_array(request.len(), false, context, |row| Ok(Some(request[row])))?;
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let (output, scalars) = take_record_with_scalar_count(
+                &source,
+                &indices,
+                source.dtype(),
+                CopyPolicy::ValidateValues,
+                context,
+            )?;
+            #[cfg(debug_assertions)]
+            {
+                let counts = work.finish();
+                assert_eq!(counts.numeric_output_copy_rows, (3 * request.len()) as u64);
+                assert_eq!(counts.variable_result_visits, request.len() as u64);
+            }
+            assert_eq!(scalars, request.len() as u64);
+            assert_eq!(source.dtype(), output.dtype());
+            drop((indices, source));
+            let mut execution = context.native_session().create_execution_ctx();
+            let fields = output
+                .clone()
+                .execute::<StructArray>(&mut execution)
+                .map_err(vortex_error)?;
+            for (row, original) in request.into_iter().enumerate() {
+                let mut get = |column| {
+                    result_batch::scalar_value(fields.unmasked_field(column), row, &mut execution)
+                };
+                for key in [0, 1] {
+                    match (get(key)?, DOMAIN[original % 8]) {
+                        (Value::Null, None) => (),
+                        (Value::Int(v), Some(expected)) => assert_eq!(v, expected),
+                        _ => panic!("numeric data or validity changed"),
+                    }
+                }
+                let Value::Float(score) = get(2)? else {
+                    panic!("missing score")
+                };
+                let expected = if original == 0 {
+                    -0.0_f64
+                } else {
+                    f64::from(u16::try_from(original).unwrap())
+                };
+                assert_eq!(score.to_bits(), expected.to_bits());
+                assert_eq!(get(3)?.into_json()?, labels[original % 8]);
+            }
+            Ok(output)
+        })
+        .unwrap();
+    drop(session);
+    assert!(memory.snapshot().reserved_bytes > 0);
+    drop(output);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn native_payload_numeric_compaction_preserves_encoded_nested_selection_and_owners() {
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let cancellation = CancellationToken::default();

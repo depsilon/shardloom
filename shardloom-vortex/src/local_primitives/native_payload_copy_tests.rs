@@ -50,7 +50,6 @@ struct Output {
     wire: Vec<u8>,
     encodings: Vec<String>,
     rows: usize,
-    scalars: u64,
     retained_bytes: u64,
 }
 
@@ -61,7 +60,7 @@ fn observe<const RETAIN: bool>(
     policy: CopyPolicy,
     old: bool,
     counter: u64,
-) -> Result<Output, String> {
+) -> Result<(Output, u64), String> {
     let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
     let output = session
         .with_native_execution_context(&CancellationToken::default(), |context| {
@@ -101,18 +100,20 @@ fn observe<const RETAIN: bool>(
                 .into_iter()
                 .flat_map(IntoIterator::into_iter)
                 .collect();
-            Ok(Output {
-                schema: serde_json::to_vec(array.dtype()).unwrap(),
-                wire,
-                encodings: array_context
-                    .to_ids()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-                rows: array.len(),
-                scalars: count.get(),
-                retained_bytes,
-            })
+            Ok((
+                Output {
+                    schema: serde_json::to_vec(array.dtype()).unwrap(),
+                    wire,
+                    encodings: array_context
+                        .to_ids()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                    rows: array.len(),
+                    retained_bytes,
+                },
+                count.get(),
+            ))
         })
         .map_err(|error| error.to_string());
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
@@ -126,11 +127,30 @@ fn compare<const RETAIN: bool>(
     policy: CopyPolicy,
 ) -> bool {
     let expected = observe::<RETAIN>(source, rows, dtype, policy, true, 0);
+    #[cfg(debug_assertions)]
+    let work = native_relational_observation::Session::start();
     let actual = observe::<RETAIN>(source, rows, dtype, policy, false, 0);
+    #[cfg(debug_assertions)]
+    let work = work.finish();
     assert_eq!(
-        actual, expected,
+        actual.as_ref().map(|(output, _)| output),
+        expected.as_ref().map(|(output, _)| output),
         "dtype={dtype} rows={rows:?} retained={RETAIN}"
     );
+    if let (Ok((_, before)), Ok((_, after))) = (&expected, &actual) {
+        // Each typed numeric copy replaces one scalar. A variable-width copy
+        // still sizes its bytes but avoids a second scalar construction.
+        assert!(after <= before);
+        if !RETAIN {
+            assert_eq!(before, after);
+        }
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            before - after,
+            work.numeric_output_copy_rows + work.variable_output_copy_rows,
+            "dtype={dtype} rows={rows:?} retained={RETAIN}"
+        );
+    }
     actual.is_ok()
 }
 
@@ -250,25 +270,30 @@ fn payload_copy_continuations_match_original_complete_wire_counts_and_errors() {
             assert!(compare::<true>(None, &[None], array.dtype(), policy));
             assert!(!compare::<true>(None, &[Some(0)], array.dtype(), policy));
         }
-        let expected = observe::<true>(
-            Some(&array),
-            &[Some(0)],
-            array.dtype(),
-            CopyPolicy::ValidateValues,
-            true,
-            u64::MAX,
-        );
-        assert_eq!(
+        let single = |old, start| {
             observe::<true>(
                 Some(&array),
                 &[Some(0)],
                 array.dtype(),
                 CopyPolicy::ValidateValues,
-                false,
-                u64::MAX
-            ),
-            expected
-        );
+                old,
+                start,
+            )
+        };
+        let (payload, constructions) = single(false, 0).unwrap();
+        let saturated = single(false, u64::MAX);
+        if constructions == 0 {
+            assert_eq!(payload, single(true, 0).unwrap().0);
+            assert_eq!(saturated.unwrap(), (payload, u64::MAX));
+        } else {
+            assert!(
+                saturated
+                    .as_ref()
+                    .unwrap_err()
+                    .contains("scalar counter overflow")
+            );
+            assert_eq!(saturated, single(true, u64::MAX));
+        }
     }
     for value in [
         f64::from_bits(0x7ff0_0000_0000_0001),
