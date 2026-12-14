@@ -29,6 +29,10 @@ use vortex::array::{
     arrays::{ExtensionArray, FixedSizeListArray, ListArray, StructArray},
 };
 
+#[path = "native_payload_coordinates.rs"]
+mod coordinates;
+use coordinates::Coordinates;
+
 #[path = "native_payload_copy.rs"]
 mod copying;
 use copying::copy_rows;
@@ -79,6 +83,10 @@ mod integer_tests;
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(all(test, feature = "vortex-write"))]
+#[path = "native_payload_missing_tests.rs"]
+mod missing_tests;
 
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_variable_tests.rs"]
@@ -382,12 +390,9 @@ fn defaults_admitted(
 ) -> Result<ArrayRef> {
     let allocator =
         crate::owned_buffers::with_credit(context.native_session().host_allocator(), metadata);
-    let mut indices = ReservedVec::new(context.memory())?;
-    indices.reserve(rows)?;
-    indices.values.resize(rows, None);
     copy_rows::<true>(
         None,
-        Rows::Indexed(&indices.values),
+        Rows::Missing(rows),
         dtype,
         CopyState::unmeasured(CopyPolicy::ValidateValues),
         context,
@@ -404,9 +409,7 @@ pub(super) fn retained_column(
     mut value: impl FnMut(usize) -> Result<Option<ArrayRef>>,
 ) -> Result<ArrayRef> {
     let mut arrays = ReservedVec::new(context.memory())?;
-    let mut positions = ReservedVec::new(context.memory())?;
-    arrays.reserve(rows)?;
-    positions.reserve(rows)?;
+    let mut positions = Coordinates::Missing(0);
     for row in 0..rows {
         check(row, context)?;
         if let Some(array) = value(row)? {
@@ -415,7 +418,10 @@ pub(super) fn retained_column(
                     "retained native value changed its bound dtype or row count",
                 ));
             }
-            positions.values.push(Some(arrays.values.len()));
+            if arrays.values.is_empty() {
+                arrays.reserve(rows - row)?;
+            }
+            positions.append(Some(arrays.values.len()), 1, rows, context)?;
             arrays
                 .values
                 .push(array.cast(dtype.clone()).map_err(vortex_error)?);
@@ -423,7 +429,7 @@ pub(super) fn retained_column(
             if !dtype.is_nullable() {
                 return Err(failed("missing retained value requires a nullable output"));
             }
-            positions.values.push(None);
+            positions.append(None, 1, rows, context)?;
         }
     }
     if arrays.values.is_empty() {
@@ -433,11 +439,24 @@ pub(super) fn retained_column(
     let array = ChunkedArray::try_new(arrays, dtype.clone())
         .map_err(vortex_error)?
         .into_array();
-    let indices =
-        super::native_relational_batch::index_array(rows, dtype.is_nullable(), context, |row| {
-            Ok(positions.values[row])
-        })?;
-    take(&array, &indices, dtype, context)
+    let indices = match positions {
+        Coordinates::Explicit(positions) => Some(super::native_relational_batch::index_array(
+            rows,
+            dtype.is_nullable(),
+            context,
+            |row| {
+                check(row, context)?;
+                Ok(positions.values[row])
+            },
+        )?),
+        Coordinates::Range(range) if range == (0..rows) => None,
+        _ => {
+            return Err(failed(
+                "retained payload positions lost their source extent",
+            ));
+        }
+    };
+    take(&array, indices.as_ref(), dtype, context)
 }
 
 fn check(row: usize, context: &NativeExecutionContext<'_>) -> Result<()> {

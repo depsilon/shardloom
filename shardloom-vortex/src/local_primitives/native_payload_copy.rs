@@ -1,8 +1,8 @@
 //! Ordered payload copying with flat, admitted parent and coordinate owners.
 
 use super::{
-    CopyPolicy, CopyState, ReservedVec, Rows, Value, check, failed, native_list, result_batch,
-    storage, tensor, validity, variant, vector, vortex_error,
+    Coordinates, CopyPolicy, CopyState, ReservedVec, Rows, Value, check, failed, native_list,
+    result_batch, storage, tensor, validity, variant, vector, vortex_error,
 };
 use crate::local_primitives::native_capacity::ReservedStack;
 use crate::resident_session::NativeExecutionContext;
@@ -21,8 +21,9 @@ use vortex::array::{
 #[derive(Clone, Copy)]
 pub(super) enum RowOwner {
     Root,
-    // A struct take has already selected these children in output order.
+    // Child storage is already in output order, or every coordinate is absent.
     Selected(usize),
+    Missing(usize),
     Temporary(usize),
 }
 
@@ -31,6 +32,7 @@ impl RowOwner {
         match self {
             Self::Root => root,
             Self::Selected(n) => Rows::All(n),
+            Self::Missing(n) => Rows::Missing(n),
             Self::Temporary(index) => Rows::Indexed(&temporary[index].values),
         }
     }
@@ -60,6 +62,22 @@ impl Inputs<'_> {
         let index = self.temporary.values.len();
         self.temporary.push(rows)?;
         Ok(index)
+    }
+
+    /// The caller lends a native view of a contiguous domain. Only a mixed
+    /// mapping has an owner to place on the traversal stack.
+    fn admit(&mut self, rows: Coordinates) -> Result<RowOwner> {
+        match rows {
+            Coordinates::Range(range) => Ok(RowOwner::Selected(range.len())),
+            Coordinates::Missing(len) => Ok(RowOwner::Missing(len)),
+            Coordinates::Explicit(positions) => self.push(positions).map(RowOwner::Temporary),
+        }
+    }
+
+    fn release_child(&mut self, child: RowOwner) {
+        if let RowOwner::Temporary(owner) = child {
+            self.release(owner);
+        }
     }
 
     pub(super) fn release(&mut self, owner: usize) {
@@ -125,7 +143,7 @@ pub(super) enum State {
         offsets: ReservedVec<usize>,
         selected: Option<native_list::Column>,
         inner_execution: ExecutionCtx,
-        children: usize,
+        children: RowOwner,
     },
     Variant(variant::Frame),
 }
@@ -349,8 +367,8 @@ fn enter_struct<'a, const RETAIN: bool>(
         })
         .transpose()?;
     // Children of a selected struct are already in the selected domain.
-    // Only masked parents need explicit child coordinates.
-    let mut active = None;
+    // Only mixed presence needs explicit child coordinates.
+    let mut active = Coordinates::Missing(0);
     let mut valid = ReservedVec::new(context.memory())?;
     // Nonnullable records already prove every parent present. In this
     // case validity() emits NonNullable without inspecting a per-row mask.
@@ -378,15 +396,7 @@ fn enter_struct<'a, const RETAIN: bool>(
             } else {
                 false
             };
-            if active.is_none() && !present {
-                let mut positions = ReservedVec::new(context.memory())?;
-                positions.reserve(rows.len())?;
-                positions.values.extend((0..row).map(Some));
-                active = Some(positions);
-            }
-            if let Some(positions) = &mut active {
-                positions.values.push(present.then_some(row));
-            }
+            active.append(present.then_some(row), 1, rows.len(), context)?;
             valid
                 .values
                 .push(present || (original.is_none() && !visit.dtype.is_nullable()));
@@ -398,9 +408,10 @@ fn enter_struct<'a, const RETAIN: bool>(
         return finish_struct::<RETAIN>(&visit, children, &valid.values, rows.len())
             .map(Start::Complete);
     }
-    let active = match active {
-        Some(positions) => RowOwner::Temporary(inputs.push(positions)?),
-        None => RowOwner::Selected(rows.len()),
+    let active = if all_valid {
+        RowOwner::Selected(rows.len())
+    } else {
+        inputs.admit(active)?
     };
     let next = field(&visit, selected.as_ref(), 0, active);
     Ok(Start::Child(
@@ -474,18 +485,21 @@ fn enter_list<'a, const RETAIN: bool>(
     let selected = selected
         .map(|array| native_list::Column::new(array, &mut inner_execution))
         .transpose()?;
-    let mut children = ReservedVec::new(context.memory())?;
+    let mut children = Coordinates::Missing(0);
     let mut offsets = ReservedVec::new(context.memory())?;
     let mut valid = ReservedVec::new(context.memory())?;
-    offsets.reserve(if RETAIN {
-        rows.len()
-            .checked_add(1)
-            .ok_or_else(|| failed("list offset overflow"))?
-    } else {
-        1
-    })?;
+    let variable = matches!(visit.dtype, DType::List(..));
+    if variable {
+        offsets.reserve(if RETAIN {
+            rows.len()
+                .checked_add(1)
+                .ok_or_else(|| failed("list offset overflow"))?
+        } else {
+            1
+        })?;
+        offsets.values.push(0usize);
+    }
     valid.reserve(rows.len())?;
-    offsets.values.push(0usize);
     for (row, original) in rows.iter().enumerate() {
         check(row, context)?;
         let coordinates = if original.is_some() {
@@ -503,29 +517,26 @@ fn enter_list<'a, const RETAIN: bool>(
             DType::FixedSizeList(_, size, _) => *size as usize,
             _ => coordinates.map_or(0, |(_, count)| count),
         };
-        children.reserve(count)?;
-        for offset in 0..count {
-            check(offset, context)?;
-            children
-                .values
-                .push(coordinates.map(|(start, _)| start + offset));
-        }
-        if RETAIN {
-            offsets.values.push(children.values.len());
+        children.append(coordinates.map(|(start, _)| start), count, 0, context)?;
+        if RETAIN && variable {
+            offsets.values.push(children.len());
         }
     }
     let element = match &visit.dtype {
         DType::List(element, _) | DType::FixedSizeList(element, _, _) => element.as_ref().clone(),
         _ => unreachable!(),
     };
-    let children = inputs.push(children)?;
-    let next = visit.child(
-        selected.as_ref().map(|column| column.elements.clone()),
-        element,
-        RowOwner::Temporary(children),
-        visit.copy,
-        Kind::Payload,
-    );
+    // Slice only the proven child interval. List views may start after an
+    // unrelated prefix, overlap or point backward into earlier elements.
+    let elements = match (&children, &selected) {
+        (Coordinates::Range(range), Some(column)) => {
+            Some(column.elements.slice(range.clone()).map_err(vortex_error)?)
+        }
+        (_, Some(column)) => Some(column.elements.clone()),
+        (_, None) => None,
+    };
+    let children = inputs.admit(children)?;
+    let next = visit.child(elements, element, children, visit.copy, Kind::Payload);
     Ok(Start::Child(
         next,
         Frame {
@@ -633,9 +644,7 @@ fn resume<'a, const RETAIN: bool>(
                 inputs.get(visit.rows).len(),
             );
             drop(valid);
-            if let RowOwner::Temporary(active) = active {
-                inputs.release(active);
-            }
+            inputs.release_child(active);
             drop(selected);
             drop(inner_execution);
             output.map(Start::Complete)
@@ -657,7 +666,7 @@ fn resume<'a, const RETAIN: bool>(
             );
             drop(valid);
             drop(offsets);
-            inputs.release(children);
+            inputs.release_child(children);
             drop(selected);
             drop(inner_execution);
             output.map(Start::Complete)
