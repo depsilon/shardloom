@@ -9,17 +9,28 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 
-def write_fixture(test, path, table, extension):
+def write_fixture(test, path, table, extension, *, row_group_size=3):
     if extension == "vortex":
         source = test.session.from_arrow(table)
         test.session.plan(test.native.Relation.scan("memory://breadth-fixture"),
             sources=[("memory://breadth-fixture", source)]).write(path, "write_vortex")
     elif extension == "parquet":
         import pyarrow.parquet as parquet
-        parquet.write_table(table, path, row_group_size=3, use_dictionary=True)
+        parquet.write_table(table, path, row_group_size=row_group_size, use_dictionary=True)
     else:
         with test.pa.OSFile(str(path), "wb") as stream, test.pa.ipc.new_file(stream, table.schema) as writer:
             writer.write_table(table, max_chunksize=3)
+
+
+def assert_source_fields(test, get, extension, table, expected):
+    """Check actual Vortex scan fields and compatibility readers' admitted projection."""
+    if extension == "vortex":
+        scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+        test.assertEqual(len(scans), 1)
+        test.assertCountEqual(scans[0]["projected_columns"], expected)
+    else:
+        test.assertEqual(get("native_source_demand_available_columns"), str(table.num_columns))
+        test.assertEqual(get("native_source_demand_projected_columns"), str(len(expected)))
 
 
 def public_source(path, extension, client):

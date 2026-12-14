@@ -5,9 +5,9 @@ use crate::{
     local_primitives::{
         logical_field_from_native_array,
         native_capacity::ReservedVec,
+        native_local_selection::LocalSelection,
         native_payload,
         native_relational_aggregate::Function,
-        native_relational_batch::row_indices,
         native_relational_expression::{keys, parent_validity},
         native_relational_records::{order, u64_type},
         native_relational_sort,
@@ -315,7 +315,13 @@ impl Layout {
         ordinal: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        self.record(array, None, ordinal, None, context)
+        self.record(
+            array,
+            None,
+            ordinal,
+            &LocalSelection::all(array.len()),
+            context,
+        )
     }
 
     pub(super) fn ordered_value_record(
@@ -335,24 +341,14 @@ impl Layout {
         )?;
         let value = logical_field_from_native_array(array, &self.columns[entry.column].source)?;
         let values = keys(&value, context)?;
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(array.len())?;
-        for offset in 0..selected
-            .as_ref()
-            .map_or(array.len(), |rows| rows.values.len())
-        {
-            if offset.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let row = selected.as_ref().map_or(offset, |rows| rows.values[offset]);
-            if !values.is_null(row)? {
-                rows.values.push(row);
-            }
-        }
-        if rows.values.is_empty() {
+        let rows = selected.retain(context, |position| {
+            let row = selected.get(position).expect("selected measure row");
+            Ok(!values.is_null(row)?)
+        })?;
+        if rows.is_empty() {
             return Ok(None);
         }
-        self.record(array, Some(kind), ordinal, Some(&rows.values), context)
+        self.record(array, Some(kind), ordinal, &rows, context)
             .map(Some)
     }
 
@@ -371,29 +367,18 @@ impl Layout {
                 .map(|index| self.columns[index].source.as_str()),
             context,
         )?;
-        let validity = if entry.skip_nulls {
-            Some(parent_validity(
+        let rows = if entry.skip_nulls {
+            let valid = parent_validity(
                 &logical_field_from_native_array(array, &self.columns[entry.column].source)?,
                 context,
-            )?)
+            )?;
+            selected.retain(context, |position| {
+                Ok(valid.value(selected.get(position).expect("selected collection row")))
+            })?
         } else {
-            None
+            selected
         };
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(array.len())?;
-        for offset in 0..selected
-            .as_ref()
-            .map_or(array.len(), |rows| rows.values.len())
-        {
-            if offset.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let row = selected.as_ref().map_or(offset, |rows| rows.values[offset]);
-            if validity.as_ref().is_none_or(|validity| validity.value(row)) {
-                rows.values.push(row);
-            }
-        }
-        if rows.values.is_empty() {
+        if rows.is_empty() {
             return Ok(None);
         }
         for key in &entry.keys {
@@ -402,8 +387,8 @@ impl Layout {
                     &logical_field_from_native_array(array, &self.columns[key.column].source)?,
                     context,
                 )?;
-                for &row in &rows.values {
-                    if row.is_multiple_of(1024) {
+                for (offset, row) in rows.iter().enumerate() {
+                    if offset.is_multiple_of(1024) {
                         context.check_cancelled()?;
                     }
                     if !validity.value(row) {
@@ -418,7 +403,7 @@ impl Layout {
             array,
             Some(self.values.len() + collection),
             ordinal,
-            Some(&rows.values),
+            &rows,
             context,
         )
         .map(Some)
@@ -429,16 +414,14 @@ impl Layout {
         array: &ArrayRef,
         kind: Option<usize>,
         ordinal: u64,
-        source_rows: Option<&[usize]>,
+        source_rows: &LocalSelection,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        // This same ordered selection controls payload and input ordinals.
-        // The complete base batch has no row map.
-        let rows = source_rows.map_or(array.len(), <[usize]>::len);
-        let indices = source_rows
-            .map(|positions| row_indices(positions, context))
-            .transpose()?;
-        let indices = indices.as_ref();
+        // The view and the ordinal column share the source selection.
+        // Materialized columns still get independent retained ownership.
+        let rows = source_rows.len();
+        let selected = source_rows.select(array, context)?;
+        let array = &selected;
         let collection = kind
             .and_then(|kind| kind.checked_sub(self.values.len()))
             .and_then(|index| self.collections.get(index));
@@ -463,8 +446,7 @@ impl Layout {
                                 if row.is_multiple_of(1024) {
                                     context.check_cancelled()?;
                                 }
-                                let source_row = source_rows.map_or(row, |rows| rows[row]);
-                                Ok(if valid.value(source_row) {
+                                Ok(if valid.value(row) {
                                     Value::Bool(true)
                                 } else {
                                     Value::Null
@@ -474,7 +456,7 @@ impl Layout {
                     } else {
                         native_payload::take_with_policy(
                             &source,
-                            indices,
+                            None,
                             &column.dtype,
                             if column.group || collection.is_some() {
                                 native_payload::CopyPolicy::ValidateValues
@@ -497,7 +479,7 @@ impl Layout {
                 Ok(0)
             } else {
                 ordinal
-                    .checked_add(source_rows.map_or(row, |rows| rows[row]) as u64)
+                    .checked_add(source_rows.get(row).expect("aggregate source position") as u64)
                     .ok_or_else(|| failed("aggregate input ordinal overflow"))
             }
         })?);
@@ -506,7 +488,7 @@ impl Layout {
             columns.values.push(if kind == Some(index) {
                 native_payload::take(
                     &logical_field_from_native_array(array, &self.columns[entry.column].source)?,
-                    indices,
+                    None,
                     &entry.dtype,
                     context,
                 )?
@@ -523,7 +505,7 @@ impl Layout {
                     .push(if kind == Some(self.values.len() + index) {
                         native_payload::take(
                             &logical_field_from_native_array(array, &column.source)?,
-                            indices,
+                            None,
                             &column.dtype,
                             context,
                         )?

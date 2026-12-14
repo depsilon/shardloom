@@ -180,6 +180,22 @@ drop a probe row.
    Vortex, Parquet and Arrow IPC. It puts invalid text exclusively in
    unselected casts and includes an unused wide field.
 
+   Aggregate `FILTER` uses the same [Boolean selection](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_filter.rs).
+   Every group keeps the identity assigned before filtering. A filtered
+   measure borrows that mapping through the selection. An empty measure
+   can therefore leave an existing group visible. Its count is zero and
+   its missing aggregate values stay NULL. The [spill records](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_records.rs)
+   keep the source ordinal, including when the value is absent in the
+   middle of a selected interval. A collection skips missing strings
+   before taking its ordering keys. A list retains its NULL elements.
+
+   [Group and window queries](../../python/tests/native_aggregate_filter_cases.py)
+   use the same input with two independent filters, tied and nullable
+   order keys, a group with no qualifying rows and an empty scalar
+   input. Each public surface checks values and types on Vortex,
+   Arrow IPC and Parquet against an independent reference. The group
+   reads six of eight columns. A frame also needs the row ID.
+
    In [set alignment](../../shardloom-vortex/src/local_primitive_prepared_relational.rs),
    `cast_batch` formerly built a U64 identity index before copying or casting
    any fields. At 8,192 rows the index payload alone was 64 KiB. The

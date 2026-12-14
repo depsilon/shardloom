@@ -124,7 +124,7 @@ fn ordinals(
     rows: usize,
     groups: usize,
     context: &NativeExecutionContext<'_>,
-) -> Result<GroupOrdinals> {
+) -> Result<GroupOrdinals<'static>> {
     let mut values = ReservedVec::new(context.memory())?;
     values.reserve(rows)?;
     values.values.extend((0..rows).map(|row| row % groups));

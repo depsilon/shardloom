@@ -229,6 +229,10 @@ fn ranked_demand_stable_rich_values_offsets_and_zero_prefix_reduce_actual_chunk_
                 input.columnar_data_read_bytes,
                 input.ranked_rank_read_bytes + input.ranked_payload_read_bytes
             );
+            assert_eq!(
+                input.columnar_selected_chunk_bytes_read,
+                input.columnar_data_read_bytes
+            );
             assert!(input.columnar_data_read_bytes < full_bytes);
             assert!(input.ranked_payload_groups <= input.ranked_selected_rows);
             if count == 0 {
@@ -256,6 +260,126 @@ fn ranked_demand_stable_rich_values_offsets_and_zero_prefix_reduce_actual_chunk_
                 .reclaim_optional_memory();
             assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
         }
+    }
+}
+
+#[test]
+fn ranked_demand_counts_actual_physical_groups_when_only_the_rank_is_covered() {
+    let fixture = ParquetFixture::new();
+    let plan = limit(
+        sorted(
+            fixture.scan(&[], None),
+            vec![key("n", true, NullOrder::Last)],
+        ),
+        0,
+        1,
+    );
+    let prepared = fixture.prepare(&plan);
+    let pool = prepared.session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let local = prepared.batch_sources[0].local.as_ref().unwrap();
+    let seed = local
+        .source
+        .realize_native_columns(&prepared.session, &[ColumnRef::new("n").unwrap()], &token)
+        .unwrap();
+    assert_eq!((seed.rows_decoded, seed.row_groups_read), (16, 4));
+
+    // Every ranking key comes from the earlier operation. The first payload
+    // must still decode one physical group. Reuse across both phases counts
+    // actual delivered field/row pairs and distinct covered regions.
+    for (groups, decoded, hits) in [(1, 4, 20), (0, 0, 28)] {
+        let output = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(
+            json_rows(&output),
+            vec![json!({"n":15,"other":115,"text":"row-15-λ"})]
+        );
+        let input = output.execution.input.as_ref().unwrap();
+        assert_eq!(input.ranked_sources, 1);
+        assert_eq!(
+            (input.ranked_rank_groups, input.ranked_payload_groups),
+            (0, groups)
+        );
+        assert_eq!(input.columnar_row_groups_read, groups);
+        assert_eq!(input.columnar_rows_decoded, decoded);
+        assert_eq!(input.columnar_native_coverage_regions, 4);
+        assert_eq!(input.columnar_native_coverage_field_rows, hits);
+        assert_eq!(input.columnar_files, 1);
+        assert_eq!(input.columnar_sources, 1);
+        assert_eq!(input.columnar_row_groups_total, 4);
+        assert_eq!(
+            input.columnar_selected_chunk_bytes_read,
+            input.columnar_data_read_bytes
+        );
+        assert_eq!(input.columnar_data_read_bytes == 0, groups == 0);
+        assert!(output.execution.native_io_certificate.is_certified());
+    }
+    drop(prepared);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn ranked_demand_distinguishes_overlapping_reads_with_equal_phase_counts() {
+    let fixture = ParquetFixture::new();
+    for descending in [false, true] {
+        let plan = limit(
+            sorted(
+                fixture.scan(&[], None),
+                vec![key("n", descending, NullOrder::Last)],
+            ),
+            0,
+            1,
+        );
+        let prepared = fixture.prepare(&plan);
+        let token = CancellationToken::default();
+        // Warm only the first group's sort key using the ordinary source prefix.
+        let prefix = prepare_relational_with_schema_in_session(policy(), &prepared.session, |p| {
+            let source = LocalColumnarSource::admit(
+                &fixture.path(),
+                "parquet",
+                &p.shared_memory_pool(),
+                &p.cancellation_token(),
+            )?;
+            p.register_local_source(
+                DatasetUri::new(fixture.path().display().to_string())?,
+                source,
+            )?;
+            Ok(limit(fixture.scan(&["n"], None), 0, 4))
+        })
+        .unwrap();
+        let first = prefix.collect_jsonl(&token).unwrap();
+        assert_eq!(
+            first
+                .execution
+                .input
+                .as_ref()
+                .unwrap()
+                .columnar_rows_decoded,
+            4
+        );
+        drop(first);
+        drop(prefix);
+        let output = prepared.collect_jsonl(&token).unwrap();
+        let input = output.execution.input.as_ref().unwrap();
+        assert_eq!(input.ranked_sources, 1);
+        assert_eq!(
+            (input.ranked_rank_groups, input.ranked_payload_groups),
+            (3, 1)
+        );
+        assert_eq!(
+            input.columnar_row_groups_read,
+            if descending { 3 } else { 4 }
+        );
+        assert_eq!(input.columnar_native_coverage_regions, 1);
+        assert_eq!(
+            input.columnar_native_coverage_field_rows,
+            if descending { 4 } else { 8 }
+        );
+        assert_eq!(input.columnar_rows_decoded, 16);
+        assert_eq!(
+            input.columnar_selected_chunk_bytes_read,
+            input.columnar_data_read_bytes
+        );
+        assert_eq!(json_rows(&output)[0]["n"], if descending { 15 } else { 0 });
     }
 }
 

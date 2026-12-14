@@ -5,11 +5,18 @@ use super::{
     Mask, NativeExecutionContext, NativeNumericOwner, ReservedVec, Result, failed, update_count,
     vortex_error,
 };
+use crate::local_primitives::native_local_selection::LocalSelection;
 
 /// Scalar aggregates share one group without allocating an ordinal per row.
-pub(super) enum GroupOrdinals {
+pub(super) enum GroupOrdinals<'a> {
     Scalar(usize),
     Grouped(ReservedVec<usize>),
+    // A measure borrows the batch's resolved groups for its entire domain.
+    // The very same ordered selection indexes the values and the group IDs.
+    Filtered {
+        source: &'a GroupOrdinals<'a>,
+        rows: LocalSelection,
+    },
 }
 
 /// A scalar mask adds its cardinality atomically. For sequential group or
@@ -35,11 +42,20 @@ impl CountRun {
     }
 }
 
-impl GroupOrdinals {
+impl GroupOrdinals<'_> {
+    pub(super) fn select(&self, rows: LocalSelection) -> GroupOrdinals<'_> {
+        if matches!(self, Self::Scalar(_)) {
+            GroupOrdinals::Scalar(rows.len())
+        } else {
+            GroupOrdinals::Filtered { source: self, rows }
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Scalar(rows) => *rows,
             Self::Grouped(groups) => groups.values.len(),
+            Self::Filtered { rows, .. } => rows.len(),
         }
     }
 
@@ -48,6 +64,9 @@ impl GroupOrdinals {
         match self {
             Self::Scalar(_) => 0,
             Self::Grouped(groups) => groups.values[row],
+            Self::Filtered { source, rows } => {
+                source.at(rows.get(row).expect("filtered group position"))
+            }
         }
     }
 
@@ -78,7 +97,7 @@ impl GroupOrdinals {
                 group,
                 CountRun {
                     weight: u64::try_from(weight).map_err(vortex_error)?,
-                    preserve_prefix: rows.is_some() || matches!(self, Self::Grouped(_)),
+                    preserve_prefix: rows.is_some() || !matches!(self, Self::Scalar(_)),
                 },
             )
         };

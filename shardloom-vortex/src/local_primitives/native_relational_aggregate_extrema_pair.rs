@@ -134,7 +134,7 @@ pub(super) fn admit_inputs(
     owner: &NativeNumericOwner,
     completed_policy: Option<shardloom_core::FloatPolicy>,
 ) -> Option<Pair> {
-    if !matches!(ordinals, GroupOrdinals::Grouped(_))
+    if matches!(ordinals, GroupOrdinals::Scalar(_))
         || owner.len() == 0
         || (!owner.is_integer() && completed_policy != Some(owner.float_policy()))
         || owner.len() != ordinals.len()

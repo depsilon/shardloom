@@ -14,7 +14,7 @@ use shardloom_exec::live_memory::MemoryLease;
 use vortex::{
     array::{
         ArrayRef, IntoArray as _, VortexSessionExecute as _,
-        arrays::{BoolArray, PrimitiveArray, StructArray, VarBinArray},
+        arrays::{PrimitiveArray, StructArray, VarBinArray},
         dtype::{DType, FieldNames, Nullability},
         memory::HostAllocatorRef,
         validity::Validity,
@@ -905,28 +905,8 @@ pub(crate) fn filter_bound_array(
     context: &mut vortex::array::ExecutionCtx,
     allocator: &vortex::array::memory::HostAllocatorRef,
 ) -> Result<ArrayRef> {
-    use vortex::array::arrays::bool::BoolArrayExt;
-    let predicate = array
-        .clone()
-        .apply_bound(filter)
-        .map_err(native_error)?
-        .execute::<BoolArray>(context)
-        .map_err(native_error)?;
-    if predicate.len() != array.len() || !predicate.as_ref().is_host() {
-        return Err(memory_error(
-            "native predicate must return one host Boolean per row",
-        ));
-    }
-    let valid = BoolArrayExt::validity(&predicate)
-        .execute_mask(predicate.len(), context)
-        .map_err(native_error)?;
-    let values = predicate.bit_buffer_view();
     let mask =
-        crate::native_mask::pack(array.len(), allocator, native_error, |start, end| {
-            let present = crate::native_mask::mask_bit_word(&valid, start, end);
-            Ok(present
-                & crate::native_mask::read_bit_word(values.inner(), values.offset(), start, end))
-        })?;
+        crate::native_mask::bound_predicate(array, filter, None, context, allocator, native_error)?;
     array.filter(mask).map_err(native_error)
 }
 

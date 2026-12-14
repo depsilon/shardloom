@@ -1598,191 +1598,11 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                             self.assertEqual(got, expected, (fmt, kind))
 
     def test_aggregate_filters_match_all_five_surfaces(self):
-        import shardloom as sl
-        from shardloom import functions as f
-        import pyarrow.parquet as parquet
-
-        native, session, pa = self.native, self.session, self.pa
-        client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
-        self.addCleanup(client.close)
-        values = [None, 1, 1, 3, 5, 8, None, 9, None, None, 0, 1]
-        texts = ["z", None, "東京", "", "a", "b", None, "b", None, None, "", ""]
-        local_order = [3, 2, 1, None, 1, 2, 0, 2, 0, 1, None, 0]
-        keep = [True, True, False, True, None, False, None, False, True, False, None, True]
-        other = [False, False, True, False, True, True, False, False, False, False, True, False]
-        rows = [{"id": i, "fund": "A" if i < 5 else "B" if i < 8 else "C" if i < 10 else "D",
-                 "value": values[i], "text": texts[i], "local_order": local_order[i],
-                 "keep": keep[i], "other": other[i], "unused": "not requested"}
-                for i in range(12)]
-        schema = pa.schema([pa.field("id", pa.uint64(), nullable=False),
-            pa.field("fund", pa.string(), nullable=False), pa.field("value", pa.uint64()),
-            pa.field("text", pa.string()), pa.field("local_order", pa.int32()),
-            pa.field("keep", pa.bool_()), pa.field("other", pa.bool_()),
-            pa.field("unused", pa.string(), nullable=False)])
-
-        def reference(selected, predicate):
-            chosen = [r for r in selected if r[predicate] is True]
-            nums = [Fraction(r["value"]) for r in chosen if r["value"] is not None]
-            if nums:
-                mean = sum(nums, Fraction(0)) / len(nums)
-                variance = float(sum(((n - mean) ** 2 for n in nums), Fraction(0)) / len(nums))
-                ordered = sorted(nums)
-                mid = Fraction(len(ordered) - 1, 2)
-                lo = mid.numerator // mid.denominator
-                median = float(ordered[lo] if lo == mid else (ordered[lo] + ordered[lo + 1]) / 2)
-                total = float(sum(set(nums), Fraction(0)))
-            else:
-                variance = median = total = None
-            ordered_rows = sorted(chosen, key=lambda r: (r["local_order"] is None,
-                -(r["local_order"] or 0), r["id"]))
-            observed_text = [r["text"] for r in ordered_rows if r["text"] is not None]
-            return {"n": len(chosen), "total": total, "variance": variance,
-                "median": median, "items": [r["value"] for r in ordered_rows] if chosen else None,
-                "joined": "|".join(observed_text) if observed_text else None}
-
-        def close(actual, expected):
-            self.assertEqual(actual.column_names, expected.column_names)
-            self.assertEqual(actual.schema, expected.schema)
-            self.assertEqual(actual.num_rows, expected.num_rows)
-            for got, wanted in zip(actual.to_pylist(), expected.to_pylist()):
-                self.assertEqual(got.keys(), wanted.keys())
-                for key in got:
-                    if key in {"total", "variance", "other_variance", "median", "other_median"} and got[key] is not None:
-                        self.assertAlmostEqual(got[key], wanted[key], delta=2e-12 * max(1.0, abs(wanted[key])))
-                    else:
-                        self.assertEqual(got[key], wanted[key], key)
-
-        with tempfile.TemporaryDirectory(prefix="shardloom-aggregate-filters-") as directory:
-            table = pa.Table.from_pylist(rows, schema=schema)
-            for fmt in ("vortex", "parquet"):
-                path = Path(directory) / f"input.{fmt}"
-                if fmt == "vortex":
-                    source = session.from_arrow(table)
-                    session.plan(native.Relation.scan("memory://aggregate-filters"),
-                        sources=[("memory://aggregate-filters", source)]).write(path, "write_vortex")
-                else:
-                    parquet.write_table(table, path, row_group_size=1)
-                read = sl.read_vortex if fmt == "vortex" else sl.read_parquet
-                measures = [
-                    f.count().filter(f.col("keep")).alias("n"),
-                    f.sum("value", distinct=True).filter(f.col("keep")).alias("total"),
-                    f.var_pop("value").filter(f.col("keep")).alias("variance"),
-                    f.var_pop("value").filter(f.col("other")).alias("other_variance"),
-                    f.median("value").filter(f.col("keep")).alias("median"),
-                    f.median("value").filter(f.col("other")).alias("other_median"),
-                    f.list("value", order_by=[("local_order", True, "last")]).filter(f.col("keep")).alias("items"),
-                    f.string_agg("text", "|", order_by=[("local_order", True, "last")]).filter(f.col("keep")).alias("joined"),
-                ]
-                frame = read(path, client=client).group_by("fund").agg(*measures).sort("fund")
-                typed_measures = [native.AggregateMeasure("count", None, "n", filter_column="keep"),
-                    native.AggregateMeasure("sum_distinct", "value", "total", filter_column="keep"),
-                    native.AggregateMeasure("var_pop", "value", "variance", filter_column="keep"),
-                    native.AggregateMeasure("var_pop", "value", "other_variance", filter_column="other"),
-                    native.AggregateMeasure("median", "value", "median", filter_column="keep"),
-                    native.AggregateMeasure("median", "value", "other_median", filter_column="other"),
-                    native.AggregateMeasure("list", "value", "items", filter_column="keep", order_by=[("local_order", True, "last")]),
-                    native.AggregateMeasure("string_agg", "text", "joined", separator="|", filter_column="keep", order_by=[("local_order", True, "last")])]
-                relation = native.Relation.scan(str(path)).aggregate(["fund"], typed_measures).sort([("fund", False, None)])
-                agg = "COUNT(*) FILTER (WHERE keep) AS n,SUM(DISTINCT value) FILTER (WHERE keep) AS total,VAR_POP(value) FILTER (WHERE keep) AS variance,VAR_POP(value) FILTER (WHERE other) AS other_variance,MEDIAN(value) FILTER (WHERE keep) AS median,MEDIAN(value) FILTER (WHERE other) AS other_median,LIST(value ORDER BY local_order DESC NULLS LAST) FILTER (WHERE keep) AS items,STRING_AGG(text, '|' ORDER BY local_order DESC NULLS LAST) FILTER (WHERE keep) AS joined"
-                sql = f"SELECT fund,{agg} FROM '{path}' GROUP BY fund ORDER BY fund"
-                expected_rows = [{"fund": fund, **reference([r for r in rows if r["fund"] == fund], "keep"),
-                    "other_variance": reference([r for r in rows if r["fund"] == fund], "other")["variance"],
-                    "other_median": reference([r for r in rows if r["fund"] == fund], "other")["median"]}
-                    for fund in ("A", "B", "C", "D")]
-                expected_schema = pa.schema([pa.field("fund", pa.string(), nullable=False),
-                    pa.field("n", pa.uint64(), nullable=False), pa.field("total", pa.float64()),
-                    pa.field("variance", pa.float64()), pa.field("other_variance", pa.float64()),
-                    pa.field("median", pa.float64()), pa.field("other_median", pa.float64()),
-                    pa.field("items", pa.list_(pa.field("item", pa.uint64(), nullable=True))),
-                    pa.field("joined", pa.string())])
-                expected_table = pa.Table.from_pylist(expected_rows, schema=expected_schema)
-                group_demand = {"native_source_demand_projected_columns": "6",
-                                "native_source_demand_available_columns": "8"} if fmt == "parquet" else None
-                for actual in self.all_surfaces(frame, relation, sql, group_demand):
-                    close(actual, expected_table)
-
-                # Typed descriptor construction is exercised independently from SQL parsing.
-                with self.assertRaises(ValueError):
-                    native.WindowExpression("row_number", "bad", filter_column="keep")
-
-                spec = sl.Window.partition_by("fund").order_by("id").rows_between(-1, 1)
-                window_frame = native.WindowFrame("rows", ("preceding", native.FrameOffset.number(
-                    native.Expression.literal(1))), ("following", native.FrameOffset.number(
-                    native.Expression.literal(1))))
-                window_exprs = [
-                    f.count().filter(f.col("keep")).over(spec).alias("n"),
-                    f.sum("value", distinct=True).filter(f.col("keep")).over(spec).alias("total"),
-                    f.var_pop("value").filter(f.col("keep")).over(spec).alias("variance"),
-                    f.var_pop("value").filter(f.col("other")).over(spec).alias("other_variance"),
-                    f.median("value").filter(f.col("keep")).over(spec).alias("median"),
-                    f.median("value").filter(f.col("other")).over(spec).alias("other_median"),
-                    f.list("value", order_by=[("local_order", True, "last")]).filter(f.col("keep")).over(spec).alias("items"),
-                    f.string_agg("text", "|", order_by=[("local_order", True, "last")]).filter(f.col("keep")).over(spec).alias("joined"),
-                ]
-                typed_windows = [
-                    native.WindowExpression("count_all", "n", filter_column="keep", partition_by=["fund"],
-                        order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("sum_distinct", "total", source_column="value", filter_column="keep",
-                        partition_by=["fund"], order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("var_pop", "variance", source_column="value", filter_column="keep",
-                        partition_by=["fund"], order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("var_pop", "other_variance", source_column="value", filter_column="other",
-                        partition_by=["fund"], order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("median", "median", source_column="value", filter_column="keep",
-                        partition_by=["fund"], order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("median", "other_median", source_column="value", filter_column="other",
-                        partition_by=["fund"], order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("list", "items", source_column="value", filter_column="keep",
-                        aggregate_order_by=[("local_order", True, "last")], partition_by=["fund"],
-                        order_by=[("id", False, None)], frame=window_frame),
-                    native.WindowExpression("string_agg", "joined", source_column="text", separator="|",
-                        filter_column="keep", aggregate_order_by=[("local_order", True, "last")],
-                        partition_by=["fund"], order_by=[("id", False, None)], frame=window_frame),
-                ]
-                window_relation = native.Relation.scan(str(path)).window(["id", "fund"], typed_windows).sort([("id", False, None)])
-                over = " OVER (PARTITION BY fund ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)"
-                window_sql = (f"SELECT id,fund,COUNT(*) FILTER (WHERE keep){over} AS n,"
-                    f"SUM(DISTINCT value) FILTER (WHERE keep){over} AS total,"
-                    f"VAR_POP(value) FILTER (WHERE keep){over} AS variance,"
-                    f"VAR_POP(value) FILTER (WHERE other){over} AS other_variance,"
-                    f"MEDIAN(value) FILTER (WHERE keep){over} AS median,"
-                    f"MEDIAN(value) FILTER (WHERE other){over} AS other_median,"
-                    f"LIST(value ORDER BY local_order DESC NULLS LAST) FILTER (WHERE keep){over} AS items,"
-                    f"STRING_AGG(text, '|' ORDER BY local_order DESC NULLS LAST) FILTER (WHERE keep){over} AS joined "
-                    f"FROM '{path}' ORDER BY id")
-                window_frame_api = read(path, client=client).select("id", "fund", *window_exprs).sort("id")
-                window_schema = pa.schema([pa.field("id", pa.uint64(), nullable=False),
-                    pa.field("fund", pa.string(), nullable=False), pa.field("n", pa.uint64(), nullable=False),
-                    pa.field("total", pa.float64()), pa.field("variance", pa.float64()),
-                    pa.field("other_variance", pa.float64()), pa.field("median", pa.float64()),
-                    pa.field("other_median", pa.float64()),
-                    pa.field("items", pa.list_(pa.field("item", pa.uint64(), nullable=True))),
-                    pa.field("joined", pa.string())])
-                expected_window = []
-                for row in rows:
-                    selected = [r for r in rows if r["fund"] == row["fund"] and abs(r["id"] - row["id"]) <= 1]
-                    a, b = reference(selected, "keep"), reference(selected, "other")
-                    expected_window.append({"id": row["id"], "fund": row["fund"], "n": a["n"],
-                        "total": a["total"], "variance": a["variance"], "other_variance": b["variance"],
-                        "median": a["median"], "other_median": b["median"], "items": a["items"],
-                        "joined": a["joined"]})
-                expected_window_table = pa.Table.from_pylist(expected_window, schema=window_schema)
-                window_demand = {"native_source_demand_projected_columns": "7",
-                                 "native_source_demand_available_columns": "8"} if fmt == "parquet" else None
-                for actual in self.all_surfaces(window_frame_api, window_relation, window_sql, window_demand):
-                    close(actual, expected_window_table)
-
-                empty_frame = read(path, client=client).filter(sl.col("id") < 0).agg(
-                    n=f.count().filter(f.col("keep")),
-                    items=f.list("value").filter(f.col("keep")))
-                empty_relation = native.Relation.scan(str(path)).filter(
-                    native.Expression.column("id") < native.Expression.literal(0)).aggregate([], [
-                        native.AggregateMeasure("count", None, "n", filter_column="keep"),
-                        native.AggregateMeasure("list", "value", "items", filter_column="keep")])
-                empty_sql = f"SELECT COUNT(*) FILTER (WHERE keep) AS n,LIST(value) FILTER (WHERE keep) AS items FROM '{path}' WHERE id < 0"
-                for actual in self.all_surfaces(empty_frame, empty_relation, empty_sql):
-                    self.assertEqual(actual.column_names, ["n", "items"])
-                    self.assertEqual(actual.to_pylist(), [{"n": 0, "items": None}])
+        if __package__:
+            from .native_aggregate_filter_cases import check_aggregate_filters
+        else:
+            from native_aggregate_filter_cases import check_aggregate_filters
+        check_aggregate_filters(self)
 
     def test_statistical_reductions_match_exact_reference_on_all_five_surfaces(self):
         import shardloom as sl
@@ -3087,6 +2907,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         else:
             from native_metadata_count_cases import check_mapped_sources
         check_mapped_sources(self)
+
+    def test_staged_parquet_keys_and_payload_survive_different_batch_boundaries(self):
+        if __package__:
+            from .native_adaptive_resource_cases import check_staged_keys
+        else:
+            from native_adaptive_resource_cases import check_staged_keys
+        check_staged_keys(self)
 
     def test_reader_projection_rebinds_hidden_predicates_across_nine_inputs_and_five_surfaces(self):
         if __package__:

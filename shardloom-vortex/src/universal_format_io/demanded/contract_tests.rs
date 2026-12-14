@@ -3,7 +3,6 @@ use crate::resident_session::ResidentVortexSession;
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::arrow::ArrowWriter;
-use parquet::arrow::arrow_reader::{RowSelection, RowSelector};
 use parquet::file::properties::WriterProperties;
 use shardloom_core::{
     ColumnRef, FloatPolicy,
@@ -311,6 +310,12 @@ fn check_pruned_reads(
         .collect::<Vec<_>>();
     assert_eq!(observed, chunks);
     assert_eq!(report.row_groups_pruned, 1);
+    // Two groups require at least two key windows and one payload window each.
+    assert!(report.adaptive_decode.completed_windows >= 6, "{report:?}");
+    assert_eq!(
+        report.adaptive_decode.maximum_units,
+        batch_work::MAX_ROWS as u64
+    );
     assert_eq!(report.key_filter_rows_decoded, key_rows);
     assert_eq!(report.key_filter_rows_selected, selected);
     assert_eq!(report.payload_rows_decoded, selected);
@@ -321,107 +326,164 @@ fn check_pruned_reads(
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
-fn sparse_selection_preserves_chrysalis_integrity_and_zero_survivors() {
-    let fixture = ParquetFixture::new("sparse-chrysalis", 1024, 512);
-    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+fn staged_keys_used_only_by_runtime_filters_need_no_output_gather() {
+    use crate::local_primitives::native_relational_observation;
+    let fixture = ParquetFixture::new("predicate-only", 8195, 8195);
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();
     let token = CancellationToken::default();
-
     session
         .with_native_execution_context(&token, |ctx| {
             let source = LocalColumnarSource::admit(&fixture.path, "parquet", &memory, &token)?;
             let demand = SourceDemand {
-                projection: ProjectionRequest::Columns(vec![
-                    ColumnRef::new("k")?,
-                    ColumnRef::new("v")?,
-                ]),
+                projection: ProjectionRequest::Columns(vec![ColumnRef::new("v")?]),
                 ..SourceDemand::default()
             };
             let prepared = source.prepare(&demand, &session, &token)?;
-            let mut reader = prepared.open(ctx)?;
-            // Manually inspect open_decoder_with_selection on sparse selection and empty selection:
-            reader.input = Some((
-                0,
-                ctx.local_source_reader(
-                    Arc::clone(&prepared.source.files[0].identity),
-                    Arc::clone(&reader.metrics),
-                )?,
-            ));
-            let group0 = prepared.row_groups[0];
-            reader.coverage = coverage::ReaderCoverage::begin_with_selection(
-                &prepared,
-                group0,
-                u64::MAX,
-                true,
-                Some(2),
-                ctx,
-            );
-            let sel = RowSelection::from(vec![
-                RowSelector::skip(10),
-                RowSelector::select(1),
-                RowSelector::skip(500),
-                RowSelector::select(1),
-            ]);
-            reader.open_decoder_with_selection(
-                group0,
-                &prepared.projection,
-                Some((sel, 2)),
-                ctx,
-            )?;
-            reader.next_group = 1;
-            reader.end_group = 1;
-            let mut keys = Vec::new();
+            let rows = [1_i64, 32, 4096, 8191, 8194];
+            let predicate = PredicateExpr::InList {
+                column: ColumnRef::new("k")?,
+                values: rows.map(shardloom_core::StatValue::Int64).to_vec(),
+                negated: false,
+            };
+            let mut reader =
+                prepared.open_row_group_range(0..1, Some(predicate), false, true, ctx)?;
+            let work = native_relational_observation::Session::start();
+            let mut seen = Vec::new();
             let mut exec = ctx.native_session().create_execution_ctx();
             while let Some(batch) = reader.next_native(&session, ctx)? {
-                let arr = batch.batch_array(ctx)?;
-                let col_k = crate::local_primitives::logical_field_from_native_array(arr, "k")?;
-                for i in 0..arr.len() {
-                    keys.push(
-                        col_k
+                let array = batch.batch_array(ctx)?;
+                assert_eq!(array.dtype().as_struct_fields().names().len(), 1);
+                let values = crate::local_primitives::logical_field_from_native_array(array, "v")?;
+                for i in 0..array.len() {
+                    seen.push(
+                        values
                             .execute_scalar(i, &mut exec)
                             .unwrap()
-                            .as_primitive()
-                            .as_::<i64>()
-                            .unwrap(),
+                            .as_utf8()
+                            .value()
+                            .unwrap()
+                            .as_str()
+                            .to_owned(),
                     );
                 }
             }
-            assert_eq!(keys, vec![10, 511]);
-            // Sparse read MUST NOT have published any Chrysalis coverage fragments!
-            let rpt = reader.report()?;
-            assert_eq!(rpt.native_coverage_field_rows, 0);
-            assert_eq!(rpt.native_coverage_retained_bytes, 0);
+            let work = work.finish();
+            assert_eq!(
+                seen,
+                rows.map(|row| format!("row-{row:06}-{}", "x".repeat(32)))
+            );
+            let report = reader.report()?;
+            assert_eq!(report.key_filter_rows_decoded, 8195);
+            assert_eq!(report.payload_rows_decoded, 5);
+            assert_eq!(work.take_index_bytes, 0);
             Ok(())
         })
         .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
 
-    // Unfiltered subsequent read STILL decodes full 1024 rows cleanly without poisoned fragments!
+#[test]
+fn sparse_selection_preserves_chrysalis_integrity_and_zero_survivors() {
+    // The second group's min/max spans both needles. Only evaluating its keys
+    // can prove the payload unnecessary.
+    const GROUP: usize = 4096;
+    let fixture = ParquetFixture::with_keys("sparse-chrysalis", GROUP * 2, GROUP, |i| {
+        if i < GROUP {
+            i64::try_from(i).unwrap()
+        } else if i.is_multiple_of(2) {
+            0
+        } else {
+            5000
+        }
+    });
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let source = LocalColumnarSource::admit(&fixture.path, "parquet", &memory, &token).unwrap();
+    let demand = SourceDemand {
+        projection: ProjectionRequest::Columns(vec![
+            ColumnRef::new("k").unwrap(),
+            ColumnRef::new("v").unwrap(),
+        ]),
+        ..SourceDemand::default()
+    };
+    let prepared = source.prepare(&demand, &session, &token).unwrap();
+    let selected = [10_i64, 4095];
     session
         .with_native_execution_context(&token, |ctx| {
-            let source = LocalColumnarSource::admit(&fixture.path, "parquet", &memory, &token)?;
-            let demand = SourceDemand {
-                projection: ProjectionRequest::Columns(vec![
-                    ColumnRef::new("k")?,
-                    ColumnRef::new("v")?,
-                ]),
-                ..SourceDemand::default()
+            let predicate = PredicateExpr::InList {
+                column: ColumnRef::new("k")?,
+                values: selected.map(shardloom_core::StatValue::Int64).to_vec(),
+                negated: false,
             };
-            let prepared = source.prepare(&demand, &session, &token)?;
-            let mut reader = prepared.open(ctx)?;
-            let mut count = 0_u64;
-            while let Some(batch) = reader.next_native(&session, ctx)? {
-                count += batch.row_count() as u64;
+            let mut reader = prepared.open_with_filters(
+                Some((predicate, true)),
+                None,
+                false,
+                Arc::from([]),
+                false,
+                ctx,
+            )?;
+            let mut exec = ctx.native_session().create_execution_ctx();
+            let mut keys = Vec::new();
+            while let Some((batch, selection, satisfaction)) =
+                reader.next_native_with_selection(&session, ctx)?
+            {
+                assert!(satisfaction.mandatory_predicate_satisfied);
+                let BatchRowSelection::Sparse { ranges, .. } = selection else {
+                    panic!("expected original sparse positions")
+                };
+                let arr = batch.batch_array(ctx)?;
+                let key = crate::local_primitives::logical_field_from_native_array(arr, "k")?;
+                let indices = ranges.iter().cloned().flatten().collect::<Vec<_>>();
+                assert_eq!(indices.len(), arr.len());
+                for (i, position) in indices.into_iter().enumerate() {
+                    let k = key
+                        .execute_scalar(i, &mut exec)
+                        .unwrap()
+                        .as_primitive()
+                        .as_::<i64>()
+                        .unwrap();
+                    assert_eq!(position, u64::try_from(k).unwrap());
+                    keys.push(k);
+                }
             }
-            let rpt = reader.report()?;
-            assert_eq!(count, 1024);
-            assert_eq!(rpt.rows_decoded, 1024);
-            assert_eq!(rpt.native_coverage_field_rows, 0);
+            assert_eq!(keys, selected);
+            let report = reader.report()?;
+            assert_eq!(report.key_filter_rows_decoded, 8192);
+            assert_eq!(report.key_filter_rows_selected, 2);
+            assert_eq!(report.payload_rows_decoded, 2);
+            assert_eq!(report.payload_columns_skipped_row_groups, 1);
+            assert_eq!(report.row_groups_read, 2);
+            assert_eq!(report.native_coverage_field_rows, 0);
+            assert_eq!(report.native_coverage_retained_bytes, 0);
+            assert!(report.adaptive_decode.completed_windows >= 3);
             Ok(())
         })
         .unwrap();
-
-    drop(session);
+    // A filtered read cannot publish a complete fragment. Only a subsequent
+    // complete read can certify this generation for another operation.
+    for expected_decode in [8192, 0] {
+        session
+            .with_native_execution_context(&token, |ctx| {
+                let mut reader = prepared.open(ctx)?;
+                let mut count = 0;
+                while let Some(batch) = reader.next_native(&session, ctx)? {
+                    count += batch.row_count();
+                }
+                let rpt = reader.report()?;
+                assert_eq!(count, GROUP * 2);
+                assert_eq!(rpt.rows_decoded, expected_decode);
+                assert_eq!(rpt.native_coverage_field_rows, (8192 - expected_decode) * 2);
+                Ok(())
+            })
+            .unwrap();
+    }
+    drop((prepared, source, session));
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 

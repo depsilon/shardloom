@@ -63,6 +63,45 @@ impl RankedConsumer for Hook<'_> {
 }
 
 #[test]
+fn ranked_demand_empty_selection_reuses_rank_metadata_under_full_pressure() {
+    let fixture = fixture(0, 397, 7);
+    let plan = limit(
+        sorted(
+            fixture.scan(&[], None),
+            vec![key("id", false, NullOrder::Last)],
+        ),
+        0,
+        2,
+    );
+    let prepared = fixture.prepare(&plan);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let token = CancellationToken::default();
+    let mut hook = Hook {
+        fixture: &fixture,
+        failure: "pressure",
+        token: token.clone(),
+        positions: vec![],
+        pressure: None,
+        retained: None,
+        rank_calls: 0,
+        payload_calls: 0,
+    };
+    prepared
+        .session
+        .with_native_execution_context(&token, |context| {
+            let input = Execution::new(&prepared, None)?;
+            assert!(input.run_ranked(0, &["id".into()], 2, context, &mut hook)?);
+            drop(hook.pressure.take().unwrap());
+            Ok(())
+        })
+        .unwrap();
+    assert!(hook.rank_calls > 0);
+    assert_eq!(hook.payload_calls, 0);
+    drop(hook);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
 fn ranked_demand_phase_failures_reject_completion_release_credits_and_allow_fresh_retry() {
     for failure in [
         "generation",

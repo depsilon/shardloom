@@ -340,6 +340,63 @@ formats and five user surfaces. Vortex records the pushed predicate
 separately from the returned columns. A count of projected roots describes
 decoder demand. Physical byte savings depend on the file layout and provider.
 
+### Carrying key selections into the Parquet payload
+
+[One selected-chunk reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)
+opens ordinary groups, filter keys and surviving payload under the same
+allocation checks and adaptive decoder. The key and payload estimates
+keep independent width histories. Both contribute completed windows to
+the read report. The group count still describes physical groups.
+
+The [predicate provider](../../shardloom-vortex/src/native_mask.rs)
+checks length, host storage and validity for retained inputs and filter
+keys. A valid Boolean column can keep its existing bits and their grant.
+A second predicate can intersect the first decision while packing the
+result. The [key stage](../../shardloom-vortex/src/universal_format_io/demanded/early_filter.rs)
+then applies the existing exact or conservative probe evidence. A key
+which only the runtime predicate needs can leave after evaluation.
+Original positions survive disjoint selections.
+
+When payload and key batches split at different rows, the
+[staged reader](../../shardloom-vortex/src/universal_format_io/demanded/early_filter_keys.rs)
+uses the same retained Vortex fragments as
+[column coverage](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs).
+It advances only after the complete composition has credit. Only a
+complete unfiltered read may begin a new coverage entry.
+
+[Reader tests](../../shardloom-vortex/src/universal_format_io/demanded/contract_tests.rs)
+check a pruned middle group, ranges across decoder windows, and a group
+whose keys exclude the entire payload. A later complete read and a warm
+read prove when coverage becomes available. The
+[public matrix](../../python/tests/native_adaptive_resource_cases.py)
+checks nullable keys and payloads on all five surfaces.
+
+### Accounting for rank keys and winning payload together
+
+A bounded sort can inspect one projection to choose positions and reopen
+the same generation for the winning groups. The
+[ranked source](../../shardloom-vortex/src/universal_format_io/demanded/ranked.rs)
+binds the two projections' physical roots once per file. It considers the
+largest possible payload groups, including key rereads, before admission.
+The full input remains available if ranking cannot prove a read saving.
+
+When the key reader closes, the [same source owner](../../shardloom-vortex/src/local_primitive_relational_batch_ranked.rs)
+compacts its group list to the strictly increasing winners and restores
+the complete projection in the original grant. It still validates all
+ranking inputs before any payload, and every decoded row in a winning
+group. A zero-winner selection completes without another metadata grant.
+
+The input report adds the compressed chunks and field rows delivered in
+both phases. A physical group read twice counts once in the source total.
+The same rule applies to a region served from earlier completed coverage.
+The [coverage tests](../../shardloom-vortex/src/local_primitive_relational_source_demand_ranked_tests.rs)
+give both queries three physical key groups and one payload group. A
+winner from the covered key group requires a fourth physical group.
+A winner from a group already read leaves the count at three. The
+[public checks](../../python/tests/test_native_ranked_demand_binding.py)
+also reconcile each phase's data bytes with the selected chunks on
+all five interfaces.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests

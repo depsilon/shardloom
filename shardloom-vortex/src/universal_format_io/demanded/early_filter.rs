@@ -6,10 +6,17 @@
 //! survivors use `RowSelection` on infallible payload-only columns and compose
 //! filtered native keys with surviving payload batches under ordinary credit.
 
+#[path = "early_filter_keys.rs"]
+mod keys;
+use keys::KeyBatch;
+pub(super) use keys::StagedKeyStream;
+
 use super::{
-    ArrowReaderMetadata, ColumnarReader, NativeExecutionContext, PreparedColumnarSource,
-    ResidentMemorySource, ResidentVortexSession, Result, SourceFilterSatisfaction, SourceGroup,
-    batch_work, chunks, failed, predicate_columns, source::PhysicalParquetFile,
+    ColumnarReader, NativeExecutionContext, PreparedColumnarSource, ResidentMemorySource,
+    ResidentVortexSession, Result, SourceFilterSatisfaction, SourceGroup, failed,
+    parquet_decoder::{Decoder, Read},
+    predicate_columns,
+    source::PhysicalParquetFile,
 };
 use crate::{
     local_primitives::{
@@ -22,30 +29,18 @@ use crate::{
     vortex_ingest::arrow_ownership::ArrowOwnershipPolicy,
 };
 use arrow_schema::DataType;
-use parquet::{
-    arrow::{ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder},
-    file::metadata::RowGroupMetaData,
-};
 use shardloom_core::{FloatPolicy, PredicateExpr};
-use std::{
-    collections::{BTreeSet, VecDeque},
-    ops::{BitAnd as _, Range},
-};
+use std::{collections::BTreeSet, ops::Range};
 use vortex::{
     array::{
-        ArrayRef, IntoArray as _, VortexSessionExecute as _,
-        arrays::{
-            BoolArray, ChunkedArray, ConstantArray, Struct, bool::BoolArrayExt as _,
-            struct_::StructArrayExt as _,
-        },
+        ArrayRef, VortexSessionExecute as _,
+        arrays::{Struct, struct_::StructArrayExt as _},
         dtype::{DType, Nullability, PType},
-        scalar::Scalar,
     },
     mask::{AllOr, Mask},
 };
 
-#[derive(Clone)]
-pub(super) enum ColumnSlot {
+enum ColumnSlot {
     Key(usize),
     Payload(usize),
     PartitionValue(Option<String>),
@@ -53,27 +48,19 @@ pub(super) enum ColumnSlot {
 }
 
 pub(super) struct EarlyFilterPlan {
-    pub(super) key_indices: Vec<usize>,
-    pub(super) payload_indices: Vec<usize>,
-    key_count: usize,
+    key_indices: Vec<usize>,
+    payload_indices: Vec<usize>,
+    retained_keys: Vec<usize>,
     slots: Vec<ColumnSlot>,
     projected_names: Vec<String>,
     mandatory_predicate_evaluated: bool,
 }
 
-pub(super) struct StagedKeyStream {
-    chunks: VecDeque<(usize, Vec<ArrayRef>)>,
-    offset: usize,
-    key_count: usize,
-    slots: Vec<ColumnSlot>,
-    projected_names: Vec<String>,
-    pub(super) filter_satisfaction: SourceFilterSatisfaction,
-}
-
 pub(super) struct Stage1Result {
+    pub(super) payload_indices: Vec<usize>,
     pub(super) survivors: u64,
     pub(super) surviving_ranges: super::GroupRanges,
-    pub(super) staged: Option<StagedKeyStream>,
+    pub(super) staged: StagedKeyStream,
 }
 
 fn is_infallible_arrow_key(field: &arrow_schema::Field) -> bool {
@@ -284,14 +271,20 @@ pub(super) fn plan(
     if key_indices.is_empty() || payload_indices.is_empty() {
         return None;
     }
+    // Runtime predicates can use a key which no consumer returns.
+    let mut retained_keys = Vec::with_capacity(key_name_set.len());
     let slots = raw_slots
         .into_iter()
         .map(|slot| match slot {
-            RawSlot::KeyPhys(phys_idx) => ColumnSlot::Key(
-                key_indices
-                    .binary_search(&phys_idx)
-                    .expect("key phys_idx must exist"),
-            ),
+            RawSlot::KeyPhys(phys_idx) => {
+                let position = retained_keys.len();
+                retained_keys.push(
+                    key_indices
+                        .binary_search(&phys_idx)
+                        .expect("key phys_idx must exist"),
+                );
+                ColumnSlot::Key(position)
+            }
             RawSlot::PayloadPhys(phys_idx) => ColumnSlot::Payload(
                 payload_indices
                     .binary_search(&phys_idx)
@@ -301,7 +294,6 @@ pub(super) fn plan(
             RawSlot::MissingNull(dtype) => ColumnSlot::MissingNull(dtype),
         })
         .collect();
-    let key_count = key_indices.len();
     let mandatory_predicate_evaluated = mandatory_predicate.is_some_and(|(pred, complete)| {
         let mut referenced = BTreeSet::new();
         predicate_columns(pred, &mut referenced);
@@ -319,58 +311,50 @@ pub(super) fn plan(
     Some(EarlyFilterPlan {
         key_indices,
         payload_indices,
-        key_count,
+        retained_keys,
         slots,
         projected_names,
         mandatory_predicate_evaluated,
     })
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn bind_filter(
+    predicate: Option<&PredicateExpr>,
+    dtype: &DType,
+) -> Result<Option<vortex::expr::BoundExpression>> {
+    predicate
+        .map(|p| {
+            predicate_to_vortex_expr(p, dtype, VortexQueryPrimitiveKind::FilterAndProject)?
+                .bind(dtype)
+                .and_then(|bound| bound.optimize_recursive())
+                .map_err(failed)
+        })
+        .transpose()
+}
+
 pub(super) fn run_stage1(
-    reader: &ColumnarReader,
-    plan: &EarlyFilterPlan,
+    reader: &mut ColumnarReader,
+    plan: EarlyFilterPlan,
     source_group: SourceGroup,
-    group_meta: &RowGroupMetaData,
-    metadata: &ArrowReaderMetadata,
-    selected_chunk_bytes_read: &mut u64,
     session: &ResidentVortexSession,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Stage1Result> {
-    let input = &reader
-        .input
-        .as_ref()
-        .ok_or_else(|| failed("selected file reader is absent during Stage 1 filter"))?
-        .1;
-    let key_mask =
-        ProjectionMask::roots(metadata.parquet_schema(), plan.key_indices.iter().copied());
-    let key_workspace = batch_work::parquet_workspace(group_meta, &key_mask)?;
-    let _key_credit = context.memory().reserve(key_workspace)?;
-    let key_chunks = chunks::SelectedChunks::read(input, group_meta, &key_mask, context.memory())?;
-    *selected_chunk_bytes_read = selected_chunk_bytes_read
-        .checked_add(key_chunks.total_bytes())
-        .ok_or_else(|| failed("selected chunk bytes overflow"))?;
+    let mut key_reader =
+        Decoder::open(reader, source_group, Read::Keys(&plan.key_indices), context)?;
 
-    let key_reader =
-        ParquetRecordBatchReaderBuilder::new_with_metadata(key_chunks, metadata.clone())
-            .with_projection(key_mask)
-            .with_row_groups(vec![source_group.index])
-            .with_batch_size(batch_work::MAX_ROWS)
-            .build()
-            .map_err(failed)?;
-
-    let mut bound_mandatory = None;
-    let mut bound_runtime = None;
+    let mut predicates = None;
+    let allocator = session.native_allocator();
     let mut exec_ctx = context.native_session().create_execution_ctx();
-    let mut survivors: u64 = 0;
-    let mut batch_first: usize = 0;
+    let mut survivors = 0_u64;
     let mut surviving_ranges = ReservedVec::<Range<usize>>::new(context.memory())?;
-    let mut key_chunks_deque: VecDeque<(usize, Vec<ArrayRef>)> = VecDeque::new();
+    let mut retained = ReservedVec::new(context.memory())?;
     let mut all_filters_satisfied = true;
 
-    for maybe_batch in key_reader {
-        context.check_cancelled()?;
-        let key_batch = maybe_batch.map_err(failed)?;
+    while let Some((key_batch, first_row, _)) = key_reader.next(&mut reader.key_sizing, context)? {
+        let batch_first = first_row
+            .checked_sub(source_group.first_row)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| failed("invalid stage 1 source coordinate"))?;
         let n = key_batch.num_rows();
         if n == 0 {
             continue;
@@ -382,296 +366,155 @@ pub(super) fn run_stage1(
             ArrowOwnershipPolicy::ControlledParquet,
         )?;
         let key_array = key_source.batch_array(context)?;
-        let key_struct = key_array
-            .as_opt::<Struct>()
-            .ok_or_else(|| failed("Stage 1 key batch is not a native struct array"))?;
 
-        if let Some((predicate, _)) = &reader.mandatory_predicate
-            && bound_mandatory.is_none()
-        {
-            let expr = predicate_to_vortex_expr(
-                predicate,
-                key_array.dtype(),
-                VortexQueryPrimitiveKind::FilterAndProject,
-            )?;
-            let bound = expr
-                .bind(key_array.dtype())
-                .and_then(|bound| bound.optimize_recursive())
-                .map_err(failed)?;
-            bound_mandatory = Some(bound);
+        // Bind every obligation before deciding whether the first mask
+        // already disproves the entire batch.
+        let bound = match &predicates {
+            Some(bound) => bound,
+            None => predicates.insert([
+                bind_filter(
+                    reader.mandatory_predicate.as_ref().map(|(p, _)| p),
+                    key_array.dtype(),
+                )?,
+                bind_filter(reader.runtime_predicate.as_ref(), key_array.dtype())?,
+            ]),
+        };
+        let mut pred_mask: Option<Mask> = None;
+        for filter in bound.iter().flatten() {
+            if pred_mask.as_ref().is_some_and(Mask::all_false) {
+                break;
+            }
+            pred_mask = Some(crate::native_mask::bound_predicate(
+                key_array,
+                filter,
+                pred_mask.as_ref(),
+                &mut exec_ctx,
+                &allocator,
+                failed,
+            )?);
         }
-        if let Some(predicate) = &reader.runtime_predicate
-            && bound_runtime.is_none()
-        {
-            let expr = predicate_to_vortex_expr(
-                predicate,
-                key_array.dtype(),
-                VortexQueryPrimitiveKind::FilterAndProject,
-            )?;
-            let bound = expr
-                .bind(key_array.dtype())
-                .and_then(|bound| bound.optimize_recursive())
-                .map_err(failed)?;
-            bound_runtime = Some(bound);
-        }
-        let mandatory_mask: Option<Mask> = if let Some(bound) = &bound_mandatory {
-            let evaluated = key_array
-                .clone()
-                .apply_bound(bound)
-                .map_err(failed)?
-                .execute::<BoolArray>(&mut exec_ctx)
-                .map_err(failed)?;
-            Some(evaluated.to_mask_fill_null_false(&mut exec_ctx))
-        } else {
-            None
-        };
-        let runtime_mask: Option<Mask> = if mandatory_mask.as_ref().is_some_and(Mask::all_false) {
-            None
-        } else if let Some(bound) = &bound_runtime {
-            let evaluated = key_array
-                .clone()
-                .apply_bound(bound)
-                .map_err(failed)?
-                .execute::<BoolArray>(&mut exec_ctx)
-                .map_err(failed)?;
-            Some(evaluated.to_mask_fill_null_false(&mut exec_ctx))
-        } else {
-            None
-        };
-        let pred_mask: Option<Mask> = match (mandatory_mask, runtime_mask) {
-            (Some(a), Some(b)) => Some(a.bitand(&b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        };
 
         let selection = apply_bloom_mask(key_array, &reader.probe_filters, pred_mask, context)?;
         all_filters_satisfied &= matches!(selection, ProbeSelection::Complete(_));
         let selected = selection.into_mask();
-        let end = batch_first
-            .checked_add(n)
-            .ok_or_else(|| failed("Stage 1 batch row offset overflow"))?;
+        let count = selected.true_count();
         if selected.len() != n {
             return Err(failed("Stage 1 selection changed the key batch extent"));
         }
-        let count = selected.true_count();
         if count != 0 {
+            let columns = retain_keys(
+                key_array,
+                &selected,
+                &plan.retained_keys,
+                batch_first,
+                &mut surviving_ranges,
+                context,
+            )?;
+            let metadata_bytes = if columns.values.is_empty() {
+                0
+            } else {
+                key_source.columnar_metadata_bytes()
+            };
+            retained.push(KeyBatch {
+                rows: count,
+                columns,
+                metadata_bytes,
+            })?;
             survivors = survivors
                 .checked_add(count as u64)
                 .ok_or_else(|| failed("Stage 1 survivor count overflow"))?;
-            let mut filtered_cols = Vec::with_capacity(plan.key_count);
-            let mut append = |range: Range<usize>| -> Result<()> {
-                if let Some(last) = surviving_ranges.values.last_mut()
-                    && last.end == range.start
-                {
-                    last.end = range.end;
-                } else {
-                    surviving_ranges.push(range)?;
-                }
-                Ok(())
-            };
-            // Record original row-group offsets even across key batches.
-            // Only a disjoint mask needs a gather, built directly from bits.
-            if let AllOr::Some(bits) = selected.bit_buffer() {
-                let mut contiguous = None;
-                for (index, (start, stop)) in bits.set_slices().enumerate() {
-                    if index.is_multiple_of(1024) {
-                        context.check_cancelled()?;
-                    }
-                    append(batch_first + start..batch_first + stop)?;
-                    if stop - start == count {
-                        contiguous = Some(start..stop);
-                    }
-                }
-                if let Some(range) = contiguous {
-                    for k in 0..plan.key_count {
-                        filtered_cols.push(
-                            key_struct
-                                .unmasked_field(k)
-                                .slice(range.clone())
-                                .map_err(failed)?,
-                        );
-                    }
-                } else {
-                    let mut positions = bits.set_indices();
-                    let indices = index_array(count, false, context, |row| {
-                        if row.is_multiple_of(1024) {
-                            context.check_cancelled()?;
-                        }
-                        positions
-                            .next()
-                            .map(Some)
-                            .ok_or_else(|| failed("Stage 1 mask ended early"))
-                    })?;
-                    for k in 0..plan.key_count {
-                        let col = key_struct.unmasked_field(k);
-                        filtered_cols.push(take_column(col, &indices, col.dtype(), context)?);
-                    }
-                }
-            } else {
-                append(batch_first..end)?;
-                for k in 0..plan.key_count {
-                    filtered_cols.push(key_struct.unmasked_field(k).clone());
-                }
-            }
-            key_chunks_deque.push_back((count, filtered_cols));
         }
-        batch_first = end;
-        drop(key_source);
     }
-
-    if batch_first as u64 != source_group.rows {
-        return Err(failed(
-            "Stage 1 key decoder did not complete its admitted row group extent",
-        ));
-    }
-
-    let staged = (survivors > 0).then(|| StagedKeyStream {
-        chunks: key_chunks_deque,
-        offset: 0,
-        key_count: plan.key_count,
-        slots: plan.slots.clone(),
-        projected_names: plan.projected_names.clone(),
-        filter_satisfaction: SourceFilterSatisfaction {
+    let staged = StagedKeyStream::new(
+        retained,
+        plan.slots,
+        plan.projected_names,
+        SourceFilterSatisfaction {
             mandatory_predicate_satisfied: plan.mandatory_predicate_evaluated,
             probe_filters_satisfied: all_filters_satisfied,
         },
-    });
+    );
 
     let (ranges, lease) = surviving_ranges.into_parts();
     Ok(Stage1Result {
+        payload_indices: plan.payload_indices,
         survivors,
         surviving_ranges: super::GroupRanges::new(ranges, lease),
         staged,
     })
 }
 
-impl StagedKeyStream {
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn compose_batch(
-        &mut self,
-        payload_source: ResidentMemorySource,
-        rows: usize,
-        session: &ResidentVortexSession,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ResidentMemorySource> {
-        let mut key_slices: Vec<Vec<ArrayRef>> = vec![Vec::new(); self.key_count];
-        let mut remaining = rows;
-        while remaining > 0 {
-            let front = self
-                .chunks
-                .front()
-                .ok_or_else(|| failed("Stage 1 key stream ended before Stage 2 payload"))?;
-            let available = front.0.saturating_sub(self.offset);
-            let take = remaining.min(available);
-            let start = self.offset;
-            let end = start + take;
-            for (k, slices) in key_slices.iter_mut().enumerate() {
-                let sliced = if start == 0 && end == front.0 {
-                    front.1[k].clone()
-                } else {
-                    front.1[k].slice(start..end).map_err(failed)?
-                };
-                slices.push(sliced);
+fn retain_keys(
+    array: &ArrayRef,
+    selected: &Mask,
+    keys: &[usize],
+    batch_first: usize,
+    surviving_ranges: &mut ReservedVec<Range<usize>>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<ReservedVec<ArrayRef>> {
+    let key_struct = array
+        .as_opt::<Struct>()
+        .ok_or_else(|| failed("Stage 1 key batch is not a native struct array"))?;
+    let n = array.len();
+    let count = selected.true_count();
+    let end = batch_first
+        .checked_add(n)
+        .ok_or_else(|| failed("Stage 1 batch row offset overflow"))?;
+    let mut filtered_cols = ReservedVec::new(context.memory())?;
+    filtered_cols.reserve(keys.len())?;
+    let mut append = |range: Range<usize>| -> Result<()> {
+        if let Some(last) = surviving_ranges.values.last_mut()
+            && last.end == range.start
+        {
+            last.end = range.end;
+        } else {
+            surviving_ranges.push(range)?;
+        }
+        Ok(())
+    };
+    // Record original row-group offsets even across key batches.
+    // Only a disjoint mask needs a gather, built directly from bits.
+    if let AllOr::Some(bits) = selected.bit_buffer() {
+        let mut contiguous = None;
+        for (index, (start, stop)) in bits.set_slices().enumerate() {
+            if index.is_multiple_of(1024) {
+                context.check_cancelled()?;
             }
-            remaining -= take;
-            if end == front.0 {
-                self.chunks.pop_front();
-                self.offset = 0;
-            } else {
-                self.offset = end;
+            append(batch_first + start..batch_first + stop)?;
+            if stop - start == count {
+                contiguous = Some(start..stop);
             }
         }
-
-        let max_slice_chunks = key_slices.iter().map(Vec::len).max().unwrap_or(1);
-        let partition_scalar_bytes = self
-            .slots
-            .iter()
-            .map(|slot| match slot {
-                ColumnSlot::PartitionValue(Some(text)) => text.len() as u64,
-                _ => 0,
-            })
-            .sum::<u64>();
-        let extra_metadata = payload_source
-            .columnar_metadata_bytes()
-            .saturating_mul(4)
-            .saturating_add(4096)
-            .saturating_add((self.slots.len() as u64).saturating_mul(4096))
-            .saturating_add((max_slice_chunks as u64).saturating_mul(4096))
-            .saturating_add(partition_scalar_bytes);
-        let names: Vec<&str> = self.projected_names.iter().map(String::as_str).collect();
-
-        let composed = ResidentMemorySource::from_columnar_coverage(
-            session,
-            context,
-            &names,
-            rows,
-            extra_metadata,
-            Some(&payload_source),
-            |metadata| {
-                let payload_array = payload_source.batch_array(context)?;
-                let payload_struct = payload_array
-                    .as_opt::<Struct>()
-                    .ok_or_else(|| failed("Stage 2 payload batch is not a native struct array"))?;
-                let mut columns = Vec::with_capacity(self.slots.len());
-                for slot in &self.slots {
-                    match slot {
-                        ColumnSlot::Key(k) => {
-                            let chunks = std::mem::take(&mut key_slices[*k]);
-                            if chunks.len() == 1 {
-                                columns.push(
-                                    crate::resident_memory_source::retain_columnar_metadata(
-                                        &chunks[0], metadata,
-                                    )?,
-                                );
-                            } else {
-                                let dtype = chunks
-                                    .first()
-                                    .ok_or_else(|| failed("staged key column had zero slices"))?
-                                    .dtype()
-                                    .clone();
-                                let chunked = ChunkedArray::try_new(chunks, dtype.clone())
-                                    .map_err(failed)?
-                                    .into_array();
-                                let indices = index_array(rows, false, context, |r| Ok(Some(r)))?;
-                                let flat = take_column(&chunked, &indices, &dtype, context)?;
-                                columns.push(
-                                    crate::resident_memory_source::retain_columnar_metadata(
-                                        &flat, metadata,
-                                    )?,
-                                );
-                            }
-                        }
-                        ColumnSlot::Payload(p) => {
-                            columns.push(crate::resident_memory_source::retain_columnar_metadata(
-                                payload_struct.unmasked_field(*p),
-                                metadata,
-                            )?);
-                        }
-                        ColumnSlot::PartitionValue(value) => {
-                            let scalar = match value {
-                                Some(text) => Scalar::from(text.as_str())
-                                    .cast(&DType::Utf8(Nullability::Nullable))
-                                    .map_err(failed)?,
-                                None => Scalar::null(DType::Utf8(Nullability::Nullable)),
-                            };
-                            let col = ConstantArray::new(scalar, rows).into_array();
-                            columns.push(crate::resident_memory_source::retain_columnar_metadata(
-                                &col, metadata,
-                            )?);
-                        }
-                        ColumnSlot::MissingNull(dtype) => {
-                            let col =
-                                ConstantArray::new(Scalar::null(dtype.clone()), rows).into_array();
-                            columns.push(crate::resident_memory_source::retain_columnar_metadata(
-                                &col, metadata,
-                            )?);
-                        }
-                    }
+        if let Some(range) = contiguous {
+            for &k in keys {
+                filtered_cols.push(
+                    key_struct
+                        .unmasked_field(k)
+                        .slice(range.clone())
+                        .map_err(failed)?,
+                )?;
+            }
+        } else if !keys.is_empty() {
+            let mut positions = bits.set_indices();
+            let indices = index_array(count, false, context, |row| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
                 }
-                Ok(columns)
-            },
-        )?;
-        drop(payload_source);
-        Ok(composed)
+                positions
+                    .next()
+                    .map(Some)
+                    .ok_or_else(|| failed("Stage 1 mask ended early"))
+            })?;
+            for &k in keys {
+                let col = key_struct.unmasked_field(k);
+                filtered_cols.push(take_column(col, &indices, col.dtype(), context)?)?;
+            }
+        }
+    } else {
+        append(batch_first..end)?;
+        for &k in keys {
+            filtered_cols.push(key_struct.unmasked_field(k).clone())?;
+        }
     }
+    Ok(filtered_cols)
 }
