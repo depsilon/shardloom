@@ -2,7 +2,7 @@
 use super::*;
 use crate::test_dir::TestDir;
 use shardloom_core::ScalarValue;
-use std::{fs, os::unix::fs::MetadataExt as _};
+use std::{fs, os::unix::fs::MetadataExt as _, path::PathBuf};
 
 #[path = "public_relational_primitive_demand_tests.rs"]
 mod primitive_tests;

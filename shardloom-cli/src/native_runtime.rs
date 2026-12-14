@@ -573,7 +573,7 @@ impl BoundSourceKinds {
                 return Err(failed("source reference is declared more than once"));
             }
         }
-        resident_relational::source_kinds(relation.sources.keys(), &request)
+        resident_relational::source_kinds(relation, &request)
     }
 }
 

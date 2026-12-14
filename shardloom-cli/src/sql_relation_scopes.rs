@@ -311,7 +311,7 @@ impl Binder<'_> {
         match source {
             Source::Local(_) if self.discover.is_some() => {}
             Source::Local(leaf) if leaf.declared_identifier => {
-                let name = leaf.path.to_string_lossy().into_owned();
+                let name = leaf.reference.clone();
                 let canonical = name.to_ascii_lowercase();
                 if let Some(query) = self.scope.get(&canonical) {
                     *source = Source::Derived(Arc::clone(query));

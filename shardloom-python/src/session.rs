@@ -482,7 +482,10 @@ impl NativeSession {
             Arc::clone(&self.owner),
             declaration,
             bindings,
-            batches.into_iter().map(Into::into).collect(),
+            batches
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<PyResult<_>>()?,
             &parents,
             spill,
         )
@@ -511,7 +514,10 @@ impl NativeSession {
             Arc::clone(&self.owner),
             Arc::clone(&relation.declaration),
             source_bindings(files, tables, sources, ranges).map_err(native_error)?,
-            batches.into_iter().map(Into::into).collect(),
+            batches
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<PyResult<_>>()?,
             &inputs.iter().map(|input| &**input).collect::<Vec<_>>(),
             spill,
         )

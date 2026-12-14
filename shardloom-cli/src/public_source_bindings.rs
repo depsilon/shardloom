@@ -3,6 +3,9 @@ use super::{
     PublicWorkflowRouteRequest, ShardLoomError, normalize_input_format, sql_local_source_runtime,
 };
 use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
+use shardloom_vortex::relational_query::{
+    NATIVE_SOURCE_LIMIT, NATIVE_SOURCE_URI_BYTES, is_memory_source_uri,
+};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     sync::Arc,
@@ -68,10 +71,10 @@ impl<'de> Visitor<'de> for BindingMap {
         let mut bindings = BTreeMap::new();
         while let Some(uri) = map.next_key::<String>()? {
             // Reject an excess or duplicate source before decoding its rows.
-            if bindings.len() == 128 {
+            if bindings.len() == NATIVE_SOURCE_LIMIT {
                 return Err(A::Error::custom("declarations exceed 128 sources"));
             }
-            if uri.trim().is_empty() || uri.len() > 16_384 {
+            if uri.trim().is_empty() || uri.len() > NATIVE_SOURCE_URI_BYTES {
                 return Err(A::Error::custom("source URI must contain 1..=16384 bytes"));
             }
             let Entry::Vacant(slot) = bindings.entry(uri) else {
@@ -129,7 +132,7 @@ pub(super) fn parse_public_source_bindings(raw: &str) -> Result<SourceBindings, 
             ));
         }
         if binding.input_format == "memory" {
-            if !uri.starts_with("memory://") || binding.source_schema.is_some() {
+            if !is_memory_source_uri(uri) || binding.source_schema.is_some() {
                 return Err(invalid(
                     "memory inputs require a memory URI and their own typed declaration",
                 ));

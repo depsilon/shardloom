@@ -305,7 +305,23 @@ cancellation and its grant, admits producer state and opens fresh readers
 as required. A new memory grant can require a new preparation. Schema
 inspection cannot pull data from a producer.
 
-The [ownership tests](../../python/tests/test_connected_programming.py)
+Source names stay exact through [SQL and typed binding](../../shardloom-cli/src/sql_relation_sources.rs)
+and [source resolution](../../shardloom-cli/src/public_relational_sources.rs).
+For example, a caller can register different rows under `memory://a` and
+`memory://a/`. File path comparison used to collapse them, causing a union
+to read the first input twice. File providers still check physical identity
+when opening an actual file. An ordinary unquoted SQL identifier still
+resolves against the declared names in its scope.
+
+Before opening a producer, the action checks explicit inputs against the
+bound leaves. An unused catalog entry is inert. An extra explicit input or
+a name claimed by an inline SQL expression fails admission. The [batch reader](../../shardloom-python/src/batch_input.rs)
+then reserves all reader slots and checks every schema under the action’s
+grant. This keeps a malformed second declaration from consuming a one-shot
+first input. A producer can still fail when it supplies actual data. Schema
+inspection holds the same schema credits without invoking a producer.
+
+The [ownership tests](../../python/tests/test_native_input_ownership_binding.py)
 combine the same input through two branches, drop the parents, inspect
 the schema and collect twice. Conflicting formats, schemas, snapshots,
 ranges and producers fail before intake. The [file checks](../../python/tests/test_native_analytical_workflows_binding.py)

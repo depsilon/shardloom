@@ -8,9 +8,9 @@ use super::{
 };
 use crate::native_payload_schema::Scope as SchemaScope;
 use crate::relational_query::{
-    VortexRelationalAsOfJoin, VortexRelationalJoin, VortexRelationalJoinColumn,
-    VortexRelationalJoinKey, VortexRelationalJoinKind as JoinKind, VortexRelationalScan,
-    VortexRelationalSet, VortexRelationalSide as Side,
+    NATIVE_SOURCE_LIMIT, NATIVE_SOURCE_URI_BYTES, VortexRelationalAsOfJoin, VortexRelationalJoin,
+    VortexRelationalJoinColumn, VortexRelationalJoinKey, VortexRelationalJoinKind as JoinKind,
+    VortexRelationalScan, VortexRelationalSet, VortexRelationalSide as Side, is_memory_source_uri,
 };
 use shardloom_core::{PredicateExpr, StatValue};
 use vortex::array::dtype::PType;
@@ -266,16 +266,13 @@ impl<'a> Binder<'a> {
 
     fn accepts_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
         self.execution.is_none()
-            && self.source_count() < 128
-            && uri.as_str().len() <= 16_384
+            && self.source_count() < NATIVE_SOURCE_LIMIT
+            && uri.as_str().len() <= NATIVE_SOURCE_URI_BYTES
             && self.registered_input(uri).is_none()
     }
 
     fn accepts_memory_source(&self, uri: &shardloom_core::DatasetUri) -> bool {
-        uri.as_str()
-            .strip_prefix("memory://")
-            .is_some_and(|name| !name.is_empty())
-            && self.accepts_source(uri)
+        is_memory_source_uri(uri.as_str()) && self.accepts_source(uri)
     }
 
     pub(super) fn register_memory_source(
@@ -565,7 +562,7 @@ impl<'a> Binder<'a> {
         source: PreparedVortexSource,
     ) -> Result<()> {
         self.cancellation.check()?;
-        if uri.as_str().len() > 16_384 {
+        if uri.as_str().len() > NATIVE_SOURCE_URI_BYTES {
             return Err(failed("source URI exceeds 16384 bytes"));
         }
         if !source.same_session_owner(self.session) {
@@ -590,7 +587,7 @@ impl<'a> Binder<'a> {
 
     pub(super) fn source(&mut self, uri: &shardloom_core::DatasetUri) -> Result<usize> {
         self.cancellation.check()?;
-        if uri.as_str().len() > 16_384 {
+        if uri.as_str().len() > NATIVE_SOURCE_URI_BYTES {
             return Err(failed("source URI exceeds 16384 bytes"));
         }
         self.charge(uri.as_str().len() * 8)?;

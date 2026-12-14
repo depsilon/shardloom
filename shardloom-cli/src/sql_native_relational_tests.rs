@@ -109,7 +109,7 @@ fn try_prepare_file_sql(
     let bindings: Vec<SqlSourceBinding> = source_leaves(statement)?
         .into_iter()
         .map(|leaf| {
-            let path_str = leaf.path.to_string_lossy().into_owned();
+            let path_str = leaf.reference;
             let format = if path_str.ends_with(".parquet") {
                 "parquet"
             } else {
@@ -141,6 +141,10 @@ fn fixture() -> String {
         .to_string()
 }
 
+fn fixture_uri(leaf: &ParsedRelationLeaf) -> NativeResult<DatasetUri> {
+    DatasetUri::new(&leaf.reference)
+}
+
 fn verify(statement: &str, expected: &Value) {
     verify_with_source_opens(statement, expected, 1);
 }
@@ -149,10 +153,8 @@ fn verify_with_source_opens(statement: &str, expected: &Value, source_opens: u64
     let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
         .expect("explicit fixture allocation");
     policy.resource_envelope.memory_budget_bytes = 32 << 20;
-    let prepared = prepare(statement, policy, |path| {
-        DatasetUri::new(path.path.to_string_lossy().into_owned())
-    })
-    .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    let prepared = prepare(statement, policy, fixture_uri)
+        .unwrap_or_else(|error| panic!("{statement}: {error}"));
     assert_eq!(prepared.snapshot().prepared_source_opens, source_opens);
     for execution in 1..=2 {
         let result = prepared
@@ -230,7 +232,7 @@ fn native_relational_sql_division_checks_only_evaluated_rows() {
             &statement,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .unwrap();
         assert!(
@@ -295,7 +297,7 @@ fn native_relational_sql_column_null_selection_preserves_values_and_bind_errors(
             &statement,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned())
+            fixture_uri
         )
         .is_err()
     );
@@ -332,7 +334,7 @@ fn native_relational_sql_trailing_offset_preserves_order_and_empty_binding() {
             &format!("SELECT absent FROM '{source}' LIMIT 0 OFFSET 1"),
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned())
+            fixture_uri
         )
         .is_err()
     );
@@ -378,7 +380,7 @@ fn native_relational_sql_wildcard_edits_resolve_the_immediate_input_once() {
             prepare(
                 &sql,
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
-                |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+                fixture_uri,
             )
             .is_err(),
             "accepted {modifier}"
@@ -407,7 +409,7 @@ fn native_relational_sql_replace_or_add_binds_the_previous_schema() {
         ),
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+        fixture_uri,
     );
     assert!(
         prepared
@@ -522,7 +524,7 @@ fn native_relational_sql_derived_discovery_and_binding_are_scope_aware() {
             &sql,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .err()
         .expect("invalid scope must fail");
@@ -602,9 +604,7 @@ fn native_relational_sql_derived_cancellation_consumer_failure_and_generation_cl
             policy,
             session,
             |_| Ok(()),
-            |path, _| {
-                DatasetUri::new(path.path.to_string_lossy().into_owned()).map(|uri| vec![uri])
-            },
+            |path, _| fixture_uri(path).map(|uri| vec![uri]),
             &CancellationToken::default(),
         )
         .unwrap()
@@ -693,7 +693,7 @@ fn native_relational_sql_derived_resource_denial_and_empty_schema_are_explicit()
         &sql,
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+        fixture_uri,
     )
     .unwrap();
     let result = prepared
@@ -704,12 +704,7 @@ fn native_relational_sql_derived_resource_denial_and_empty_schema_are_explicit()
     let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
         .expect("explicit fixture allocation");
     policy.resource_envelope.memory_budget_bytes = 1;
-    assert!(
-        prepare(&sql, policy, |path| DatasetUri::new(
-            path.path.to_string_lossy().into_owned()
-        ))
-        .is_err()
-    );
+    assert!(prepare(&sql, policy, fixture_uri).is_err());
 }
 
 #[test]
@@ -734,7 +729,7 @@ fn native_relational_sql_every_writer_protects_nested_source_aliases() {
         &sql,
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+        fixture_uri,
     )
     .unwrap();
     let original = fs::read(&right).unwrap();
@@ -830,10 +825,8 @@ fn sql_equijoin_whitespace_keeps_the_same_match_consumer_and_real_residuals() {
         );
         let mut policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap();
         policy.resource_envelope.memory_budget_bytes = 32 << 20;
-        let operation = prepare(&sql, policy, |path| {
-            DatasetUri::new(path.path.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let operation =
+            prepare(&sql, policy, fixture_uri).unwrap_or_else(|error| panic!("{sql}: {error}"));
         let result = operation
             .collect_jsonl(&CancellationToken::default())
             .unwrap_or_else(|error| panic!("{sql}: {error}"));
@@ -959,7 +952,7 @@ fn native_relational_sql_exists_binds_selected_columns_before_reducing_to_presen
         &statement,
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |path| DatasetUri::new(path.path.to_string_lossy().into_owned()),
+        fixture_uri,
     );
     assert!(result.is_err());
     assert!(result.err().unwrap().to_string().contains("absent_column"));

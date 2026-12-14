@@ -1,5 +1,5 @@
 use super::{
-    batch_input::{self, BatchDeclaration, BatchReader, BatchReaders},
+    batch_input::{self, BatchDeclaration, BatchReaders},
     native_error,
     resources::NativeResources,
     result::NativeResult,
@@ -9,7 +9,6 @@ use pyo3::{prelude::*, types::PyDict};
 use shardloom_core::{ExecutionResources, Result};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_runtime::native::{self, PreparedNativeOperation, SqlSource, SqlSourceBinding};
-use shardloom_vortex::local_primitives::prepared_relational::PreparedVortexRelational;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
@@ -97,7 +96,11 @@ impl NativePlan {
             ));
         }
         self.session.begin().map_err(native_error)?;
-        self.relation.clone().ok_or_else(|| {
+        self.declared_relation().cloned()
+    }
+
+    fn declared_relation(&self) -> PyResult<&Arc<native::NativeRelationDeclaration>> {
+        self.relation.as_ref().ok_or_else(|| {
             pyo3::exceptions::PyValueError::new_err(
                 "command workflow has no composable relation declaration",
             )
@@ -106,6 +109,30 @@ impl NativePlan {
 }
 
 impl PlanCore {
+    /// Static checks must precede one-shot readers even when a direct native
+    /// caller skips `check_action`. Only successful action bindings are cached.
+    fn bound_sources(
+        &self,
+        relation: &native::NativeRelationDeclaration,
+        inspect: bool,
+    ) -> Result<native::BoundSourceKinds> {
+        if let Some(kinds) = self.source_kinds.get() {
+            return Ok(*kinds);
+        }
+        let kinds = native::BoundSourceKinds::bind(
+            relation,
+            self.inputs.bindings.iter().map(Arc::as_ref),
+            self.inputs
+                .batches
+                .iter()
+                .map(|input| input.reference.as_str()),
+        )?;
+        if !inspect {
+            let _ = self.source_kinds.set(kinds);
+        }
+        Ok(kinds)
+    }
+
     /// A producer declaration remains effectful/one-shot even when preparation
     /// has collected its current values into a native memory source.
     pub(super) fn output_window_source_allowed(&self) -> bool {
@@ -148,41 +175,26 @@ impl PlanCore {
                 if !reused {
                     *prepared = None;
                 }
-                let admission = if reused {
-                    None
+                let admission = if !reused && let Some(declaration) = &self.relation {
+                    let admission = declaration.admit(session, cancellation)?;
+                    if inputs.has_batches() {
+                        self.bound_sources(declaration, false)?;
+                    }
+                    Some(admission)
                 } else {
-                    self.relation
-                        .as_ref()
-                        .map(|declaration| declaration.admit(session, cancellation))
-                        .transpose()?
+                    None
                 };
                 let mut bindings = if reused {
                     Vec::new()
                 } else {
                     Self::bindings_in_session(inputs, session, cancellation)?
                 };
-                let mut streaming = BatchReaders::reserve(inputs.streaming_batches, session)?;
-                for declaration in &inputs.batches {
-                    cancellation.check()?;
-                    let reader = BatchReader::new(declaration, session, cancellation, &errors)?;
-                    let source = if declaration.streaming {
-                        let schema = reader.schema();
-                        streaming
-                            .as_mut()
-                            .ok_or_else(|| failed("streaming reader ownership is absent"))?
-                            .push(reader)?;
-                        SqlSource::ColumnarStream(schema)
-                    } else {
-                        // Streaming readers stay lazy until the operator starts.
-                        // A resident producer is opened here, before execution.
-                        PreparedVortexRelational::preflight_resident_input(session)?;
-                        SqlSource::Memory(reader.collect_resident()?)
-                    };
-                    bindings.push(SqlSourceBinding {
-                        reference: declaration.reference.clone(),
-                        source,
-                    });
+                let mut readers =
+                    BatchReaders::admit(&inputs.batches, session, cancellation, &errors)?;
+                if !reused && let Some(readers) = &mut readers {
+                    readers.bind(&mut bindings, session, false)?;
                 }
+                let mut streaming = readers.filter(|_| inputs.streaming_batches != 0);
                 if !reused {
                     let operation = if let Some(declaration) = &self.relation {
                         let (operation, reusable) = declaration.prepare_admitted(
@@ -284,24 +296,14 @@ impl NativePlan {
                     "connected plans require the native bounded execution policy ({error})"
                 ))
             })?;
-        let relation = self.declaration(&self.session)?;
-        let sources = if let Some(kinds) = self.source_kinds.get() {
-            *kinds
-        } else {
-            let cancellation = self.session.begin().map_err(native_error)?;
-            cancellation.check().map_err(native_error)?;
-            let inputs = &self.inputs;
-            let kinds = native::BoundSourceKinds::bind(
-                &relation,
-                inputs.bindings.iter().map(Arc::as_ref),
-                inputs.batches.iter().map(|input| input.reference.as_str()),
-            )
+        self.session
+            .begin()
+            .and_then(|token| token.check())
             .map_err(native_error)?;
-            if !inspect {
-                let _ = self.source_kinds.set(kinds);
-            }
-            kinds
-        };
+        let relation = self.declared_relation()?;
+        let sources = self
+            .bound_sources(relation, inspect)
+            .map_err(native_error)?;
         let resources = resources
             .map(|r| self.session.resources(Some(r)))
             .transpose()
@@ -317,7 +319,7 @@ impl NativePlan {
             spill: self.spill.as_deref(),
         };
         let fields = action
-            .check(&relation, sources, inspect)
+            .check(relation, sources, inspect)
             .map_err(native_error)?;
         fields
             .map(|mut fields| {
@@ -420,17 +422,10 @@ impl NativePlan {
                     let mut bindings =
                         PlanCore::bindings_in_session(inputs, session, &cancellation)?;
                     let errors = Arc::new(Mutex::new(None));
-                    // Readers retain only their declared schema. Their lazy
-                    // factories are never invoked, including one-shot inputs.
-                    let mut readers = Vec::with_capacity(inputs.batches.len());
-                    for input in &inputs.batches {
-                        cancellation.check()?;
-                        let reader = BatchReader::new(input, session, &cancellation, &errors)?;
-                        bindings.push(SqlSourceBinding {
-                            reference: input.reference.clone(),
-                            source: SqlSource::ColumnarStream(reader.schema()),
-                        });
-                        readers.push(reader);
+                    let mut readers =
+                        BatchReaders::admit(&inputs.batches, session, &cancellation, &errors)?;
+                    if let Some(readers) = &mut readers {
+                        readers.bind(&mut bindings, session, true)?;
                     }
                     let schema = declaration.schema_json_admitted(
                         resources,

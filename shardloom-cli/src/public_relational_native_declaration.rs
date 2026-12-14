@@ -311,10 +311,9 @@ fn register_declaration_memory_inputs(
         .filter(|leaf| leaf.memory_input.is_some())
     {
         let input = leaf.memory_input.as_ref().expect("filtered inline input");
-        schemas
-            .register_memory_source(DatasetUri::new(leaf.path.to_string_lossy())?, |session| {
-                input.build(session)
-            })?;
+        schemas.register_memory_source(DatasetUri::new(&leaf.reference)?, |session| {
+            input.build(session)
+        })?;
     }
     Ok(())
 }
@@ -460,14 +459,11 @@ fn resolve_sources(
         cancellation.check()?;
         let source = if let Some(uri) = options
             .schema_aliases
-            .and_then(|aliases| aliases.get(leaf.path.to_string_lossy().as_ref()))
+            .and_then(|aliases| aliases.get(&leaf.reference))
         {
             native_relational::ResolvedSource::new(vec![uri.clone()], false)
         } else if leaf.memory_input.is_some() {
-            native_relational::ResolvedSource::new(
-                vec![DatasetUri::new(leaf.path.to_string_lossy())?],
-                false,
-            )
+            native_relational::ResolvedSource::new(vec![DatasetUri::new(&leaf.reference)?], false)
         } else {
             let pool = session.shared_memory_pool();
             let provide =

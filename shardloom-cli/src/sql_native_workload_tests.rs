@@ -72,7 +72,7 @@ fn native_workload_sql_ctes_keep_names_distinct_from_strings_and_validate_column
             prepare(
                 query,
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap(),
-                |leaf| DatasetUri::new(leaf.path.to_string_lossy()),
+                fixture_uri,
             )
             .is_err(),
             "{query}"
@@ -118,7 +118,7 @@ fn native_workload_sql_remainder_group_aliases_and_input_precedence() {
         &format!("SELECT value % 0 AS bad FROM '{source}'"),
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |leaf| DatasetUri::new(leaf.path.to_string_lossy()),
+        fixture_uri,
     )
     .unwrap();
     assert!(
@@ -177,7 +177,7 @@ fn native_workload_sql_text_kernels_preserve_null_and_format_semantics() {
                 &format!("SELECT {expression} AS bad FROM '{source}' LIMIT 0"),
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                     .expect("explicit fixture allocation"),
-                |leaf| DatasetUri::new(leaf.path.to_string_lossy())
+                fixture_uri
             )
             .is_err(),
             "{expression}"
@@ -191,7 +191,7 @@ fn native_workload_sql_text_kernels_preserve_null_and_format_semantics() {
             &format!("SELECT {expression} AS bad FROM '{source}'"),
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |leaf| DatasetUri::new(leaf.path.to_string_lossy()),
+            fixture_uri,
         )
         .unwrap();
         assert!(

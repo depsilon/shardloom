@@ -6,7 +6,7 @@ use arrow_array::{RecordBatch, RecordBatchReader as _, ffi_stream::ArrowArrayStr
 use arrow_pyarrow::FromPyArrow as _;
 use arrow_schema::SchemaRef;
 use pyo3::{
-    exceptions::PyValueError,
+    exceptions::{PyTypeError, PyValueError},
     prelude::*,
     types::{PyIterator, PySequence},
 };
@@ -15,7 +15,9 @@ use shardloom_exec::{
     compute_pool::CancellationToken,
     live_memory::{Budgeted, MemoryLease},
 };
+use shardloom_runtime::native::{SqlSource, SqlSourceBinding};
 use shardloom_vortex::{
+    local_primitives::prepared_relational::PreparedVortexRelational,
     resident_memory_source::{MemoryBatchSourceBuilder, ResidentMemorySource},
     resident_session::ResidentVortexSession,
 };
@@ -39,14 +41,19 @@ impl BatchDeclaration {
     }
 }
 
-impl From<BatchArgument> for BatchDeclaration {
-    fn from((reference, open, fields, streaming): BatchArgument) -> Self {
-        Self {
+impl TryFrom<BatchArgument> for BatchDeclaration {
+    type Error = PyErr;
+
+    fn try_from((reference, open, fields, streaming): BatchArgument) -> PyResult<Self> {
+        if !Python::attach(|py| open.bind(py).is_callable()) {
+            return Err(PyTypeError::new_err("batch producer must be callable"));
+        }
+        Ok(Self {
             reference,
             open,
             fields,
             streaming,
-        }
+        })
     }
 }
 
@@ -60,17 +67,27 @@ struct ReaderEntry<'a> {
 pub(super) struct BatchReaders<'a> {
     entries: Vec<ReaderEntry<'a>>,
     _metadata: MemoryLease,
-    capacity: usize,
     previous: Option<usize>,
 }
 
 impl<'a> BatchReaders<'a> {
-    pub(super) fn reserve(
-        capacity: usize,
+    /// Validate the entire declaration under the action's grant before any
+    /// resident reader can consume a one-shot producer. `InputOwners` supplies
+    /// unique names in order, including for mixed streaming and resident inputs.
+    pub(super) fn admit(
+        declarations: &'a [Arc<BatchDeclaration>],
         session: &ResidentVortexSession,
+        cancellation: &CancellationToken,
+        errors: &InputErrors,
     ) -> Result<Option<Self>> {
+        let capacity = declarations.len();
         if capacity == 0 {
             return Ok(None);
+        }
+        if !declarations.is_sorted_by(|a, b| a.reference < b.reference) {
+            return Err(failed(
+                "batch source references must be distinct and ordered",
+            ));
         }
         let bytes = |count: usize| {
             count
@@ -84,40 +101,62 @@ impl<'a> BatchReaders<'a> {
             .try_reserve_exact(capacity)
             .map_err(|_| failed("batch reader metadata allocation failed"))?;
         metadata.resize(bytes(entries.capacity())?)?;
+        for declaration in declarations {
+            cancellation.check()?;
+            let reader = BatchReader::new(declaration, session, cancellation, errors)?;
+            entries.push(ReaderEntry {
+                reader,
+                next_batch: 0,
+            });
+        }
         Ok(Some(Self {
             entries,
             _metadata: metadata,
-            capacity,
             previous: None,
         }))
     }
 
-    pub(super) fn push(&mut self, reader: BatchReader<'a>) -> Result<()> {
-        if self.entries.len() == self.capacity {
-            return Err(failed(
-                "batch reader count exceeds its admitted declaration",
-            ));
+    pub(super) fn bind(
+        &mut self,
+        bindings: &mut Vec<SqlSourceBinding>,
+        session: &ResidentVortexSession,
+        inspect: bool,
+    ) -> Result<()> {
+        for entry in &mut self.entries {
+            let reader = &mut entry.reader;
+            let declaration = reader.declaration;
+            let source = if inspect || declaration.streaming {
+                SqlSource::ColumnarStream(reader.schema())
+            } else {
+                PreparedVortexRelational::preflight_resident_input(session)?;
+                SqlSource::Memory(reader.collect_resident()?)
+            };
+            bindings.push(SqlSourceBinding {
+                reference: declaration.reference.clone(),
+                source,
+            });
         }
-        if self
-            .entries
-            .iter()
-            .any(|entry| entry.reader.declaration.reference == reader.declaration.reference)
-        {
-            return Err(failed("streaming source references must be distinct"));
+        if !inspect {
+            // Keep the schema credits through inspection. For execution, only
+            // streaming readers remain live after resident inputs transfer.
+            self.entries
+                .retain(|entry| entry.reader.declaration.streaming);
         }
-        self.entries.push(ReaderEntry {
-            reader,
-            next_batch: 0,
-        });
         Ok(())
     }
 
     pub(super) fn next(&mut self, uri: &DatasetUri, ordinal: u64) -> Result<Option<RecordBatch>> {
         let index = self
             .entries
-            .iter()
-            .position(|entry| entry.reader.declaration.reference == uri.as_str())
-            .ok_or_else(|| failed("native demand names an undeclared streaming source"))?;
+            .binary_search_by(|entry| {
+                entry
+                    .reader
+                    .declaration
+                    .reference
+                    .as_str()
+                    .cmp(uri.as_str())
+            })
+            .map_err(|_| failed("native demand names an undeclared streaming source"))?;
         let entry = &self.entries[index];
         if entry.next_batch != ordinal || entry.reader.closed {
             return Err(failed(
@@ -150,7 +189,7 @@ struct ObjectBatch {
 
 /// A reader does not invoke even the producer factory until native execution
 /// requests its first batch. Its construction and schema already hold credits.
-pub(super) struct BatchReader<'a> {
+struct BatchReader<'a> {
     declaration: &'a BatchDeclaration,
     builder: Option<MemoryBatchSourceBuilder>,
     schema: Budgeted<SchemaRef>,
@@ -164,7 +203,7 @@ pub(super) struct BatchReader<'a> {
 }
 
 impl<'a> BatchReader<'a> {
-    pub(super) fn new(
+    fn new(
         declaration: &'a BatchDeclaration,
         session: &ResidentVortexSession,
         cancellation: &CancellationToken,
@@ -186,11 +225,11 @@ impl<'a> BatchReader<'a> {
         })
     }
 
-    pub(super) fn schema(&self) -> SchemaRef {
+    fn schema(&self) -> SchemaRef {
         Arc::clone(self.schema.value())
     }
 
-    pub(super) fn next(&mut self) -> Result<Option<RecordBatch>> {
+    fn next(&mut self) -> Result<Option<RecordBatch>> {
         self.cancellation.check()?;
         // The previous input has been consumed before the next native demand.
         self.conversion = None;
@@ -289,7 +328,7 @@ impl<'a> BatchReader<'a> {
         }
     }
 
-    pub(super) fn collect_resident(mut self) -> Result<ResidentMemorySource> {
+    fn collect_resident(&mut self) -> Result<ResidentMemorySource> {
         let mut any = false;
         while let Some(batch) = self.next()? {
             self.builder
@@ -312,6 +351,9 @@ impl<'a> BatchReader<'a> {
         self.closed = true;
         self.objects = None;
         self.conversion = None;
+        if self.iterator.is_none() && self.arrow.is_none() {
+            return Ok(());
+        }
         Python::attach(|py| {
             drop(self.arrow.take());
             if let Some(iterator) = self.iterator.take() {

@@ -3,8 +3,7 @@
 
 use super::{ParsedPredicate, ParsedRelationQuery, ParsedRelationSource, ParsedSqlLocalSource};
 
-pub(super) type SourceNames =
-    std::collections::BTreeMap<std::path::PathBuf, super::ParsedRelationLeaf>;
+pub(super) type SourceNames = std::collections::BTreeMap<String, super::ParsedRelationLeaf>;
 
 #[derive(Clone)]
 pub(super) struct Declaration {
@@ -21,7 +20,7 @@ impl Declaration {
         let physical = if leaf.declared_identifier
             && let Some(names) = &self.source_names
         {
-            names.get(&leaf.path)?
+            names.get(&leaf.reference)?
         } else {
             leaf
         };

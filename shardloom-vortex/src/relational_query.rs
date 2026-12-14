@@ -9,6 +9,22 @@ use shardloom_plan::ProjectionRequest;
 /// expression count. Frontends use it before copying a recursively owned tree.
 pub const NATIVE_RECURSION_LIMIT: usize = 24;
 
+/// Maximum number of independently declared relational sources. Physical
+/// members of a static file collection share one declaration.
+pub const NATIVE_SOURCE_LIMIT: usize = 128;
+
+/// Maximum byte length of a native relational source reference.
+pub const NATIVE_SOURCE_URI_BYTES: usize = 16_384;
+
+/// Check the scheme and nonempty name used by native memory registrations.
+/// The caller checks the common URI byte limit for all source kinds.
+#[must_use]
+pub fn is_memory_source_uri(reference: &str) -> bool {
+    reference
+        .strip_prefix("memory://")
+        .is_some_and(|name| !name.is_empty())
+}
+
 #[path = "relational_window_frame.rs"]
 mod window_frame;
 pub use window_frame::{

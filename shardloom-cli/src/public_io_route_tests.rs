@@ -147,7 +147,7 @@ fn public_io_qualified_column_names_prepare_preserves_native_schema_and_values()
                 ),
                 shardloom_vortex::VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                     .expect("explicit fixture allocation"),
-                |path| shardloom_core::DatasetUri::new(path.path.to_string_lossy().into_owned()),
+                |leaf| shardloom_core::DatasetUri::new(&leaf.reference),
             )
             .unwrap();
             let result = prepared
@@ -230,7 +230,7 @@ fn public_io_columnar_partition_preparation_preserves_order_values_and_generatio
             &format!("SELECT * FROM '{}'", target.display()),
             shardloom_vortex::VortexLocalPrimitiveExecutionPolicy::from_resources(resources)
                 .unwrap(),
-            |path| shardloom_core::DatasetUri::new(path.path.to_string_lossy().into_owned()),
+            |leaf| shardloom_core::DatasetUri::new(&leaf.reference),
         )
         .unwrap();
         let result = prepared

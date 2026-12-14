@@ -141,7 +141,7 @@ impl<'a> Binder<'a> {
         {
             return Ok(());
         }
-        if uri.as_str().len() <= 16_384
+        if uri.as_str().len() <= crate::relational_query::NATIVE_SOURCE_URI_BYTES
             && let Some(path) = super::super::super::local_vortex_path(
                 uri,
                 super::VortexQueryPrimitiveKind::ProjectColumns,

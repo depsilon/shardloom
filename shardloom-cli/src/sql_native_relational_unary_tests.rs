@@ -18,7 +18,7 @@ fn native_relational_sql_gap_fill_binds_ctes_and_composes_full_rows() {
     )
     .unwrap();
     assert_eq!(leaves.len(), 1);
-    assert_eq!(leaves.iter().next().unwrap().path, Path::new("missing"));
+    assert_eq!(leaves.iter().next().unwrap().reference, "missing");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn native_relational_sql_unary_column_resolution_matches_derived_scope() {
             &format!("SELECT * FROM DISTINCT_ROWS(({source}), 'value') AS u"),
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
                 .expect("explicit fixture allocation"),
-            |leaf| DatasetUri::new(leaf.path.to_string_lossy().into_owned()),
+            fixture_uri,
         )
         .err()
         .unwrap();
@@ -136,8 +136,8 @@ fn native_relational_sql_unary_parsing_is_inert_and_preserves_quoted_arguments()
     let leaves = source_leaves(sql).unwrap();
     assert_eq!(leaves.len(), 1);
     assert_eq!(
-        leaves.iter().next().unwrap().path,
-        Path::new("missing o'clock,(on).vortex")
+        leaves.iter().next().unwrap().reference,
+        "missing o'clock,(on).vortex"
     );
     assert!(!leaves.iter().next().unwrap().declared_identifier);
     let declared = source_leaves(
@@ -183,8 +183,8 @@ fn native_relational_sql_unary_nested_literal_tokens_are_lossless() {
         let leaves = source_leaves(&sql).unwrap();
         assert_eq!(leaves.len(), 1);
         assert_eq!(
-            leaves.iter().next().unwrap().path,
-            Path::new("missing o'clock,(join).vortex")
+            leaves.iter().next().unwrap().reference,
+            "missing o'clock,(join).vortex"
         );
     }
     assert!(parse_predicate("label = 'isn't escaped'").is_err());
@@ -330,7 +330,7 @@ fn native_relational_sql_unary_mixed_melt_does_not_widen_scalar_admission() {
         &format!("{statement} ORDER BY amount"),
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4)
             .expect("explicit fixture allocation"),
-        |leaf| DatasetUri::new(leaf.path.to_string_lossy().into_owned()),
+        fixture_uri,
     )
     .err()
     .expect("mixed scalar domains cannot supply an ordering key");
