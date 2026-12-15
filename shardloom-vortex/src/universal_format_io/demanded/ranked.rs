@@ -10,13 +10,13 @@ impl PreparedColumnarSource {
     /// Allocation-free structural admission. Cost and generation checks still
     /// belong to `prepare_ranking`, before the once-only producer is started.
     pub(crate) fn can_rank_columns(&self, includes: impl Fn(&str) -> bool) -> bool {
-        self.source.other.is_none()
+        self.source.physical_parquet
             && self.max_rows.is_none()
             && self.row_groups.len() > 1
             && self
                 .projection
                 .iter()
-                .any(|&index| !includes(self.source.metadata().schema().field(index).name()))
+                .any(|&index| !includes(self.source.schema.field(index).name()))
     }
 
     fn avoids_chunk_reads(
@@ -35,7 +35,7 @@ impl PreparedColumnarSource {
         // removed intervening groups or different files use different leaves.
         for groups in self.row_groups.chunk_by(|a, b| a.file == b.file) {
             context.check_cancelled()?;
-            let metadata = &self.source.files[groups[0].file].metadata;
+            let metadata = self.source.parquet_file(groups[0].file).metadata;
             let keys = ProjectionMask::roots(metadata.parquet_schema(), projection.iter().copied());
             let full =
                 ProjectionMask::roots(metadata.parquet_schema(), self.projection.iter().copied());
@@ -75,14 +75,14 @@ impl PreparedColumnarSource {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Ranking<'_>>> {
         context.check_cancelled()?;
-        if self.source.other.is_some()
+        if !self.source.physical_parquet
             || self.max_rows.is_some()
             || self.row_groups.len() <= 1
             || columns.is_empty()
         {
             return Ok(None);
         }
-        let fields = self.source.metadata().schema().fields();
+        let fields = self.source.schema.fields();
         if columns.iter().any(|name| {
             !self
                 .projection

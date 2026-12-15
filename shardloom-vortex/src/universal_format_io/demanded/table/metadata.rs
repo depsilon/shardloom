@@ -10,7 +10,6 @@ use shardloom_exec::{
 };
 use std::{
     collections::BTreeMap,
-    io::Read as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -64,8 +63,7 @@ impl Metadata {
 
     pub(super) fn bytes(&mut self, path: &Path) -> Result<Budgeted<Vec<u8>>> {
         let identity = self.identity(path)?;
-        let mut input = identity.open_checked()?;
-        let size = input.metadata().map_err(failed)?.len();
+        let size = identity.generation.len;
         // Control metadata is bounded independently of data-page streams.
         if size > 64 * 1024 * 1024 {
             return Err(failed("one table metadata file exceeds 64 MiB"));
@@ -74,28 +72,16 @@ impl Metadata {
             size.checked_add(8192)
                 .ok_or_else(|| failed("metadata length overflow"))?,
         )?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(usize::try_from(size).map_err(failed)?)
-            .map_err(failed)?;
-        while (bytes.len() as u64) < size {
-            self.cancellation.check()?;
-            let before = bytes.len();
-            input
-                .by_ref()
-                .take((size - before as u64).min(65_536))
-                .read_to_end(&mut bytes)
-                .map_err(failed)?;
-            if bytes.len() == before {
-                return Err(failed("table metadata ended before its held extent"));
-            }
-        }
-        identity.validate()?;
+        let bytes = crate::universal_format_io::local_dataset::read_control_file(
+            &identity,
+            credit,
+            &self.cancellation,
+        )?;
         self.read_bytes = self
             .read_bytes
             .checked_add(size)
             .ok_or_else(|| failed("metadata byte counter overflow"))?;
-        Ok(Budgeted::new(bytes, credit))
+        Ok(bytes)
     }
 
     pub(super) fn json(&mut self, path: &Path) -> Result<Budgeted<Value>> {
@@ -132,21 +118,19 @@ impl Metadata {
         let input =
             OwnedLocalRead::metadata(Arc::clone(identity), &self.memory, &self.cancellation)?;
         let metrics = Arc::clone(input.metrics());
-        let mut parquet_workspace = None;
+        // The decoded controls borrow their schema until the last record
+        // is released. The snapshot retains identities and visibility only.
+        let mut credit = self.memory.reserve(8192)?;
         let mut reader = match format {
             "avro" => super::super::decoder::avro(input, None, &self.memory, &self.cancellation)?,
             "parquet" => {
-                use crate::universal_format_io::demanded::source::metadata_admission;
-                let admission =
-                    metadata_admission::Admission::new(&self.memory, &self.cancellation)?;
-                let metadata = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
+                let (metadata, mut held) = crate::universal_format_io::demanded::parquet_metadata(
                     &input,
-                    crate::universal_format_io::parquet_metadata_first_reader_options()
-                        .with_metadata_memory_reservation(admission.clone()),
-                )
-                .map_err(metadata_admission::source_error)?;
-                let mut held = admission.finish()?;
-                self.credit.absorb(&mut held)?;
+                    None,
+                    &self.memory,
+                    &self.cancellation,
+                )?;
+                credit.absorb(&mut held)?;
                 let rows = crate::universal_format_io::demanded::metadata_count::file_rows(
                     metadata.metadata(),
                     &self.cancellation,
@@ -154,30 +138,18 @@ impl Metadata {
                 if rows > 1_000_000 {
                     return Err(failed("one table control file exceeds 1000000 records"));
                 }
-                let mask = parquet::arrow::ProjectionMask::all();
-                let capacity =
-                    metadata
-                        .metadata()
-                        .row_groups()
-                        .iter()
-                        .try_fold(8192, |maximum, group| {
-                            crate::universal_format_io::demanded::batch_work::parquet_workspace(
-                                group, &mask,
-                            )
-                            .map(|bytes| maximum.max(bytes))
-                        })?;
-                // The provider visits one row group at a time. Admit its
-                // largest physical workspace before constructing a decoder.
-                parquet_workspace = Some(self.memory.reserve(capacity)?);
-                super::super::decoder::Decoder::Parquet(
-                    parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::new_with_metadata(input, metadata)
-                        .build().map_err(failed)?)
+                let reader =
+                    crate::universal_format_io::demanded::parquet_reader::PhysicalReader::controls(
+                        input,
+                        metadata,
+                        &self.memory,
+                    )?;
+                super::super::decoder::Decoder::Parquet(reader)
             }
             _ => return Err(failed("table control records require Avro or Parquet")),
         };
         let mut rows = Vec::new();
-        let mut credit = self.memory.reserve(8192)?;
-        let mut retained = 8192_u64;
+        let mut retained = credit.bytes();
         let mut properties = BTreeMap::new();
         let avro_schema_credit = match &reader {
             super::super::decoder::Decoder::Avro(reader) => reader.schema_memory_reservation(),
@@ -186,7 +158,7 @@ impl Metadata {
         let schema = match &reader {
             super::super::decoder::Decoder::Avro(reader) => reader.schema(),
             super::super::decoder::Decoder::Parquet(reader) => {
-                arrow_array::RecordBatchReader::schema(reader)
+                arrow_array::RecordBatchReader::schema(&reader.batches)
             }
             _ => unreachable!("control decoder construction is restricted above"),
         };
@@ -273,7 +245,6 @@ impl Metadata {
             credit.resize(retained)?;
         }
         drop(reader);
-        drop(parquet_workspace);
         identity.validate()?;
         self.read_bytes = self
             .read_bytes
@@ -560,4 +531,38 @@ pub(super) fn scalar_bytes(value: &ScalarValue) -> u64 {
         ScalarValue::Binary(value) => value.capacity() as u64,
         _ => 0,
     }
+}
+
+#[test]
+fn finishing_a_control_file_releases_its_parquet_schema_before_the_snapshot() {
+    use crate::universal_format_io::demanded::table_fixture::Fixture;
+    use arrow_array::Int64Array;
+    use arrow_schema::{DataType, Field};
+
+    let fixture = Fixture::new();
+    let path = fixture.parquet(
+        "controls.parquet",
+        vec![Field::new("id", DataType::Int64, false)],
+        vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
+    );
+    let memory = LiveMemoryPool::new(16 << 20).unwrap();
+    let token = CancellationToken::default();
+    let mut snapshot = Metadata::new(&memory, &token).unwrap();
+    let held = snapshot.identity(&path).unwrap();
+    let baseline = memory.snapshot().reserved_bytes;
+    for _ in 0..2 {
+        let records = snapshot.held_records(&held, "parquet", None).unwrap();
+        assert_eq!(records.value().rows.len(), 3);
+        assert_eq!(records.value().schema.field(0).name(), "id");
+        assert_eq!(
+            memory.snapshot().reserved_bytes,
+            baseline + records.reserved_bytes()
+        );
+        drop(records);
+        assert_eq!(memory.snapshot().reserved_bytes, baseline);
+        snapshot.validate(&token).unwrap();
+    }
+    drop(held);
+    drop(snapshot);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

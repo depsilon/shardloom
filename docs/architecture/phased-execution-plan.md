@@ -533,6 +533,11 @@ late errors, memory grants, cancellation and honest declines at every step.
       Check repeated inputs, cross-file prefixes, physical schema changes,
       generation replacement, ranking and cancellation under the caller's
       grant (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Give [query and preparation one file inventory](source-aware-execution-review-2026-12-13.md#binding-local-files-once-for-query-and-preparation)
+      and one Parquet row-group decoder. Check framing, metadata byte counts,
+      physical and mapped fields, layout ownership, selected rows, empty
+      inputs and release of table controls under the same memory grant
+      (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

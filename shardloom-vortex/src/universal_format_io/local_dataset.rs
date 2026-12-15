@@ -6,15 +6,49 @@ use regex::Regex;
 use shardloom_core::{Result, ShardLoomError};
 use shardloom_exec::{
     compute_pool::CancellationToken,
-    live_memory::{LiveMemoryPool, MemoryLease},
+    live_memory::{Budgeted, LiveMemoryPool, MemoryLease},
 };
 use std::{
     collections::BTreeSet,
     fs,
-    io::Read as _,
+    os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Read a manifest or control document against its held generation. The
+/// caller reserves its format's parsing allowance before allocating bytes.
+pub(super) fn read_control_file(
+    identity: &SourceIdentity,
+    credit: MemoryLease,
+    cancellation: &CancellationToken,
+) -> Result<Budgeted<Vec<u8>>> {
+    cancellation.check()?;
+    identity.validate()?;
+    let size = identity.generation.len;
+    if size > credit.bytes() {
+        return Err(failed("metadata file exceeds its admitted capacity"));
+    }
+    let len = usize::try_from(size).map_err(failed)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(failed)?;
+    if bytes.capacity() as u64 > credit.bytes() {
+        return Err(failed("metadata buffer exceeds its admitted capacity"));
+    }
+    bytes.resize(len, 0);
+    let mut position = 0;
+    for chunk in bytes.chunks_mut(65_536) {
+        cancellation.check()?;
+        identity
+            .file
+            .read_exact_at(chunk, position)
+            .map_err(failed)?;
+        position += chunk.len() as u64;
+    }
+    cancellation.check()?;
+    identity.validate()?;
+    Ok(Budgeted::new(bytes, credit))
+}
 
 pub(crate) struct DatasetFile {
     pub(crate) path: PathBuf,
@@ -199,28 +233,15 @@ impl LocalDataset {
         identity: &Arc<SourceIdentity>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
-        let mut file = identity.open_checked()?;
-        let len = file.metadata().map_err(failed)?.len();
+        let len = identity.generation.len;
         // Parsing workspace is charged before any content or JSON allocation.
-        let _parse = self.memory.reserve(
+        let credit = self.memory.reserve(
             len.checked_mul(32)
                 .and_then(|n| n.checked_add(8192))
                 .ok_or_else(|| failed("manifest workspace overflow"))?,
         )?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(usize::try_from(len).map_err(failed)?)
-            .map_err(failed)?;
-        for _ in 0..len.div_ceil(65_536) {
-            cancellation.check()?;
-            let remaining = len.saturating_sub(bytes.len() as u64).min(65_536);
-            file.by_ref()
-                .take(remaining)
-                .read_to_end(&mut bytes)
-                .map_err(failed)?;
-        }
-        identity.validate()?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(failed)?;
+        let bytes = read_control_file(identity, credit, cancellation)?;
+        let value: serde_json::Value = serde_json::from_slice(bytes.value()).map_err(failed)?;
         let object = value
             .as_object()
             .ok_or_else(|| failed("manifest must be an object"))?;
@@ -742,6 +763,38 @@ mod tests {
         );
         drop(dataset);
         assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn control_reads_keep_the_held_cursor_and_generation_under_the_callers_credit() {
+        use std::io::{Seek, SeekFrom};
+
+        let fixture = Fixture::new();
+        let path = fixture.0.join("control");
+        let data = vec![7; 65_537];
+        fs::write(&path, &data).unwrap();
+        let held = SourceIdentity::capture(&path).unwrap();
+        let mut file = &held.file;
+        file.seek(SeekFrom::Start(19)).unwrap();
+        let pool = LiveMemoryPool::new(1 << 20).unwrap();
+        let token = CancellationToken::default();
+        let read = |n, token: &CancellationToken| {
+            read_control_file(&held, pool.reserve(n).unwrap(), token)
+        };
+        let bytes = read(data.len() as u64, &token).unwrap();
+        assert_eq!(*bytes.value(), data);
+        assert_eq!(file.stream_position().unwrap(), 19);
+        assert_eq!(pool.snapshot().reserved_bytes, data.len() as u64);
+        drop(bytes);
+        assert!(read(1, &token).is_err());
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(read(data.len() as u64, &cancelled).is_err());
+        let replacement = fixture.0.join("replaced");
+        fs::write(&replacement, &data).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(read(data.len() as u64, &token).is_err());
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
     }
 
     #[test]

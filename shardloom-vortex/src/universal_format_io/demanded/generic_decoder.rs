@@ -16,7 +16,7 @@ use std::{
 };
 
 pub(super) enum Decoder {
-    Parquet(parquet::arrow::arrow_reader::ParquetRecordBatchReader),
+    Parquet(super::super::parquet_reader::PhysicalReader),
     Orc(orc_rust::ArrowReader<OwnedLocalRead>),
     Avro(Box<arrow_avro::reader::Reader<AvroInput>>),
     Text(crate::universal_format_io::text_stream::TextReader),
@@ -27,7 +27,7 @@ pub(super) enum Decoder {
 impl Decoder {
     pub(super) fn set_batch_size(&mut self, rows: usize) -> Result<()> {
         match self {
-            Self::Parquet(reader) => reader.set_batch_size(rows).map_err(failed),
+            Self::Parquet(reader) => reader.batches.set_batch_size(rows).map_err(failed),
             Self::Orc(reader) => reader.set_batch_size(rows).map_err(failed),
             Self::Avro(reader) => reader.set_batch_size(rows).map_err(source_error),
             Self::Text(reader) => reader.limit_next_batch(rows),
@@ -75,7 +75,10 @@ impl Iterator for Decoder {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::Parquet(reader) => reader.next().map(|batch| batch.map(OwnedBatch::from)),
+            Self::Parquet(reader) => reader
+                .batches
+                .next()
+                .map(|batch| batch.map(OwnedBatch::from)),
             Self::Orc(reader) => reader.next().map(|batch| batch.map(OwnedBatch::from)),
             Self::Avro(reader) => reader.next().map(|batch| batch.map(OwnedBatch::from)),
             Self::Text(reader) => reader.next_owned(),

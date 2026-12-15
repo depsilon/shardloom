@@ -49,13 +49,9 @@ pub(super) fn prepare_groups(
     predicates: &[Option<PredicateExpr>],
     cancellation: &CancellationToken,
 ) -> Result<Vec<SourceGroup>> {
-    let owner = source
-        .other
-        .as_ref()
-        .ok_or_else(|| failed("ORC source owner missing"))?;
     let mut groups = Vec::new();
     let mut source_rows = 0_u64;
-    'files: for (file_index, file) in owner.files.iter().enumerate() {
+    'files: for (file_index, file) in source.files.iter().enumerate() {
         let metadata = file
             .orc
             .as_ref()
@@ -79,7 +75,7 @@ pub(super) fn prepare_groups(
                             index,
                             predicate,
                             &file.schema,
-                            &owner.schema,
+                            &source.schema,
                             partitions,
                         )
                     })

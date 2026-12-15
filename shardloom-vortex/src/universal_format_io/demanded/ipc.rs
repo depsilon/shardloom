@@ -43,18 +43,6 @@ fn add(left: u64, right: u64) -> Result<u64> {
         .ok_or_else(|| failed("IPC source extent overflow"))
 }
 
-fn exact(input: &OwnedLocalRead, start: u64, output: &mut [u8]) -> Result<()> {
-    let mut consumed = 0;
-    while consumed < output.len() {
-        let read = input.read_at(&mut output[consumed..], add(start, consumed as u64)?)?;
-        if read == 0 {
-            return Err(failed("truncated IPC source framing"));
-        }
-        consumed += read;
-    }
-    Ok(())
-}
-
 // OwnedLocalRead credits the exact Vec payload. Admit its Bytes owner record,
 // this extra owner record, Arrow's shared Bytes record and their Arc headers
 // separately. These are named structures, not allocator bookkeeping or RSS.
@@ -123,9 +111,9 @@ fn header(input: &OwnedLocalRead, position: u64) -> Result<Option<(u64, usize, u
         return Ok(None);
     }
     let mut length = [0; 4];
-    exact(input, position, &mut length)?;
+    input.read_exact_at(&mut length, position)?;
     let start = if length == [255; 4] {
-        exact(input, add(position, 4)?, &mut length)?;
+        input.read_exact_at(&mut length, add(position, 4)?)?;
         add(position, 8)?
     } else {
         add(position, 4)?
@@ -141,36 +129,65 @@ fn header(input: &OwnedLocalRead, position: u64) -> Result<Option<(u64, usize, u
     Ok(Some((start, length, body)))
 }
 
+/// The schema inspector reads the same file framing as a demand reader but
+/// does not allocate, interpret or require a batch index.
+pub(in crate::universal_format_io) fn file_schema(
+    input: &OwnedLocalRead,
+    memory: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+) -> Result<OwnedSchema> {
+    with_file_footer(input, memory, cancellation, |schema, _, _| Ok(schema))?
+        .ok_or_else(|| failed("IPC file schema requires file framing"))
+}
+
+fn with_file_footer<T>(
+    input: &OwnedLocalRead,
+    memory: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+    visit: impl FnOnce(OwnedSchema, arrow_ipc::Footer<'_>, u64) -> Result<T>,
+) -> Result<Option<T>> {
+    cancellation.check()?;
+    if input.len() < 6 {
+        return Ok(None);
+    }
+    let mut magic = [0; 6];
+    input.read_exact_at(&mut magic, 0)?;
+    if &magic != b"ARROW1" {
+        return Ok(None);
+    }
+    if input.len() < 16 {
+        return Err(failed("IPC file is too short"));
+    }
+    let mut tail = [0; 10];
+    input.read_exact_at(&mut tail, input.len() - 10)?;
+    let length = arrow_ipc::reader::read_footer_length(tail).map_err(source_error)?;
+    if length == 0
+        || length > super::super::metadata::MAX_FOOTER_BYTES
+        || length as u64 > input.len() - 16
+    {
+        return Err(failed("IPC footer is malformed or exceeds admission"));
+    }
+    let boundary = input.len() - 10 - length as u64;
+    let bytes = wire(input, boundary, length, memory)?;
+    let footer = arrow_ipc::root_as_footer(&bytes).map_err(failed)?;
+    let schema = footer
+        .schema()
+        .ok_or_else(|| failed("IPC footer has no schema"))?;
+    let admission = memory::new(memory, cancellation)?;
+    let schema = arrow_ipc::reader::read_schema_with_memory(schema, admission.as_ref())
+        .map_err(source_error)?;
+    cancellation.check()?;
+    visit(schema, footer, boundary).map(Some)
+}
+
 pub(super) fn discover(
     input: &OwnedLocalRead,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<Metadata>> {
     cancellation.check()?;
-    let mut magic = [0; 6];
-    if input.len() >= 6 {
-        exact(input, 0, &mut magic)?;
-    }
     let mut credit = memory.reserve((size_of::<Metadata>() + 2 * size_of::<usize>()) as u64)?;
-    let admission = memory::new(memory, cancellation)?;
-    let (schema, version, layout) = if &magic == b"ARROW1" {
-        if input.len() < 16 {
-            return Err(failed("IPC file is too short"));
-        }
-        let mut tail = [0; 10];
-        exact(input, input.len() - 10, &mut tail)?;
-        let length = arrow_ipc::reader::read_footer_length(tail).map_err(source_error)?;
-        if length == 0 || length > 16 << 20 || length as u64 > input.len() - 16 {
-            return Err(failed("IPC footer is malformed or exceeds admission"));
-        }
-        let boundary = input.len() - 10 - length as u64;
-        let bytes = wire(input, boundary, length, memory)?;
-        let footer = arrow_ipc::root_as_footer(&bytes).map_err(failed)?;
-        let schema = footer
-            .schema()
-            .ok_or_else(|| failed("IPC footer has no schema"))?;
-        let schema = arrow_ipc::reader::read_schema_with_memory(schema, admission.as_ref())
-            .map_err(source_error)?;
+    let file = with_file_footer(input, memory, cancellation, |schema, footer, boundary| {
         let dictionaries = footer.dictionaries();
         let batches = footer
             .recordBatches()
@@ -188,7 +205,7 @@ pub(super) fn discover(
         )?)?;
         let dictionaries = copy_blocks(dictionaries, boundary)?;
         let batches = copy_blocks(Some(batches), boundary)?;
-        (
+        Ok((
             schema,
             footer.version(),
             Layout::File {
@@ -196,11 +213,15 @@ pub(super) fn discover(
                 batches,
                 boundary,
             },
-        )
+        ))
+    })?;
+    let (schema, version, layout) = if let Some(file) = file {
+        file
     } else {
+        let admission = memory::new(memory, cancellation)?;
         let (start, length, body) =
             header(input, 0)?.ok_or_else(|| failed("IPC stream has no schema message"))?;
-        if length > 16 << 20 {
+        if length > super::super::metadata::MAX_FOOTER_BYTES {
             return Err(failed("IPC stream schema exceeds metadata admission"));
         }
         let bytes = wire(input, start, length, memory)?;

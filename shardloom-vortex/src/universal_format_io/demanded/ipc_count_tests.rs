@@ -45,7 +45,7 @@ fn native_owned_ipc_count_proves_only_headers_across_grants_and_reuse() {
             &token,
         )
         .unwrap();
-        let adapter = source.other.as_ref().unwrap();
+        let adapter = &source;
         assert_eq!(adapter.row_count_hint(&token).unwrap(), None);
         let full = source
             .prepare(&SourceDemand::default(), &session, &token)
