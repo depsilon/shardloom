@@ -12,7 +12,7 @@ const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 
 #[path = "native_relational_index_adaptive.rs"]
 mod adaptive;
-pub(super) use adaptive::ProbeBloomFilter;
+pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership};
 
 struct Entry {
     hash: u64,

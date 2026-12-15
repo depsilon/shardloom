@@ -53,7 +53,7 @@ fn on_selection_uses_contiguous_right_fields_without_building_either_index() {
                 for rows in right.chunks(2) {
                     join.build(flagged(rows), context, 4)?;
                 }
-                join.finish_build(context)?;
+                join.finish_build(None, context)?;
                 let left = Batch::new(input(&[Some(9)], &[1]), &spec.left_keys, context)?;
                 let mut output = vec![];
                 #[cfg(debug_assertions)]
@@ -97,7 +97,7 @@ fn on_selection_does_not_expand_a_short_circuit_result_with_gaps() {
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let mut join = Join::new(&spec, context.memory())?;
             join.build(right, context, count as usize)?;
-            join.finish_build(context)?;
+            join.finish_build(None, context)?;
             let left = Batch::new(input(&[Some(5)], &[1]), &spec.left_keys, context)?;
             let baseline = memory.snapshot();
             let _pressure =

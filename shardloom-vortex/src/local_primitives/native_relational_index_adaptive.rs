@@ -12,8 +12,35 @@ use std::sync::{
 const FILTER_MIN_KEYS: usize = 128;
 const HOT_MIN_ROWS: usize = 64;
 
-/// The scan and the index test the same completed native key hashes. The
-/// last consumer releases the single reservation, even across a scan remap.
+/// Ordinals in the sealed index, not source row numbers. A build duplicate
+/// retains its original list of row numbers at the matching entry.
+#[derive(Clone, Copy)]
+pub(crate) struct Ordinals {
+    first: i64,
+    last: i64,
+}
+
+impl Ordinals {
+    pub(crate) fn bounds(self) -> (i64, i64) {
+        (self.first.min(self.last), self.first.max(self.last))
+    }
+
+    pub(crate) fn entry(self, value: i64) -> Option<usize> {
+        let (lo, hi) = self.bounds();
+        if !(lo..=hi).contains(&value) {
+            return None;
+        }
+        usize::try_from(self.first.abs_diff(value)).ok()
+    }
+}
+
+/// A scan and its join share one completed membership decision. Only a
+/// hashed membership allocates bits. A proven interval needs its endpoints.
+pub(crate) enum ProbeMembership {
+    Bloom(ProbeBloomFilter),
+    Ordinals(Ordinals),
+}
+
 pub(crate) struct ProbeBloomFilter {
     words: ReservedVec<u64>,
 }
@@ -26,10 +53,16 @@ impl ProbeBloomFilter {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in super::super) enum JoinKeys {
+    Membership,
+    Rows(Option<Ordinals>),
+}
+
 #[derive(Default)]
 pub(super) struct State {
     sealed: bool,
-    filter: Option<Arc<ProbeBloomFilter>>,
+    filter: Option<Arc<ProbeMembership>>,
     hot: Option<Hot>,
     work: NativeJoinWork,
     runtime_filter_probe_rows: AtomicU64,
@@ -61,11 +94,52 @@ impl RowIndex {
         Ok(())
     }
 
+    /// Endpoints are cheap declines, never sufficient proof. Verify every
+    /// first occurrence against the actual entry and its validated key.
+    pub(in super::super) fn prove_ordinals(
+        &self,
+        mut key: impl FnMut(usize) -> Result<Option<i64>>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Ordinals>> {
+        cancellation.check()?;
+        let entries = &self.entries.values;
+        if entries.len() < FILTER_MIN_KEYS {
+            return Ok(None);
+        }
+        let Some(first) = key(entries[0].first)? else {
+            return Ok(None);
+        };
+        let Some(last) = key(entries[entries.len() - 1].first)? else {
+            return Ok(None);
+        };
+        if usize::try_from(first.abs_diff(last)).ok() != Some(entries.len() - 1) {
+            return Ok(None);
+        }
+        let ordinals = Ordinals { first, last };
+        for (position, entry) in entries.iter().enumerate().take(entries.len() - 1).skip(1) {
+            if position.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+            if key(entry.first)?.and_then(|value| ordinals.entry(value)) != Some(position) {
+                return Ok(None);
+            }
+        }
+        cancellation.check()?;
+        Ok(Some(ordinals))
+    }
+
+    pub(in super::super) fn ordinals(&self) -> Option<Ordinals> {
+        match self.adaptive.filter.as_deref() {
+            Some(ProbeMembership::Ordinals(ordinal)) => Some(*ordinal),
+            _ => None,
+        }
+    }
+
     /// Only completed join owners call this. Mutable grouping/window/set
     /// owners never acquire a filter whose membership they can invalidate.
     pub(in super::super) fn seal_join(
         &mut self,
-        duplicates: bool,
+        keys: JoinKeys,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         cancellation.check()?;
@@ -78,16 +152,19 @@ impl RowIndex {
         work.runtime_filter.build_keys = self.unique_rows() as u64;
         if self.unique_rows() < FILTER_MIN_KEYS {
             work.runtime_filter.declined_small = 1;
+        } else if let JoinKeys::Rows(Some(ordinals)) = keys {
+            state.filter = Some(Arc::new(ProbeMembership::Ordinals(ordinals)));
+            work.runtime_filter.admitted = 1;
         } else {
             state.filter = self.build_bloom(cancellation)?;
-            if let Some(filter) = &state.filter {
+            if let Some(ProbeMembership::Bloom(filter)) = state.filter.as_deref() {
                 work.runtime_filter.admitted = 1;
                 work.runtime_filter.retained_bytes = bytes::<u64>(filter.words.values.len())?;
             } else {
                 work.runtime_filter.declined_memory = 1;
             }
         }
-        if duplicates {
+        if matches!(keys, JoinKeys::Rows(_)) {
             work.skew.considered = 1;
             let mut groups = 0usize;
             let mut rows = 0usize;
@@ -125,10 +202,10 @@ impl RowIndex {
 
     /// A small build can still be worth filtering at the source even when
     /// the lookup table declined a filter. Keep that admission independent.
-    pub(in super::super) fn source_bloom(
+    pub(in super::super) fn source_membership(
         &self,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Arc<ProbeBloomFilter>>> {
+    ) -> Result<Option<Arc<ProbeMembership>>> {
         cancellation.check()?;
         if let Some(filter) = &self.adaptive.filter {
             return Ok(Some(Arc::clone(filter)));
@@ -146,7 +223,7 @@ impl RowIndex {
     fn build_bloom(
         &self,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Arc<ProbeBloomFilter>>> {
+    ) -> Result<Option<Arc<ProbeMembership>>> {
         if self.unique_rows() == 0 {
             return Ok(None);
         }
@@ -171,7 +248,9 @@ impl RowIndex {
                 words.values[word] |= mask;
             }
         }
-        Ok(Some(Arc::new(ProbeBloomFilter { words })))
+        Ok(Some(Arc::new(ProbeMembership::Bloom(ProbeBloomFilter {
+            words,
+        }))))
     }
 
     fn group_len(&self, position: usize, cancellation: &CancellationToken) -> Result<usize> {
@@ -282,7 +361,9 @@ impl RowIndex {
 
 impl State {
     pub(super) fn might_contain(&self, hash: u64) -> Result<bool> {
-        let Some(filter) = &self.filter else {
+        // The caller may present a different physical key representation.
+        // A hash alone cannot disprove membership in a signed interval.
+        let Some(ProbeMembership::Bloom(filter)) = self.filter.as_deref() else {
             return Ok(true);
         };
         let possible = filter.contains(hash);

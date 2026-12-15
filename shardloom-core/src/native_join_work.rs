@@ -11,13 +11,16 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NativeRuntimeFilterWork {
     pub considered: u64,
+    /// Builds sharing a Bloom filter or an exact consecutive-key interval.
     pub admitted: u64,
     pub declined_small: u64,
     pub declined_memory: u64,
     /// Distinct exact keys in completed build indices, including declined builds.
     pub build_keys: u64,
+    /// Bytes retained for Bloom bits. Exact intervals use the index endpoints.
     pub retained_bytes: u64,
-    /// Validated non-NULL key hashes tested by an admitted filter.
+    /// Validated non-NULL key hashes tested by the filter after the scan.
+    /// Direct lookups by key position do not test a hash.
     pub probe_rows: u64,
     pub rejected_rows: u64,
     pub index_lookups_avoided: u64,

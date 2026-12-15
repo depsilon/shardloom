@@ -158,14 +158,15 @@ No diagnostic depends on matching a fragment of the reason text.
 ### Sharing a completed join filter
 
 The [join index](../../shardloom-vortex/src/local_primitives/native_relational_index_adaptive.rs)
-owns the Bloom filter for its completed set of non-null keys. The
+owns membership for its completed set of non-null keys. For a hashed
+set the
 [probe scan](../../shardloom-vortex/src/local_primitives/native_relational_probe_filter.rs)
-can share the same bits through an alias or a worker handoff. A definite
+can share the same Bloom bits through an alias or a worker handoff. A definite
 miss can exclude a row only for eligible join kinds. A possible match
 still needs exact key equality. The join can publish a filter only
 after the build finishes. Remapping must preserve the number of keys.
 
-With 128 distinct keys the index reserves 256 bytes for the bits. The
+For a hashed set of 128 distinct keys the index reserves 256 bytes. The
 [ownership tests](../../shardloom-vortex/src/local_primitives/native_relational_join_identity_tests.rs)
 check that asking for a scan filter takes no second reservation, even
 when there is no remaining credit. The last consumer releases it. At 127
@@ -173,6 +174,31 @@ keys the index declines a lookup filter. A scan that requests one can
 still reserve it under the same memory policy. Predicate-only consumers
 keep the bounds without requesting a Bloom filter. Scan decisions and
 post-validation index probes remain separate observations.
+
+### Sharing consecutive build keys with the scan
+
+For an ordinary inner, left, right or full equijoin on one signed 64-bit
+key, the [join](../../shardloom-vortex/src/local_primitives/native_relational_join_integer.rs)
+can use positions in its existing index. Both key types must be known.
+Once there are at least 128 distinct non-null keys, the index checks
+every first occurrence against its actual position in ascending or
+descending unit steps. Endpoints alone cannot establish the order.
+Duplicates keep their full match lists. NULLs have no matching position.
+
+The scan can use this same interval on inner and right joins. Left and
+full joins preserve unmatched probe rows. A remapped key must still
+identify the same field and type. An incompatible batch leaves that
+mask unapplied. Gaps, inversions and a change to an unsigned probe type
+retain ordinary lookup. Semi, anti, conditional and as-of joins keep
+their existing admission rules. Hot groups still need their own grant.
+
+In the [128-key control](../../shardloom-vortex/src/local_primitives/native_relational_join_ordinal_tests.rs)
+the old build reserved 256 bytes for Bloom bits and 1,024 bytes for
+128 position slots on a 64-bit host. The verified interval needs zero
+additional bytes for those two buffers. The index and its rows still
+occupy memory. The [public tests](../../python/tests/test_native_optimization_activation_binding.py)
+check dense and sparse keys separately. An [admitted filter](../../shardloom-core/src/native_join_work.rs)
+can use zero Bloom bytes and perform zero post-scan hash probes.
 
 ### Keeping candidate coordinates through an ON predicate
 
@@ -713,6 +739,27 @@ codes. A [public control](../../python/tests/test_native_shared_provider_binding
 puts a unique key just before a final update to an earlier key. All
 five interfaces must select the same source rows on Vortex, Parquet
 and Arrow IPC. The December 14 timing pass predates these changes.
+
+### Using bounded integer pairs
+
+The [shared key cache](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+can index two resident integer columns directly. Each range includes a
+position for NULL. Both ranges must fit together in at most 512 entries
+and at most a quarter of the batch length. The operator reserves the
+directory against its live memory grant. A wide range, sparse values or
+a tight grant can rule it out without changing the exact comparison.
+Dictionary positions stay local to the batch that established them.
+Selected join views still check values in match order.
+
+The [packed Vortex control](../../shardloom-vortex/src/local_primitive_relational_unary_packed_tests.rs)
+reads 8,192 rows in four batches. The earlier inline table used 512
+entries per batch. The pair directory uses 77 positions per batch
+for ten integers and six labels, including the NULL positions.
+Both observed 240 insertions, 7,952 hits and 60 owned keys. The
+improvement established here is smaller retained state. The earlier
+table had no extra misses on this input. Separate [boundary tests](../../shardloom-vortex/src/local_primitives/native_relational_key_cache_inline_tests.rs)
+exercise signed extremes, changes after the sample, NULLs, allocation
+denial and cancellation. These are work and correctness checks.
 
 ### Reusing exact partition membership
 

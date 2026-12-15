@@ -5,7 +5,7 @@ use super::{
     native_capacity::ReservedVec,
     native_relational_batch::{Batch, SourceRow, Table, failed, take_column, take_indices},
     native_relational_expression::Expression,
-    native_relational_index::RowIndex,
+    native_relational_index::{JoinKeys, RowIndex},
     native_relational_set::{RowSet, SharedRef},
     result_batch, vortex_error,
 };
@@ -157,7 +157,7 @@ impl<'a> Join<'a> {
         left_fields: &[(String, DType)],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Join<'static>> {
-        self.finish_build(context)?;
+        self.finish_build(Some(left_fields), context)?;
         if self.spec.condition.is_none() {
             self.integer.prepare_from_fields(
                 &self.spec,
@@ -182,7 +182,11 @@ impl<'a> Join<'a> {
         })
     }
 
-    pub(super) fn finish_build(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
+    pub(super) fn finish_build(
+        &mut self,
+        left_fields: Option<&[(String, DType)]>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         context.check_cancelled()?;
         if self.build_finished {
             return Ok(());
@@ -190,7 +194,15 @@ impl<'a> Join<'a> {
         if let Some(membership) = &mut self.membership {
             membership.seal_join(context)?;
         } else if !self.spec.right_keys.is_empty() {
-            self.index.seal_join(true, context.cancellation())?;
+            let ordinals = integer::checked_ordinals(
+                &self.spec,
+                &self.right,
+                &self.index,
+                left_fields,
+                context,
+            )?;
+            self.index
+                .seal_join(JoinKeys::Rows(ordinals), context.cancellation())?;
         }
         self.build_finished = true;
         Ok(())
@@ -208,7 +220,7 @@ impl<'a> Join<'a> {
     pub(super) fn probe_filters_for<'k>(
         &self,
         keys: impl ExactSizeIterator<Item = &'k String>,
-        need_bloom: bool,
+        need_membership: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Vec<super::native_relational_probe_filter::ProbeRuntimeFilter>> {
         if !self.build_finished {
@@ -225,7 +237,7 @@ impl<'a> Join<'a> {
             self.spec.kind,
             self.spec.asof.is_some(),
             keys,
-            need_bloom,
+            need_membership,
             table,
             index,
             context,
@@ -249,7 +261,7 @@ impl<'a> Join<'a> {
         if batch_rows == 0 {
             return Err(failed("output batch rows must be positive"));
         }
-        self.finish_build(context)?;
+        self.finish_build(None, context)?;
         let left = Batch::new(array, &self.spec.left_keys, context)?;
         // Serial execution can use the actual first probe representation.
         if self.spec.condition.is_none() {

@@ -309,7 +309,7 @@ impl PreparedVortexRelational {
             return Ok(());
         }
         relation.run(context, metrics, batch_rows, &mut |array| {
-            let mask = super::super::native_relational_probe_filter::apply_bloom_mask(
+            let mask = super::super::native_relational_probe_filter::apply_membership_mask(
                 &array,
                 probe_filters,
                 None,

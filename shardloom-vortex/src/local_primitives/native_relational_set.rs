@@ -262,7 +262,10 @@ impl<'a> RowSet<'a> {
 
     pub(super) fn seal_join(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
         self.epoch_domain = None;
-        self.index.seal_join(false, context.cancellation())
+        self.index.seal_join(
+            super::native_relational_index::JoinKeys::Membership,
+            context.cancellation(),
+        )
     }
 
     pub(super) fn release_transient_caches(&mut self) {

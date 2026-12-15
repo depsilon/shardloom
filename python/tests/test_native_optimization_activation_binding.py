@@ -100,8 +100,9 @@ class NativeOptimizationActivationTests(unittest.TestCase):
                 self.assertEqual(runtime_filter["admitted"], 1)
                 self.assertEqual(runtime_filter["build_keys"], 128)
                 if requirement == "dense_and_skew":
-                    # The allocated filter remains unused by direct integer
-                    # addressing; its counters describe only actual filter work.
+                    # Every distinct key already identifies its ordered entry.
+                    # Bounds need no Bloom bits or hashed index probes.
+                    self.assertEqual(runtime_filter["retained_bytes"], 0)
                     self.assertEqual(runtime_filter["probe_rows"], 0)
                     self.assertEqual(runtime_filter["rejected_rows"], 0)
                 elif case_id.endswith(("_inner", "_right", "_semi")):

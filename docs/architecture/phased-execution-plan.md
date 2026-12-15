@@ -455,6 +455,14 @@ requests to prove activation before seeking a separate timing decision.
       parents and unchanged Vortex selection views. Separate
       [executed work](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
       from recommendations and conditional admission (CG-1, CG-2, CG-5, CG-20).
+    - [x] Share [consecutive build keys](source-aware-execution-review-2026-12-13.md#sharing-consecutive-build-keys-with-the-scan)
+      with the scan and the exact join. Check first occurrences in both
+      directions, duplicate lists, signed limits, NULLs, gaps, order
+      changes, aliases, memory pressure and unmatched rows (CG-2, CG-5).
+    - [x] Reuse [bounded integer pairs](source-aware-execution-review-2026-12-13.md#using-bounded-integer-pairs)
+      across grouping and window consumers. Charge each batch, isolate
+      dictionary identities and check NULLs, late outliers and denied
+      reservations against exact results (CG-2, CG-5).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

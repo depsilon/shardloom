@@ -1,10 +1,13 @@
 //! Optional direct addressing into the existing sealed, duplicate-preserving index.
 
 use super::super::{
-    native_capacity::bytes, native_relational_keys::KeyColumn, native_relational_matches::ProbeRows,
+    native_capacity::bytes,
+    native_relational_index::Ordinals,
+    native_relational_matches::{IntegerKey, ProbeRows},
 };
-use super::{Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed};
-use vortex::mask::Mask;
+use super::{
+    DType, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed,
+};
 
 const MIN_KEYS: usize = 128;
 const EMPTY: usize = usize::MAX;
@@ -15,9 +18,59 @@ pub(super) struct State {
     directory: Option<Directory>,
 }
 
-struct Directory {
-    minimum: i64,
-    entries: ReservedVec<usize>,
+fn signed_probe(spec: &Spec, left_fields: &[(String, DType)]) -> bool {
+    spec.left_keys.len() == 1
+        && left_fields.iter().any(|(name, dtype)| {
+            name == &spec.left_keys[0]
+                && matches!(dtype, DType::Primitive(vortex::array::dtype::PType::I64, _))
+        })
+}
+
+fn eligible(spec: &Spec) -> bool {
+    matches!(
+        spec.kind,
+        Kind::Inner | Kind::Left | Kind::Right | Kind::Full
+    ) && spec.asof.is_none()
+        && spec.condition.is_none()
+        && spec.left_keys.len() == 1
+        && spec.right_keys.len() == 1
+}
+
+/// The binder supplies only the probe type. The completed build must prove
+/// every entry against its own key before it can replace a hash filter.
+pub(super) fn checked_ordinals(
+    spec: &Spec,
+    right: &Table,
+    index: &RowIndex,
+    left_fields: Option<&[(String, DType)]>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Option<Ordinals>> {
+    if !eligible(spec) || !left_fields.is_some_and(|fields| signed_probe(spec, fields)) {
+        return Ok(None);
+    }
+    index.prove_ordinals(|row| representative(right, row), context.cancellation())
+}
+
+enum Directory {
+    Ordered(Ordinals),
+    Slots {
+        minimum: i64,
+        entries: ReservedVec<usize>,
+    },
+}
+
+impl Directory {
+    fn entry(&self, value: i64) -> Option<usize> {
+        match self {
+            Self::Ordered(order) => order.entry(value),
+            Self::Slots { minimum, entries } => {
+                usize::try_from(i128::from(value) - i128::from(*minimum))
+                    .ok()
+                    .and_then(|offset| entries.values.get(offset).copied())
+                    .filter(|entry| *entry != EMPTY)
+            }
+        }
+    }
 }
 
 enum Admission {
@@ -34,20 +87,13 @@ impl State {
         spec: &Spec,
         right: &Table,
         index: &RowIndex,
-        left_fields: &[(String, vortex::array::dtype::DType)],
+        left_fields: &[(String, DType)],
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         if self.considered || right.rows() == 0 {
             return Ok(());
         }
-        let left_is_i64 = spec.left_keys.len() == 1
-            && left_fields.iter().any(|(name, dtype)| {
-                name == &spec.left_keys[0]
-                    && matches!(
-                        dtype,
-                        vortex::array::dtype::DType::Primitive(vortex::array::dtype::PType::I64, _)
-                    )
-            });
+        let left_is_i64 = signed_probe(spec, left_fields);
         self.prepare(spec, right, index, left_is_i64, context)
     }
 
@@ -62,7 +108,7 @@ impl State {
         if self.considered || left.len() == 0 {
             return Ok(());
         }
-        let left_is_i64 = spec.left_keys.len() == 1 && i64_values(left)?.is_some();
+        let left_is_i64 = spec.left_keys.len() == 1 && IntegerKey::bind(left)?.is_some();
         self.prepare(spec, right, index, left_is_i64, context)
     }
 
@@ -87,8 +133,10 @@ impl State {
                 Admission::Memory => work.declined_memory += 1,
                 Admission::Admitted(directory) => {
                     work.admitted += 1;
-                    work.directory_slots += directory.entries.values.len() as u64;
-                    work.retained_bytes += bytes::<usize>(directory.entries.values.len()).unwrap();
+                    if let Directory::Slots { entries, .. } = directory {
+                        work.directory_slots += entries.values.len() as u64;
+                        work.retained_bytes += bytes::<usize>(entries.values.len()).unwrap();
+                    }
                 }
             }
         });
@@ -104,7 +152,7 @@ impl State {
         };
         // A changed physical key domain retains ordinary native lookup for
         // that batch. It never reconstructs or mutates the completed directory.
-        let Some(key) = i64_values(left)? else {
+        let Some(key) = IntegerKey::bind(left)? else {
             return Ok(None);
         };
         Ok(Some(Probe {
@@ -125,16 +173,11 @@ impl Directory {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Admission> {
         context.check_cancelled()?;
-        if !matches!(
-            spec.kind,
-            Kind::Inner | Kind::Left | Kind::Right | Kind::Full
-        ) || spec.asof.is_some()
-            || spec.condition.is_some()
-            || spec.left_keys.len() != 1
-            || spec.right_keys.len() != 1
-            || !left_is_i64
-        {
+        if !eligible(spec) || !left_is_i64 {
             return Ok(Admission::Shape);
+        }
+        if let Some(ordinals) = index.ordinals() {
+            return Ok(Admission::Admitted(Self::Ordered(ordinals)));
         }
         let keys = index.unique_rows();
         if keys < MIN_KEYS {
@@ -187,43 +230,19 @@ impl Directory {
             *slot = entry;
         }
         context.check_cancelled()?;
-        Ok(Admission::Admitted(Self { minimum, entries }))
+        Ok(Admission::Admitted(Self::Slots { minimum, entries }))
     }
-}
-
-struct IntegerKey<'a> {
-    values: &'a [i64],
-    valid: &'a Mask,
-    selection: Option<&'a [usize]>,
-}
-
-fn i64_values(batch: &impl ProbeRows) -> Result<Option<IntegerKey<'_>>> {
-    let (KeyColumn::Numeric(owner), selection) = batch.first_key()? else {
-        return Ok(None);
-    };
-    let Some((values, valid)) = owner.i64_values_with_validity() else {
-        return Ok(None);
-    };
-    if selection.map_or(values.len(), <[usize]>::len) != batch.len() || valid.len() != values.len()
-    {
-        return Err(failed("integer join key owner changed row count"));
-    }
-    Ok(Some(IntegerKey {
-        values,
-        valid,
-        selection,
-    }))
 }
 
 fn representative(right: &Table, row: usize) -> Result<Option<i64>> {
     let (batch, local) = right.locate_batch(row)?;
-    let Some(key) = i64_values(batch)? else {
+    let Some(key) = IntegerKey::bind(batch)? else {
         return Ok(None);
     };
-    if !key.valid.value(local) {
-        return Err(failed("integer join index retained a null representative"));
-    }
-    Ok(Some(key.values[local]))
+    let value = key
+        .value(local)
+        .ok_or_else(|| failed("integer join index retained a null representative"))?;
+    Ok(Some(value))
 }
 
 pub(super) struct Probe<'a> {
@@ -235,24 +254,14 @@ pub(super) struct Probe<'a> {
 
 impl Probe<'_> {
     pub(super) fn entry(&self, row: usize) -> Option<usize> {
-        let row = self.key.selection.map_or(row, |rows| rows[row]);
-        let valid = self.key.valid.value(row);
-        let entry = valid
-            .then(|| {
-                usize::try_from(
-                    i128::from(self.key.values[row]) - i128::from(self.directory.minimum),
-                )
-                .ok()
-                .and_then(|offset| self.directory.entries.values.get(offset).copied())
-                .filter(|entry| *entry != EMPTY)
-            })
-            .flatten();
+        let value = self.key.value(row);
+        let entry = value.and_then(|value| self.directory.entry(value));
         #[cfg(test)]
         {
             let (rows, nulls, matches) = self.work.get();
             self.work.set((
                 rows + 1,
-                nulls + u64::from(!valid),
+                nulls + u64::from(value.is_none()),
                 matches + u64::from(entry.is_some()),
             ));
         }

@@ -2577,7 +2577,7 @@ impl PreparedVortexRelational {
         drop(build_input_cost);
         #[cfg(test)]
         let seal_cost = cost.scope(JoinPhase::Seal);
-        join.finish_build(context)?;
+        join.finish_build(Some(&left.fields), context)?;
         #[cfg(test)]
         drop(seal_cost);
         let mut left_filters = join.probe_runtime_filters(context)?;

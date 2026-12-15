@@ -1,10 +1,11 @@
-//! Build-side runtime min/max, `InList`, and 3-bit Bloom filters pushed onto probe scans.
+//! Completed key bounds, exact signed intervals, and Bloom filters for probe scans.
 
 use super::{
     native_capacity::ReservedVec,
     native_relational_batch::{Batch, Table},
-    native_relational_index::{ProbeBloomFilter, RowIndex},
+    native_relational_index::{Ordinals, ProbeBloomFilter, ProbeMembership, RowIndex},
     native_relational_keys::Cell,
+    native_relational_matches::IntegerKey,
     vortex_error,
 };
 use crate::relational_query::VortexRelationalJoinKind as Kind;
@@ -48,20 +49,26 @@ pub(crate) struct ProbeRuntimeFilter {
     pub(crate) probe_columns: Vec<String>,
     pub(crate) empty_build: bool,
     pub(crate) key_predicate: Option<PredicateExpr>,
-    pub(crate) bloom: Option<Arc<ProbeBloomFilter>>,
+    pub(crate) membership: Option<Arc<ProbeMembership>>,
 }
 
 impl ProbeRuntimeFilter {
-    pub(crate) fn admitted_bloom(&self, dtype: &DType) -> Option<&ProbeBloomFilter> {
-        let bloom = self.bloom.as_deref()?;
+    pub(crate) fn admitted_membership(&self, dtype: &DType) -> Option<&ProbeMembership> {
+        let membership = self.membership.as_deref()?;
         let fields = dtype.as_struct_fields_opt()?;
-        (!self.probe_columns.is_empty()
-            && self.probe_columns.iter().all(|key| {
-                fields
-                    .field(key.as_str())
-                    .is_some_and(|column| is_infallible_key_dtype(&column))
-            }))
-        .then_some(bloom)
+        let field = |name: &String| fields.try_field(name).ok().flatten();
+        let admitted = match membership {
+            ProbeMembership::Bloom(_) => {
+                !self.probe_columns.is_empty()
+                    && self.probe_columns.iter().all(|name| {
+                        field(name).is_some_and(|column| is_infallible_key_dtype(&column))
+                    })
+            }
+            ProbeMembership::Ordinals(_) => {
+                matches!(self.probe_columns.as_slice(), [name] if matches!(field(name), Some(DType::Primitive(PType::I64, _))))
+            }
+        };
+        admitted.then_some(membership)
     }
 
     pub(crate) fn remap(&self, mut map: impl FnMut(&str) -> Option<String>) -> Option<Self> {
@@ -73,7 +80,7 @@ impl ProbeRuntimeFilter {
         Some(self.with_columns(columns))
     }
 
-    /// The predicate and the Bloom filter refer to the same ordered keys.
+    /// The predicate and the membership filter refer to the same ordered keys.
     /// Reuse the resolved names, including repeated bounds on a single key.
     pub(crate) fn with_columns(&self, probe_columns: Vec<String>) -> Self {
         #[cfg(all(test, debug_assertions))]
@@ -91,7 +98,7 @@ impl ProbeRuntimeFilter {
             probe_columns,
             empty_build: self.empty_build,
             key_predicate,
-            bloom: self.bloom.clone(),
+            membership: self.membership.clone(),
         }
     }
 }
@@ -100,7 +107,7 @@ pub(super) fn build_probe_filters<'a>(
     kind: Kind,
     has_asof: bool,
     keys: impl ExactSizeIterator<Item = &'a String>,
-    need_bloom: bool,
+    need_membership: bool,
     table: &Table,
     index: &RowIndex,
     context: &NativeExecutionContext<'_>,
@@ -117,10 +124,10 @@ pub(super) fn build_probe_filters<'a>(
             probe_columns: keys.cloned().collect(),
             empty_build: true,
             key_predicate: None,
-            bloom: None,
+            membership: None,
         }]);
     }
-    if width > 1 && !need_bloom {
+    if width > 1 && !need_membership {
         return Ok(Vec::new());
     }
     let probe_columns: Vec<_> = keys.cloned().collect();
@@ -129,19 +136,19 @@ pub(super) fn build_probe_filters<'a>(
     } else {
         None
     };
-    let bloom = if need_bloom {
-        index.source_bloom(context.cancellation())?
+    let membership = if need_membership {
+        index.source_membership(context.cancellation())?
     } else {
         None
     };
-    if key_predicate.is_none() && bloom.is_none() {
+    if key_predicate.is_none() && membership.is_none() {
         return Ok(Vec::new());
     }
     Ok(vec![ProbeRuntimeFilter {
         probe_columns,
         empty_build: false,
         key_predicate,
-        bloom,
+        membership,
     }])
 }
 
@@ -151,6 +158,36 @@ pub(super) fn build_probe_filters<'a>(
 pub(crate) struct SourceFilterSatisfaction {
     pub(crate) mandatory_predicate_satisfied: bool,
     pub(crate) probe_filters_satisfied: bool,
+}
+
+/// Resolve a key domain once for this batch. A reader that lost the signed
+/// representation leaves the filter pending for exact join evaluation.
+enum ProbeTest<'a> {
+    Hash(&'a Batch, &'a ProbeBloomFilter),
+    Signed(IntegerKey<'a>, Ordinals),
+}
+
+impl<'a> ProbeTest<'a> {
+    fn bind(batch: &'a Batch, membership: &'a ProbeMembership) -> Result<Option<Self>> {
+        Ok(match membership {
+            ProbeMembership::Bloom(bloom) => Some(Self::Hash(batch, bloom)),
+            ProbeMembership::Ordinals(order) => {
+                IntegerKey::bind(batch)?.map(|key| Self::Signed(key, *order))
+            }
+        })
+    }
+
+    fn possible(&self, row: usize) -> Result<bool> {
+        match self {
+            Self::Hash(batch, bloom) => Ok(batch
+                .hash(row, false)?
+                .is_some_and(|hash| bloom.contains(hash))),
+            Self::Signed(key, order) => Ok(key
+                .value(row)
+                .and_then(|value| order.entry(value))
+                .is_some()),
+        }
+    }
 }
 
 pub(crate) enum ProbeSelection {
@@ -188,7 +225,7 @@ fn copy_selection(
     Ok(Some(selected))
 }
 
-pub(crate) fn apply_bloom_mask(
+pub(crate) fn apply_membership_mask(
     array: &ArrayRef,
     filters: &[ProbeRuntimeFilter],
     prior: Option<Mask>,
@@ -213,16 +250,20 @@ pub(crate) fn apply_bloom_mask(
     let mut complete = true;
     let mut live = prior.true_count();
     for filter in filters {
-        let Some(bloom) = filter.admitted_bloom(array.dtype()) else {
+        let Some(membership) = filter.admitted_membership(array.dtype()) else {
             complete = false;
             continue;
         };
         // Validate the full domain as before, but a preceding selection
         // makes hashes of rejected text and binary keys unnecessary.
-        let batch = if live == len {
+        let batch = if live == len && matches!(membership, ProbeMembership::Bloom(_)) {
             Batch::new(array.clone(), &filter.probe_columns, context)?
         } else {
             Batch::for_membership(array.clone(), &filter.probe_columns, context)?
+        };
+        let Some(test) = ProbeTest::bind(&batch, membership)? else {
+            complete = false;
+            continue;
         };
         for row in 0..len {
             if row.is_multiple_of(1024) {
@@ -232,11 +273,7 @@ pub(crate) fn apply_bloom_mask(
                 || prior.value(row),
                 |bits| BitBufferView::new(&bits.values, len).value(row),
             );
-            if !active
-                || batch
-                    .hash(row, false)?
-                    .is_some_and(|hash| bloom.contains(hash))
-            {
+            if !active || test.possible(row)? {
                 continue;
             }
             live -= 1;
@@ -362,6 +399,14 @@ impl SingleKeySummary {
         table: &Table,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
+        if let Some(order) = index.ordinals() {
+            let (min, max) = order.bounds();
+            return Ok(Self::Signed {
+                min,
+                max,
+                small: None,
+            });
+        }
         let mut summary = Self::Empty;
         for (entry, first_row) in index.representative_rows() {
             if entry.is_multiple_of(1024) {
@@ -779,7 +824,7 @@ mod tests {
                 values[rows - 1] = None;
                 let array = text_keys(values);
                 let before = context.memory().snapshot().reserved_bytes;
-                let mask = apply_bloom_mask(&array, &filters, None, context)
+                let mask = apply_membership_mask(&array, &filters, None, context)
                     .unwrap()
                     .into_mask();
                 assert_eq!(mask.true_count(), rows - 1);
@@ -808,7 +853,7 @@ mod tests {
             let prior = Mask::from_indices(70, [3, 5, 67]).slice(3..68);
             #[cfg(debug_assertions)]
             let observation = super::super::native_relational_observation::Session::start();
-            let mask = apply_bloom_mask(&array, &filters, Some(prior), context)
+            let mask = apply_membership_mask(&array, &filters, Some(prior), context)
                 .unwrap()
                 .into_mask();
             assert_eq!(mask.len(), 65);
@@ -832,7 +877,8 @@ mod tests {
             let memory = context.memory();
             let before = memory.snapshot();
 
-            let same = apply_bloom_mask(&array, &filters, Some(prior.clone()), context).unwrap();
+            let same =
+                apply_membership_mask(&array, &filters, Some(prior.clone()), context).unwrap();
             assert!(matches!(&same, ProbeSelection::Complete(mask) if mask == &prior));
             drop(same);
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
@@ -840,21 +886,24 @@ mod tests {
             let held = memory
                 .reserve(before.limit_bytes - before.reserved_bytes - 32)
                 .unwrap();
-            let denied = apply_bloom_mask(&array, &filters, Some(prior.clone()), context).unwrap();
+            let denied =
+                apply_membership_mask(&array, &filters, Some(prior.clone()), context).unwrap();
             assert!(matches!(&denied, ProbeSelection::Pending(mask) if mask == &prior));
             let none =
-                apply_bloom_mask(&array, &filters, Some(Mask::new_false(3)), context).unwrap();
+                apply_membership_mask(&array, &filters, Some(Mask::new_false(3)), context).unwrap();
             assert!(matches!(none, ProbeSelection::Complete(mask) if mask.all_false()));
             drop(held);
 
             let mut missing = filters[0].clone();
             missing.probe_columns[0] = "missing".into();
             filters.push(missing);
-            let partial = apply_bloom_mask(&array, &filters, None, context).unwrap();
+            let partial = apply_membership_mask(&array, &filters, None, context).unwrap();
             assert!(matches!(&partial, ProbeSelection::Pending(mask) if mask == &prior));
             drop(partial);
             assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
-            assert!(apply_bloom_mask(&array, &filters, Some(Mask::new_true(2)), context).is_err());
+            assert!(
+                apply_membership_mask(&array, &filters, Some(Mask::new_true(2)), context).is_err()
+            );
         });
     }
 
@@ -877,7 +926,7 @@ mod tests {
             assert_eq!(filters.len(), 1);
             assert!(filters[0].empty_build);
             assert!(filters[0].key_predicate.is_none());
-            assert!(filters[0].bloom.is_none());
+            assert!(filters[0].membership.is_none());
 
             let mut null_table = Table::new(context.memory()).unwrap();
             let mut null_index = RowIndex::new(context.memory()).unwrap();
@@ -1033,16 +1082,16 @@ mod tests {
                     },
                 ]))
             );
-            assert!(filters[0].bloom.is_some());
+            assert!(filters[0].membership.is_some());
             let probe_matches = i64_struct("k", &keys);
             assert!(
-                apply_bloom_mask(&probe_matches, &filters, None, context)
+                apply_membership_mask(&probe_matches, &filters, None, context)
                     .unwrap()
                     .into_mask()
                     .all_true()
             );
             let probe_misses = i64_struct("k", &(1000..1128).map(Some).collect::<Vec<_>>());
-            let mask = apply_bloom_mask(&probe_misses, &filters, None, context)
+            let mask = apply_membership_mask(&probe_misses, &filters, None, context)
                 .unwrap()
                 .into_mask();
             assert!(mask.true_count() < 16);
@@ -1080,7 +1129,7 @@ mod tests {
             )
             .unwrap();
             assert!(filters[0].key_predicate.is_none());
-            assert!(filters[0].bloom.is_some());
+            assert!(filters[0].membership.is_some());
 
             let remapped = filters[0]
                 .remap(|col| (col == "k").then(|| "src_k".to_string()))

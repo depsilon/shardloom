@@ -1,5 +1,6 @@
 //! The optional cache cannot invent equality or retain uncredited state.
 
+use super::super::KeyLookupCache;
 use super::*;
 use vortex::{
     array::{
@@ -133,7 +134,9 @@ fn inline_cache_sample_is_not_proof_and_bucket_collision_is_only_a_miss() {
     .into_array();
     let keys = keys(&[source], &memory);
     let prior = memory.snapshot().reserved_bytes;
-    let mut cache = Cache::new(&keys, &memory, &token).unwrap().unwrap();
+    let mut cache = KeyLookupCache::for_columns(&keys, &memory, &token)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         memory.snapshot().reserved_bytes - prior,
         bytes::<Entry>(SLOTS).unwrap()
@@ -155,7 +158,9 @@ fn inline_cache_sample_is_not_proof_and_bucket_collision_is_only_a_miss() {
     assert_eq!(cache.probe(513).unwrap().unwrap().group(), None);
     drop(cache);
     assert_eq!(memory.snapshot().reserved_bytes, prior);
-    let fresh = Cache::new(&keys, &memory, &token).unwrap().unwrap();
+    let fresh = KeyLookupCache::for_columns(&keys, &memory, &token)
+        .unwrap()
+        .unwrap();
     assert_eq!(fresh.probe(0).unwrap().unwrap().group(), None);
     assert!(fresh.probe(1024).is_err());
     drop(fresh);
@@ -196,9 +201,10 @@ fn inline_cache_masks_padding_and_distinguishes_empty_null_and_binary_lengths() 
             let bound = keys(&[source], &memory);
             assert_eq!(identity(&bound[0], 0).unwrap(), Some(raw));
             assert_eq!(identity(&bound[0], 1).unwrap(), Some(raw));
-            let mut cache = Cache::new(&bound, &memory, &CancellationToken::default())
-                .unwrap()
-                .unwrap();
+            let mut cache =
+                KeyLookupCache::for_columns(&bound, &memory, &CancellationToken::default())
+                    .unwrap()
+                    .unwrap();
             let first = cache.probe(0).unwrap().unwrap();
             cache.insert(first, 3);
             assert_eq!(cache.probe(1).unwrap().unwrap().group(), Some(3));
@@ -223,6 +229,85 @@ fn inline_cache_masks_padding_and_distinguishes_empty_null_and_binary_lengths() 
     }
     assert_eq!(identity(&bound[0], 6).unwrap(), None);
     drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn key_directory_pairs_retain_nulls_and_both_integer_extremes_under_one_credit() {
+    // The first 256 pairs are all distinct. Bounded domains still prove
+    // that there can be at most 512 different pairs in the whole batch.
+    let left = PrimitiveArray::from_option_iter((0..2048_i64).map(|i| {
+        let code = i % 16;
+        (code != 0).then(|| i64::MIN + (code - 1))
+    }))
+    .into_array();
+    let right = PrimitiveArray::from_option_iter((0..2048_u64).map(|i| {
+        let code = (i / 16) % 32;
+        (code != 0).then(|| u64::MAX - (code - 1))
+    }))
+    .into_array();
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    let bound = keys(&[left, right], &memory);
+    let before = memory.snapshot().reserved_bytes;
+    let required = bytes::<usize>(512).unwrap();
+    let pressure = memory
+        .reserve(memory.snapshot().limit_bytes - before - 16 * required + 1)
+        .unwrap();
+    assert!(
+        KeyLookupCache::for_columns(&bound, &memory, &token)
+            .unwrap()
+            .is_none()
+    );
+    drop(pressure);
+    let mut cache = KeyLookupCache::for_columns(&bound, &memory, &token)
+        .unwrap()
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes - before, required);
+    for row in 0..2048 {
+        let probe = cache.probe(row).unwrap().unwrap();
+        assert!(probe.exact.is_none());
+        if row < 512 {
+            assert_eq!(probe.group(), None);
+            cache.insert(probe, row);
+        } else {
+            assert_eq!(probe.group(), Some(row % 512));
+        }
+    }
+    assert!(cache.probe(2048).is_err());
+    drop(cache);
+    assert_eq!(memory.snapshot().reserved_bytes, before);
+    token.cancel();
+    assert!(KeyLookupCache::for_columns(&bound, &memory, &token).is_err());
+    drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn key_directory_pairs_decline_late_extremes_and_products_over_the_bound() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    for late in [16_i64, i64::MAX] {
+        let bound = keys(
+            &[
+                PrimitiveArray::from_iter((0..2048_i64).map(|row| row % 30)).into_array(),
+                PrimitiveArray::from_iter(
+                    (0..2048_i64).map(|row| if row == 2047 { late } else { 0 }),
+                )
+                .into_array(),
+            ],
+            &memory,
+        );
+        // 31 * 18 slots exceeds the cap even when both sides fit alone.
+        let mut cache = KeyLookupCache::for_columns(&bound, &memory, &token)
+            .unwrap()
+            .unwrap();
+        let first = cache.probe(7).unwrap().unwrap();
+        assert!(first.exact.is_some());
+        cache.insert(first, 23);
+        assert_eq!(cache.probe(37).unwrap().unwrap().group(), Some(23));
+        assert_eq!(cache.probe(2047).unwrap().unwrap().group(), None);
+    }
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
@@ -296,7 +381,11 @@ fn inline_cache_declines_unsupported_sparse_tiny_and_pressure_domains() {
     for arrays in cases {
         let bound = keys(&arrays, &memory);
         let before = memory.snapshot().reserved_bytes;
-        assert!(Cache::new(&bound, &memory, &token).unwrap().is_none());
+        assert!(
+            KeyLookupCache::for_columns(&bound, &memory, &token)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(memory.snapshot().reserved_bytes, before);
     }
     let bound = keys(&[repeated], &memory);
@@ -305,11 +394,15 @@ fn inline_cache_declines_unsupported_sparse_tiny_and_pressure_domains() {
     let pressure = memory
         .reserve(memory.snapshot().limit_bytes - prior - required * 16 + 1)
         .unwrap();
-    assert!(Cache::new(&bound, &memory, &token).unwrap().is_none());
+    assert!(
+        KeyLookupCache::for_columns(&bound, &memory, &token)
+            .unwrap()
+            .is_none()
+    );
     drop(pressure);
     assert_eq!(memory.snapshot().reserved_bytes, prior);
     token.cancel();
-    assert!(Cache::new(&bound, &memory, &token).is_err());
+    assert!(KeyLookupCache::for_columns(&bound, &memory, &token).is_err());
     assert_eq!(memory.snapshot().reserved_bytes, prior);
     drop(bound);
     assert_eq!(memory.snapshot().reserved_bytes, 0);

@@ -10,7 +10,7 @@ use vortex::array::arrays::bool::BoolArrayExt as _;
 #[path = "native_relational_key_cache_inline_tests.rs"]
 mod tests;
 
-const SLOTS: usize = 512;
+pub(super) const SLOTS: usize = 512;
 const MIN_ROWS: usize = 512;
 const SAMPLE_ROWS: usize = 256;
 const MIN_SAMPLE_HITS: usize = 32;
@@ -37,32 +37,6 @@ pub(in crate::local_primitives) struct Cache<'a> {
 }
 
 impl<'a> Cache<'a> {
-    pub(super) fn new(
-        keys: impl IntoIterator<Item = &'a KeyColumn>,
-        memory: &LiveMemoryPool,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<Self>> {
-        cancellation.check()?;
-        let mut keys = keys.into_iter();
-        let Some(first) = keys.next() else {
-            return Ok(None);
-        };
-        let second = keys.next();
-        // These ordinary inputs may still contain late dictionary errors.
-        // Do not resolve a code while sampling an unchecked domain.
-        let encoded =
-            |key: &KeyColumn| matches!(key, KeyColumn::Variable(values) if values.codes.is_some());
-        if keys.next().is_some() || encoded(first) || second.is_some_and(encoded) {
-            return Ok(None);
-        }
-        Self::from_views(
-            KeyView::Direct(first),
-            second.map(KeyView::Direct),
-            memory,
-            cancellation,
-        )
-    }
-
     pub(super) fn from_views(
         first: KeyView<'a>,
         second: Option<KeyView<'a>>,

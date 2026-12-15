@@ -1348,17 +1348,17 @@ impl Input for Execution<'_, '_> {
             let runtime_pred = (!empty)
                 .then(|| super::scan::admitted_runtime_predicate(probe_filters, dtype))
                 .flatten();
-            let has_bloom = !empty
+            let has_membership = !empty
                 && source.is_parquet()
                 && source.max_rows().is_none()
                 && probe_filters
                     .iter()
-                    .any(|filter| filter.admitted_bloom(dtype).is_some());
+                    .any(|filter| filter.admitted_membership(dtype).is_some());
             let has_mandatory = !empty
                 && source.is_parquet()
                 && source.max_rows().is_none()
                 && mandatory_predicate.is_some();
-            if empty || runtime_pred.is_some() || has_bloom || has_mandatory {
+            if empty || runtime_pred.is_some() || has_membership || has_mandatory {
                 context.check_cancelled()?;
                 return self.run_producer_with_probe_state(
                     index,
