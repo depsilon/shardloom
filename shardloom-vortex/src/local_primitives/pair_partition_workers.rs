@@ -166,32 +166,12 @@ pub(super) fn request_may_be_admitted(
     .is_ok_and(|states| shape(&states))
 }
 
-pub(super) fn request_schema_may_be_admitted(
-    request: &VortexQueryPrimitiveRequest,
+pub(super) fn schema_admitted(
+    states: &GroupedAggregateStates<'_>,
     dtype: &DType,
-    envelope: VortexLocalPrimitiveResourceEnvelope,
+    columns: &[String],
 ) -> bool {
-    if !request_may_be_admitted(request, envelope) {
-        return false;
-    }
-    let Ok(aggregate) = required_simple_aggregate(request) else {
-        return false;
-    };
-    let columns = aggregate
-        .projected_columns()
-        .iter()
-        .map(|c| c.as_str().to_owned())
-        .collect::<Vec<_>>();
-    GroupedAggregateStates::new_with_resource_envelope(
-        aggregate,
-        request.source_order_limit,
-        &columns,
-        true,
-        false,
-        envelope,
-        None,
-    )
-    .is_ok_and(|states| roles(&states, dtype, &columns).is_some())
+    roles(states, dtype, columns).is_some()
 }
 
 fn partition(key: Key) -> usize {

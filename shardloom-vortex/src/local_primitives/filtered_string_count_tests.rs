@@ -67,14 +67,14 @@ fn filtered_histogram_admission_survives_the_native_embedded_length_rewrite() {
     )
     .unwrap();
     assert!(
-        matches!(lowering.pushdown.as_ref(), Some(PredicateExpr::Compare { column, op: ComparisonOp::Gt, value: StatValue::UInt64(0) }) if column.as_str() == hidden)
+        matches!(lowering.plan.pushdown_predicate.as_ref(), Some(PredicateExpr::Compare { column, op: ComparisonOp::Gt, value: StatValue::UInt64(0) }) if column.as_str() == hidden)
     );
-    assert!(lowering.residual.is_none());
+    assert!(lowering.plan.residual_predicate.is_none());
     assert!(lowering.plan.filter.is_some());
     assert!(string_count_histogram_selected_input_admitted(
-        &lowering.rewrite.aggregate,
+        &lowering.aggregate,
         request.predicate.as_ref(),
-        lowering.residual.as_ref(),
+        lowering.plan.residual_predicate.as_ref(),
     ));
 }
 

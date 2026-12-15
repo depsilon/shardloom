@@ -69,14 +69,7 @@ pub fn prepare_count_from_source(
 pub(super) fn validate_count_request(
     request: &VortexQueryPrimitiveRequest,
 ) -> Result<&shardloom_core::DatasetUri> {
-    if request.kind != VortexQueryPrimitiveKind::CountAll
-        || request.diagnostics.iter().any(|diagnostic| {
-            matches!(
-                diagnostic.severity,
-                shardloom_core::DiagnosticSeverity::Error
-                    | shardloom_core::DiagnosticSeverity::Fatal
-            ) || diagnostic.fallback.attempted
-        })
+    if request.kind != VortexQueryPrimitiveKind::CountAll || !request.diagnostics_allow_execution()
     {
         return Err(collect_error(
             "only admitted exact count-all requests may use native footer count",
@@ -86,9 +79,7 @@ pub(super) fn validate_count_request(
         .source_uri
         .as_ref()
         .ok_or_else(|| collect_error("source URI is required"))?;
-    let mut canonical = VortexQueryPrimitiveRequest::count_all(uri.clone());
-    canonical.diagnostics.clone_from(&request.diagnostics);
-    if request != &canonical {
+    if super::request_shape::reduction_projection(request).is_none() {
         return Err(collect_error(
             "native footer count does not admit predicate, projection, limit, or other operation payloads",
         ));
@@ -239,12 +230,7 @@ fn prepare_rows(
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexCollect> {
     cancellation.check()?;
-    if request.diagnostics.iter().any(|diagnostic| {
-        matches!(
-            diagnostic.severity,
-            shardloom_core::DiagnosticSeverity::Error | shardloom_core::DiagnosticSeverity::Fatal
-        ) || diagnostic.fallback.attempted
-    }) {
+    if !request.diagnostics_allow_execution() {
         return Err(collect_error(
             "request diagnostics prohibit native execution",
         ));

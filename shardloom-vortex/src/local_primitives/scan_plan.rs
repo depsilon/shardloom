@@ -6,7 +6,6 @@ use super::{
     ShardLoomError, VortexQueryPrimitiveKind, VortexQueryPrimitiveRequest,
     is_shardloom_hidden_derived_column, predicate_to_vortex_expr,
     rewrite_predicate_for_embedded_derived_columns_with_evidence,
-    split_predicate_for_vortex_pushdown,
 };
 use vortex::array::{
     dtype::{DType, FieldNames, StructFields},
@@ -50,6 +49,25 @@ impl LocalVortexScanPlan {
             output_columns: Some(outputs),
             ..Self::passthrough()
         }
+    }
+
+    /// All variants in the file predicate grammar are checked by the
+    /// exhaustive Vortex expression binder. Keep one tree alongside that
+    /// bound expression for pruning, field demand and scan evidence.
+    pub(super) fn bind_file_predicate(
+        &mut self,
+        predicate: Option<PredicateExpr>,
+        dtype: &DType,
+        kind: VortexQueryPrimitiveKind,
+    ) -> Result<()> {
+        let predicate = predicate.and_then(file_predicate);
+        let filter = predicate
+            .as_ref()
+            .map(|p| predicate_to_vortex_expr(p, dtype, kind))
+            .transpose()?;
+        self.filter = filter;
+        self.pushdown_predicate = predicate;
+        Ok(())
     }
 
     fn require_residual(&mut self, predicate: PredicateExpr) -> Result<()> {
@@ -257,20 +275,32 @@ pub(super) fn sort_rows_source_row_id_projection_expr(
     Ok(pack(elements, Nullability::NonNullable))
 }
 
+/// A raw declaration can have empty or singleton conjunctions. Preserve
+/// their original filter-presence and ordering semantics without cloning
+/// literals or constructing a second tree of post-scan conditions.
+pub(super) fn file_predicate(predicate: PredicateExpr) -> Option<PredicateExpr> {
+    let PredicateExpr::And(parts) = predicate else {
+        return Some(predicate);
+    };
+    let mut parts: Vec<_> = parts.into_iter().filter_map(file_predicate).collect();
+    match parts.len() {
+        0 => None,
+        1 => parts.pop(),
+        _ => Some(PredicateExpr::And(parts)),
+    }
+}
+
 pub(super) fn attach_predicate_to_scan_plan(
     plan: &mut LocalVortexScanPlan,
     predicate: &PredicateExpr,
     dtype: &DType,
     primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<PredicateExpr> {
-    let width = plan.projected_columns.len();
-    let rewritten = bind_predicate(plan, predicate, dtype, primitive_kind, Input::File)?;
-    if plan.residual_predicate.is_some()
-        && (plan.projection.is_none() || plan.projected_columns.len() != width)
-    {
-        plan.projection = field_projection(dtype, &plan.projected_columns);
+) -> Result<()> {
+    bind_predicate(plan, predicate, dtype, primitive_kind, Input::File)?;
+    if primitive_kind == VortexQueryPrimitiveKind::CountWhere {
+        project_count_where_predicate_columns(plan, dtype);
     }
-    Ok(rewritten)
+    Ok(())
 }
 
 fn bind_predicate(
@@ -279,44 +309,33 @@ fn bind_predicate(
     dtype: &DType,
     primitive_kind: VortexQueryPrimitiveKind,
     input: Input,
-) -> Result<PredicateExpr> {
+) -> Result<()> {
     let rewrite = rewrite_predicate_for_embedded_derived_columns_with_evidence(
         dtype,
         primitive_kind,
         predicate,
     )?;
-    let (pushdown, residual) =
-        split_predicate_for_vortex_pushdown(&rewrite.predicate, primitive_kind);
-    if let Some(residual) = residual {
-        plan.require_residual(residual)?;
-    }
-    if let Some(pushdown) = pushdown {
-        // Validate literals against the same physical types before accepting
-        // either input. A relation cannot delegate work back to a reader.
-        let filter = predicate_to_vortex_expr(&pushdown, dtype, primitive_kind)?;
-        if input == Input::File {
-            plan.filter = Some(filter);
-            plan.pushdown_predicate = Some(pushdown);
-        }
-    }
-    if input == Input::Relation {
+    if input == Input::File {
+        plan.bind_file_predicate(Some(rewrite.predicate), dtype, primitive_kind)?;
+        plan.embedded_derived_column_rewrites = rewrite.rewritten_columns;
+    } else {
+        // Preserve the file binder's type and literal checks. A relation has
+        // already been read, so its own consumer must evaluate the full input.
+        predicate_to_vortex_expr(&rewrite.predicate, dtype, primitive_kind)?;
         let width = plan.projected_columns.len();
         plan.require_residual(predicate.clone())?;
         let fields = source_fields(dtype, primitive_kind)?;
         for name in &plan.projected_columns[width..] {
             require_field(fields, name)?;
         }
-    } else {
-        plan.embedded_derived_column_rewrites = rewrite.rewritten_columns;
     }
-    Ok(rewrite.predicate)
+    Ok(())
 }
 
-pub(super) fn project_count_where_predicate_columns(
-    plan: &mut LocalVortexScanPlan,
-    predicate: &PredicateExpr,
-    dtype: &DType,
-) {
+fn project_count_where_predicate_columns(plan: &mut LocalVortexScanPlan, dtype: &DType) {
+    let Some(predicate) = &plan.pushdown_predicate else {
+        return;
+    };
     if dtype.is_primitive()
         || plan.residual_predicate.is_some()
         || plan.projection.is_some()
@@ -504,6 +523,52 @@ mod tests {
                 .map(|name| (name, DType::Primitive(PType::U64, REQUIRED))),
             REQUIRED,
         )
+    }
+
+    #[test]
+    fn file_predicate_moves_lists_and_count_where_binds_each_dependency_once() {
+        use shardloom_core::StatValue;
+        let values = (0..64).map(StatValue::UInt64).collect::<Vec<_>>();
+        let storage = values.as_ptr();
+        let list = PredicateExpr::InList {
+            column: ColumnRef::new("b").unwrap(),
+            values,
+            negated: false,
+        };
+        let dtype = source();
+        let mut plan = LocalVortexScanPlan::passthrough();
+        let kind = VortexQueryPrimitiveKind::CountWhere;
+        plan.bind_file_predicate(
+            Some(PredicateExpr::And(vec![
+                PredicateExpr::And(Vec::new()),
+                PredicateExpr::And(vec![list]),
+            ])),
+            &dtype,
+            kind,
+        )
+        .unwrap();
+        let Some(PredicateExpr::InList { values, .. }) = plan.pushdown_predicate.as_ref() else {
+            panic!("the singleton list must remain the complete file filter");
+        };
+        assert_eq!(storage, values.as_ptr());
+        assert!(plan.filter.is_some() && plan.residual_predicate.is_none());
+        assert!(file_predicate(PredicateExpr::And(Vec::new())).is_none());
+
+        let mut count = LocalVortexScanPlan::passthrough();
+        let filter = PredicateExpr::And(vec![
+            plan.pushdown_predicate.take().unwrap(),
+            PredicateExpr::IsNotNull {
+                column: ColumnRef::new("a").unwrap(),
+            },
+            PredicateExpr::IsNotNull {
+                column: ColumnRef::new("b").unwrap(),
+            },
+        ]);
+        attach_predicate_to_scan_plan(&mut count, &filter, &dtype, kind).unwrap();
+        assert_eq!(count.projected_columns, ["b", "a"]);
+        assert_eq!(count.output_columns, Some(Vec::new()));
+        assert!(count.projection.is_some() && count.filter.is_some());
+        assert!(count.residual_predicate.is_none());
     }
 
     #[test]

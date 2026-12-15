@@ -196,43 +196,30 @@ fn observed_prepare(
     canonical(request).unwrap();
     let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(parallelism, 4).unwrap();
     validate_policy(policy).unwrap();
-    let (policy, physical_policy) = policy.with_physical_policy_for_request(request);
+    let (policy, _) = policy.with_physical_policy_for_request(request);
     let session = ResidentVortexSession::new(16 << 20, parallelism).unwrap();
     let uri = request.source_uri.as_ref().unwrap();
-    let path = local_vortex_path(uri, request.kind).unwrap().unwrap();
+    let path = runtime::local_vortex_path(uri, request.kind)
+        .unwrap()
+        .unwrap();
     let (source, observer) = session
         .prepare_observed_file(&path, ReadObservationLimits::default())
         .unwrap();
-    let (_, source_parallelism) = source.resource_limits();
-    let (policy, physical_policy) = cap_session_cpu(policy, physical_policy, source_parallelism);
-    let lowering =
-        AggregateLowering::new(request, source.dtype(), policy.resource_envelope()).unwrap();
-    assert!(lowering.residual.is_none());
-    drop(
-        SimpleAggregateStates::new(
-            &lowering.rewrite.aggregate,
-            &lowering.plan.projected_columns,
-        )
-        .unwrap(),
-    );
-    source.validate_generation().unwrap();
-    // The only substituted boundary is the actual read-at observer. This
-    // unfiltered scalar family uses the ordinary provider runtime, no key pool.
-    (
-        PreparedVortexAggregate {
-            request: request.clone(),
-            source: PreparedAggregateSource::File(source),
-            session,
-            lowering,
-            policy,
-            physical_policy,
-            worker_pool: false,
-            temporary_provider_drivers: false,
-            reuse: None,
-            memory_generation: None,
-        },
-        observer,
+    // Substitute only the read-at observer. Keep the real file binding and
+    // assert that these unfiltered scalars need no dedicated worker pool.
+    let prepared = prepare_bound_aggregate(
+        request,
+        policy,
+        &session,
+        PreparedAggregateSource::File(source),
+        None,
     )
+    .unwrap();
+    assert!(prepared.binding.lowering.plan.residual_predicate.is_none());
+    assert!(!prepared.binding.worker_pool);
+    assert!(!prepared.binding.temporary_provider_drivers);
+    assert!(prepared.binding.reuse.is_none());
+    (prepared, observer)
 }
 
 fn assert_metadata(report: &VortexLocalPrimitiveExecutionReport, rows: usize, measures: usize) {
@@ -639,13 +626,13 @@ fn footer_aggregate_native_generation_is_checked_before_and_after_metadata_compl
                         let scan = read_lowered_vortex_simple_aggregate_scan_with_pool(
                             request.source_uri.as_ref().unwrap(),
                             &request,
-                            prepared.policy,
+                            prepared.binding.policy,
                             runtime::aggregate_scan_source::AggregateScanSource::File(file),
                             session,
                             runtime,
                             None,
                             None,
-                            &prepared.lowering,
+                            &prepared.binding.lowering,
                             Instant::now(),
                             None,
                             None,

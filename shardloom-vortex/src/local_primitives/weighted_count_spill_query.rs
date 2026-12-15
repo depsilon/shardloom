@@ -5,21 +5,21 @@
 use super::{LocalVortexAggregateScan, VortexLocalPrimitiveStateBudgetReport};
 use super::{
     LocalVortexScan, ResidualPredicateMaterialization, UniversalInputSource,
-    VortexLocalPrimitiveEmbeddedLayoutReport, VortexLocalPrimitiveExecutionPolicy,
-    VortexQueryPrimitiveRequest, VortexReaderBackedSplitEvidence,
+    VortexLocalPrimitiveExecutionPolicy, VortexQueryPrimitiveRequest,
+    VortexReaderBackedSplitEvidence,
+    aggregate_lowering::AggregateLowering,
     aggregate_scan_runtime::AggregateScanRuntime,
-    bind_vortex_scan_expr, plan_vortex_reader_generated_prepared_batch_envelopes,
-    predicate_to_vortex_expr, projection_scan_plan, split_predicate_for_vortex_pushdown,
-    vortex_error,
+    aggregate_scan_source::AggregateScanSource,
+    annotate_embedded_derived_column_rewrite_summary,
+    plan_vortex_reader_generated_prepared_batch_envelopes, vortex_error,
     weighted_count_spill_accumulator::{Accumulator, OwnedResult},
     weighted_count_spill_admission::{self, failed},
 };
 use crate::{VortexAggregateSpillPolicy, VortexWeightedCountSpillReport};
 use shardloom_core::{DatasetUri, Result};
 use shardloom_exec::live_memory::LiveMemoryPool;
-use shardloom_plan::ProjectionRequest;
 use std::sync::Arc;
-use vortex::{file::VortexFile, session::VortexSession};
+use vortex::session::VortexSession;
 
 #[path = "weighted_count_spill_workers.rs"]
 mod workers;
@@ -57,51 +57,27 @@ pub(super) fn execute(
     source_uri: &DatasetUri,
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &VortexFile,
+    file: &vortex::file::VortexFile,
     session: &VortexSession,
     runtime: &impl AggregateScanRuntime,
     memory: &LiveMemoryPool,
     allow_workers: bool,
 ) -> Result<(LocalVortexAggregateScan, Arc<OwnedResult>)> {
-    execute_with_output(
-        source_uri,
-        request,
-        policy,
-        file,
-        session,
-        runtime,
-        memory,
-        allow_workers,
-        None,
-        None,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(super) fn execute_with_output(
-    source_uri: &DatasetUri,
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &VortexFile,
-    session: &VortexSession,
-    runtime: &impl AggregateScanRuntime,
-    memory: &LiveMemoryPool,
-    allow_workers: bool,
-    output: Option<&mut super::aggregate_owned::AggregateOutput>,
-    cancellation: Option<&shardloom_exec::compute_pool::CancellationToken>,
-) -> Result<(LocalVortexAggregateScan, Arc<OwnedResult>)> {
+    let contract = weighted_count_spill_admission::admit(request, file.dtype())?;
+    let lowering = AggregateLowering::new(request, file.dtype(), policy.resource_envelope())?;
     execute_with_output_and_pool(
         source_uri,
         request,
         policy,
-        file,
+        AggregateScanSource::File(file),
+        &lowering,
+        &contract,
         session,
         runtime,
         memory,
         allow_workers,
-        output,
-        cancellation,
+        None,
+        None,
         None,
     )
 }
@@ -111,7 +87,9 @@ pub(super) fn execute_with_output_and_pool(
     source_uri: &DatasetUri,
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &VortexFile,
+    file: AggregateScanSource<'_>,
+    lowering: &AggregateLowering,
+    contract: &weighted_count_spill_admission::Contract,
     session: &VortexSession,
     runtime: &impl AggregateScanRuntime,
     memory: &LiveMemoryPool,
@@ -123,56 +101,20 @@ pub(super) fn execute_with_output_and_pool(
     if let Some(token) = cancellation {
         token.check()?;
     }
-    let contract = weighted_count_spill_admission::admit(request, file.dtype())?;
-    let aggregate = request
-        .simple_aggregate
+    let plan = &lowering.plan;
+    let aggregate = &lowering.aggregate;
+    let spill = aggregate
+        .spill
         .as_ref()
-        .expect("admitted aggregate");
-    let spill = aggregate.spill.as_ref().expect("admitted policy");
+        .ok_or_else(|| failed("policy is absent"))?;
     let limit = contract.limit;
-    let mut accumulator = Accumulator::new(spill, contract, memory, session)?;
+    let mut accumulator = Accumulator::new(spill, contract.clone(), memory, session)?;
     if let Some(token) = cancellation {
         accumulator.set_parent_cancellation(token);
     }
-    let (pushdown, residual) = request
-        .predicate
-        .as_ref()
-        .map_or((None, None), |predicate| {
-            split_predicate_for_vortex_pushdown(predicate, request.kind)
-        });
-    if residual.is_some() {
-        return Err(failed("residual predicate is outside this family"));
-    }
-    let mut plan = projection_scan_plan(
-        file.dtype(),
-        &ProjectionRequest::columns(aggregate.projected_columns()),
-        request.kind,
-    )?;
-    if let Some(predicate) = pushdown.as_ref() {
-        plan.filter = Some(predicate_to_vortex_expr(
-            predicate,
-            file.dtype(),
-            request.kind,
-        )?);
-        plan.pushdown_predicate = Some(predicate.clone());
-    }
     let filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
-    let mut embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
-        file,
-        request.kind,
-        filter_pushdown_applied,
-        projection_pushdown_applied,
-    );
-    if let Some(filter) = plan.filter.as_ref() {
-        embedded_layout.mark_pruning_consulted(
-            crate::local_primitives::file_pruning::can_prune_file_with_predicate(
-                file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?,
-        )?;
-    }
+    let embedded_layout = file.plan_layout(request.kind, plan)?;
     let caller_only = allow_workers && worker_request_admitted(request);
     let mut workers = if caller_only && !embedded_layout.metadata_pruned_entire_input {
         Workers::try_new_with_pool(
@@ -215,14 +157,12 @@ pub(super) fn execute_with_output_and_pool(
     let mut rows = 0_usize;
     let mut max_chunk_rows = 0;
     if !embedded_layout.metadata_pruned_entire_input {
-        let mut scan = file.scan().map_err(vortex_error)?;
-        if let Some(filter) = plan.filter {
-            scan = scan.with_filter(bind_vortex_scan_expr(file, &filter)?);
-        }
-        if let Some(projection) = plan.projection {
-            scan = scan.with_projection(bind_vortex_scan_expr(file, &projection)?);
-        }
-        scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+        let scan = file.configure_scan(
+            file.scan(session).map_err(vortex_error)?,
+            plan,
+            None,
+            policy.scan_concurrency_per_worker(),
+        )?;
         let mut scan = scan.into_array_iter(runtime).map_err(vortex_error)?;
         loop {
             if let Some(active) = workers.as_mut() {
@@ -309,6 +249,10 @@ pub(super) fn execute_with_output_and_pool(
         output.map(|output| output.completed_rows()).transpose()?,
     )?;
     owner.source_work.numeric.annotate(&mut summary)?;
+    annotate_embedded_derived_column_rewrite_summary(
+        &mut summary,
+        &plan.embedded_derived_column_rewrites,
+    )?;
     let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
     // Spill must not retain duplicate source payloads solely for diagnostics.
     let prepared_report =
@@ -334,7 +278,7 @@ pub(super) fn execute_with_output_and_pool(
         ),
         source_order_limit: Some(limit),
         embedded_layout,
-        embedded_derived_column_rewrites: Vec::new(),
+        embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
     };
     let state_budget = state_budget(&owner, spill);
     #[cfg(test)]

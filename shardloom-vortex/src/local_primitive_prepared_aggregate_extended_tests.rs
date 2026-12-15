@@ -484,7 +484,7 @@ fn prepared_residual_state_is_evaluated_again_on_each_execution() {
     .unwrap();
     // Current public predicates all push down. Exercise the shared lowered
     // residual contract directly, without inventing an unsupported predicate.
-    prepared.lowering.residual = Some(PredicateExpr::Compare {
+    prepared.binding.lowering.plan.residual_predicate = Some(PredicateExpr::Compare {
         column: ColumnRef::new("metric").unwrap(),
         op: ComparisonOp::Gt,
         value: StatValue::Int64(20),

@@ -151,15 +151,11 @@ pub(super) fn declaration_bytes(request: &VortexQueryPrimitiveRequest) -> Result
 }
 
 pub(super) fn canonical(request: &VortexQueryPrimitiveRequest, file_source: bool) -> Result<()> {
+    #[cfg(all(test, debug_assertions))]
+    super::native_relational_observation::record(|counts| counts.unary_declarations += 1);
     if !supports(request.kind)
         || request.source_order_limit == Some(0)
-        || request.diagnostics.iter().any(|d| {
-            matches!(
-                d.severity,
-                shardloom_core::DiagnosticSeverity::Error
-                    | shardloom_core::DiagnosticSeverity::Fatal
-            ) || d.fallback.attempted
-        })
+        || !request.diagnostics_allow_execution()
     {
         return Err(failed(
             "requires an admitted unary request and a positive optional limit",
@@ -277,15 +273,33 @@ pub fn prepare_unary(
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
 ) -> Result<PreparedVortexUnary> {
+    prepare_local(request, policy, false)?
+        .ok_or_else(|| failed("retained unary schema is not admitted"))
+}
+
+fn prepare_local(
+    request: &VortexQueryPrimitiveRequest,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+    optional: bool,
+) -> Result<Option<PreparedVortexUnary>> {
     canonical(request, true)?;
     validate_policy(policy)?;
-    let (effective, _) = policy.with_physical_policy_for_request(request);
+    let (policy, physical) = policy.with_physical_policy_for_request(request);
     let session = unary_session(
         request,
-        effective.resource_envelope.memory_budget_bytes,
-        effective.resource_envelope.max_parallelism,
+        policy.resource_envelope.memory_budget_bytes,
+        policy.resource_envelope.max_parallelism,
     )?;
-    prepare_unary_in_session(request, policy, &session)
+    let cancellation = CancellationToken::default();
+    prepare_canonical_file(
+        request,
+        policy,
+        physical,
+        &session,
+        optional,
+        &cancellation,
+        |path| session.prepare_file_with_cancellation(path, &cancellation),
+    )
 }
 
 /// Reuse the supplied session and its single resource grant.
@@ -311,8 +325,20 @@ pub fn prepare_unary_in_session_controlled(
     session: &ResidentVortexSession,
     cancellation: &CancellationToken,
 ) -> Result<PreparedVortexUnary> {
-    prepare_candidate(request, policy, session, false, cancellation)?
-        .ok_or_else(|| failed("retained unary schema is not admitted"))
+    cancellation.check()?;
+    canonical(request, true)?;
+    validate_policy(policy)?;
+    let (policy, physical) = policy.with_physical_policy_for_request(request);
+    prepare_canonical_file(
+        request,
+        policy,
+        physical,
+        session,
+        false,
+        cancellation,
+        |path| session.prepare_file_with_cancellation(path, cancellation),
+    )?
+    .ok_or_else(|| failed("retained unary schema is not admitted"))
 }
 
 /// Choose retained native execution from the source schema before scanning.
@@ -324,24 +350,10 @@ pub fn prepare_unary_for_optional_reuse(
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
 ) -> Result<Option<PreparedVortexUnary>> {
-    // Structured projection has its own native provider and result schema.
     if request.structured_projection.is_some() {
         return Ok(None);
     }
-    canonical(request, true)?;
-    validate_policy(policy)?;
-    let (effective, _) = policy.with_physical_policy_for_request(request);
-    let session = unary_session(
-        request,
-        effective.resource_envelope.memory_budget_bytes,
-        effective.max_parallelism,
-    )?;
-    prepare_unary_for_optional_reuse_in_session(
-        request,
-        policy,
-        &session,
-        &CancellationToken::default(),
-    )
+    prepare_local(request, policy, true)
 }
 
 /// Choose retained native execution from the source schema using an existing
@@ -387,8 +399,16 @@ pub fn prepare_unary_for_optional_reuse_with_source_loader(
     }
     canonical(request, true)?;
     validate_policy(policy)?;
-    cancellation.check()?;
-    prepare_candidate_with_source_loader(request, policy, session, true, cancellation, open_source)
+    let (policy, physical) = policy.with_physical_policy_for_request(request);
+    prepare_canonical_file(
+        request,
+        policy,
+        physical,
+        session,
+        true,
+        cancellation,
+        open_source,
+    )
 }
 
 /// Choose retained native execution against an already opened source using its
@@ -407,40 +427,26 @@ pub fn prepare_unary_for_optional_reuse_from_source(
     if request.structured_projection.is_some() {
         return Ok(None);
     }
-    canonical(request, true)?;
-    validate_policy(policy)?;
-    cancellation.check()?;
-    let (session, source) = super::prepared_dispatch::bind_source(source, request, Some(policy))?;
-    prepare_candidate_with_source_loader(request, policy, &session, true, cancellation, |_| {
-        Ok(source)
-    })
+    let session = source.retained_session();
+    prepare_unary_for_optional_reuse_with_source_loader(
+        request,
+        policy,
+        &session,
+        cancellation,
+        |_| Ok(source),
+    )
 }
 
-fn prepare_candidate(
+fn prepare_canonical_file(
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    session: &ResidentVortexSession,
-    optional: bool,
-    cancellation: &CancellationToken,
-) -> Result<Option<PreparedVortexUnary>> {
-    prepare_candidate_with_source_loader(request, policy, session, optional, cancellation, |path| {
-        session.prepare_file_with_cancellation(path, cancellation)
-    })
-}
-
-fn prepare_candidate_with_source_loader(
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
+    physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
     session: &ResidentVortexSession,
     optional: bool,
     cancellation: &CancellationToken,
     open_source: impl FnOnce(&std::path::Path) -> Result<PreparedVortexSource>,
 ) -> Result<Option<PreparedVortexUnary>> {
     cancellation.check()?;
-    canonical(request, true)?;
-    validate_policy(policy)?;
-    cancellation.check()?;
-    let (policy, physical_policy) = policy.with_physical_policy_for_request(request);
     if session.snapshot().memory.limit_bytes > policy.resource_envelope.memory_budget_bytes
         || session.parallelism() > policy.max_parallelism
     {
@@ -449,21 +455,13 @@ fn prepare_candidate_with_source_loader(
         ));
     }
     let metadata = session.memory().reserve(memory::request_bytes(request)?)?;
-    cancellation.check()?;
-    let uri = request
-        .source_uri
-        .as_ref()
-        .ok_or_else(|| failed("source URI is required"))?;
-    let path = super::local_vortex_path(uri, request.kind)?
-        .ok_or_else(|| failed("requires one local Vortex file"))?;
-    let source = open_source(&path)?;
-    if !source.retained_session().same_owner(session) {
-        return Err(failed(
-            "retained source belongs to a different session owner",
-        ));
-    }
-    source.validate_generation()?;
-    cancellation.check()?;
+    let source = super::prepared_dispatch::load_requested_file(
+        request,
+        session,
+        cancellation,
+        open_source,
+        failed,
+    )?;
     let plan = super::row_export_scan_plan(request, source.dtype())?;
     if optional
         && !schema::retained_source_admitted(
@@ -524,18 +522,17 @@ pub fn prepare_unary_from_source(
     canonical(request, true)?;
     validate_policy(policy)?;
     let (policy, physical) = policy.with_physical_policy_for_request(request);
-    let (session, source) = super::prepared_dispatch::bind_source(source, request, Some(policy))?;
-    let metadata = session.memory().reserve(memory::request_bytes(request)?)?;
-    let plan = super::row_export_scan_plan(request, source.dtype())?;
-    bind_unary(
+    let session = source.retained_session();
+    prepare_canonical_file(
         request,
         policy,
         physical,
-        source,
-        plan,
-        metadata,
-        session.memory().into(),
-    )
+        &session,
+        false,
+        &CancellationToken::default(),
+        |_| Ok(source),
+    )?
+    .ok_or_else(|| failed("retained unary schema is not admitted"))
 }
 
 impl BoundUnary {

@@ -207,6 +207,9 @@ fn owned_distinct_preserves_complete_order_offsets_and_fresh_execution_under_wor
     let path = standard(&fixture);
     for workers in [1, 2, 4] {
         for (offset, limit) in [(0, 10), (1, 1), (2, 3), (8, 2)] {
+            #[cfg(debug_assertions)]
+            let observations =
+                crate::local_primitives::native_relational_observation::Session::start();
             let prepared = prepare_aggregate(
                 &request(&path, offset, limit),
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(workers, 4).unwrap(),
@@ -248,6 +251,17 @@ fn owned_distinct_preserves_complete_order_offsets_and_fresh_execution_under_wor
                         .unwrap()
                         .field(KEY),
                     Some(DType::Primitive(PType::I64, Nullability::NonNullable))
+                );
+            }
+            #[cfg(debug_assertions)]
+            {
+                let counts = observations.finish();
+                assert_eq!(
+                    (
+                        counts.aggregate_input_rewrites,
+                        counts.projection_name_bindings
+                    ),
+                    (1, 1)
                 );
             }
         }

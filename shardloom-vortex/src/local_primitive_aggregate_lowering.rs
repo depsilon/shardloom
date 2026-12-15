@@ -2,29 +2,70 @@
 //! Fresh scans still bind provider expressions and consult file statistics.
 
 use super::{
-    AggregateEmbeddedDerivedRewrite, LocalVortexScanPlan, PredicateExpr, Result,
-    VortexQueryPrimitiveRequest, append_predicate_columns, predicate_to_vortex_expr,
-    projection_scan_plan, required_simple_aggregate,
-    rewrite_simple_aggregate_for_embedded_derived_columns, split_predicate_for_vortex_pushdown,
+    AggregateEmbeddedDerivedRewrite, LocalVortexScanPlan, Result, VortexQueryPrimitiveRequest,
+    VortexSimpleAggregateRequest, append_predicate_columns, projection_scan_plan,
+    required_simple_aggregate, rewrite_simple_aggregate_for_embedded_derived_columns,
 };
 use shardloom_plan::ProjectionRequest;
 use vortex::array::dtype::DType;
 
 pub(super) struct AggregateLowering {
-    pub(super) rewrite: AggregateEmbeddedDerivedRewrite,
+    pub(super) aggregate: VortexSimpleAggregateRequest,
     pub(super) plan: LocalVortexScanPlan,
-    pub(super) pushdown: Option<PredicateExpr>,
-    pub(super) residual: Option<PredicateExpr>,
 }
 
 impl AggregateLowering {
+    /// Admission can inspect a fresh state template without reopening the
+    /// source or repeating input rewrites. Kernels still own execution state.
+    pub(super) fn worker_states(
+        &self,
+        limit: Option<usize>,
+        envelope: super::VortexLocalPrimitiveResourceEnvelope,
+        late_pair: bool,
+    ) -> Result<super::GroupedAggregateStates<'_>> {
+        super::GroupedAggregateStates::new_with_resource_envelope(
+            &self.aggregate,
+            limit,
+            &self.plan.projected_columns,
+            late_pair,
+            false,
+            envelope,
+            None,
+        )
+    }
+
+    /// File expressions depend on the physical types. Reuse a matching
+    /// schema's plan and revalidate every dependency for a different schema.
+    pub(super) fn partition_plan<'a>(
+        &'a self,
+        first: &DType,
+        dtype: &DType,
+        kind: super::VortexQueryPrimitiveKind,
+    ) -> Result<std::borrow::Cow<'a, LocalVortexScanPlan>> {
+        use std::borrow::Cow;
+        if first == dtype {
+            return Ok(Cow::Borrowed(&self.plan));
+        }
+        let projection = ProjectionRequest::columns(self.aggregate.projected_columns());
+        let mut plan = projection_scan_plan(dtype, &projection, kind)?;
+        if plan.projected_columns != self.plan.projected_columns {
+            return Err(shardloom_core::ShardLoomError::InvalidOperation(
+                "partitioned local Vortex aggregate saw inconsistent projected columns; no fallback execution was attempted".into(),
+            ));
+        }
+        plan.bind_file_predicate(self.plan.pushdown_predicate.clone(), dtype, kind)?;
+        plan.embedded_derived_column_rewrites
+            .clone_from(&self.plan.embedded_derived_column_rewrites);
+        Ok(Cow::Owned(plan))
+    }
+
     pub(super) fn annotate_scan(&self, scan: &mut super::LocalVortexAggregateScan) {
         // Report the exact rewritten field contract supplied to this provider,
         // separately from output aliases and observed payload/read counters.
         // Pruning can avoid some/all physical I/O; a field list is not a byte
         // observation or evidence that every listed column was decoded.
         let mut predicate_columns = Vec::new();
-        if let Some(predicate) = &self.rewrite.predicate {
+        if let Some(predicate) = &self.plan.pushdown_predicate {
             append_predicate_columns(predicate, &mut predicate_columns);
         }
         scan.scan_columns = Some(super::VortexLocalPrimitiveScanColumns {
@@ -56,27 +97,13 @@ impl AggregateLowering {
                     request.predicate.as_ref(),
                 )?
             };
-        let mut projected_columns = rewrite.aggregate.projected_columns();
-        let (pushdown, residual) = rewrite
-            .predicate
-            .as_ref()
-            .map_or((None, None), |predicate| {
-                split_predicate_for_vortex_pushdown(predicate, request.kind)
-            });
-        if let Some(predicate) = &residual {
-            append_predicate_columns(predicate, &mut projected_columns);
-        }
-        let projection = ProjectionRequest::columns(projected_columns);
+        let projection = ProjectionRequest::columns(rewrite.aggregate.projected_columns());
         let mut plan = projection_scan_plan(dtype, &projection, request.kind)?;
-        if let Some(predicate) = &pushdown {
-            plan.filter = Some(predicate_to_vortex_expr(predicate, dtype, request.kind)?);
-            plan.pushdown_predicate = Some(predicate.clone());
-        }
+        plan.bind_file_predicate(rewrite.predicate, dtype, request.kind)?;
+        plan.embedded_derived_column_rewrites = rewrite.rewritten_columns;
         Ok(Self {
-            rewrite,
+            aggregate: rewrite.aggregate,
             plan,
-            pushdown,
-            residual,
         })
     }
 }

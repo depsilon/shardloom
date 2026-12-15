@@ -25,12 +25,7 @@ pub(in crate::local_primitives) fn lower(
     input: Plan,
     dtype: &DType,
 ) -> Result<Plan> {
-    if request.diagnostics.iter().any(|diagnostic| {
-        matches!(
-            diagnostic.severity,
-            shardloom_core::DiagnosticSeverity::Error | shardloom_core::DiagnosticSeverity::Fatal
-        ) || diagnostic.fallback.attempted
-    }) {
+    if !request.diagnostics_allow_execution() {
         return Err(failed("primitive declaration has an invalid payload"));
     }
     match request.kind {

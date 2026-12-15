@@ -951,28 +951,19 @@ pub(in super::super) fn request_schema_may_be_admitted(
     let Ok(aggregate) = super::super::required_simple_aggregate(request) else {
         return false;
     };
-    let Ok(plan) = super::super::rewrite_simple_aggregate_for_embedded_derived_columns(
-        dtype,
-        aggregate,
-        request.predicate.as_ref(),
-    ) else {
-        return false;
-    };
-    if plan.predicate.as_ref().is_some_and(|predicate| {
-        super::super::split_predicate_for_vortex_pushdown(predicate, request.kind)
-            .1
-            .is_some()
-    }) {
+    // This preflight is limited to identity keys and measures. Neither can
+    // be replaced by a derived field. Binding the predicate belongs to the
+    // actual input, never to an output or spill eligibility check.
+    if !request_may_be_admitted(request) {
         return false;
     }
-    let columns = plan
-        .aggregate
+    let columns = aggregate
         .projected_columns()
         .iter()
         .map(|column| column.as_str().to_owned())
         .collect::<Vec<_>>();
     let Ok(states) = GroupedAggregateStates::new_with_resource_envelope(
-        &plan.aggregate,
+        aggregate,
         request.source_order_limit,
         &columns,
         false,
@@ -982,7 +973,15 @@ pub(in super::super) fn request_schema_may_be_admitted(
     ) else {
         return false;
     };
-    roles(&states, dtype, &columns).is_some()
+    schema_admitted(&states, dtype, &columns)
+}
+
+pub(in super::super) fn schema_admitted(
+    states: &GroupedAggregateStates<'_>,
+    dtype: &DType,
+    columns: &[String],
+) -> bool {
+    roles(states, dtype, columns).is_some()
 }
 
 #[cfg(test)]

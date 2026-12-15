@@ -52,13 +52,17 @@ fn assert_nullable_prepared_key_dispatch(chunk_dtype: &vortex::array::dtype::DTy
         .expect("explicit fixture allocation");
     let multi_core = crate::VortexLocalPrimitiveResourceEnvelope::new(4, 4)
         .expect("explicit fixture allocation");
-    assert!(
-        !super::triple_count_workers::request_schema_may_be_admitted(
-            &prepared_query,
-            chunk_dtype,
-            multi_core,
-        )
-    );
+    let lowering =
+        super::aggregate_lowering::AggregateLowering::new(&prepared_query, chunk_dtype, multi_core)
+            .unwrap();
+    let states = lowering
+        .worker_states(prepared_query.source_order_limit, multi_core, false)
+        .unwrap();
+    assert!(!super::triple_count_workers::schema_admitted(
+        &states,
+        chunk_dtype,
+        &lowering.plan.projected_columns,
+    ));
     assert!(restore_provider_drivers(
         &prepared_query,
         chunk_dtype,
@@ -117,9 +121,12 @@ fn triple_lowering_preserves_nonnullable_raw_minutes_when_prepared_dtype_is_null
             .expect("explicit fixture allocation"),
     )
     .unwrap();
-    assert_eq!(lowering.rewrite.rewritten_columns, [] as [String; 0]);
     assert_eq!(
-        lowering.rewrite.aggregate.group_expressions[0].function,
+        lowering.plan.embedded_derived_column_rewrites,
+        [] as [String; 0]
+    );
+    assert_eq!(
+        lowering.aggregate.group_expressions[0].function,
         "extract_minute"
     );
     assert!(!restore_provider_drivers(
@@ -131,7 +138,7 @@ fn triple_lowering_preserves_nonnullable_raw_minutes_when_prepared_dtype_is_null
     let expected = serial_values(&aggregate, std::slice::from_ref(&chunk), false, 2);
     assert_eq!(
         worker_values(
-            &lowering.rewrite.aggregate,
+            &lowering.aggregate,
             std::slice::from_ref(&chunk),
             false,
             2,
@@ -163,8 +170,8 @@ fn triple_lowering_preserves_nonnullable_raw_minutes_when_prepared_dtype_is_null
                 .expect("explicit fixture allocation")
         )
         .unwrap()
-        .rewrite
-        .rewritten_columns,
+        .plan
+        .embedded_derived_column_rewrites,
         vec![hidden]
     );
 }

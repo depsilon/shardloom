@@ -179,6 +179,8 @@ fn prepared_spill_exact_distinct_reexecutes_complete_values_without_reopening() 
     let expected = fixture.expected(123, 7, i16::MIN);
     for parallelism in [1, 2] {
         let session = ResidentVortexSession::new(32 << 20, parallelism).unwrap();
+        #[cfg(debug_assertions)]
+        let observations = crate::local_primitives::native_relational_observation::Session::start();
         let prepared = prepare_aggregate_in_session(
             &request,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(parallelism, 4).unwrap(),
@@ -202,9 +204,93 @@ fn prepared_spill_exact_distinct_reexecutes_complete_values_without_reopening() 
             assert_eq!(result.runtime.completed_executions, execution);
             assert_eq!(std::fs::read_dir(fixture.workspace()).unwrap().count(), 0);
         }
+        #[cfg(debug_assertions)]
+        {
+            let counts = observations.finish();
+            assert_eq!(
+                (
+                    counts.aggregate_input_rewrites,
+                    counts.projection_name_bindings
+                ),
+                (1, 1)
+            );
+        }
         drop(prepared);
         assert_eq!(session.snapshot().memory.reserved_bytes, 0);
     }
+}
+
+#[test]
+fn prepared_spill_distinct_rejects_late_cancel_and_rebinds_only_the_token() {
+    use crate::local_primitives::prepared_aggregate::prepare_aggregate_in_session;
+    let fixture = Fixture::new(65_536);
+    let mut request = fixture.query(1, 7);
+    request.predicate = Some(PredicateExpr::Compare {
+        column: ColumnRef::new("cohort_renamed").unwrap(),
+        op: ComparisonOp::GtEq,
+        value: StatValue::Int64(0),
+    });
+    let cancellation = request
+        .simple_aggregate
+        .as_ref()
+        .unwrap()
+        .spill
+        .as_ref()
+        .unwrap()
+        .clone();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let mut prepared = prepare_aggregate_in_session(
+        &request,
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
+        &session,
+    )
+    .unwrap();
+    super::AFTER_FINISH.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || cancellation.cancel()));
+    });
+    let error = prepared
+        .execute()
+        .err()
+        .expect("cancelled result cannot be published");
+    assert!(error.to_string().contains("cancel"), "{error}");
+    assert_eq!(session.snapshot().completed_executions, 0);
+    fixture.empty();
+
+    let _renewed = prepared.renew_spill_cancellation().unwrap();
+    let result = prepared.execute().unwrap();
+    assert_eq!(values(&result.report), fixture.expected(1, 7, 0));
+    assert_eq!(result.runtime.prepared_source_opens, 1);
+    assert_eq!(result.runtime.completed_executions, 1);
+    let evidence = &result.native_io_certificate.file_scans;
+    assert_eq!(evidence.sources.len(), 1);
+    let [scan] = evidence.contracts.as_slice() else {
+        panic!("expected one provider scan");
+    };
+    assert_eq!(
+        scan.route,
+        shardloom_core::native_file_scan::NativeFileScanRoute::AggregatePass
+    );
+    assert_eq!(scan.source_rows, 65_536);
+    assert_eq!(scan.provider_scan_invocations, Some(1));
+    assert_eq!(scan.whole_file_pruning_checks, 1);
+    assert_eq!(scan.whole_file_exclusions, 0);
+    assert_eq!(
+        scan.pushed_predicate_columns.as_ref().unwrap(),
+        &["cohort_renamed"]
+    );
+    assert_eq!(
+        scan.output_columns.as_ref().unwrap(),
+        &["cohort_renamed", "member_renamed"]
+    );
+    assert_eq!(
+        scan.delivered_rows,
+        fixture.rows.iter().filter(|row| row.0 >= 0).count() as u64
+    );
+    assert!(result.native_io_certificate.is_certified());
+    drop(result);
+    drop(prepared);
+    fixture.empty();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
 }
 
 #[test]

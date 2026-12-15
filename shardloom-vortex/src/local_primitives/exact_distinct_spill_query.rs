@@ -3,16 +3,13 @@
 
 use super::super::{
     GroupedAggregateStates, LocalVortexAggregateScan, LocalVortexScan,
-    ResidualPredicateMaterialization, UniversalInputSource,
-    VortexLocalPrimitiveEmbeddedLayoutReport, VortexLocalPrimitiveExecutionPolicy,
+    ResidualPredicateMaterialization, UniversalInputSource, VortexLocalPrimitiveExecutionPolicy,
     VortexQueryPrimitiveRequest, VortexReaderBackedSplitEvidence,
+    aggregate_lowering::AggregateLowering, aggregate_scan_source::AggregateScanSource,
+    annotate_embedded_derived_column_rewrite_summary,
     annotate_simple_aggregate_layout_correlation_summary,
-    annotate_simple_aggregate_rewrite_summary, bind_vortex_scan_expr,
     native_numeric_accessor::NativeNumericAccessorWork,
-    plan_vortex_reader_generated_prepared_batch_envelopes, predicate_to_vortex_expr,
-    projection_scan_plan, required_simple_aggregate,
-    rewrite_simple_aggregate_for_embedded_derived_columns, split_predicate_for_vortex_pushdown,
-    vortex_error,
+    plan_vortex_reader_generated_prepared_batch_envelopes, required_simple_aggregate, vortex_error,
 };
 use super::{
     spill_accumulator::{OwnedSpillResult, SpillAccumulator},
@@ -20,27 +17,96 @@ use super::{
 };
 use shardloom_core::{DatasetUri, Result, ShardLoomError};
 use shardloom_exec::live_memory::LiveMemoryPool;
-use shardloom_plan::ProjectionRequest;
 use std::sync::Arc;
-use vortex::{file::VortexFile, io::runtime::BlockingRuntime, session::VortexSession};
+use vortex::{io::runtime::BlockingRuntime, session::VortexSession};
 
 #[cfg(test)]
 thread_local! {
     static AFTER_FINISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // One held-source attempt; all owners unwind together.
-pub(in super::super) fn execute(
+pub(in super::super) struct Contract {
+    columns: [String; 2],
+    dtypes: [vortex::array::dtype::DType; 2],
+    limit: usize,
+    retained: usize,
+}
+
+impl Contract {
+    pub(in super::super) fn bind(
+        request: &VortexQueryPrimitiveRequest,
+        dtype: &vortex::array::dtype::DType,
+        envelope: super::super::VortexLocalPrimitiveResourceEnvelope,
+    ) -> Result<Self> {
+        if !workers::request_schema_may_be_admitted(request, dtype, envelope) {
+            return Err(failed(
+                "requires nonnullable identity integer group/value columns, native pushdown-only predicate, and bounded count-descending output",
+            ));
+        }
+        let aggregate = required_simple_aggregate(request)?;
+        let limit = request
+            .source_order_limit
+            .filter(|limit| *limit != 0)
+            .ok_or_else(|| failed("requires positive output limit"))?;
+        let retained = aggregate
+            .offset
+            .checked_add(limit)
+            .ok_or_else(|| failed("output offset plus limit overflowed"))?;
+        let columns = [
+            aggregate.group_by[0].as_str().to_owned(),
+            aggregate.measures[0]
+                .column
+                .as_ref()
+                .ok_or_else(|| failed("distinct column is absent"))?
+                .as_str()
+                .to_owned(),
+        ];
+        let fields = dtype
+            .as_struct_fields_opt()
+            .ok_or_else(|| failed("requires struct source"))?;
+        let dtypes = [
+            fields
+                .field(&columns[0])
+                .ok_or_else(|| failed("group column is absent"))?,
+            fields
+                .field(&columns[1])
+                .ok_or_else(|| failed("distinct column is absent"))?,
+        ];
+
+        Ok(Self {
+            columns,
+            dtypes,
+            limit,
+            retained,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn execute(
     source_uri: &DatasetUri,
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &VortexFile,
+    file: &vortex::file::VortexFile,
     session: &VortexSession,
     runtime: &impl BlockingRuntime,
     memory: &LiveMemoryPool,
 ) -> Result<(LocalVortexAggregateScan, Arc<OwnedSpillResult>)> {
+    let contract = Contract::bind(request, file.dtype(), policy.resource_envelope())?;
+    let lowering = AggregateLowering::new(request, file.dtype(), policy.resource_envelope())?;
     execute_with_output(
-        source_uri, request, policy, file, session, runtime, memory, None, None,
+        source_uri,
+        request,
+        policy,
+        AggregateScanSource::File(file),
+        &lowering,
+        &contract,
+        session,
+        runtime,
+        memory,
+        None,
+        None,
     )
 }
 
@@ -49,7 +115,9 @@ pub(in super::super) fn execute_with_output(
     source_uri: &DatasetUri,
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &VortexFile,
+    file: AggregateScanSource<'_>,
+    lowering: &AggregateLowering,
+    contract: &Contract,
     session: &VortexSession,
     runtime: &impl BlockingRuntime,
     memory: &LiveMemoryPool,
@@ -59,100 +127,27 @@ pub(in super::super) fn execute_with_output(
     if let Some(token) = cancellation {
         token.check()?;
     }
-    if !workers::request_may_be_admitted(request)
-        || !workers::request_schema_may_be_admitted(
-            request,
-            file.dtype(),
-            policy.resource_envelope(),
-        )
-    {
-        return Err(failed(
-            "requires nonnullable identity integer group/value columns, native pushdown-only predicate, and bounded count-descending output",
-        ));
-    }
-    let aggregate_plan = rewrite_simple_aggregate_for_embedded_derived_columns(
-        file.dtype(),
-        required_simple_aggregate(request)?,
-        request.predicate.as_ref(),
-    )?;
-    let aggregate = &aggregate_plan.aggregate;
+    let plan = &lowering.plan;
+    let aggregate = &lowering.aggregate;
     let spill_policy = aggregate
         .spill
         .as_ref()
         .ok_or_else(|| failed("policy is absent"))?;
-    let limit = request
-        .source_order_limit
-        .filter(|limit| *limit != 0)
-        .ok_or_else(|| failed("requires positive output limit"))?;
-    let retained = aggregate
-        .offset
-        .checked_add(limit)
-        .ok_or_else(|| failed("output offset plus limit overflowed"))?;
-    let columns = [
-        aggregate.group_by[0].as_str().to_owned(),
-        aggregate.measures[0]
-            .column
-            .as_ref()
-            .ok_or_else(|| failed("distinct column is absent"))?
-            .as_str()
-            .to_owned(),
-    ];
-    let fields = file
-        .dtype()
-        .as_struct_fields_opt()
-        .ok_or_else(|| failed("requires struct source"))?;
-    let dtypes = [
-        fields
-            .field(&columns[0])
-            .ok_or_else(|| failed("group column is absent"))?,
-        fields
-            .field(&columns[1])
-            .ok_or_else(|| failed("distinct column is absent"))?,
-    ];
-    let mut accumulator =
-        SpillAccumulator::new(spill_policy, columns, dtypes, retained, memory, session)?;
+    let limit = contract.limit;
+    let mut accumulator = SpillAccumulator::new(
+        spill_policy,
+        contract.columns.clone(),
+        contract.dtypes.clone(),
+        contract.retained,
+        memory,
+        session,
+    )?;
     if let Some(token) = cancellation {
         accumulator.set_parent_cancellation(token);
     }
-    let (pushdown, residual) = aggregate_plan
-        .predicate
-        .as_ref()
-        .map_or((None, None), |predicate| {
-            split_predicate_for_vortex_pushdown(predicate, request.kind)
-        });
-    if residual.is_some() {
-        return Err(failed("residual predicate is not admitted"));
-    }
-    let mut plan = projection_scan_plan(
-        file.dtype(),
-        &ProjectionRequest::columns(aggregate.projected_columns()),
-        request.kind,
-    )?;
-    if let Some(predicate) = pushdown.as_ref() {
-        plan.filter = Some(predicate_to_vortex_expr(
-            predicate,
-            file.dtype(),
-            request.kind,
-        )?);
-        plan.pushdown_predicate = Some(predicate.clone());
-    }
     let filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
-    let mut embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
-        file,
-        request.kind,
-        filter_pushdown_applied,
-        projection_pushdown_applied,
-    );
-    if let Some(filter) = plan.filter.as_ref() {
-        embedded_layout.mark_pruning_consulted(
-            crate::local_primitives::file_pruning::can_prune_file_with_predicate(
-                file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?,
-        )?;
-    }
+    let embedded_layout = file.plan_layout(request.kind, plan)?;
     let mut states = GroupedAggregateStates::new_with_resource_envelope(
         aggregate,
         Some(limit),
@@ -167,14 +162,12 @@ pub(in super::super) fn execute_with_output(
     let mut rows = 0_usize;
     let mut max_chunk_rows = 0;
     if !embedded_layout.metadata_pruned_entire_input {
-        let mut scan = file.scan().map_err(vortex_error)?;
-        if let Some(filter) = plan.filter {
-            scan = scan.with_filter(bind_vortex_scan_expr(file, &filter)?);
-        }
-        if let Some(projection) = plan.projection {
-            scan = scan.with_projection(bind_vortex_scan_expr(file, &projection)?);
-        }
-        scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+        let scan = file.configure_scan(
+            file.scan(session).map_err(vortex_error)?,
+            plan,
+            None,
+            policy.scan_concurrency_per_worker(),
+        )?;
         for chunk in scan.into_array_iter(runtime).map_err(vortex_error)? {
             if let Some(token) = cancellation {
                 token.check()?;
@@ -214,7 +207,10 @@ pub(in super::super) fn execute_with_output(
     };
     let mut state_budget = states.state_budget_report(aggregate, rows, result_row_count)?;
     numeric_work.annotate(&mut result_summary)?;
-    annotate_simple_aggregate_rewrite_summary(&mut result_summary, &aggregate_plan)?;
+    annotate_embedded_derived_column_rewrite_summary(
+        &mut result_summary,
+        &plan.embedded_derived_column_rewrites,
+    )?;
     annotate_simple_aggregate_layout_correlation_summary(&mut result_summary, &embedded_layout)?;
     let evidence = owner.result.evidence;
     state_budget.state_family =
@@ -295,7 +291,7 @@ pub(in super::super) fn execute_with_output(
                 ),
                 source_order_limit: Some(limit),
                 embedded_layout,
-                embedded_derived_column_rewrites: aggregate_plan.rewritten_columns,
+                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
             },
             result_summary: summary.to_string(),
             state_budget,

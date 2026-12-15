@@ -406,50 +406,15 @@ pub(super) fn request_may_be_admitted(
     .is_ok_and(|states| numeric_state_admitted(&states))
 }
 
-/// Multi-role shapes must restore provider CPU drivers when their original
-/// source schema or residual predicate cannot use the owned worker family.
 fn single_count_workers_may_be_admitted(
-    request: &VortexQueryPrimitiveRequest,
+    states: &GroupedAggregateStates<'_>,
     dtype: &DType,
-    envelope: super::VortexLocalPrimitiveResourceEnvelope,
+    columns: &[String],
 ) -> bool {
-    let Ok(aggregate) = super::required_simple_aggregate(request) else {
-        return false;
-    };
-    let Ok(aggregate_plan) = super::rewrite_simple_aggregate_for_embedded_derived_columns(
-        dtype,
-        aggregate,
-        request.predicate.as_ref(),
-    ) else {
-        return false;
-    };
-    let residual = aggregate_plan.predicate.as_ref().and_then(|predicate| {
-        super::split_predicate_for_vortex_pushdown(predicate, request.kind).1
-    });
-    if residual.is_some() {
-        return false;
-    }
-    if !super::aggregate_group_key_dtypes_nonnullable(dtype, &aggregate_plan.aggregate) {
+    if !super::aggregate_group_key_dtypes_nonnullable(dtype, states.request) {
         return false;
     }
     let DType::Struct(fields, _) = dtype else {
-        return false;
-    };
-    let columns = aggregate_plan
-        .aggregate
-        .projected_columns()
-        .iter()
-        .map(|column| column.as_str().to_owned())
-        .collect::<Vec<_>>();
-    let Ok(states) = GroupedAggregateStates::new_with_resource_envelope(
-        &aggregate_plan.aggregate,
-        request.source_order_limit,
-        &columns,
-        false,
-        false,
-        envelope,
-        None,
-    ) else {
         return false;
     };
     let [group_index] = states.group_key_indices.as_slice() else {
@@ -463,62 +428,88 @@ fn single_count_workers_may_be_admitted(
     };
     match key_dtype {
         DType::Utf8(Nullability::NonNullable) => {
-            string_count_partial::admitted_group_index(&states) == Some(*group_index)
+            string_count_partial::admitted_group_index(states) == Some(*group_index)
         }
         DType::Primitive(PType::I32 | PType::I64 | PType::U64, Nullability::NonNullable) => {
-            numeric_state_admitted(&states)
+            numeric_state_admitted(states)
         }
         _ => false,
     }
 }
 
+/// Tests that start at the wire request use the same checked lowering as
+/// ordinary and retained file admission.
+#[cfg(test)]
 pub(super) fn restore_provider_drivers(
     request: &VortexQueryPrimitiveRequest,
     dtype: &DType,
     envelope: super::VortexLocalPrimitiveResourceEnvelope,
 ) -> bool {
-    if super::scalar_distinct_workers::request_may_be_admitted(request) {
-        return !super::scalar_distinct_workers::request_schema_may_be_admitted(
-            request, dtype, envelope,
-        );
+    let Ok(lowering) = super::aggregate_lowering::AggregateLowering::new(request, dtype, envelope)
+    else {
+        return true;
+    };
+    restore_for_lowering(request, dtype, envelope, &lowering)
+}
+
+/// The source and rewritten input are known. Inspect each candidate against
+/// that exact projection. Do not construct a second plan for the worker pool.
+pub(super) fn restore_for_lowering(
+    request: &VortexQueryPrimitiveRequest,
+    dtype: &DType,
+    envelope: super::VortexLocalPrimitiveResourceEnvelope,
+    lowering: &super::aggregate_lowering::AggregateLowering,
+) -> bool {
+    if lowering.plan.residual_predicate.is_some() {
+        return true;
     }
-    let general_admitted = envelope.max_parallelism >= 2
-        && super::general_group_workers::request_schema_may_be_admitted(request, dtype, envelope);
+    let columns = &lowering.plan.projected_columns;
+    if super::scalar_distinct_workers::request_may_be_admitted(request) {
+        return !super::scalar_distinct_workers::schema_admitted(columns, dtype, envelope);
+    }
+    let general_candidate =
+        super::general_group_workers::request_may_be_admitted(request, envelope);
+    let general_admitted = || {
+        envelope.max_parallelism >= 2
+            && general_candidate
+            && super::general_group_workers::schema_admitted(lowering, dtype)
+    };
+    let states =
+        |late_pair| lowering.worker_states(request.source_order_limit, envelope, late_pair);
     if super::pair_partition_workers::request_may_be_admitted(request, envelope) {
-        return !super::pair_partition_workers::request_schema_may_be_admitted(
-            request, dtype, envelope,
-        ) && !general_admitted;
+        return !states(true).is_ok_and(|state| {
+            super::pair_partition_workers::schema_admitted(&state, dtype, columns)
+        }) && !general_admitted();
     }
     if super::triple_count_workers::request_may_be_admitted(request) {
-        return !super::triple_count_workers::request_schema_may_be_admitted(
-            request, dtype, envelope,
-        ) && !general_admitted;
+        return !states(false).is_ok_and(|state| {
+            super::triple_count_workers::schema_admitted(&state, dtype, columns)
+        }) && !general_admitted();
     }
+    let compound = |state: &GroupedAggregateStates<'_>| {
+        super::compound_count_roles::admit(state, dtype, columns).is_some()
+    };
     if super::exact_distinct_pairs::workers::request_may_be_admitted(request) {
-        return !super::exact_distinct_pairs::workers::request_schema_may_be_admitted(
-            request, dtype, envelope,
-        ) && !super::compound_count_workers::request_schema_may_be_admitted(
-            request, dtype, envelope,
-        ) && !general_admitted;
+        return !states(false).is_ok_and(|state| {
+            super::exact_distinct_pairs::workers::schema_admitted(&state, dtype, columns)
+                || compound(&state)
+        }) && !general_admitted();
     }
     if super::dictionary_prepare_workers::request_may_be_admitted(request)
         || super::mixed_distinct_workers::request_may_be_admitted(request)
     {
         return false;
     }
-    if super::required_simple_aggregate(request)
-        .is_ok_and(|aggregate| aggregate.group_by.len() == 2)
-        && super::compound_count_workers::request_schema_may_be_admitted(request, dtype, envelope)
-    {
+    let pair = request
+        .simple_aggregate
+        .as_ref()
+        .is_some_and(|a| a.group_by.len() == 2);
+    if states(false).is_ok_and(|state| {
+        (pair && compound(&state)) || single_count_workers_may_be_admitted(&state, dtype, columns)
+    }) {
         return false;
     }
-    if single_count_workers_may_be_admitted(request, dtype, envelope) {
-        return false;
-    }
-    if super::general_group_workers::request_may_be_admitted(request, envelope) {
-        return !general_admitted;
-    }
-    false
+    general_candidate && !general_admitted()
 }
 
 pub(super) struct SingleCountWorkers {

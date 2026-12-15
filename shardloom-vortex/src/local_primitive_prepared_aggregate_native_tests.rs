@@ -575,7 +575,7 @@ fn retained_exact_distinct_worker_admission_reuses_generation_with_fresh_partiti
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(parallelism, 4).unwrap(),
         )
         .unwrap();
-        assert!(prepared.worker_pool);
+        assert!(prepared.binding.worker_pool);
         assert_eq!(prepared.snapshot().provider_background_workers, 0);
         for execution in 1..=3 {
             let result = prepared.execute().unwrap();

@@ -1096,29 +1096,54 @@ impl PreparedVortexSource {
     /// symlink continue to read the old file on subsequent calls.
     #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn bind_file_path(
+        self,
+        absolute: &Path,
+        context: Option<&NativeExecutionContext<'_>>,
+    ) -> Result<Self> {
+        self.bind_file_path_controlled(absolute, context, &CancellationToken::default())
+    }
+
+    /// An ordinary open has already admitted this name. Only a loader that
+    /// returned another name needs to acquire alias metadata and keep it.
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn bind_loaded_path(
+        self,
+        absolute: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Self> {
+        if self.has_file_name(absolute)? {
+            self.validate_generation()?;
+            return Ok(self);
+        }
+        self.bind_file_path_controlled(absolute, None, cancellation)
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    fn has_file_name(&self, absolute: &Path) -> Result<bool> {
+        Ok(absolute == self.file_identity()?.path()
+            || self
+                .1
+                .as_ref()
+                .is_some_and(|alias| alias.name.path == absolute))
+    }
+
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    fn bind_file_path_controlled(
         mut self,
         absolute: &Path,
         context: Option<&NativeExecutionContext<'_>>,
+        cancellation: &CancellationToken,
     ) -> Result<Self> {
         let owner = self.retained_session();
         let _admission = if let Some(context) = context {
             owner.validate_execution_context(context)?;
             None
         } else {
-            Some(
-                owner
-                    .0
-                    .enter(CallClass::Metadata, CancellationToken::default())?,
-            )
+            Some(owner.0.enter(CallClass::Metadata, cancellation.clone())?)
         };
         let identity = self.file_identity()?;
         self.validate_generation()?;
-        if absolute == identity.path()
-            || self
-                .1
-                .as_ref()
-                .is_some_and(|alias| alias.name.path == absolute)
-        {
+        if self.has_file_name(absolute)? {
             return Ok(self);
         }
         let metadata = self.0.runtime.memory.reserve(

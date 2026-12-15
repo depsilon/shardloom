@@ -30,6 +30,8 @@ pub(super) fn rewrite_simple_aggregate_for_embedded_derived_columns(
     aggregate: &VortexSimpleAggregateRequest,
     predicate: Option<&PredicateExpr>,
 ) -> Result<AggregateEmbeddedDerivedRewrite> {
+    #[cfg(all(test, debug_assertions, unix))]
+    super::native_relational_observation::record(|counts| counts.aggregate_input_rewrites += 1);
     let available = source_fields(dtype, VortexQueryPrimitiveKind::SimpleAggregate)?;
     if should_preserve_transformed_dictionary_source_lane(aggregate, available)? {
         return Ok(AggregateEmbeddedDerivedRewrite {

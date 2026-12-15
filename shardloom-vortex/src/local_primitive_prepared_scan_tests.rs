@@ -1,7 +1,6 @@
 use super::super::{
     ProjectionRequest, VortexQueryPrimitiveRequest, attach_predicate_to_scan_plan,
-    local_primitive_native_io_certificate, project_count_where_predicate_columns,
-    projection_scan_plan,
+    local_primitive_native_io_certificate, projection_scan_plan,
 };
 use super::*;
 use shardloom_core::{ColumnRef, ComparisonOp, PredicateExpr, StatValue};
@@ -52,13 +51,12 @@ fn count_plan(
     predicate: &PredicateExpr,
 ) -> Result<LocalVortexScanPlan> {
     let mut plan = LocalVortexScanPlan::passthrough();
-    let lowered = attach_predicate_to_scan_plan(
+    attach_predicate_to_scan_plan(
         &mut plan,
         predicate,
         dtype,
         VortexQueryPrimitiveKind::CountWhere,
     )?;
-    project_count_where_predicate_columns(&mut plan, &lowered, dtype);
     Ok(plan)
 }
 

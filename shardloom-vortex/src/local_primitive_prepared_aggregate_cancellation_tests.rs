@@ -117,8 +117,8 @@ fn prepared_parent_cancellation_during_memory_scan_releases_attempt_and_allows_f
                 .expect("explicit fixture allocation"),
         )
         .unwrap();
-    assert!(prepared.worker_pool);
-    assert!(prepared.reuse.is_none());
+    assert!(prepared.binding.worker_pool);
+    assert!(prepared.binding.reuse.is_none());
     let parent = CancellationToken::default();
     let wrapped = Arc::new(CancelFirstSegment {
         inner: prepared.source.file().unwrap().file().segment_source(),
@@ -179,6 +179,8 @@ fn prepared_cache_pressure_replay_does_not_cancel_the_live_parent_scope() {
     let session = ResidentVortexSession::for_external_cpu_pool(32 << 20, 1).unwrap();
     let memory = session.memory().clone();
     let generation = generation(&session);
+    #[cfg(debug_assertions)]
+    let observation = super::super::native_relational_observation::Session::start();
     let prepared = generation
         .prepare_aggregate(
             &request(&generation, true),
@@ -186,9 +188,9 @@ fn prepared_cache_pressure_replay_does_not_cancel_the_live_parent_scope() {
                 .expect("explicit fixture allocation"),
         )
         .unwrap();
-    assert!(prepared.worker_pool);
+    assert!(prepared.binding.worker_pool);
     assert!(
-        prepared.reuse.is_some(),
+        prepared.binding.reuse.is_some(),
         "repeated filter-only field must admit segment reuse"
     );
     let parent = CancellationToken::default();
@@ -229,6 +231,10 @@ fn prepared_cache_pressure_replay_does_not_cancel_the_live_parent_scope() {
         parent.check().unwrap();
         assert_eq!(memory.snapshot().reserved_bytes, retained);
     }
+    // Worker admission, segment reuse and a failed cache attempt share the
+    // checked aggregate and source predicate across all three executions.
+    #[cfg(debug_assertions)]
+    assert_eq!(observation.finish().aggregate_input_rewrites, 1);
     drop(prepared);
     drop(generation);
     drop(session);

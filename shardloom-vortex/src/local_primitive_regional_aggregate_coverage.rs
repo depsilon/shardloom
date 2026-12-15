@@ -167,13 +167,7 @@ fn stage(
     rows: u64,
     partial: &mut SimpleAggregateStates,
 ) -> Result<bool> {
-    for (measure, state) in lowering
-        .rewrite
-        .aggregate
-        .measures
-        .iter()
-        .zip(&mut partial.states)
-    {
+    for (measure, state) in lowering.aggregate.measures.iter().zip(&mut partial.states) {
         state.count = 0;
         state.min = None;
         state.max = None;
@@ -233,7 +227,7 @@ pub(super) fn complete(
     cancellation: Option<&CancellationToken>,
     plan: &mut Plan,
 ) -> Result<()> {
-    if states.states.len() != lowering.rewrite.aggregate.measures.len()
+    if states.states.len() != lowering.aggregate.measures.len()
         || states.states.iter().any(|state| {
             state.count != 0
                 || state.min.is_some()
@@ -282,8 +276,8 @@ pub(super) fn complete(
         }
         let rows = end - start;
         let qualification = lowering
-            .rewrite
-            .predicate
+            .plan
+            .pushdown_predicate
             .as_ref()
             .map_or(Ok(Qualification::All), |predicate| {
                 qualify(predicate, columns, &facts)

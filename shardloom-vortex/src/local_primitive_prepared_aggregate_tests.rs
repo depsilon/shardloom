@@ -103,6 +103,166 @@ fn certified(result: &ExecutedVortexAggregate, execution: u64) {
     }
 }
 
+fn unary_request(uri: DatasetUri) -> VortexQueryPrimitiveRequest {
+    VortexQueryPrimitiveRequest::distinct_rows(
+        uri,
+        shardloom_plan::ProjectionRequest::columns(vec![ColumnRef::new("value").unwrap()]),
+        None,
+    )
+}
+
+#[test]
+fn supplied_file_loaders_reject_another_generation_in_the_same_session() {
+    use crate::local_primitives::prepared_unary::prepare_unary_for_optional_reuse_with_source_loader;
+    let expected = Fixture::new();
+    let other = Fixture::new();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap();
+    let source = session.prepare_file(other.path()).unwrap();
+    let token = CancellationToken::default();
+    let aggregate = expected.request(scalar());
+    let unary = unary_request(aggregate.source_uri.clone().unwrap());
+    // Byte-identical copies are still independent file generations.
+    let a = prepare_aggregate_for_optional_reuse_with_source_loader(
+        &aggregate,
+        policy,
+        &session,
+        &token,
+        |path| {
+            assert_eq!(path, expected.path());
+            Ok(source.clone())
+        },
+    );
+    let b = prepare_unary_for_optional_reuse_with_source_loader(
+        &unary,
+        policy,
+        &session,
+        &token,
+        |_| Ok(source.clone()),
+    );
+    assert_eq!((a.is_err(), b.is_err()), (true, true));
+    for error in [a.err().unwrap(), b.err().unwrap()] {
+        assert!(
+            error.to_string().contains("prepared source changed"),
+            "{error}"
+        );
+    }
+    drop(source);
+    assert_eq!(session.snapshot().prepared_source_opens, 1);
+    assert_eq!(session.snapshot().completed_executions, 0);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn supplied_file_loaders_keep_the_requested_alias_through_execution() {
+    use crate::local_primitives::prepared_unary::prepare_unary_for_optional_reuse_with_source_loader;
+    let expected = Fixture::new();
+    let other = Fixture::new();
+    let alias = expected.0.join("alias.vortex");
+    std::os::unix::fs::symlink(expected.path(), &alias).unwrap();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap();
+    let source = session.prepare_file(expected.path()).unwrap();
+    let token = CancellationToken::default();
+    let uri = DatasetUri::new(alias.display().to_string()).unwrap();
+    let request = VortexQueryPrimitiveRequest::simple_aggregate(uri.clone(), scalar());
+    let Some(PreparedAggregateDisposition::Reusable(prepared)) =
+        prepare_aggregate_for_optional_reuse_with_source_loader(
+            &request,
+            policy,
+            &session,
+            &token,
+            |_| Ok(source.clone()),
+        )
+        .unwrap()
+    else {
+        panic!("aggregate must retain a valid alias")
+    };
+    let unary = prepare_unary_for_optional_reuse_with_source_loader(
+        &unary_request(uri),
+        policy,
+        &session,
+        &token,
+        |_| Ok(source.clone()),
+    )
+    .unwrap()
+    .unwrap();
+    let rows = prepared.execute().unwrap();
+    certified(&rows, 1);
+    assert_eq!(payload(&rows.report)["values"]["total_alias"], 150.0);
+    drop(rows);
+    assert!(
+        unary
+            .execute()
+            .unwrap()
+            .native_io_certificate
+            .is_certified()
+    );
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(other.path(), &alias).unwrap();
+    assert_eq!(
+        (prepared.execute().is_err(), unary.execute().is_err()),
+        (true, true)
+    );
+    assert_eq!(session.snapshot().prepared_source_opens, 1);
+    assert_eq!(session.snapshot().completed_executions, 2);
+    source.validate_generation().unwrap();
+    drop((source, prepared, unary));
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn prepared_file_admission_checks_the_declaration_once_per_entry() {
+    use crate::local_primitives::{
+        native_relational_observation::Session,
+        prepared_unary::{
+            prepare_unary_for_optional_reuse, prepare_unary_for_optional_reuse_from_source,
+        },
+    };
+    let fixture = Fixture::new();
+    let aggregate = fixture.request(scalar());
+    let unary = unary_request(aggregate.source_uri.clone().unwrap());
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let source = session.prepare_file(fixture.path()).unwrap();
+    let token = CancellationToken::default();
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap();
+    let obs = Session::start();
+    drop(prepare_aggregate(&aggregate, policy).unwrap());
+    drop(
+        prepare_aggregate_for_optional_reuse(&aggregate, policy)
+            .unwrap()
+            .unwrap(),
+    );
+    drop(
+        prepare_aggregate_for_optional_reuse_from_source(
+            &aggregate,
+            policy,
+            source.clone(),
+            &token,
+        )
+        .unwrap()
+        .unwrap(),
+    );
+    drop(
+        prepare_unary_for_optional_reuse(&unary, policy)
+            .unwrap()
+            .unwrap(),
+    );
+    drop(
+        prepare_unary_for_optional_reuse_from_source(&unary, policy, source, &token)
+            .unwrap()
+            .unwrap(),
+    );
+    let counts = obs.finish();
+    assert_eq!(
+        (counts.aggregate_declarations, counts.unary_declarations),
+        (3, 2)
+    );
+    assert_eq!(session.snapshot().completed_executions, 0);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
 #[test]
 fn optional_preparation_is_nonexecuting_and_shape_declines_before_source_open() {
     let fixture = Fixture::new();
@@ -155,7 +315,7 @@ fn aggregate_source_handoff_preserves_worker_ownership_and_generation() {
     let memory = session.memory().clone();
     assert_eq!(session.snapshot().provider_background_workers, 0);
     let prepared = prepare_aggregate_from_source(&request, policy, source).unwrap();
-    assert!(prepared.worker_pool);
+    assert!(prepared.binding.worker_pool);
     for execution in 1..=2 {
         let result = prepared
             .collect_jsonl(&shardloom_exec::compute_pool::CancellationToken::default())
@@ -278,9 +438,9 @@ fn prepared_admission_denial_reports_actual_drivers_and_releases_them_before_reu
         assert!(request_schema_may_be_admitted(
             &request,
             prepared.source.dtype(),
-            prepared.policy.resource_envelope(),
+            prepared.binding.policy.resource_envelope(),
         ));
-        assert!(prepared.worker_pool);
+        assert!(prepared.binding.worker_pool);
         assert_eq!(prepared.snapshot().completed_executions, 0);
         for (index, pressure) in [false, true, false, true, false].into_iter().enumerate() {
             let denied_before = session.memory().snapshot().denied_reservations;
@@ -368,7 +528,7 @@ fn supplied_provider_session_does_not_also_launch_an_aggregate_worker_pool() {
         &session,
     )
     .unwrap();
-    assert!(!prepared.worker_pool && !prepared.temporary_provider_drivers);
+    assert!(!prepared.binding.worker_pool && !prepared.binding.temporary_provider_drivers);
     let result = prepared.execute().unwrap();
     certified(&result, 1);
     assert_eq!(result.runtime.provider_background_workers, 1);
@@ -434,21 +594,23 @@ fn unsupported_two_key_worker_shape_restores_provider_lanes_on_the_same_source()
         .with_order_by(vec![VortexAggregateOrderExpr::new("value", false)]),
     )
     .with_source_order_limit(5);
-    let prepared = prepare_aggregate(
-        &request,
-        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap(),
-    )
-    .unwrap();
-    // Non-struct primitive roots decline parallel workers and restore provider
-    // background progress without losing exact grouped results.
-    assert!(!prepared.worker_pool && prepared.temporary_provider_drivers);
-    for execution in 1..=3 {
-        let result = prepared.execute().unwrap();
-        certified(&result, execution);
-        let actual = payload(&result.report);
-        assert_eq!(actual["aggregate_provider_background_workers"], 1);
-        let values = actual["values"].as_array().unwrap();
-        assert_eq!(values.len(), 5);
+    for lanes in [1, 2] {
+        let prepared = prepare_aggregate(
+            &request,
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 4).unwrap(),
+        )
+        .unwrap();
+        // Non-struct primitive roots decline parallel workers and restore provider
+        // background progress without losing exact grouped results.
+        assert!(!prepared.binding.worker_pool && prepared.binding.temporary_provider_drivers);
+        for execution in 1..=3 {
+            let result = prepared.execute().unwrap();
+            certified(&result, execution);
+            let actual = payload(&result.report);
+            assert_eq!(actual["aggregate_provider_background_workers"], lanes - 1);
+            let values = actual["values"].as_array().unwrap();
+            assert_eq!(values.len(), 5);
+        }
     }
 }
 
@@ -467,7 +629,7 @@ fn two_key_integer_count_uses_general_group_workers() {
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap(),
     )
     .unwrap();
-    assert!(prepared.worker_pool && !prepared.temporary_provider_drivers);
+    assert!(prepared.binding.worker_pool && !prepared.binding.temporary_provider_drivers);
     let result = prepared.execute().unwrap();
     certified(&result, 1);
     let actual = payload(&result.report);
@@ -548,7 +710,7 @@ fn two_key_float_sum_declines_general_workers_and_restores_provider_lanes() {
         VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap(),
     )
     .unwrap();
-    assert!(!prepared.worker_pool && prepared.temporary_provider_drivers);
+    assert!(!prepared.binding.worker_pool && prepared.binding.temporary_provider_drivers);
     let result = prepared.execute().unwrap();
     certified(&result, 1);
     let actual = payload(&result.report);

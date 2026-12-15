@@ -78,25 +78,12 @@ pub(super) fn request_may_be_admitted(request: &VortexQueryPrimitiveRequest) -> 
         && aggregate.measures.len() == 1
 }
 
-pub(super) fn request_schema_may_be_admitted(
-    request: &VortexQueryPrimitiveRequest,
+pub(super) fn schema_admitted(
+    states: &GroupedAggregateStates<'_>,
     dtype: &DType,
-    envelope: VortexLocalPrimitiveResourceEnvelope,
+    columns: &[String],
 ) -> bool {
-    let Ok(lowering) = super::aggregate_lowering::AggregateLowering::new(request, dtype, envelope)
-    else {
-        return false;
-    };
-    if lowering.residual.is_some() {
-        return false;
-    }
-    aggregate_roles(
-        &lowering.rewrite.aggregate,
-        request.source_order_limit,
-        dtype,
-        envelope,
-    )
-    .is_some()
+    roles(states, dtype, columns).is_some()
 }
 
 fn aggregate_roles(

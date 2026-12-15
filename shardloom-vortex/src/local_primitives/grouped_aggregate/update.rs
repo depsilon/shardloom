@@ -233,9 +233,7 @@ impl GroupedAggregateStates<'_> {
             .update_general_from_accessors_row(accessors, row_index)
     }
 
-    pub(in crate::local_primitives) fn prepare_general_fallback_from_accessors(
-        &mut self,
-    ) -> Result<()> {
+    fn prepare_general_fallback_from_accessors(&mut self) -> Result<()> {
         if self.numeric_pair_late_measure_count_groups.is_some() {
             return Err(ShardLoomError::InvalidOperation(
                 "local Vortex numeric-pair late-measure route lost direct native access before general direct fallback; no fallback execution was attempted"
@@ -311,6 +309,7 @@ impl GroupedAggregateStates<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(in crate::local_primitives) fn update_count_star_direct_from_chunk(
         &mut self,
         chunk: &vortex::array::ArrayRef,
@@ -320,20 +319,7 @@ impl GroupedAggregateStates<'_> {
         if !self.admits_count_star_direct_updates() {
             return Ok(false);
         }
-        let selected = self.source_order_candidate_chunk(chunk, declared_columns, row_indices)?;
-        let chunk = selected.as_ref().unwrap_or(chunk);
-        if selected.is_some() && chunk.is_empty() {
-            return Ok(true);
-        }
-        let accessors = aggregate_direct_column_accessors_from_chunk(
-            chunk,
-            declared_columns,
-            required_native_execution_ctx(&mut self.native_execution_ctx)?,
-        )?;
-        self.native_numeric_accessor_work
-            .add(&accessors.numeric_work)?;
-        self.observe_aggregate_accessors(declared_columns, &accessors);
-        self.update_count_star_direct_from_accessors(&accessors, row_indices, chunk.len())
+        self.update_compact_direct_from_chunk(chunk, declared_columns, row_indices)
     }
 
     pub(in crate::local_primitives) fn update_count_star_direct_from_accessors(
@@ -391,28 +377,16 @@ impl GroupedAggregateStates<'_> {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(in crate::local_primitives) fn update_compact_direct_from_chunk(
         &mut self,
         chunk: &vortex::array::ArrayRef,
         declared_columns: &[String],
         row_indices: Option<&[usize]>,
     ) -> Result<bool> {
-        if self.update_count_star_direct_from_chunk(chunk, declared_columns, row_indices)? {
-            return Ok(true);
-        }
-        let accessors = aggregate_direct_column_accessors_from_chunk(
-            chunk,
-            declared_columns,
-            required_native_execution_ctx(&mut self.native_execution_ctx)?,
-        )?;
-        self.native_numeric_accessor_work
-            .add(&accessors.numeric_work)?;
-        self.update_compact_direct_from_accessors(
-            &accessors,
-            declared_columns,
-            row_indices,
-            chunk.len(),
-        )
+        Ok(self
+            .try_update_chunk(chunk, declared_columns, row_indices, None)?
+            .is_none())
     }
 
     pub(in crate::local_primitives) fn begin_general_worker_merge(&mut self) {
@@ -430,41 +404,66 @@ impl GroupedAggregateStates<'_> {
         row_indices: Option<&[usize]>,
         timing: &mut aggregate_timing::AggregateFirstPassTiming,
     ) -> Result<bool> {
-        if self.general_worker_merged {
-            return Ok(false);
-        }
-        let started = Instant::now();
-        let selected = self.source_order_candidate_chunk(chunk, declared_columns, row_indices)?;
+        Ok(self
+            .try_update_chunk(chunk, declared_columns, row_indices, Some(timing))?
+            .is_none())
+    }
+
+    /// A declined compact update returns its complete accessor batch. Passing
+    /// those same accessors to the general update avoids interpreting a
+    /// physical column twice. Only COUNT(*) can narrow a source-order chunk,
+    /// and its admitted update always consumes that selection completely.
+    pub(in crate::local_primitives) fn try_update_chunk(
+        &mut self,
+        chunk: &vortex::array::ArrayRef,
+        declared_columns: &[String],
+        row_indices: Option<&[usize]>,
+        mut timing: Option<&mut aggregate_timing::AggregateFirstPassTiming>,
+    ) -> Result<Option<super::super::AggregateAccessorBatch>> {
+        let started = timing.as_ref().map(|_| Instant::now());
+        let selected = if self.general_worker_merged {
+            None
+        } else {
+            self.source_order_candidate_chunk(chunk, declared_columns, row_indices)?
+        };
         let chunk = selected.as_ref().unwrap_or(chunk);
         if selected.is_some() && chunk.is_empty() {
-            timing.accessor_nanos += started.elapsed().as_nanos();
-            return Ok(true);
+            if let (Some(timing), Some(started)) = (timing, started) {
+                timing.accessor_nanos += started.elapsed().as_nanos();
+            }
+            return Ok(None);
         }
         let accessors = aggregate_direct_column_accessors_from_chunk(
             chunk,
             declared_columns,
             required_native_execution_ctx(&mut self.native_execution_ctx)?,
-        );
-        timing.accessor_nanos += started.elapsed().as_nanos();
-        let accessors = accessors?;
+        )?;
         self.native_numeric_accessor_work
             .add(&accessors.numeric_work)?;
-        timing.accessor_chunks += 1;
-        timing.accessor_rows += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-        let started = Instant::now();
-        let result = if self.admits_count_star_direct_updates() {
+        if let (Some(timing), Some(started)) = (timing.as_deref_mut(), started) {
+            timing.accessor_nanos += started.elapsed().as_nanos();
+            timing.accessor_chunks += 1;
+            timing.accessor_rows += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        }
+        if self.general_worker_merged {
+            return Ok(Some(accessors));
+        }
+        let started = timing.as_ref().map(|_| Instant::now());
+        let applied = if self.admits_count_star_direct_updates() {
             self.observe_aggregate_accessors(declared_columns, &accessors);
-            self.update_count_star_direct_from_accessors(&accessors, row_indices, chunk.len())
+            self.update_count_star_direct_from_accessors(&accessors, row_indices, chunk.len())?
         } else {
             self.update_compact_direct_from_accessors(
                 &accessors,
                 declared_columns,
                 row_indices,
                 chunk.len(),
-            )
+            )?
         };
-        timing.group_update_nanos += started.elapsed().as_nanos();
-        result
+        if let (Some(timing), Some(started)) = (timing, started) {
+            timing.group_update_nanos += started.elapsed().as_nanos();
+        }
+        Ok((!applied).then_some(accessors))
     }
 
     pub(in crate::local_primitives) fn update_compact_direct_from_accessors(

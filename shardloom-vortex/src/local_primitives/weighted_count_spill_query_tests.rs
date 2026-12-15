@@ -566,6 +566,9 @@ fn prepared_spill_weighted_count_reuses_source_with_fresh_runs_and_existing_cpu_
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(parallelism, 4).unwrap();
             policy.resource_envelope.group_state_soft_item_budget = 1;
             let session = ResidentVortexSession::new(32 << 20, parallelism).unwrap();
+            #[cfg(debug_assertions)]
+            let observations =
+                crate::local_primitives::native_relational_observation::Session::start();
             let mut prepared = if supplied {
                 prepare_aggregate_in_session(&request, policy, &session).unwrap()
             } else {
@@ -617,6 +620,17 @@ fn prepared_spill_weighted_count_reuses_source_with_fresh_runs_and_existing_cpu_
             assert_eq!(result.runtime.prepared_source_opens, 1);
             renewed.cancel();
             assert!(prepared.execute().is_err());
+            #[cfg(debug_assertions)]
+            {
+                let counts = observations.finish();
+                assert_eq!(
+                    (
+                        counts.aggregate_input_rewrites,
+                        counts.projection_name_bindings
+                    ),
+                    (1, 1)
+                );
+            }
             drop(prepared);
             if supplied {
                 assert!(
@@ -631,6 +645,76 @@ fn prepared_spill_weighted_count_reuses_source_with_fresh_runs_and_existing_cpu_
             fixture.empty();
         }
     }
+}
+
+#[test]
+fn prepared_spill_weighted_count_rejects_late_cancel_and_rebinds_only_the_token() {
+    use crate::local_primitives::prepared_aggregate::prepare_aggregate_in_session;
+    let fixture = Fixture::with_unique_keys(16_384, 128, true, false, true);
+    let mut request = fixture.query(&["label_renamed"], 1, 7);
+    request.predicate = Some(PredicateExpr::Compare {
+        column: ColumnRef::new("event_ordinal").unwrap(),
+        op: ComparisonOp::GtEq,
+        value: StatValue::UInt64(512),
+    });
+    let cancellation = request
+        .simple_aggregate
+        .as_ref()
+        .unwrap()
+        .spill
+        .as_ref()
+        .unwrap()
+        .clone();
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let mut prepared = prepare_aggregate_in_session(
+        &request,
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 4).unwrap(),
+        &session,
+    )
+    .unwrap();
+    super::AFTER_FINISH.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || cancellation.cancel()));
+    });
+    let error = prepared
+        .execute()
+        .err()
+        .expect("cancelled result cannot be published");
+    assert!(error.to_string().contains("cancel"), "{error}");
+    assert_eq!(session.snapshot().completed_executions, 0);
+    fixture.empty();
+
+    let _renewed = prepared.renew_spill_cancellation().unwrap();
+    let result = prepared.execute().unwrap();
+    assert_eq!(
+        summary(&result.report)["values"],
+        fixture.expected(&["label_renamed"], 1, 7, 512)
+    );
+    assert_eq!(result.runtime.prepared_source_opens, 1);
+    assert_eq!(result.runtime.completed_executions, 1);
+    let evidence = &result.native_io_certificate.file_scans;
+    assert_eq!(evidence.sources.len(), 1);
+    let [scan] = evidence.contracts.as_slice() else {
+        panic!("expected one provider scan");
+    };
+    assert_eq!(
+        scan.route,
+        shardloom_core::native_file_scan::NativeFileScanRoute::AggregatePass
+    );
+    assert_eq!(scan.source_rows, 16_384);
+    assert_eq!(scan.provider_scan_invocations, Some(1));
+    assert_eq!(scan.whole_file_pruning_checks, 1);
+    assert_eq!(scan.whole_file_exclusions, 0);
+    assert_eq!(
+        scan.pushed_predicate_columns.as_ref().unwrap(),
+        &["event_ordinal"]
+    );
+    assert_eq!(scan.output_columns.as_ref().unwrap(), &["label_renamed"]);
+    assert_eq!(scan.delivered_rows, 16_384 - 512);
+    assert!(result.native_io_certificate.is_certified());
+    drop(result);
+    drop(prepared);
+    fixture.empty();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
 }
 
 #[test]

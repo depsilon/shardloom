@@ -119,6 +119,135 @@ fn ordinary_aggregate_source_cap_preserves_exact_distinct_worker_admission() {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn scalar_transforms_borrow_the_first_accessors_through_finalization() {
+    let request = request(VortexSimpleAggregateRequest::new(vec![
+        measure("count", None, "rows"),
+        measure("count_distinct", Some("metric"), "minutes").with_value_transform("extract_minute"),
+    ]));
+    let observed = native_relational_observation::Session::start();
+    let (scan, payload) = execute(&request, 1);
+    let counts = observed.finish();
+    assert_eq!(
+        payload["values"],
+        serde_json::json!({"rows":5, "minutes":1})
+    );
+    assert!(scan.scan.arrays_read_count > 0);
+    assert_eq!(counts.aggregate_input_rewrites, 1);
+    assert_eq!(counts.projection_name_bindings, 1);
+    assert_eq!(
+        counts.aggregate_accessor_batches,
+        scan.scan.arrays_read_count as u64
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn repeated_files_bind_aggregate_fields_once_and_consume_each_chunk_once() {
+    let mut request = request(VortexSimpleAggregateRequest::new(vec![
+        measure("count", None, "rows"),
+        measure("count_distinct", Some("metric"), "minutes").with_value_transform("extract_minute"),
+    ]));
+    request.predicate = Some(PredicateExpr::Compare {
+        column: ColumnRef::new("value").unwrap(),
+        op: ComparisonOp::Gt,
+        value: StatValue::UInt64(2),
+    });
+    let sources = (0..3)
+        .map(|_| LocalVortexPartitionSource {
+            uri: request.source_uri.as_ref().unwrap().clone(),
+            path: fixture(),
+        })
+        .collect::<Vec<_>>();
+    let observed = native_relational_observation::Session::start();
+    let scan = read_local_vortex_simple_aggregate_partitioned_scan(
+        &sources,
+        &request,
+        byte_policy(16 << 20),
+        None,
+        None,
+    )
+    .unwrap();
+    let counts = observed.finish();
+    let payload: serde_json::Value = serde_json::from_str(&scan.result_summary).unwrap();
+    assert_eq!(
+        payload["values"],
+        serde_json::json!({"rows":9, "minutes":1})
+    );
+    assert_eq!(scan.scan.source_row_count, 15);
+    assert_eq!(scan.scan.pre_limit_result_row_count, 9);
+    assert!(scan.scan.filter_pushdown_applied);
+    assert!(scan.scan.arrays_read_count >= 3);
+    assert_eq!(
+        (
+            counts.aggregate_input_rewrites,
+            counts.projection_name_bindings,
+            counts.aggregate_accessor_batches
+        ),
+        (1, 1, scan.scan.arrays_read_count as u64)
+    );
+}
+
+#[test]
+fn partitioned_aggregate_rechecks_new_schemas_before_pruning_or_metadata_completion() {
+    let primitive = fixture().with_file_name("metadata_footer_u64_20000.vortex");
+    let sources = [fixture(), primitive, fixture()].map(|path| LocalVortexPartitionSource {
+        uri: DatasetUri::new(path.display().to_string()).unwrap(),
+        path,
+    });
+    let execute = |request: &VortexQueryPrimitiveRequest| {
+        read_local_vortex_simple_aggregate_partitioned_scan(
+            &sources,
+            request,
+            byte_policy(32 << 20),
+            None,
+            None,
+        )
+    };
+    // Only the struct has 'metric'. Even a footer result or a file-wide
+    // exclusion must first validate each file against the request.
+    let missing = request(VortexSimpleAggregateRequest::new(vec![measure(
+        "min",
+        Some("metric"),
+        "minimum",
+    )]));
+    let error = execute(&missing).err().expect("second file lacks metric");
+    assert_eq!(
+        error.to_string(),
+        ShardLoomError::missing_input_column("metric").to_string()
+    );
+
+    let mut filtered = request(VortexSimpleAggregateRequest::new(vec![
+        measure("count", None, "rows"),
+        measure("count", Some("value"), "seen"),
+    ]));
+    filtered.predicate = Some(PredicateExpr::Compare {
+        column: ColumnRef::new("metric").unwrap(),
+        op: ComparisonOp::Gt,
+        value: StatValue::UInt64(1_000),
+    });
+    let error = execute(&filtered)
+        .err()
+        .expect("second file lacks filter column");
+    assert!(error.to_string().contains("metric"), "{error}");
+
+    // Both files have a non-null value. A primitive root and a struct field
+    // require different provider expressions despite sharing the name.
+    filtered.predicate = Some(PredicateExpr::IsNotNull {
+        column: ColumnRef::new("value").unwrap(),
+    });
+    let scan = execute(&filtered).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&scan.result_summary).unwrap();
+    assert_eq!(
+        payload["values"],
+        serde_json::json!({"rows":20_010, "seen":20_010})
+    );
+    assert!(scan.scan.filter_pushdown_applied);
+    assert_eq!(scan.scan.source_row_count, 20_010);
+    assert_eq!(scan.scan.pre_limit_result_row_count, 20_010);
+}
+
 #[test]
 fn ordinary_aggregate_restored_driver_count_matches_typed_and_json_evidence() {
     // Non-struct primitive roots decline parallel workers and restore provider lanes.

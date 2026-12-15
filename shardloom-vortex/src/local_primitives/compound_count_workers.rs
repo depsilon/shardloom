@@ -866,49 +866,6 @@ pub(super) fn pair_roles(
     })
 }
 
-/// The source is already open: use exactly the grouped request rewrite and
-/// native predicate split that precede worker admission, without reopening it.
-pub(super) fn request_schema_may_be_admitted(
-    request: &super::VortexQueryPrimitiveRequest,
-    dtype: &DType,
-    resource_envelope: super::VortexLocalPrimitiveResourceEnvelope,
-) -> bool {
-    let Ok(aggregate) = super::required_simple_aggregate(request) else {
-        return false;
-    };
-    let Ok(plan) = super::rewrite_simple_aggregate_for_embedded_derived_columns(
-        dtype,
-        aggregate,
-        request.predicate.as_ref(),
-    ) else {
-        return false;
-    };
-    if plan.predicate.as_ref().is_some_and(|predicate| {
-        super::split_predicate_for_vortex_pushdown(predicate, request.kind)
-            .1
-            .is_some()
-    }) {
-        return false;
-    }
-    let columns = plan
-        .aggregate
-        .projected_columns()
-        .iter()
-        .map(|column| column.as_str().to_owned())
-        .collect::<Vec<_>>();
-    let Ok(states) = GroupedAggregateStates::new_with_resource_envelope(
-        &plan.aggregate,
-        request.source_order_limit,
-        &columns,
-        false,
-        false,
-        resource_envelope,
-        None,
-    ) else {
-        return false;
-    };
-    compound_count_roles::admit(&states, dtype, &columns).is_some()
-}
 fn intern(
     states: &mut GroupedAggregateStates<'_>,
     key: Key,
