@@ -1,5 +1,4 @@
-//! Candidate-only controls for the private compatibility predicate.
-//! Mount beneath `native_relational_window_frame` after `can_share` is implemented.
+//! Shared frame identity, physical observation reuse and credit boundaries.
 
 use super::*;
 use crate::relational_query::VortexRelationalNullOrder;
@@ -259,4 +258,122 @@ fn shared_window_decimal_finalizer_policy_is_separate_from_observation_identity(
     assert!(!can_share(&count, &primary));
     average.decimal = Some(DecimalDType::new(2, 1));
     assert!(!can_share(&primary, &average));
+}
+
+#[test]
+fn rolling_observations_match_physical_rows_under_collision_and_pressure() {
+    use crate::{
+        local_primitives::{
+            native_relational_batch::{Batch, Table},
+            native_relational_keys::Cell,
+            native_relational_order::Rows,
+        },
+        resident_session::ResidentVortexSession,
+    };
+    use shardloom_exec::compute_pool::CancellationToken;
+    use vortex::array::{
+        IntoArray as _,
+        arrays::{PrimitiveArray, StructArray},
+        dtype::FieldNames,
+        validity::Validity,
+    };
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let values = [
+                None,
+                Some(6.0_f64),
+                Some(7.0),
+                Some(-0.0),
+                Some(9.0),
+                Some(-11.0),
+            ];
+            let order = [3, 0, 4, 2, 1, 5];
+            let rows = Rows::Positions(&order);
+            let mut table = Table::new(&memory)?;
+            let input = StructArray::new(
+                FieldNames::from(["id", "value"]),
+                vec![
+                    PrimitiveArray::from_iter(0..6_u64).into_array(),
+                    PrimitiveArray::from_option_iter(values).into_array(),
+                ],
+                order.len(),
+                Validity::NonNullable,
+            )
+            .into_array();
+            table.push(Batch::with_names(input, ["id", "value"], context)?)?;
+            let baseline = memory.snapshot().reserved_bytes;
+            let bytes = u64::try_from(4 * size_of::<(usize, Cell)>()).unwrap();
+            for available in [bytes, bytes - 1] {
+                let hold = memory.reserve(memory.snapshot().limit_bytes - baseline - available)?;
+                let before = memory.snapshot().reserved_bytes;
+                let mut resident =
+                    Resident::for_frame(rows, &table, &spec(Aggregate::Avg), context)?;
+                let expected = if available == bytes { bytes } else { 0 };
+                assert_eq!(memory.snapshot().reserved_bytes, before + expected);
+                assert!(resident.raw_cell(usize::MAX, 1, context).is_err());
+                for position in [0, 0, 1, 1, 3, 2, 4, 0, 1, 5, 4, 5, 1, 0] {
+                    let row = order[position];
+                    let cell = values[row].map_or(Cell::Null, |v| Cell::Float(v.to_bits()));
+                    assert_eq!(resident.raw_cell(position, 1, context)?, cell);
+                    assert_eq!(
+                        resident.raw_cell(position, 0, context)?,
+                        Cell::NonnegativeInteger(u64::try_from(row).unwrap())
+                    );
+                    assert_eq!(resident.raw_cell(position, 1, context)?, cell);
+                }
+                assert!(resident.raw_cell(order.len(), 1, context).is_err());
+                drop(resident);
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+                drop(hold);
+                assert_eq!(memory.snapshot().reserved_bytes, baseline);
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn rolling_observations_are_limited_to_short_departing_row_frames() {
+    use crate::{
+        local_primitives::{native_relational_batch::Table, native_relational_order::Rows},
+        resident_session::ResidentVortexSession,
+    };
+    use shardloom_exec::compute_pool::CancellationToken;
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory();
+            let table = Table::new(memory)?;
+            let baseline = memory.snapshot().reserved_bytes;
+            let declines: &[fn(&mut Spec)] = &[
+                |s| s.function = Function::Aggregate(Aggregate::Count),
+                |s| s.function = Function::Aggregate(Aggregate::Min),
+                |s| s.key = None,
+                |s| s.frame.start = Bound::UnboundedPreceding,
+                |s| s.frame.start = Bound::Preceding(Offset::Count(usize::MAX)),
+                |s| s.frame.start = Bound::Preceding(Offset::Count(4096)),
+                |s| s.frame.end = Bound::Following(Offset::Count(2)),
+                |s| s.frame.unit = VortexRelationalFrameUnit::Groups,
+                |s| s.frame.unit = VortexRelationalFrameUnit::Range,
+                |s| s.frame.exclusion = VortexRelationalFrameExclusion::CurrentRow,
+            ];
+            for change in declines {
+                let mut candidate = spec(Aggregate::Sum);
+                change(&mut candidate);
+                let _input = Resident::for_frame(Rows::all(8192), &table, &candidate, context)?;
+                assert_eq!(memory.snapshot().reserved_bytes, baseline);
+            }
+            for rows in [0, 1, 4, 5] {
+                let _input =
+                    Resident::for_frame(Rows::all(rows), &table, &spec(Aggregate::Sum), context)?;
+                assert_eq!(memory.snapshot().reserved_bytes > baseline, rows > 4);
+            }
+            assert_eq!(memory.snapshot().reserved_bytes, baseline);
+            Ok(())
+        })
+        .unwrap();
 }

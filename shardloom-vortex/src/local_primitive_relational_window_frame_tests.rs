@@ -309,6 +309,109 @@ fn prepared_window_output_admits_bounded_ordering_with_offset() {
 }
 
 #[test]
+fn rolling_sum_reuses_departing_values_before_bounded_order() {
+    use crate::relational_query::{VortexRelationalLimit, VortexRelationalSort};
+
+    const ROWS: i32 = 8197;
+    const PARTITIONS: i32 = 13;
+    let value = |id: i32| (id % 17 != 0 && id % PARTITIONS != 0).then_some((id * 13) % 211 - 101);
+    let fixture = Fixture::new(
+        StructArray::from_fields(&[
+            ("id", PrimitiveArray::from_iter(0..ROWS).into_array()),
+            (
+                "key",
+                PrimitiveArray::from_iter((0..ROWS).map(|id| id % PARTITIONS)).into_array(),
+            ),
+            (
+                "value",
+                PrimitiveArray::from_option_iter((0..ROWS).map(value)).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        1024,
+    );
+    let key = |name: &str, descending: bool| OrderKey {
+        column: column(name),
+        descending,
+        nulls: Some(NullOrder::Last),
+    };
+    let window = VortexRelationalPlan::Window(Box::new(Window {
+        input: fixture.scan(),
+        columns: vec![column("id")],
+        expressions: vec![WindowExpression {
+            output_column: "rolling".into(),
+            function: VortexRelationalWindowFunction::Framed(Function::Sum(column("value"))),
+            partition_by: vec![column("key")],
+            order_by: vec![key("id", false)],
+            frame: Some(Frame {
+                unit: Unit::Rows,
+                start: Bound::Preceding(distance(3)),
+                end: Bound::CurrentRow,
+                exclusion: Exclusion::NoOthers,
+            }),
+        }],
+    }));
+    // Recompute each membership independently, including a null-only group.
+    let mut expected = (0..ROWS)
+        .map(|id| {
+            let total = (0..4)
+                .map(|offset| id - PARTITIONS * offset)
+                .filter(|&row| row >= 0)
+                .filter_map(value)
+                .reduce(|a, b| a + b);
+            (total, id)
+        })
+        .collect::<Vec<_>>();
+    expected.sort_unstable_by(|left, right| right.cmp(left));
+    let winners = expected
+        .iter()
+        .take(31)
+        .map(|&(sum, id)| json!({"id":id,"rolling":sum.map(f64::from)}))
+        .collect::<Vec<_>>();
+    let sort = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input: window,
+        keys: vec![key("rolling", true), key("id", true)],
+    }));
+    let limit = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: sort,
+        offset: 0,
+        count: 31,
+    }));
+    for plan in [limit.clone(), limit.compact_streaming()] {
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), winners);
+        assert!(result.execution.native_io_certificate.is_certified());
+        assert!(!result.execution.native_io_certificate.fallback_attempted);
+        #[cfg(debug_assertions)]
+        {
+            let counts = observation.finish();
+            let rows = u64::try_from(ROWS).unwrap();
+            assert_eq!(counts.window_add_observation_attempts, rows);
+            assert_eq!(
+                counts.window_remove_observation_attempts,
+                u64::try_from(ROWS - 4 * PARTITIONS).unwrap()
+            );
+            assert_eq!(counts.window_frame_row_borrows, rows);
+            assert_eq!(counts.window_resident_frame_writes, rows);
+            assert_eq!(counts.sort_streaming_prefix_rows_validated, rows);
+            assert!(counts.sort_streaming_prefix_peak_rows <= 4 * 31);
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+}
+
+#[test]
 fn native_window_frames_defaults_empty_intervals_and_extreme_offsets() {
     let fixture = fixture(2);
     let framed = |function| VortexRelationalWindowFunction::Framed(function);

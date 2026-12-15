@@ -1428,6 +1428,50 @@ check input detachment independently of output selections. Batch readers
 still release their input owners before advancing. These are correctness
 and work checks. They establish no engine-time result.
 
+### Moving values through a resident window
+
+In the December 15 observations, three forms of the same request
+partitioned a nullable value by group, summed the current row and
+three preceding rows, and kept the first 31 rows in result order.
+[Window ordering](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)
+and the final prefix solve different problems. A small output limit
+does not allow an early stop in an unordered window input.
+
+[Frame traversal](../../shardloom-vortex/src/local_primitives/native_relational_window_shared.rs)
+now handles single functions, compatible neighbors and a companion
+that needs separate evaluation to preserve the first error. A resident
+partition and a stored partition both use the same
+[state update](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_state.rs).
+The primary produces the summary needed by compatible statistical
+functions. Exact sums still remove departures before adding arrivals.
+
+A short resident ROWS frame ending at the current row can reuse an
+[observation](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_input.rs)
+for SUM or AVG, including compatible counts. Only an exact match of the
+partition position and key can supply a value. The original NULL, float
+bits or decimal coefficient crosses the same validation and arithmetic
+boundary. The optional reservation covers one live frame, at most
+4 KiB. Insufficient credit, a frame without departures, other frame
+units and exclusions leave the original row access in place. The
+reservation ends before any companion is evaluated separately.
+
+[Result assembly](../../shardloom-vortex/src/local_primitives/native_relational_window_output.rs)
+uses a validity bitmap for nullable floating and decimal values as it
+restores input order. A replacement clears any previous validity bit.
+The 8,197-row floating control reserves 66,601 bytes for values and
+validity, compared with 131,152 for an array of optional doubles on
+the test host. This counts temporary output storage alone. Batches
+own their delivered values. The window still retains its input.
+
+In the [interleaved partition test](../../shardloom-vortex/src/local_primitive_relational_window_frame_tests.rs),
+8,197 arrivals and 8,145 departures over 13 partitions previously
+borrowed 16,342 rows. The same computation now borrows 8,197. Both
+plan forms validate all ordering rows and agree with the independently
+computed 31 winners. [Public cases](../../python/tests/native_optimization_breadth_cases.py)
+check ordering, results, schema and input ownership for 1,031 rows
+across five interfaces on Vortex, Arrow IPC and Parquet. These are
+work and correctness observations only.
+
 ### Carrying the same rows through retained operators
 
 [Retained input](../../shardloom-vortex/src/local_primitives/native_relational_gather_segments.rs)

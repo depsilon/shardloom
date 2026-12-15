@@ -552,7 +552,8 @@ fn compatible_moving_sum_avg_count_read_each_admitted_position_once() {
         let counts = observation.finish();
         assert_eq!(counts.window_add_observation_attempts, 4);
         assert_eq!(counts.window_remove_observation_attempts, 2);
-        assert_eq!(counts.window_frame_row_borrows, 6);
+        // The two removals use the exact original observations, including NULL.
+        assert_eq!(counts.window_frame_row_borrows, 4);
         assert_eq!(counts.window_additive_value_observations, 4);
     }
     let (actual, report) = complete(&ordered(&fixture, &plan), 1);

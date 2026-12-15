@@ -216,21 +216,7 @@ impl Ranges {
         spec: &Spec,
         input: &mut impl Input,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<f64>> {
-        let Function::Aggregate(function) = spec.function else {
-            return Err(failed("statistical window state has no aggregate function"));
-        };
-        self.advance_summary(ranges, spec, input, context)?
-            .finish(function)
-    }
-
-    pub(super) fn advance_summary(
-        &mut self,
-        ranges: &[Range<usize>; 3],
-        spec: &Spec,
-        input: &mut impl Input,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Summary> {
+    ) -> Result<(Option<f64>, Summary)> {
         let Function::Aggregate(function) = spec.function else {
             return Err(failed("statistical window state has no aggregate function"));
         };
@@ -238,7 +224,7 @@ impl Ranges {
         for (cover, range) in self.covers.iter_mut().zip(ranges) {
             summary.merge(cover.advance(range, function, spec, input, context)?)?;
         }
-        Ok(summary)
+        Ok((summary.finish(function)?, summary))
     }
 }
 
@@ -318,6 +304,7 @@ mod tests {
                         f64::from(u32::try_from((end - start).pow(2) - 1).unwrap()) / 12.0;
                     let actual = state
                         .advance(&[start..end, 0..0, 0..0], &spec, &mut input, context)?
+                        .0
                         .unwrap();
                     assert!((actual - expected).abs() < 1e-10 * expected.max(1.0));
                     assert!(state.covers[0].current.values.len() <= 2 * usize::BITS as usize);

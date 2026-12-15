@@ -126,6 +126,8 @@ impl State {
         Ok(state)
     }
 
+    /// All consumers advance one primary. When moments are present, their
+    /// existing summary is also available to compatible finalizers.
     pub(in super::super) fn advance(
         &mut self,
         next: [Range<usize>; 3],
@@ -133,21 +135,21 @@ impl State {
         rows: usize,
         input: &mut impl Input,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<super::moments::Summary>)> {
         if spec.frame.can_rewind() {
             super::validate_ranges(&next, rows)?;
         } else {
             super::validate_intervals(&self.ranges, &next, rows)?;
         }
         if let Some(moments) = &mut self.moments {
-            let result = moments.advance(&next, spec, input, context)?;
+            let (result, summary) = moments.advance(&next, spec, input, context)?;
             self.ranges = next;
-            return Ok(Value::Float(result));
+            return Ok((Value::Float(result), Some(summary)));
         }
         if !matches!(spec.function, Function::Aggregate(_)) {
             let selected = select(&next, spec.function)?;
             self.ranges = next;
-            return Ok(Value::Source(selected));
+            return Ok((Value::Source(selected), None));
         }
         if spec.function == Function::Aggregate(Aggregate::Count)
             && spec.key.is_none()
@@ -161,7 +163,7 @@ impl State {
                     .ok_or_else(|| failed("window count overflow"))
             })?;
             self.ranges = next;
-            return Ok(Value::Count(count));
+            return Ok((Value::Count(count), None));
         }
         if let Some(extrema) = &mut self.extrema {
             let mut selected = None;
@@ -171,7 +173,7 @@ impl State {
                     super::selection::choose(selected, candidates.first(), spec, input, context)?;
             }
             self.ranges = next;
-            return Ok(Value::Source(selected));
+            return Ok((Value::Source(selected), None));
         }
         // Remove all departed observations before admitting arrivals. Calendar
         // shifts may retreat, so both sides of an interval can change membership.
@@ -194,36 +196,7 @@ impl State {
             }
         }
         self.ranges = next;
-        self.finish(spec, context)
-    }
-
-    /// Advance the primary exactly as the one-output path does, exposing only
-    /// the moments traversal's existing local summary to borrowed finalizers.
-    pub(in super::super) fn advance_shared(
-        &mut self,
-        next: [Range<usize>; 3],
-        spec: &Spec,
-        rows: usize,
-        input: &mut impl Input,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<(Value, Option<super::moments::Summary>)> {
-        let Some(moments) = &mut self.moments else {
-            return self
-                .advance(next, spec, rows, input, context)
-                .map(|value| (value, None));
-        };
-        if spec.frame.can_rewind() {
-            super::validate_ranges(&next, rows)?;
-        } else {
-            super::validate_intervals(&self.ranges, &next, rows)?;
-        }
-        let Function::Aggregate(function) = spec.function else {
-            return Err(failed("statistical window state has no aggregate function"));
-        };
-        let summary = moments.advance_summary(&next, spec, input, context)?;
-        let value = summary.finish(function)?;
-        self.ranges = next;
-        Ok((Value::Float(value), Some(summary)))
+        Ok((self.finish(spec, context)?, None))
     }
 
     pub(in super::super) fn finish_shared(
