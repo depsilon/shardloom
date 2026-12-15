@@ -1626,10 +1626,7 @@ mod tests {
         use vortex::io::session::RuntimeSessionExt as _;
         use vortex::session::VortexSession;
 
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let target_uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
         let approval = approved_encoded_count_path_for_uri(target_uri.clone());
         let runtime = SingleThreadRuntime::default();
@@ -1687,8 +1684,7 @@ mod tests {
     fn approved_local_scan_retains_caller_admission_and_cancellation() {
         use crate::resident_session::ResidentVortexSession;
         use shardloom_exec::compute_pool::CancellationToken;
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/metadata_footer_u64_20000.vortex");
+        let path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let uri = DatasetUri::new(path.to_string_lossy()).unwrap();
         let approval = approved_encoded_count_path_for_uri(uri.clone());
         let readiness = ready_readiness_for_uri(uri);
@@ -1743,10 +1739,7 @@ mod tests {
     fn approved_local_scan_helper_owns_runtime_and_counts() {
         use shardloom_core::DatasetUri;
 
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let target_uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
         let approval = approved_encoded_count_path_for_uri(target_uri.clone());
 
@@ -1798,7 +1791,8 @@ mod tests {
         let ExpectedOutcome::EncodedCount { count } = fixture.expected else {
             panic!("encoded count fixture must declare encoded count reference output");
         };
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let fixture_path = std::env::current_dir()
+            .expect("Cargo package directory")
             .parent()
             .expect("workspace root")
             .join(fixture.source_ref.as_ref().expect("fixture source ref"));
@@ -1944,10 +1938,7 @@ mod tests {
         use vortex::io::session::RuntimeSessionExt as _;
         use vortex::session::VortexSession;
 
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let target_uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
         let approval = blocked_encoded_count_path_for_uri(target_uri.clone());
         assert!(!approval.approved());
@@ -1991,10 +1982,7 @@ mod tests {
         use vortex::io::session::RuntimeSessionExt as _;
         use vortex::session::VortexSession;
 
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let readiness_uri =
             DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("readiness uri");
         let approval_uri =

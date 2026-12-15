@@ -4,7 +4,7 @@ use crate::test_dir::TestDir;
 use serde_json::{Value, json};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_vortex::resident_session::ResidentVortexSession;
-use std::{fs, path::Path};
+use std::fs;
 
 #[path = "sql_native_relational_aggregate_expression_tests.rs"]
 mod aggregate_expression_tests;
@@ -135,8 +135,7 @@ fn try_prepare_file_sql(
 }
 
 fn fixture() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
+    crate::fixture_path::vortex("local_primitive_struct_five.vortex")
         .display()
         .to_string()
 }

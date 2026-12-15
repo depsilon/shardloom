@@ -1,3 +1,4 @@
+use shardloom_contract_tests::workspace_root;
 use std::fs;
 use std::path::PathBuf;
 
@@ -104,13 +105,6 @@ fn cargo_lock_has_no_forbidden_fallback_packages() {
             lockfile_path.display()
         );
     }
-}
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("contract tests crate is in workspace root")
-        .to_path_buf()
 }
 
 fn workspace_manifest_paths() -> Vec<PathBuf> {

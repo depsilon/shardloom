@@ -14,8 +14,7 @@ impl Fixture {
     fn new() -> Self {
         let root = TestDir::new("primitive-fanout");
         fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex"),
+            crate::fixture_path::vortex("local_primitive_struct_five.vortex"),
             root.join("source.vortex"),
         )
         .unwrap();

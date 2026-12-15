@@ -346,10 +346,7 @@ mod tests {
 
     #[cfg(feature = "vortex-local-primitives")]
     fn copied_struct_fixture_path(name: &str) -> std::path::PathBuf {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
@@ -439,10 +436,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn generalized_filter_certifies_checked_in_filter_fixture() {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::filter(
             DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri"),
             PredicateExpr::Compare {

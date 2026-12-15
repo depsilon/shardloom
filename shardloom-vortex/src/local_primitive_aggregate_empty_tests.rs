@@ -4,8 +4,7 @@ use super::*;
 
 #[test]
 fn unprunable_empty_aggregate_preserves_zero_values_and_certifies_scan_scope() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     let mut request = VortexQueryPrimitiveRequest::simple_aggregate(
         DatasetUri::new(path.display().to_string()).unwrap(),
         VortexSimpleAggregateRequest::new(vec![VortexSimpleAggregateMeasure::new(

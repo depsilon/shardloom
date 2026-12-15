@@ -1252,10 +1252,7 @@ mod tests {
         use vortex::io::session::RuntimeSessionExt as _;
         use vortex::session::VortexSession;
 
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let fixture = VortexEncodedReadFixtureRef::new(fixture_path.to_string_lossy().to_string())
             .expect("fixture ref");
         let boundary = plan_vortex_metadata_async_boundary(
@@ -1335,10 +1332,7 @@ mod tests {
         use vortex::io::session::RuntimeSessionExt as _;
         use vortex::session::VortexSession;
 
-        let missing_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("missing_metadata_footer.vortex");
+        let missing_path = crate::test_vortex_fixture("missing_metadata_footer.vortex");
         assert!(!missing_path.exists());
         let fixture = VortexEncodedReadFixtureRef::new(missing_path.to_string_lossy().to_string())
             .expect("fixture ref");

@@ -35,8 +35,7 @@ fn shared_provider_scalar_files_compose_count_before_order_filter_and_range() {
 
 #[test]
 fn shared_provider_partitioned_footers_preserve_repeated_inputs_and_aliases() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     let scan = VortexRelationalPlan::Scan(VortexRelationalScan {
         source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
         projection: shardloom_plan::ProjectionRequest::All,

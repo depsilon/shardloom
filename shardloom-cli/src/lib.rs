@@ -13,6 +13,10 @@ use std::{
     process::ExitCode,
 };
 
+#[cfg(test)]
+#[path = "../tests/support/fixture_path.rs"]
+mod fixture_path;
+
 mod benchmark_planning;
 mod benchmark_runtime;
 mod ci_work_shaping;
@@ -1677,8 +1681,6 @@ mod tests {
     };
     use shardloom_plan::ProjectionRequest;
     use shardloom_vortex::*;
-    #[cfg(feature = "vortex-local-primitives")]
-    use std::path::PathBuf;
     fn run_test_with_larger_stack(test_name: &str, test_fn: impl FnOnce() + Send + 'static) {
         let handle = std::thread::Builder::new()
             .name(test_name.to_string())
@@ -6109,13 +6111,7 @@ mod tests {
 
     #[test]
     fn vortex_count_local_encoded_evidence_matches_workspace_fixture_path() {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::fixture_path::vortex("metadata_footer_u64_20000.vortex");
         let uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
 
         let fixture =
@@ -6176,13 +6172,7 @@ mod tests {
     }
 
     fn local_struct_fixture_uri() -> DatasetUri {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri")
     }
 
@@ -6345,13 +6335,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let root = TestDir::new("local-countall-non-fixture");
         let temp_path = root.join("example.vortex");
         std::fs::copy(&fixture_path, &temp_path).expect("copy fixture");
@@ -6896,13 +6880,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_count_where_local_execution_certifies_checked_in_struct_fixture() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::count_where(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             PredicateExpr::Compare {
@@ -6980,13 +6958,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_project_local_execution_certifies_checked_in_struct_fixture() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::project(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             ProjectionRequest::columns(vec![ColumnRef::new("metric").expect("column")]),
@@ -7059,13 +7031,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_project_local_execution_leaves_non_fixture_shape_uncertified() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::project(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             ProjectionRequest::columns(vec![ColumnRef::new("value").expect("column")]),
@@ -7105,13 +7071,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_filter_project_local_execution_certifies_checked_in_struct_fixture() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::filter_and_project(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             PredicateExpr::Compare {
@@ -7201,13 +7161,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_filter_project_local_execution_leaves_non_fixture_shape_uncertified() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::filter_and_project(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             PredicateExpr::Compare {
@@ -7256,13 +7210,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_filter_local_execution_certifies_checked_in_struct_fixture() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::filter(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             PredicateExpr::Compare {
@@ -7332,13 +7280,7 @@ mod tests {
     #[cfg(feature = "vortex-local-primitives")]
     #[test]
     fn vortex_filter_local_execution_leaves_non_fixture_shape_uncertified() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::filter(
             DatasetUri::new(fixture_path.display().to_string()).expect("uri"),
             PredicateExpr::Compare {
@@ -7461,13 +7403,7 @@ mod tests {
 
     #[test]
     fn vortex_count_local_encoded_evidence_reports_certified_fixture_policy() {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::fixture_path::vortex("metadata_footer_u64_20000.vortex");
         let uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
         let (encoded_report, local_report) = synthetic_local_encoded_count_reports(uri, 20_000);
 
@@ -7568,13 +7504,7 @@ mod tests {
 
     #[test]
     fn vortex_count_benchmark_report_blocks_claims_without_external_results() {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::fixture_path::vortex("metadata_footer_u64_20000.vortex");
         let uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
         let iterations = vec![
             benchmark_runtime::VortexCountBenchmarkIterationSummary::synthetic_success(
@@ -7669,13 +7599,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::fixture_path::vortex("metadata_footer_u64_20000.vortex");
 
         let code = run(vec![
             "vortex-encoded-read-spike".to_string(),
@@ -7695,13 +7619,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::fixture_path::vortex("metadata_footer_u64_20000.vortex");
 
         let code = run(vec![
             "vortex-count".to_string(),
@@ -7721,13 +7639,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
 
         let code = run(vec![
             "vortex-project".to_string(),
@@ -7748,13 +7660,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
 
         let code = run(vec![
             "vortex-filter-project".to_string(),
@@ -7773,13 +7679,7 @@ mod tests {
 
     #[test]
     fn vortex_filter_project_rejects_zero_source_order_limit() {
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
 
         let code = run(vec![
             "vortex-filter-project".to_string(),
@@ -7800,13 +7700,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
 
         let code = run(vec![
             "vortex-filter".to_string(),
@@ -7827,13 +7721,7 @@ mod tests {
         if !vortex_encoded_read_spike_feature_enabled() {
             return;
         }
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace crate parent")
-            .join("shardloom-vortex")
-            .join("tests")
-            .join("fixtures")
-            .join("local_primitive_struct_five.vortex");
+        let fixture_path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
 
         let project = run(vec![
             "vortex-project".to_string(),

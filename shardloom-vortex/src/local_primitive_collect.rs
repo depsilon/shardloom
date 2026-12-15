@@ -965,8 +965,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn prepared_count_rejects_noncanonical_payloads_before_source_open() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let canonical = VortexQueryPrimitiveRequest::count_all(
             DatasetUri::new(path.display().to_string()).unwrap(),
         );
@@ -1098,8 +1097,7 @@ mod tests {
 
     #[test]
     fn filtered_collect_returns_values_not_only_a_projection_descriptor() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let request = VortexQueryPrimitiveRequest::filter_and_project(
             DatasetUri::new(path.display().to_string()).unwrap(),
             PredicateExpr::Compare {
@@ -1168,8 +1166,7 @@ mod tests {
 
     #[test]
     fn repeated_prepared_collect_reuses_binding_and_returns_complete_values_under_small_budget() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let session = ResidentVortexSession::new(4 * 1024 * 1024, 2).unwrap();
         let memory = session.memory().clone();
         let prepared = prepare_rows_in_session(&filtered_request(&path), &session).unwrap();
@@ -1218,8 +1215,7 @@ mod tests {
 
     #[test]
     fn collected_json_retains_its_reservation_after_prepared_session_drop() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let session = ResidentVortexSession::new(4 * 1024 * 1024, 1).unwrap();
         let memory = session.memory().clone();
         let prepared = prepare_rows_in_session(&filtered_request(&path), &session).unwrap();
@@ -1334,8 +1330,7 @@ mod tests {
     #[test]
     fn prepared_collect_rejects_replacement_and_truncation_before_returning_cached_values() {
         static NEXT_INPUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let original = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let original = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let directory = std::env::temp_dir().join(format!(
             "shardloom-prepared-collect-{}-{}",
             std::process::id(),
@@ -1369,8 +1364,7 @@ mod tests {
 
     #[test]
     fn filtered_limit_and_empty_selection_return_complete_source_order_values() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         for (threshold, expected) in [
             (3, serde_json::json!([{"metric": 30}, {"metric": 40}])),
             (99, serde_json::json!([])),

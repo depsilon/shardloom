@@ -1,7 +1,7 @@
 use super::*;
 use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
 use shardloom_exec::compute_pool::CancellationToken;
-use std::{path::Path, time::Instant};
+use std::time::Instant;
 
 const MEMORY_BYTES: u64 = 8 << 20;
 
@@ -15,10 +15,7 @@ fn owner() -> EmbeddedExecutionOwner {
 }
 
 fn fixture_path() -> String {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .join("shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
+    crate::fixture_path::vortex("local_primitive_struct_five.vortex")
         .display()
         .to_string()
 }
@@ -516,10 +513,7 @@ fn joined_commands_preserve_parent_admission_without_blocking_discovery_or_other
 #[test]
 fn direct_local_encoded_count_observes_the_retained_owner_grant_and_recovers() {
     let owner = owner();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .join("shardloom-vortex/tests/fixtures/metadata_footer_u64_20000.vortex")
+    let path = crate::fixture_path::vortex("metadata_footer_u64_20000.vortex")
         .display()
         .to_string();
     let lease = retain_almost_all_memory(&owner);

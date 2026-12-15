@@ -1464,10 +1464,7 @@ fn write_nullable_duplicate_struct_fixture(path: &std::path::Path) -> Result<()>
 #[test]
 #[ignore = "fixture regeneration helper; writes shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex"]
 fn regenerate_checked_in_local_primitive_struct_fixture() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("local_primitive_struct_five.vortex");
+    let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     write_struct_fixture(&path).expect("fixture");
 }
 
@@ -1499,10 +1496,7 @@ fn correctness_fixture(id: &str) -> CorrectnessFixture {
 }
 
 fn checked_in_struct_fixture_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("local_primitive_struct_five.vortex")
+    crate::test_vortex_fixture("local_primitive_struct_five.vortex")
 }
 
 fn checked_in_struct_fixture_uri() -> DatasetUri {

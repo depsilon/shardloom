@@ -54,6 +54,20 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(evidence["bytes"], len(b"fake executable payload"))
         self.assertEqual(evidence["sha256"], artifact.sha(self.destination / "native-tests"))
 
+    def test_native_tests_can_move_between_checkouts_of_the_same_build(self) -> None:
+        manifest = self.record()
+        consumer = {**self.identity, "workspace_root": str(self.root.parent / "consumer")}
+        self.assertEqual(self.verify(identity=consumer), manifest)
+        for key in ("cargo_lock_sha256", "rustc", "cargo"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "revision, platform"):
+                self.verify(identity={**consumer, key: "other"})
+
+    def test_native_tests_cannot_use_the_installed_package_toolchain_exemption(self) -> None:
+        self.record()
+        with self.assertRaisesRegex(ValueError, "toolchain"):
+            artifact.verify_bundle(self.destination, "native-tests", root=self.root,
+                                   require_toolchain=False)
+
     def test_rejects_stale_revision_and_platform(self) -> None:
         self.record()
         for key, value in (("revision", "different"), ("os", "Darwin"), ("architecture", "arm64")):

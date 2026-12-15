@@ -278,8 +278,7 @@ fn buffer_range(dtype: &[u8], bytes: &[u8], index: usize) -> std::ops::Range<usi
 
 #[test]
 fn ipc_rejects_invalid_dictionary_codes_and_run_end_coordinates() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/independent-vortex-0.85");
+    let root = crate::test_vortex_fixture("independent-vortex-0.85");
     let dtype = std::fs::read(root.join("encoded.dtype.vxipc")).unwrap();
     let bytes = std::fs::read(root.join("encoded.array.vxipc")).unwrap();
     for field in [1, 2] {
@@ -405,8 +404,7 @@ fn ipc_rejects_invalid_string_offsets_utf8_and_schema_nesting() {
         ipc::messages::{EncoderMessage, MessageEncoder},
         session::VortexSession,
     };
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/independent-vortex-0.85");
+    let root = crate::test_vortex_fixture("independent-vortex-0.85");
     let dtype = std::fs::read(root.join("mixed.dtype.vxipc")).unwrap();
     let bytes = std::fs::read(root.join("mixed.array.vxipc")).unwrap();
     let inspected = inspect(&dtype, &bytes).unwrap();

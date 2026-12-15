@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use shardloom_contract_tests::workspace_root as repo_root;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,13 +13,6 @@ const INCOMPATIBLE_LICENSE_MARKERS: &[&str] = &[
     "SSPL",
     "source-available",
 ];
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("contract test crate should live under the repo root")
-        .to_path_buf()
-}
 
 fn read_repo_file(path: impl AsRef<Path>) -> String {
     let path = repo_root().join(path);

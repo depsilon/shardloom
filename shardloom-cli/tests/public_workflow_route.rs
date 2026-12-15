@@ -1,3 +1,6 @@
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
 #[path = "support/test_dir.rs"]
 mod test_dir;
 use test_dir::TestDir;
@@ -943,13 +946,7 @@ fn verify_public_sort_spill(text: bool) {
 
 #[cfg(feature = "vortex-local-primitives")]
 fn local_primitive_struct_fixture() -> String {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .join("shardloom-vortex")
-        .join("tests")
-        .join("fixtures")
-        .join("local_primitive_struct_five.vortex")
+    crate::fixture_path::vortex("local_primitive_struct_five.vortex")
         .display()
         .to_string()
 }

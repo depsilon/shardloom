@@ -11,9 +11,9 @@
 use std::process::ExitCode;
 
 use shardloom_core::{
-    ColumnRef, CommandStatus, ComparisonOp, CorrectnessFixture, CorrectnessValidationPlan,
-    DatasetRef, DatasetUri, Diagnostic, ExecutionCertificate, ExecutionResources, ExpectedOutcome,
-    NativeIoCertificate, OutputFormat, PredicateExpr, ShardLoomError, StatValue,
+    ColumnRef, CommandStatus, ComparisonOp, CorrectnessFixture, DatasetRef, DatasetUri, Diagnostic,
+    ExecutionCertificate, ExecutionResources, NativeIoCertificate, OutputFormat, PredicateExpr,
+    ShardLoomError, StatValue,
 };
 use shardloom_exec::{
     AdaptiveSizingPolicy, BoundedMemoryPolicy, ByteSize, EncodedStreamingBatchPlanInput,
@@ -21,6 +21,10 @@ use shardloom_exec::{
     plan_encoded_streaming_batches,
 };
 use shardloom_plan::ProjectionRequest;
+pub(crate) use shardloom_vortex::local_primitives::{
+    local_encoded_count_correctness_fixture_for_target,
+    local_primitive_correctness_fixture_for_request,
+};
 use shardloom_vortex::{
     VortexBoundedExecutionPolicy, VortexBoundedExecutionReport, VortexCountCandidateSource,
     VortexCountReadinessRequest, VortexEncodedCountKernelAdmissionReport,
@@ -3285,202 +3289,6 @@ fn local_encoded_count_correctness_fixture_for_report(
     }
     let target_uri = encoded_report.local_scan_target_uri.as_ref()?;
     local_encoded_count_correctness_fixture_for_target(target_uri)
-}
-
-pub(crate) fn local_encoded_count_correctness_fixture_for_target(
-    target_uri: &DatasetUri,
-) -> Option<CorrectnessFixture> {
-    CorrectnessValidationPlan::default_foundation_plan()
-        .fixtures
-        .into_iter()
-        .find(|fixture| {
-            matches!(fixture.expected, ExpectedOutcome::EncodedCount { .. })
-                && fixture
-                    .source_ref
-                    .as_deref()
-                    .is_some_and(|source_ref| local_fixture_ref_matches(target_uri, source_ref))
-        })
-}
-
-fn local_foundation_fixture_for_target(
-    target_uri: &DatasetUri,
-    fixture_id: &str,
-) -> Option<CorrectnessFixture> {
-    CorrectnessValidationPlan::default_foundation_plan()
-        .fixtures
-        .into_iter()
-        .find(|fixture| {
-            fixture.id.as_str() == fixture_id
-                && fixture
-                    .source_ref
-                    .as_deref()
-                    .is_some_and(|source_ref| local_fixture_ref_matches(target_uri, source_ref))
-        })
-}
-
-pub(crate) fn local_primitive_correctness_fixture_for_request(
-    request: &VortexQueryPrimitiveRequest,
-    report: &shardloom_vortex::VortexLocalPrimitiveExecutionReport,
-) -> Option<CorrectnessFixture> {
-    if request.kind != report.primitive_kind
-        || report.status != shardloom_vortex::VortexLocalPrimitiveExecutionStatus::Executed
-        || report.has_errors()
-    {
-        return None;
-    }
-    match request.kind {
-        shardloom_vortex::VortexQueryPrimitiveKind::CountAll => request
-            .source_uri
-            .as_ref()
-            .and_then(local_encoded_count_correctness_fixture_for_target),
-        shardloom_vortex::VortexQueryPrimitiveKind::CountWhere => local_primitive_fixture_if(
-            request,
-            local_struct_value_gte_three_predicate(request)
-                && local_struct_no_source_order_limit(request),
-            "vortex-local-count-where-struct-five",
-        ),
-        shardloom_vortex::VortexQueryPrimitiveKind::ProjectColumns => local_primitive_fixture_if(
-            request,
-            local_struct_metric_projection(request) && local_struct_no_source_order_limit(request),
-            "vortex-local-project-struct-five",
-        ),
-        shardloom_vortex::VortexQueryPrimitiveKind::FilterPredicate => local_primitive_fixture_if(
-            request,
-            local_struct_value_gte_three_predicate(request)
-                && local_struct_no_source_order_limit(request),
-            "vortex-local-filter-struct-five",
-        ),
-        shardloom_vortex::VortexQueryPrimitiveKind::FilterAndProject => {
-            if local_struct_value_gte_three_predicate(request)
-                && local_struct_metric_projection(request)
-                && local_struct_source_order_limit(request, 2)
-            {
-                local_primitive_fixture_if(
-                    request,
-                    true,
-                    "vortex-local-filter-project-limit-struct-five",
-                )
-            } else {
-                local_primitive_fixture_if(
-                    request,
-                    local_struct_value_gte_three_predicate(request)
-                        && local_struct_metric_projection(request)
-                        && local_struct_no_source_order_limit(request),
-                    "vortex-local-filter-project-struct-five",
-                )
-            }
-        }
-        shardloom_vortex::VortexQueryPrimitiveKind::DistinctRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::DropDuplicateRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::DuplicateMaskRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::TailRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::SampleRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::ExpressionProjectRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::MeltRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::ExplodeRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::PivotRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::RollingWindowRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::SimpleAggregate
-        | shardloom_vortex::VortexQueryPrimitiveKind::SortRows
-        | shardloom_vortex::VortexQueryPrimitiveKind::Unsupported => None,
-    }
-}
-
-fn local_primitive_fixture_if(
-    request: &VortexQueryPrimitiveRequest,
-    matches_fixture_shape: bool,
-    fixture_id: &str,
-) -> Option<CorrectnessFixture> {
-    matches_fixture_shape
-        .then_some(request.source_uri.as_ref())
-        .flatten()
-        .and_then(|source_uri| local_foundation_fixture_for_target(source_uri, fixture_id))
-}
-
-fn local_struct_value_gte_three_predicate(request: &VortexQueryPrimitiveRequest) -> bool {
-    matches!(
-        request.predicate.as_ref(),
-        Some(PredicateExpr::Compare {
-            column,
-            op: ComparisonOp::GtEq,
-            value: StatValue::Int64(3)
-        }) if column.as_str() == "value"
-    )
-}
-
-fn local_struct_metric_projection(request: &VortexQueryPrimitiveRequest) -> bool {
-    matches!(
-        &request.projection,
-        ProjectionRequest::Columns(columns)
-            if columns.len() == 1 && columns[0].as_str() == "metric"
-    )
-}
-
-fn local_struct_source_order_limit(request: &VortexQueryPrimitiveRequest, limit: usize) -> bool {
-    request.source_order_limit == Some(limit)
-}
-
-fn local_struct_no_source_order_limit(request: &VortexQueryPrimitiveRequest) -> bool {
-    request.source_order_limit.is_none()
-}
-
-fn local_fixture_ref_matches(target_uri: &DatasetUri, source_ref: &str) -> bool {
-    let Some(target_ref) = canonical_local_fixture_ref(target_uri.as_str()) else {
-        return false;
-    };
-    let Some(workspace_source_ref) = canonical_workspace_fixture_ref(source_ref) else {
-        return false;
-    };
-    target_ref == workspace_source_ref
-}
-
-fn canonical_workspace_fixture_ref(source_ref: &str) -> Option<String> {
-    let source_ref = normalized_local_fixture_ref(source_ref);
-    let source_path = std::path::Path::new(&source_ref);
-    let absolute = if source_path.is_absolute() {
-        source_path.to_path_buf()
-    } else {
-        workspace_root().join(source_path)
-    };
-    canonical_path_string(&absolute)
-}
-
-fn canonical_local_fixture_ref(value: &str) -> Option<String> {
-    let target_ref = normalized_local_fixture_ref(value);
-    let target_path = std::path::Path::new(&target_ref);
-    let absolute = if target_path.is_absolute() {
-        target_path.to_path_buf()
-    } else {
-        workspace_root().join(target_path)
-    };
-    canonical_path_string(&absolute)
-}
-
-fn workspace_root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn canonical_path_string(path: &std::path::Path) -> Option<String> {
-    path.canonicalize()
-        .ok()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-}
-
-fn normalized_local_fixture_ref(value: &str) -> String {
-    let without_fragment = value
-        .split_once(['?', '#'])
-        .map_or(value, |(prefix, _)| prefix);
-    let without_scheme = without_fragment
-        .strip_prefix("file:///")
-        .or_else(|| without_fragment.strip_prefix("file://"))
-        .unwrap_or(without_fragment);
-    without_scheme
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .to_string()
 }
 
 fn local_count_native_io_certificate_human_text(certificate: &NativeIoCertificate) -> String {

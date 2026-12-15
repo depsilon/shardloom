@@ -189,8 +189,7 @@ fn native_file_policy_checks_every_bound_source_without_an_input_flag() {
             .collect(),
         )
     };
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex");
+    let path = crate::fixture_path::vortex("local_primitive_struct_five.vortex");
     let token = CancellationToken::default();
     let session = session();
     for sql in [
@@ -250,8 +249,7 @@ fn embedded_workflow_rechecks_spill_against_the_execution_grant_before_io() {
 
 #[test]
 fn file_sql_and_explicit_workflow_share_native_pipeline_and_preserve_output_names() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
+    let path = crate::fixture_path::vortex("local_primitive_struct_five.vortex")
         .display()
         .to_string();
     let session = session();

@@ -1,5 +1,9 @@
 #[cfg(feature = "vortex-local-primitives")]
-use std::path::PathBuf;
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "support/test_dir.rs"]
+mod test_dir;
 
 mod support;
 
@@ -7,13 +11,7 @@ use support::{assert_common_typed_slots, field, run_command};
 
 #[cfg(feature = "vortex-local-primitives")]
 fn local_primitive_struct_fixture() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .join("shardloom-vortex")
-        .join("tests")
-        .join("fixtures")
-        .join("local_primitive_struct_five.vortex")
+    crate::fixture_path::vortex("local_primitive_struct_five.vortex")
         .display()
         .to_string()
 }
@@ -272,6 +270,62 @@ fn benchmark_constitution_fixture_routes_inline_report_payload() {
     )));
     assert!(output.contains("\"artifact_kind\":\"benchmark_constitution_report\""));
     assert!(output.contains("\"artifact_id\":\"review-p1-3.benchmark_constitution_validation\""));
+}
+
+#[cfg(feature = "vortex-local-primitives")]
+#[test]
+fn relative_primitive_reads_and_evidence_follow_the_callers_directory() {
+    use std::process::Command;
+
+    let cwd = test_dir::TestDir::new("relative-primitive");
+    let relative = "shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex";
+    let project = |expected_success| {
+        let result = Command::new(env!("CARGO_BIN_EXE_shardloom"))
+            .current_dir(&*cwd)
+            .args([
+                "vortex-project",
+                relative,
+                "metric",
+                "--execute-local-primitive",
+                "1",
+                "2",
+                "--format",
+                "json",
+            ])
+            .output()
+            .expect("project from a separate directory");
+        assert_eq!(result.status.success(), expected_success, "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(output.contains(&field("scan_pushdown_fallback_attempted", "false")));
+        assert!(output.contains(&field(
+            "project_local_execution_correctness_certified",
+            "false"
+        )));
+        assert!(output.contains(&field(
+            "local_primitive_execution_certificate_status",
+            "not_available"
+        )));
+        output
+    };
+
+    // No compile-time workspace file may fill in the missing input.
+    let missing = project(false);
+    assert!(missing.contains(&field(
+        "project_local_execution_status",
+        "blocked_by_unsupported_input"
+    )));
+
+    // A real file with the identical suffix may be read. It is a separate
+    // data source even when its contents match the checked-in fixture.
+    let copy = cwd.join(relative);
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::copy(local_primitive_struct_fixture(), copy).unwrap();
+    let copied = project(true);
+    assert!(copied.contains(&field("project_local_execution_rows_projected", "5")));
+    assert!(copied.contains(&field(
+        "project_local_execution_native_io_certified",
+        "true"
+    )));
 }
 
 #[cfg(feature = "vortex-local-primitives")]

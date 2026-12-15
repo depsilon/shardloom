@@ -6,8 +6,7 @@ fn prepared() -> (
     crate::resident_session::ResidentVortexSession,
     crate::local_primitives::collect::PreparedVortexCollect,
 ) {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let source = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     let session = crate::resident_session::ResidentVortexSession::new(8 << 20, 1).unwrap();
     let request = VortexQueryPrimitiveRequest::project(
         DatasetUri::new(source.display().to_string()).unwrap(),
@@ -80,8 +79,7 @@ fn retained_result_json_rejects_invalid_fields_and_bound_then_remains_usable() {
 
 #[test]
 fn empty_retained_projection_keeps_schema_and_rejects_unknown_json_fields() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let source = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     let session = crate::resident_session::ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();
     let source = session.prepare_file(source).unwrap();

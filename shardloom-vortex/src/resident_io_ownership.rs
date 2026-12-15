@@ -337,8 +337,7 @@ mod tests {
     #[test]
     fn immediate_scan_waits_for_the_opening_driver_on_success_and_error() {
         use crate::resident_session::ResidentVortexSession;
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
         let cancel = CancellationToken::default();
         for fail in [false, true, false] {
