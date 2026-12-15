@@ -231,7 +231,8 @@ impl<'a> Sort<'a> {
                             || super::result_batch::width(dtype).is_ok()
                     }))
         });
-        let bounded = requested.filter(|cap| *cap <= 16_384 && *cap <= self.table.rows() / 4);
+        let bounded =
+            requested.filter(|cap| super::native_order::bounded_prefix(*cap, self.table.rows()));
         // Full expression and key evaluation still precede this decision.
         // Unproved payloads need all sorted positions in the original order.
         let payloads_validated =
@@ -309,7 +310,7 @@ pub(super) fn gather_with_unobserved_fields(
     gather_with_prefix(&gather, fields, policy, unobserved_fields, None, context)
 }
 
-fn gather_with_prefix(
+pub(super) fn gather_with_prefix(
     gather: &Gather<'_>,
     fields: &[(String, DType)],
     policy: CopyPolicy,

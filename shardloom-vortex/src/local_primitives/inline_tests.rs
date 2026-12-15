@@ -14724,37 +14724,47 @@ fn exact_row_filter_classifier_accepts_vortex_like_string_contains() {
 }
 
 #[test]
-fn string_contains_pushdown_is_route_aware_for_aggregate_regression_guard() {
+fn file_predicates_bind_once_for_sort_count_and_aggregate() {
+    use vortex::array::dtype::{DType, Nullability, PType, StructFields};
+    let dtype = DType::Struct(
+        StructFields::from_iter([
+            (
+                "CounterID",
+                DType::Primitive(PType::U64, Nullability::NonNullable),
+            ),
+            ("URL", DType::Utf8(Nullability::Nullable)),
+        ]),
+        Nullability::NonNullable,
+    );
     let compare = PredicateExpr::Compare {
-        column: ColumnRef::new("CounterID").expect("column"),
+        column: ColumnRef::new("CounterID").unwrap(),
         op: ComparisonOp::Eq,
         value: StatValue::UInt64(62),
     };
-    let (aggregate_compare_pushdown, aggregate_compare_residual) =
-        split_predicate_for_vortex_pushdown(&compare, VortexQueryPrimitiveKind::SimpleAggregate);
-    assert!(aggregate_compare_pushdown.is_some());
-    assert!(aggregate_compare_residual.is_none());
-
     let contains = PredicateExpr::StringContains {
-        column: ColumnRef::new("URL").expect("column"),
-        needle: "google".to_string(),
+        column: ColumnRef::new("URL").unwrap(),
+        needle: "google".into(),
         negated: false,
     };
-
-    let (count_pushdown, count_residual) =
-        split_predicate_for_vortex_pushdown(&contains, VortexQueryPrimitiveKind::CountWhere);
-    assert!(count_pushdown.is_some());
-    assert!(count_residual.is_none());
-
-    let (sort_pushdown, sort_residual) =
-        split_predicate_for_vortex_pushdown(&contains, VortexQueryPrimitiveKind::SortRows);
-    assert!(sort_pushdown.is_some());
-    assert!(sort_residual.is_none());
-
-    let (aggregate_pushdown, aggregate_residual) =
-        split_predicate_for_vortex_pushdown(&contains, VortexQueryPrimitiveKind::SimpleAggregate);
-    assert!(aggregate_pushdown.is_some());
-    assert!(aggregate_residual.is_none());
+    for kind in [
+        VortexQueryPrimitiveKind::SortRows,
+        VortexQueryPrimitiveKind::CountWhere,
+        VortexQueryPrimitiveKind::SimpleAggregate,
+    ] {
+        for predicate in [
+            compare.clone(),
+            contains.clone(),
+            PredicateExpr::And(vec![compare.clone(), contains.clone()]),
+        ] {
+            let mut plan = LocalVortexScanPlan::passthrough();
+            let wrapped =
+                PredicateExpr::And(vec![PredicateExpr::And(Vec::new()), predicate.clone()]);
+            attach_predicate_to_scan_plan(&mut plan, &wrapped, &dtype, kind).unwrap();
+            assert_eq!(plan.pushdown_predicate, Some(predicate));
+            assert!(plan.filter.is_some());
+            assert!(plan.residual_predicate.is_none());
+        }
+    }
 }
 
 #[test]
@@ -16707,18 +16717,17 @@ fn grouped_aggregate_recount_projection_preserves_residual_columns() {
     .expect("embedded rewrite");
     assert_eq!(aggregate_plan.rewritten_columns, [] as [String; 0]);
     let mut projected_columns = aggregate_plan.aggregate.projected_columns();
-    let (pushdown_predicate, residual_predicate) =
-        aggregate_plan
-            .predicate
-            .as_ref()
-            .map_or((None, None), |predicate| {
-                split_predicate_for_vortex_pushdown(
-                    predicate,
-                    VortexQueryPrimitiveKind::SimpleAggregate,
-                )
-            });
-    assert!(pushdown_predicate.is_some());
-    assert!(residual_predicate.is_none());
+    let mut bound = LocalVortexScanPlan::passthrough();
+    bound
+        .bind_file_predicate(
+            aggregate_plan.predicate.clone(),
+            file.dtype(),
+            VortexQueryPrimitiveKind::SimpleAggregate,
+        )
+        .expect("bound aggregate");
+    assert!(bound.pushdown_predicate.is_some());
+    assert!(bound.filter.is_some());
+    assert!(bound.residual_predicate.is_none());
     // Contains is admitted upstream. Explicitly exercise the residual helper
     // contract so a future residual does not lose its columns during recount.
     append_predicate_columns(&predicate, &mut projected_columns);

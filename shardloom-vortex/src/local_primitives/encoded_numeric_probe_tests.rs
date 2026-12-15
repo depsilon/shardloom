@@ -132,7 +132,7 @@ impl VTable for ObservedNative {
     }
 }
 
-fn observed(child: ArrayRef, calls: &Arc<AtomicUsize>) -> ArrayRef {
+pub(in crate::local_primitives) fn observed(child: ArrayRef, calls: &Arc<AtomicUsize>) -> ArrayRef {
     Array::try_from_parts(ArrayParts::new(
         ObservedNative,
         child.dtype().clone(),
@@ -148,7 +148,7 @@ fn observed(child: ArrayRef, calls: &Arc<AtomicUsize>) -> ArrayRef {
 
 #[test]
 fn native_sort_scratch_and_topk_share_one_provider_decode() {
-    use crate::local_primitives::{VortexSortTiePolicy, native_sort_block, sort_output_stream};
+    use crate::local_primitives::{VortexSortTiePolicy, native_sort_block};
     use vortex::array::arrays::VarBinViewArray;
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -168,40 +168,50 @@ fn native_sort_scratch_and_topk_share_one_provider_decode() {
 
     // The non-Top-K scratch path also executes once, never once per row.
     assert_eq!(
-        sort_output_stream::scratch_bytes(&array, &names, &mut ctx).unwrap(),
+        native_sort_block::Input::bind(&array, &names)
+            .unwrap()
+            .scalar_scratch(&mut ctx)
+            .unwrap(),
         expected_bytes
     );
     assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
-    let prepared =
-        native_sort_block::prepare(&array, &names, VortexSortTiePolicy::First, 3, &mut ctx)
+    let cancellation = shardloom_exec::compute_pool::CancellationToken::default();
+    for (descending, winner, first) in [(false, values[2], 2), (true, values[0], 0)] {
+        let by = [crate::VortexAggregateOrderExpr::new("key", descending)];
+        let order = native_sort_block::Spec {
+            value_indices: &[0],
+            order_indices: &[0],
+            order_by: &by,
+            tie_policy: VortexSortTiePolicy::First,
+            retained_cap: 3,
+            source_id_index: None,
+        };
+        let prepared = native_sort_block::Input::bind(&array, &names)
+            .unwrap()
+            .prepare(order, &cancellation, &mut ctx)
             .unwrap()
             .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(prepared.scratch_bytes().unwrap(), expected_bytes);
-    let mut candidates = Vec::new();
-    prepared
-        .append(
-            &[0],
-            &[0],
-            &[crate::VortexAggregateOrderExpr::new("key", false)],
-            VortexSortTiePolicy::First,
-            3,
-            0,
-            0,
-            0,
-            None,
-            &mut candidates,
-        )
-        .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        candidates[1].values,
-        vec![shardloom_core::StatValue::Utf8(values[1].into())]
-    );
-    assert_eq!(
-        candidates[2].values,
-        vec![shardloom_core::StatValue::Utf8(String::new())]
-    );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let reserved = prepared.scratch_bytes().unwrap();
+        assert_eq!(
+            reserved,
+            order.initial_scratch(1024, 1) + 4 * 3 * winner.len() as u64
+        );
+        assert!(reserved < expected_bytes);
+        let mut candidates = Vec::new();
+        let work = prepared.append(0, 0, 0, &mut candidates).unwrap();
+        assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
+        assert_eq!(work.candidate_rows, 3);
+        candidates.sort_by_key(|candidate| candidate.ordinal);
+        assert_eq!(candidates.len(), 3);
+        for (index, candidate) in candidates.iter().enumerate() {
+            assert_eq!(candidate.ordinal, first + 4 * index);
+            assert_eq!(
+                candidate.values,
+                vec![shardloom_core::StatValue::Utf8(winner.into())]
+            );
+        }
+    }
 }
 
 fn assert_probe_miss(array: &ArrayRef, calls: &Arc<AtomicUsize>, ctx: &mut ExecutionCtx) {

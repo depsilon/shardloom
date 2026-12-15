@@ -29,6 +29,7 @@ pub(crate) struct Counts {
     pub(crate) key_cache_hits: u64,
     pub(crate) provider_records_forwarded: u64,
     pub(crate) provider_records_mapped: u64,
+    pub(crate) sort_prefetched_segments: u64,
     pub(crate) aggregate_declarations: u64,
     pub(crate) unary_declarations: u64,
     pub(crate) aggregate_input_rewrites: u64,
@@ -247,6 +248,10 @@ impl Drop for Session {
         ACTIVE.with_borrow_mut(|active| *active = None);
         WINDOW_CANCEL.with_borrow_mut(|cancel| *cancel = None);
     }
+}
+
+pub(crate) fn record_sort_prefetch() {
+    record(|counts| counts.sort_prefetched_segments += 1);
 }
 
 pub(crate) fn record_projection_expression() {

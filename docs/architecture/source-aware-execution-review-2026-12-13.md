@@ -533,6 +533,119 @@ predicate, delivered rows and pruning checks.
 These controls do not measure a speedup. The December 14 comparison
 predates the changes.
 
+### Reading ordered Vortex rows through one provider
+
+The [bound operator](../../shardloom-vortex/src/local_primitive_relational_provider.rs)
+may pass a complete order and limit to the file kernel. A fallible payload that requires
+validation outside the prefix stays with the general sort. It still
+checks discarded values. The
+[provider control](../../shardloom-vortex/src/local_primitive_relational_provider_payload_tests.rs)
+runs both implementations against the same declaration and checks the
+schema, values, errors and released credit.
+
+[One file binding](../../shardloom-vortex/src/local_primitives/sort_input.rs)
+supplies the projected names, filter, ordering keys and row identity to
+the [ordered scan](../../shardloom-vortex/src/local_primitives/sort_scan.rs).
+Files with matching physical schemas share it. A different schema must
+bind its own literals and fields before any metadata exclusion. Mixed
+inputs cannot discard candidates under a local ordering assumption.
+[Workers](../../shardloom-vortex/src/local_primitives/parallel_sort_topk.rs)
+transfer their candidates in source order and hold their grants through
+the merge. The same loop handles a single worker and explicit sort spill.
+
+The [payload reader](../../shardloom-vortex/src/local_primitives/sort_payload.rs)
+groups positions by file for each delivery, reads each requested position
+once and restores every destination, including duplicates. Typed results
+use the shared ordered gather. Only the diagnostic sink needs scalar
+rows. The [public test](../../python/tests/test_native_primitive_binding.py)
+alternates two files across 4,097 winners. Collection, streaming and a
+reopened Vortex output must preserve a hidden sort key's order, nullable
+integers and text.
+
+[Selected segment planning](../../shardloom-vortex/src/resident_segment_prefetch.rs)
+follows the physical positions through native chunk offsets. Independent
+dictionary and list children do not inherit the parent's coordinates. The
+planner bounds the group it can submit to the [scan owner](../../shardloom-vortex/src/resident_segment_reuse.rs).
+The held provider owns coalescing, cancellation, allocation and completed
+read observations. A planned group can produce several reads or none.
+
+The second phase of the same operation can borrow an immutable segment
+already admitted by the [session](../../shardloom-vortex/src/resident_source_segment_cache.rs).
+The source owner, operation, memory pool and complete allocation must
+agree. Another call still needs successful publication. The
+[ownership test](../../shardloom-vortex/src/resident_source_segment_cache_tests.rs)
+withholds publication and checks the last slice after both tables close.
+
+| Local control | Earlier work | Work after the change |
+| --- | --- | --- |
+| Four chunks, ten columns, three winners, one or four workers | Four segments prefetched. Three projection bindings for one file and six for two. | One selected segment admitted and one binding in each case. |
+| Repeated prepared order with eight flat chunks and a hidden key | Eight reuse hits and one additional 2,252-byte read. | No completed reads on repetition. |
+
+The first control counts admitted segments, excluding coalescing gaps.
+The second counts completed positional reads on one fixture. For the
+same request with separate columns the first call needs eight key
+segments and one payload segment. The flat layout needs only the eight
+shared segments. These are misses after concurrent requests for a live
+segment have been combined. Both layouts serve the second call from the
+same generation without another file read.
+
+The test measures persistent child metadata independently on the
+reference file before scanning. The same grant must return to that level
+after each delivery, excluding the reported cache. Dropping the prepared
+plan releases the remaining credit. These work counts establish no
+timing improvement. The December 14 comparison predates the changes.
+
+### Selecting positions before copying sort candidates
+
+An ordinary order with an offset of two and a limit of five needs
+seven winners. A row outside the first seven in its own chunk
+already has seven better rows in the whole input. The
+[file operator](../../shardloom-vortex/src/local_primitives/native_sort_block.rs)
+uses the same [position heap](../../shardloom-vortex/src/local_primitives/native_order.rs)
+as a relational sort when the bound fits at most one quarter of
+the chunk and at most 16,384 entries. It compares borrowed text
+and the [original numeric widths](../../shardloom-vortex/src/local_primitives/native_numeric_owner.rs).
+The final key is the input ordinal in the requested tie direction.
+The merge owner trims each such prefix before the next transfer.
+
+Each source must agree on the physical key domain before this
+reduction. The operator validates every visible text value and
+hidden row id, including losing positions. It reserves the key
+views and positions before selection and charges copied text
+for the surviving positions before ownership. Vortex still owns
+provider allocations. Floating keys, numeric dictionaries, all
+ties, spill and incompatible inputs keep their existing validation
+and ordering contracts. The general materializer now receives the
+same text view used to measure its scratch.
+
+- A [mixed block](../../shardloom-vortex/src/local_primitives/native_sort_block_tests.rs)
+  has 4,097 rows, nullable text, unsigned keys near their maximum and
+  noncontiguous row ids. The first ordering previously owned all 4,097
+  candidates and copied 154,862 text bytes. It now owns seven and copies
+  217 bytes. An independent reference checks both directions and both
+  stable tie rules. An invalid id at the end still fails.
+- In the [file controls](../../shardloom-vortex/src/local_primitives/parallel_sort_topk.rs)
+  the ordered consumer copied 12 candidates across four chunks,
+  down from 1,029. Two matching files give the worker pool eight independent
+  chunks. On a host with at least two lanes each chunk contributes
+  seven candidates. The worker merge previously kept all 56 until
+  final sorting. Now both cases retain seven, then return five. The test
+  checks all returned keys and payloads.
+- The all-ties control counted two text provider executions for the record.
+  It now counts one for a record and one for a standalone column.
+  The [numeric prefix check](../../shardloom-vortex/src/local_primitives/native_relational_sort_numeric_tests.rs)
+  observes one comparison per additional key when the first two of
+  8,192 increasing keys win. A general comparator still checks the
+  final heap when its comparison domain is unproved.
+- With 8,193 encoded text rows, the [retained source test](../../shardloom-vortex/src/local_primitive_relational_source_handoff_tests.rs)
+  used to expect refusal at 1 MiB. Both filtered and unfiltered requests
+  now return all seven expected ids and labels at that limit. Holding
+  all but 128 KiB of free credit forces a reservation refusal. The same
+  source then completes after the credit is released, with one open.
+
+These are work counts on controlled inputs. They do not establish
+a timing change for the December 14 population.
+
 ### Carrying key selections into the Parquet payload
 
 [One selected-chunk reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)

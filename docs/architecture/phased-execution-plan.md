@@ -456,6 +456,15 @@ Keep timing decisions separate from work counts.
       Check repeated partitions, projection order, changed schemas,
       excluded inputs, generation aliases and cancellation after
       finalization (CG-1, CG-2, CG-5, CG-20).
+    - [x] Carry [ordered Vortex positions](source-aware-execution-review-2026-12-13.md#reading-ordered-vortex-rows-through-one-provider)
+      through the same scan, segment owner and typed result gather.
+      Check filtered and mixed inputs, hidden keys, interleaved files,
+      same-call ownership, changed generations, cancelled work and
+      independent Vortex readback (CG-1, CG-2, CG-3, CG-5, CG-20).
+    - [x] Use [borrowed ordering keys](source-aware-execution-review-2026-12-13.md#selecting-positions-before-copying-sort-candidates)
+      to select local candidates before copying and trim each merged prefix.
+      Check cancellation, hidden row ids, stable ties, input domains,
+      text ownership and exact widths (CG-1, CG-2, CG-5, CG-20).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

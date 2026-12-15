@@ -250,6 +250,29 @@ impl<'consumer> CompletedRows<'consumer> {
         })
     }
 
+    /// Reuse the ordered relation gather for selected file payloads. The
+    /// consumer's admitted field types remain authoritative for the copy.
+    pub(super) fn push_ordered(
+        &mut self,
+        table: &super::native_relational_batch::Table,
+        positions: &[usize],
+        context: &crate::resident_session::NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let gather = table.gather_ordered(
+            super::native_relational_order::Rows::Positions(positions),
+            context,
+        )?;
+        let array = super::native_relational_sort::gather_with_prefix(
+            &gather,
+            &self.fields,
+            super::native_payload::CopyPolicy::ValidateValues,
+            &[],
+            None,
+            context,
+        )?;
+        self.push_native(array, context)
+    }
+
     pub(super) fn push_native(
         &mut self,
         array: ArrayRef,

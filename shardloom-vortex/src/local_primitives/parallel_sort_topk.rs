@@ -1,434 +1,433 @@
-//! Bounded parallel chunk extraction and local Top-K reduction for `SortRows`.
+//! One ordered chunk loop for serial, worker and spill execution. The scan
+//! assigns physical positions before dispatch. Workers reduce private candidates
+//! and the owner merges them in source order under the same memory grant.
 
 use super::{
-    SortRowCandidate, StatValue, VortexReaderBackedSplitEvidence, VortexSortTiePolicy,
-    aggregate_chunk_jobs::{AggregateChunkJobs, submit_with_backpressure},
-    check_local_vortex_context, materialized_sort_row_values_by_indices, native_sort_block,
-    retain_sort_top_window, row_export_columns_from_chunk, row_export_materialized_row_count,
-    sort_candidate_source_ordinal, sort_output_stream, vortex_error,
+    Result, SortRowCandidate, VortexReaderBackedSplitEvidence, VortexSortTiePolicy,
+    aggregate_chunk_jobs::{AggregateChunkJobs, CompletedChunk, submit_with_backpressure},
+    materialized_sort_row_values_by_indices, native_sort_block,
+    result_batch::add,
+    retain_sort_top_window, row_export_materialized_row_count, sort_candidate_source_ordinal,
+    sort_chunk_pruned_by_topk_threshold, sort_chunk_topk_threshold_pruning_admitted, sort_memory,
+    sort_spill, vortex_error,
 };
-use crate::{
-    DatasetUri, ShardLoomError, VortexAggregateOrderExpr, resident_session::NativeExecutionContext,
-};
+use crate::{DatasetUri, VortexAggregateOrderExpr, resident_session::NativeExecutionContext};
 use shardloom_exec::{
     compute_pool::{CancellationToken, ComputePool},
     live_memory::{LiveMemoryPool, MemoryLease},
 };
 use std::sync::Arc;
 use vortex::{
-    array::ArrayRef, io::runtime::BlockingRuntime, layout::scan::scan_builder::ScanBuilder,
+    array::{ArrayRef, VortexSessionExecute as _},
+    io::runtime::BlockingRuntime,
+    layout::scan::scan_builder::ScanBuilder,
     session::VortexSession,
 };
 
 const MAX_PARALLEL_SORT_WINDOW: usize = 8;
 
-pub(in crate::local_primitives) struct SortScanState<'a> {
-    pub(in crate::local_primitives) candidates: &'a mut Vec<SortRowCandidate>,
-    pub(in crate::local_primitives) candidate_grant: &'a mut Option<MemoryLease>,
-    pub(in crate::local_primitives) selected_rows: &'a mut usize,
-    pub(in crate::local_primitives) source_rows_seen: &'a mut usize,
-    pub(in crate::local_primitives) source_local_rows_seen: &'a mut usize,
-    pub(in crate::local_primitives) arrays_read_count: &'a mut usize,
-    pub(in crate::local_primitives) reader_splits: &'a mut Vec<VortexReaderBackedSplitEvidence>,
-    pub(in crate::local_primitives) max_chunk_rows: &'a mut usize,
-    pub(in crate::local_primitives) topk_threshold_pruned_chunks: &'a mut usize,
-    pub(in crate::local_primitives) topk_threshold_pruned_rows: &'a mut usize,
-    pub(in crate::local_primitives) native_sort_work: &'a mut native_sort_block::Work,
+pub(super) struct Keys {
+    pub(super) columns: Vec<String>,
+    pub(super) value_indices: Vec<usize>,
+    pub(super) order_indices: Vec<usize>,
+    pub(super) order_by: Vec<VortexAggregateOrderExpr>,
+    pub(super) tie_policy: VortexSortTiePolicy,
+    pub(super) retained_cap: usize,
+    pub(super) flush_threshold: usize,
+    pub(super) source_id: Option<usize>,
+    pub(super) uniform: bool,
+    pub(super) spill: bool,
 }
 
-struct ExtractedSortChunk {
+impl Keys {
+    fn bounded(&self) -> bool {
+        self.uniform && !self.spill && self.tie_policy != VortexSortTiePolicy::All
+    }
+
+    fn order(&self) -> native_sort_block::Spec<'_> {
+        native_sort_block::Spec {
+            value_indices: &self.value_indices,
+            order_indices: &self.order_indices,
+            order_by: &self.order_by,
+            tie_policy: self.tie_policy,
+            retained_cap: self.retained_cap,
+            source_id_index: self.source_id,
+        }
+    }
+
+    fn retain(&self, candidates: &mut Vec<SortRowCandidate>) {
+        if self.bounded() && candidates.len() > self.retained_cap {
+            retain_sort_top_window(
+                candidates,
+                &self.order_by,
+                &self.order_indices,
+                self.retained_cap,
+                self.tie_policy,
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) candidates: Vec<SortRowCandidate>,
+    pub(super) rows: usize,
+    pub(super) reader_splits: Vec<VortexReaderBackedSplitEvidence>,
+    pub(super) max_chunk_rows: usize,
+    pub(super) pruned_chunks: usize,
+    pub(super) pruned_rows: usize,
+    pub(super) native_work: native_sort_block::Work,
+    pub(super) grant: Option<MemoryLease>,
+}
+
+#[derive(Clone, Copy)]
+struct Address {
+    partition: usize,
+    ordinal: usize,
+    source_base: usize,
+}
+
+struct ChunkWork {
     rows: usize,
     dtype: String,
     encoding: String,
-    nchildren: usize,
-    nbuffers: usize,
+    children: usize,
+    buffers: usize,
     scratch_bytes: u64,
+    native: Option<native_sort_block::Work>,
+    pruned: bool,
+}
+
+impl ChunkWork {
+    fn new(chunk: &ArrayRef, scratch_bytes: u64) -> Self {
+        Self {
+            rows: chunk.len(),
+            dtype: chunk.dtype().to_string(),
+            encoding: chunk.encoding_id().to_string(),
+            children: chunk.nchildren(),
+            buffers: chunk.nbuffers(),
+            scratch_bytes,
+            native: None,
+            pruned: false,
+        }
+    }
+}
+
+struct Extracted {
+    work: ChunkWork,
     candidates: Vec<SortRowCandidate>,
-    native_work: Option<native_sort_block::Work>,
 }
 
-struct SortMergeSpec<'a> {
-    source_uri: &'a DatasetUri,
-    candidate_order_column_indices: &'a [usize],
-    order_by: &'a [VortexAggregateOrderExpr],
-    tie_policy: VortexSortTiePolicy,
-    retained_cap: usize,
-    retention_flush_threshold: usize,
-}
+type Flush<'a> = dyn FnMut(&mut Vec<SortRowCandidate>) -> Result<()> + 'a;
 
 #[allow(clippy::too_many_arguments)]
-fn extract_fallback_sort_chunk(
-    lease: &mut MemoryLease,
+fn append_chunk(
+    keys: &Keys,
     chunk: &ArrayRef,
-    declared_columns: &[String],
-    candidate_value_column_indices: &[usize],
-    candidate_order_column_indices: &[usize],
-    order_by: &[VortexAggregateOrderExpr],
-    tie_policy: VortexSortTiePolicy,
-    retained_cap: usize,
-    chunk_ordinal_base: usize,
-    source_partition_index: usize,
-    chunk_source_base: usize,
-    source_row_id_column_index: Option<usize>,
-    exec_ctx: &mut vortex::array::ExecutionCtx,
-    cancellation: &CancellationToken,
-) -> super::Result<(u64, Vec<SortRowCandidate>)> {
-    let rows = chunk.len();
-    let bytes = sort_output_stream::scratch_bytes(chunk, declared_columns, exec_ctx)?;
-    lease.resize(bytes)?;
-    let columns = row_export_columns_from_chunk(chunk, declared_columns, exec_ctx)?;
-    let materialized_rows = row_export_materialized_row_count(&columns, rows)?;
-    let mut local_candidates = Vec::with_capacity(materialized_rows);
-    let mut has_nan = false;
-    for row_index in 0..materialized_rows {
-        if row_index.is_multiple_of(4096) {
-            cancellation.check()?;
-        }
-        let ordinal = chunk_ordinal_base.checked_add(row_index).ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex sort selected row count overflowed usize; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        let source_ordinal = sort_candidate_source_ordinal(
-            &columns,
-            row_index,
-            chunk_source_base,
-            row_index,
-            source_row_id_column_index,
-        )?;
-        let values = materialized_sort_row_values_by_indices(
-            &columns,
-            row_index,
-            candidate_value_column_indices,
-        )?;
-        if !has_nan {
-            has_nan = candidate_order_column_indices.iter().any(|&index| {
-                matches!(values.get(index), Some(StatValue::Float64(value)) if value.is_nan())
-            });
-        }
-        local_candidates.push(SortRowCandidate {
-            ordinal,
-            source_partition_index,
-            source_ordinal,
-            values,
-        });
-    }
-    if !has_nan && tie_policy != VortexSortTiePolicy::All && local_candidates.len() > retained_cap {
-        retain_sort_top_window(
-            &mut local_candidates,
-            order_by,
-            candidate_order_column_indices,
-            retained_cap,
-            tie_policy,
-        );
-    }
-    Ok((bytes, local_candidates))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn extract_sort_chunk(
-    worker: &super::aggregate_chunk_jobs::ChunkWorkerContext,
-    lease: &mut MemoryLease,
-    chunk: &ArrayRef,
-    declared_columns: &[String],
-    candidate_value_column_indices: &[usize],
-    candidate_order_column_indices: &[usize],
-    order_by: &[VortexAggregateOrderExpr],
-    tie_policy: VortexSortTiePolicy,
-    retained_cap: usize,
-    chunk_ordinal_base: usize,
-    source_partition_index: usize,
-    chunk_source_base: usize,
-    source_row_id_column_index: Option<usize>,
-    allow_native_sort_block: bool,
+    address: Address,
     session: &VortexSession,
     cancellation: &CancellationToken,
-) -> super::Result<ExtractedSortChunk> {
-    worker.check_cancelled()?;
+    scratch: &mut MemoryLease,
+    destination: Option<(&mut MemoryLease, usize)>,
+    candidates: &mut Vec<SortRowCandidate>,
+    mut flush: Option<&mut Flush<'_>>,
+) -> Result<ChunkWork> {
+    cancellation.check()?;
+    let mut execution = session.create_execution_ctx();
+    let mut input = native_sort_block::Input::bind(chunk, &keys.columns)?;
+    let prepared = if keys.bounded() {
+        input.prepare(keys.order(), cancellation, &mut execution)?
+    } else {
+        None
+    };
+    let bytes = if let Some(prepared) = &prepared {
+        prepared.scratch_bytes()?
+    } else {
+        // A declined layout still needs the full scalar grant before decoding.
+        scratch.resize(sort_memory::scalar_scratch_bytes(
+            chunk.len(),
+            keys.columns.len(),
+        ))?;
+        input.scalar_scratch(&mut execution)?
+    };
+    scratch.resize(bytes)?;
+    if let Some((grant, splits)) = destination {
+        sort_memory::reserve_candidates(grant, candidates, bytes, splits)?;
+    }
     let rows = chunk.len();
-    let dtype = chunk.dtype().to_string();
-    let encoding = chunk.encoding_id().to_string();
-    let nchildren = chunk.nchildren();
-    let nbuffers = chunk.nbuffers();
-    let mut exec_ctx = vortex::array::VortexSessionExecute::create_execution_ctx(session);
-    if allow_native_sort_block
-        && let Some(prepared) = native_sort_block::prepare(
-            chunk,
-            declared_columns,
-            tie_policy,
-            retained_cap,
-            &mut exec_ctx,
-        )?
-    {
-        let bytes = prepared.scratch_bytes()?;
-        lease.resize(bytes)?;
-        let mut local_candidates = Vec::new();
-        let work = prepared.append(
-            candidate_value_column_indices,
-            candidate_order_column_indices,
-            order_by,
-            tie_policy,
-            retained_cap,
-            chunk_ordinal_base,
-            source_partition_index,
-            chunk_source_base,
-            source_row_id_column_index,
-            &mut local_candidates,
+    let mut work = ChunkWork::new(chunk, bytes);
+    if let Some(prepared) = prepared {
+        let native = prepared.append(
+            address.ordinal,
+            address.partition,
+            address.source_base,
+            candidates,
         )?;
-        return Ok(ExtractedSortChunk {
+        work.pruned = rows != 0 && native.candidate_rows == 0;
+        work.native = Some(native);
+        return Ok(work);
+    }
+
+    let columns = input.into_values(&mut execution)?;
+    let count = row_export_materialized_row_count(&columns, rows)?;
+    if count != rows {
+        return Err(super::ShardLoomError::InvalidOperation(
+            "sort key columns changed length; no fallback execution was attempted".into(),
+        ));
+    }
+    if keys.bounded()
+        && sort_chunk_topk_threshold_pruning_admitted(
             rows,
-            dtype,
-            encoding,
-            nchildren,
-            nbuffers,
-            scratch_bytes: bytes,
-            candidates: local_candidates,
-            native_work: Some(work),
-        });
-    }
-
-    let (bytes, local_candidates) = extract_fallback_sort_chunk(
-        lease,
-        chunk,
-        declared_columns,
-        candidate_value_column_indices,
-        candidate_order_column_indices,
-        order_by,
-        tie_policy,
-        retained_cap,
-        chunk_ordinal_base,
-        source_partition_index,
-        chunk_source_base,
-        source_row_id_column_index,
-        &mut exec_ctx,
-        cancellation,
-    )?;
-    Ok(ExtractedSortChunk {
-        rows,
-        dtype,
-        encoding,
-        nchildren,
-        nbuffers,
-        scratch_bytes: bytes,
-        candidates: local_candidates,
-        native_work: None,
-    })
-}
-
-fn merge_completed_chunk(
-    extracted: ExtractedSortChunk,
-    spec: &SortMergeSpec<'_>,
-    state: &mut SortScanState<'_>,
-) -> super::Result<()> {
-    let ExtractedSortChunk {
-        rows,
-        dtype,
-        encoding,
-        nchildren,
-        nbuffers,
-        scratch_bytes,
-        mut candidates,
-        native_work,
-    } = extracted;
-    if let Some(grant) = state.candidate_grant.as_mut() {
-        sort_output_stream::reserve_candidates(
-            grant,
-            state.candidates,
-            scratch_bytes,
-            *state.arrays_read_count,
-        )?;
-    }
-    let split = VortexReaderBackedSplitEvidence::local_scan_chunk(
-        spec.source_uri.clone(),
-        *state.arrays_read_count,
-        rows,
-        dtype,
-        encoding,
-        nchildren,
-        nbuffers,
-    )?;
-    state.reader_splits.push(split);
-    *state.selected_rows = state.selected_rows.checked_add(rows).ok_or_else(|| {
-        ShardLoomError::InvalidOperation(
-            "local Vortex sort selected row count overflowed usize; no fallback execution was attempted"
-                .to_string(),
+            keys.retained_cap,
+            candidates.len(),
+            keys.tie_policy,
         )
-    })?;
-    if let Some(work) = native_work {
-        if work.candidate_rows == 0 && rows != 0 {
-            *state.topk_threshold_pruned_chunks += 1;
-            *state.topk_threshold_pruned_rows += rows;
-        }
-        state.native_sort_work.add(&work)?;
-    }
-    state.candidates.append(&mut candidates);
-    if spec.tie_policy != VortexSortTiePolicy::All
-        && state.candidates.len() > spec.retention_flush_threshold
     {
-        retain_sort_top_window(
-            state.candidates,
-            spec.order_by,
-            spec.candidate_order_column_indices,
-            spec.retained_cap,
-            spec.tie_policy,
-        );
+        keys.retain(candidates);
+        if sort_chunk_pruned_by_topk_threshold(
+            &columns,
+            rows,
+            candidates,
+            &keys.order_by,
+            &keys.value_indices,
+            &keys.order_indices,
+            keys.retained_cap,
+            keys.tie_policy,
+            address.ordinal,
+        )? {
+            work.pruned = true;
+            return Ok(work);
+        }
     }
-    *state.max_chunk_rows = (*state.max_chunk_rows).max(rows);
-    *state.source_rows_seen = state.source_rows_seen.checked_add(rows).ok_or_else(|| {
-        ShardLoomError::InvalidOperation(
-            "local Vortex sort source row count overflowed usize; no fallback execution was attempted"
-                .to_string(),
-        )
-    })?;
-    *state.source_local_rows_seen =
-        state.source_local_rows_seen.checked_add(rows).ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex sort local source row count overflowed usize; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-    *state.arrays_read_count += 1;
-    Ok(())
+    for row in 0..rows {
+        if row.is_multiple_of(4096) {
+            cancellation.check()?;
+        }
+        candidates.push(SortRowCandidate {
+            ordinal: add(address.ordinal, row)?,
+            source_partition_index: address.partition,
+            source_ordinal: sort_candidate_source_ordinal(
+                &columns,
+                row,
+                address.source_base,
+                row,
+                keys.source_id,
+            )?,
+            values: materialized_sort_row_values_by_indices(&columns, row, &keys.value_indices)?,
+        });
+        if let Some(flush) = flush.as_mut() {
+            flush(candidates)?;
+        }
+    }
+    Ok(work)
 }
 
-fn drain_sort_headroom(
-    jobs: &mut AggregateChunkJobs<ExtractedSortChunk>,
+impl State {
+    fn record(&mut self, source: &DatasetUri, keys: &Keys, work: ChunkWork) -> Result<()> {
+        let split = VortexReaderBackedSplitEvidence::local_scan_chunk(
+            source.clone(),
+            self.reader_splits.len(),
+            work.rows,
+            work.dtype,
+            work.encoding,
+            work.children,
+            work.buffers,
+        )?;
+        self.reader_splits.push(split);
+        self.rows = add(self.rows, work.rows)?;
+        self.max_chunk_rows = self.max_chunk_rows.max(work.rows);
+        if work.pruned {
+            self.pruned_chunks = add(self.pruned_chunks, 1)?;
+            self.pruned_rows = add(self.pruned_rows, work.rows)?;
+        }
+        if let Some(native) = &work.native {
+            self.native_work.add(native)?;
+        }
+        // A locally selected prefix can never contribute more than K
+        // final positions. Release losing payloads before the next worker
+        // transfers its grant. Larger and unproved blocks keep the existing
+        // amortized flush threshold.
+        let selected = work.native.is_some()
+            && super::native_order::bounded_prefix(keys.retained_cap, work.rows);
+        if selected || self.candidates.len() > keys.flush_threshold {
+            keys.retain(&mut self.candidates);
+        }
+        Ok(())
+    }
+
+    fn merge(
+        &mut self,
+        source: &DatasetUri,
+        keys: &Keys,
+        completed: CompletedChunk<Extracted>,
+    ) -> Result<()> {
+        // The worker lease must cover its candidate values through transfer.
+        completed.consume_owned(|mut extracted| {
+            self.reserve(extracted.work.scratch_bytes)?;
+            self.candidates.append(&mut extracted.candidates);
+            self.record(source, keys, extracted.work)
+        })
+    }
+
+    fn reserve(&mut self, scratch: u64) -> Result<()> {
+        if let Some(grant) = &mut self.grant {
+            sort_memory::reserve_candidates(
+                grant,
+                &self.candidates,
+                scratch,
+                self.reader_splits.len(),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(super) fn scan(
+        &mut self,
+        scan: ScanBuilder<ArrayRef>,
+        runtime: &impl BlockingRuntime,
+        session: &VortexSession,
+        context: &NativeExecutionContext<'_>,
+        source: &DatasetUri,
+        partition: usize,
+        keys: &Arc<Keys>,
+        workers: usize,
+        pool: Option<&Arc<ComputePool>>,
+        mut spill: Option<&mut sort_spill::NumericSortSpill>,
+    ) -> Result<usize> {
+        let memory = context.memory();
+        let mut jobs = if workers >= 2 {
+            Some(AggregateChunkJobs::<Extracted>::for_operation_with_pool(
+                workers,
+                workers.saturating_mul(2).clamp(2, MAX_PARALLEL_SORT_WINDOW),
+                memory.snapshot().limit_bytes,
+                memory.clone(),
+                Some(context.cancellation()),
+                pool,
+            )?)
+        } else {
+            None
+        };
+        let start = self.rows;
+        let mut next = start;
+        let mut chunks = scan.into_array_iter(runtime).map_err(vortex_error)?;
+        loop {
+            context.check_cancelled()?;
+            let Some(chunk) = chunks.next() else { break };
+            context.check_cancelled()?;
+            let chunk = chunk.map_err(vortex_error)?;
+            let address = Address {
+                partition,
+                ordinal: next,
+                source_base: next - start,
+            };
+            next = add(next, chunk.len())?;
+            let scalar = sort_memory::scalar_scratch_bytes(chunk.len(), keys.columns.len());
+            let estimate = if keys.bounded() {
+                keys.order()
+                    .initial_scratch(chunk.len(), keys.columns.len())
+            } else {
+                scalar
+            };
+            if let Some(jobs) = &mut jobs {
+                let estimate = estimate.min(memory.snapshot().limit_bytes);
+                // Leave room for the general layout until a worker can inspect it.
+                drain_headroom(jobs, memory, scalar.max(estimate), source, keys, self)?;
+                let cancellation = jobs.cancellation().clone();
+                let _ = submit_with_backpressure(
+                    jobs,
+                    estimate,
+                    || {
+                        let chunk = chunk.clone();
+                        let keys = Arc::clone(keys);
+                        let session = session.clone();
+                        let cancellation = cancellation.clone();
+                        move |worker, lease| {
+                            worker.check_cancelled()?;
+                            let mut candidates = Vec::new();
+                            let work = append_chunk(
+                                &keys,
+                                &chunk,
+                                address,
+                                &session,
+                                &cancellation,
+                                lease,
+                                None,
+                                &mut candidates,
+                                None,
+                            )?;
+                            if work.native.is_some() || candidates.iter().all(|row| keys.order_indices.iter().all(|&index| {
+                                !matches!(row.values.get(index),Some(shardloom_core::StatValue::Float64(value)) if value.is_nan())
+                            })) {
+                                keys.retain(&mut candidates);
+                            }
+                            Ok(Extracted { work, candidates })
+                        }
+                    },
+                    |completed| {
+                        self.merge(source, keys, completed)?;
+                        Ok(false)
+                    },
+                )?;
+            } else {
+                let mut scratch = memory.reserve(estimate)?;
+                let mut flush = |candidates: &mut Vec<SortRowCandidate>| {
+                    spill.as_mut().ok_or_else(|| super::ShardLoomError::InvalidOperation(
+                        "ordered run lost its spill owner; no fallback execution was attempted".into(),
+                    ))?.flush_if_full(candidates,runtime,session)
+                };
+                let work = append_chunk(
+                    keys,
+                    &chunk,
+                    address,
+                    session,
+                    context.cancellation(),
+                    &mut scratch,
+                    self.grant
+                        .as_mut()
+                        .map(|grant| (grant, self.reader_splits.len())),
+                    &mut self.candidates,
+                    keys.spill.then_some(&mut flush),
+                )?;
+                self.record(source, keys, work)?;
+            }
+        }
+        if let Some(mut jobs) = jobs {
+            while let Some(completed) = jobs.join_next()? {
+                self.merge(source, keys, completed)?;
+            }
+            jobs.retire()?;
+        }
+        context.check_cancelled()?;
+        if self.rows != next {
+            return Err(super::ShardLoomError::InvalidOperation(
+                "native ordered scan lost a chunk; no fallback execution was attempted".into(),
+            ));
+        }
+        Ok(next - start)
+    }
+}
+
+fn drain_headroom(
+    jobs: &mut AggregateChunkJobs<Extracted>,
     memory: &LiveMemoryPool,
     estimate: u64,
-    spec: &SortMergeSpec<'_>,
-    state: &mut SortScanState<'_>,
-) -> super::Result<()> {
-    // Under tight memory budgets, drain in-flight workers before queuing more
-    // work so speculative worker leases do not trigger false OOM denials.
+    source: &DatasetUri,
+    keys: &Keys,
+    state: &mut State,
+) -> Result<()> {
     while jobs.outstanding() > 0 {
         let snapshot = memory.snapshot();
-        let headroom = snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes);
-        if headroom >= estimate.saturating_mul(2) {
+        if snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes)
+            >= estimate.saturating_mul(2)
+        {
             break;
         }
         let Some(completed) = jobs.join_next()? else {
             break;
         };
-        let extracted = completed.consume_owned(Ok)?;
-        merge_completed_chunk(extracted, spec, state)?;
+        state.merge(source, keys, completed)?;
     }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::local_primitives) fn run_parallel_sort_chunks<R: BlockingRuntime>(
-    scan: ScanBuilder<ArrayRef>,
-    runtime: &R,
-    session: &VortexSession,
-    source_uri: &DatasetUri,
-    source_partition_index: usize,
-    declared_columns: &[String],
-    candidate_value_column_indices: &[usize],
-    candidate_order_column_indices: &[usize],
-    order_by: &[VortexAggregateOrderExpr],
-    tie_policy: VortexSortTiePolicy,
-    retained_cap: usize,
-    retention_flush_threshold: usize,
-    source_row_id_column_index: Option<usize>,
-    allow_native_sort_block: bool,
-    workers: usize,
-    shared_pool: Option<&Arc<ComputePool>>,
-    memory: &LiveMemoryPool,
-    context: Option<&NativeExecutionContext<'_>>,
-    state: &mut SortScanState<'_>,
-) -> super::Result<()> {
-    let window_limit = workers.saturating_mul(2).clamp(2, MAX_PARALLEL_SORT_WINDOW);
-    let queue_byte_limit = memory.snapshot().limit_bytes;
-    let mut jobs = AggregateChunkJobs::<ExtractedSortChunk>::for_operation_with_pool(
-        workers,
-        window_limit,
-        queue_byte_limit,
-        memory.clone(),
-        context.map(NativeExecutionContext::cancellation),
-        shared_pool,
-    )?;
-    let job_cancellation = jobs.cancellation().clone();
-    let declared_columns: Arc<[String]> = Arc::from(declared_columns);
-    let candidate_value_indices: Arc<[usize]> = Arc::from(candidate_value_column_indices);
-    let candidate_order_indices: Arc<[usize]> = Arc::from(candidate_order_column_indices);
-    let order_by_arc: Arc<[VortexAggregateOrderExpr]> = Arc::from(order_by);
-    let merge_spec = SortMergeSpec {
-        source_uri,
-        candidate_order_column_indices: &candidate_order_indices,
-        order_by: &order_by_arc,
-        tie_policy,
-        retained_cap,
-        retention_flush_threshold,
-    };
-    let mut next_ordinal = *state.selected_rows;
-    let mut next_source_base = *state.source_local_rows_seen;
-
-    for chunk in scan.into_array_iter(runtime).map_err(vortex_error)? {
-        check_local_vortex_context(context)?;
-        let chunk = chunk.map_err(vortex_error)?;
-        let rows = chunk.len();
-        let chunk_ordinal_base = next_ordinal;
-        let chunk_source_base = next_source_base;
-        next_ordinal = next_ordinal.checked_add(rows).ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex sort selected row count overflowed usize; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        next_source_base = next_source_base.checked_add(rows).ok_or_else(|| {
-            ShardLoomError::InvalidOperation(
-                "local Vortex sort source row count overflowed usize; no fallback execution was attempted"
-                    .to_string(),
-            )
-        })?;
-        let estimate = sort_output_stream::scalar_scratch_bytes(rows, declared_columns.len())
-            .min(queue_byte_limit);
-        drain_sort_headroom(&mut jobs, memory, estimate, &merge_spec, state)?;
-        let _ = submit_with_backpressure(
-            &mut jobs,
-            estimate,
-            || {
-                let chunk = chunk.clone();
-                let declared_columns = Arc::clone(&declared_columns);
-                let candidate_value_indices = Arc::clone(&candidate_value_indices);
-                let candidate_order_indices = Arc::clone(&candidate_order_indices);
-                let order_by_arc = Arc::clone(&order_by_arc);
-                let session = session.clone();
-                let cancellation = job_cancellation.clone();
-                move |worker, lease| {
-                    extract_sort_chunk(
-                        worker,
-                        lease,
-                        &chunk,
-                        &declared_columns,
-                        &candidate_value_indices,
-                        &candidate_order_indices,
-                        &order_by_arc,
-                        tie_policy,
-                        retained_cap,
-                        chunk_ordinal_base,
-                        source_partition_index,
-                        chunk_source_base,
-                        source_row_id_column_index,
-                        allow_native_sort_block,
-                        &session,
-                        &cancellation,
-                    )
-                }
-            },
-            |completed| {
-                let extracted = completed.consume_owned(Ok)?;
-                merge_completed_chunk(extracted, &merge_spec, state)?;
-                Ok(false)
-            },
-        )?;
-    }
-    while let Some(completed) = jobs.join_next()? {
-        let extracted = completed.consume_owned(Ok)?;
-        merge_completed_chunk(extracted, &merge_spec, state)?;
-    }
-    jobs.retire()?;
     Ok(())
 }
 
@@ -596,6 +595,255 @@ mod tests {
     }
 
     #[test]
+    fn sort_all_ties_decodes_text_once_for_reservation_and_ownership() {
+        use super::super::encoded_numeric_reduction::probe_tests::observed;
+        use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use vortex::{
+            VortexSessionDefault as _,
+            array::{
+                IntoArray as _,
+                arrays::{StructArray, VarBinViewArray},
+                validity::Validity,
+            },
+            session::VortexSession,
+        };
+        let inputs = ["", "test-external-value-東京", "", "abc"];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let utf8 = observed(VarBinViewArray::from_iter_str(inputs).into_array(), &calls);
+        let record = StructArray::new(
+            ["text"].into(),
+            vec![utf8.clone()],
+            inputs.len(),
+            Validity::NonNullable,
+        )
+        .into_array();
+        let keys = super::Keys {
+            columns: vec!["text".to_owned()],
+            value_indices: vec![0],
+            order_indices: vec![0],
+            order_by: vec![VortexAggregateOrderExpr::new("text", false)],
+            tie_policy: VortexSortTiePolicy::All,
+            retained_cap: 1,
+            flush_threshold: 8,
+            source_id: None,
+            uniform: true,
+            spill: false,
+        };
+        let session = VortexSession::default();
+        let memory = LiveMemoryPool::new(2 << 20).unwrap();
+        for chunk in [record, utf8] {
+            let mut candidates = Vec::new();
+            let mut scratch = memory.reserve(0).unwrap();
+            let work = super::append_chunk(
+                &keys,
+                &chunk,
+                super::Address {
+                    partition: 0,
+                    ordinal: 0,
+                    source_base: 0,
+                },
+                &session,
+                &CancellationToken::default(),
+                &mut scratch,
+                None,
+                &mut candidates,
+                None,
+            )
+            .unwrap();
+            assert!(work.native.is_none());
+            assert_eq!(
+                work.scratch_bytes,
+                65536 + 4 * 256 + 4 * ("test-external-value-東京".len() as u64 + 3)
+            );
+            assert_eq!(candidates.len(), inputs.len());
+            for (candidate, input) in candidates.iter().zip(inputs) {
+                assert_eq!(candidate.values, [StatValue::Utf8(input.to_owned())]);
+            }
+            assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
+    #[cfg(unix)]
+    fn worker_prefix_report(
+        req: &VortexQueryPrimitiveRequest,
+    ) -> crate::VortexLocalPrimitiveExecutionReport {
+        use super::super::execution::execute_partitioned_in_session;
+        use crate::resident_session::ResidentVortexSession;
+        use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+        use shardloom_exec::compute_pool::CancellationToken;
+
+        // A prepared single source uses its CPU grant for provider drivers.
+        // Give the partitioned scan the same keys with later stable ordinals.
+        let second = ChunkedSortFixture::write_wide_native(4_096, 1_024, 10_041);
+        let sources = [req.source_uri.clone().unwrap(), second.uri()];
+        let limits =
+            ExecutionResources::from_bytes(4 << 20, 4, ExecutionResourceOrigin::ExecutionCall)
+                .unwrap();
+        let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(limits).unwrap();
+        let session = ResidentVortexSession::for_external_cpu_pool(4 << 20, 4).unwrap();
+        let report = execute_partitioned_in_session(
+            req,
+            &sources,
+            policy,
+            &session,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            session.snapshot().reserved_without_source_segment_cache(),
+            0
+        );
+        report
+    }
+
+    #[test]
+    fn sort_workers_only_own_the_requested_prefix_from_each_chunk() {
+        let source = ChunkedSortFixture::write_wide_native(4_096, 1_024, 41);
+        let req = VortexQueryPrimitiveRequest::sort_rows(
+            source.uri(),
+            ProjectionRequest::All,
+            None,
+            VortexSortRowsRequest::new(vec![
+                VortexAggregateOrderExpr::new("label", false),
+                VortexAggregateOrderExpr::new("key", true),
+            ])
+            .with_offset(2),
+            5,
+        );
+        let mut expected = (0..4_096_i64).collect::<Vec<_>>();
+        expected.sort_by_key(|&row| {
+            (
+                (row + 41) % 40,
+                std::cmp::Reverse((row * 17 + 41) % 50),
+                row,
+            )
+        });
+        let mut outcomes = Vec::new();
+        let regular = |workers| {
+            let policy =
+                VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(workers, 1).unwrap();
+            execute_vortex_local_primitive_with_policy(&req, policy).unwrap()
+        };
+        let reports = [
+            (1, false, regular(1)),
+            (4, false, regular(4)),
+            #[cfg(unix)]
+            (4, true, worker_prefix_report(&req)),
+        ];
+        for (workers, external, report) in reports {
+            let summary = report.result_summary.as_deref().unwrap();
+            let details: serde_json::Value =
+                serde_json::from_str(&summary[summary.find('{').unwrap()..]).unwrap();
+            let rows = details["values"].as_array().unwrap();
+            assert_eq!(rows.len(), 5);
+            for (value, &row) in rows.iter().zip(&expected[2..7]) {
+                assert_eq!(value["c0"], 41 + 10 * row);
+                assert_eq!(value["key"], (row * 17 + 41) % 50 - 10);
+                assert_eq!(value["label"], format!("lbl_{:03}", (row + 41) % 40));
+            }
+            let work = &details["native_sort_block"];
+            let chunks = if external { 8 } else { 4 };
+            assert_eq!(work["rows"], chunks * 1_024);
+            assert_eq!(work["chunks"], chunks);
+            let candidates = work["candidate_rows"].as_u64().unwrap();
+            let bytes = work["copied_utf8_bytes"].as_u64().unwrap();
+            assert_eq!(bytes, 7 * candidates);
+            assert!(!report.fallback_execution_allowed);
+            if external && shardloom_exec::compute_pool::bounded_cpu_parallelism(workers) > 1 {
+                assert_eq!(candidates, 56, "eight independently selected chunks");
+            }
+            outcomes.push((
+                workers,
+                chunks,
+                candidates,
+                bytes,
+                details["retained_candidate_rows"].as_u64().unwrap(),
+            ));
+        }
+        assert!(
+            outcomes
+                .iter()
+                .all(
+                    |&(_, chunks, count, _, retained)| (7..=7 * chunks).contains(&count)
+                        && retained == 7
+                ),
+            "{outcomes:?}"
+        );
+    }
+
+    #[cfg(all(debug_assertions, unix))]
+    #[test]
+    fn sort_projected_payload_reads_the_winning_chunk_and_binds_each_schema_once() {
+        use crate::local_primitives::native_relational_observation::Session;
+        let left = ChunkedSortFixture::write_wide_native(600, 150, 7);
+        let right = ChunkedSortFixture::write_wide_native(600, 150, 10_007);
+        let query = |uri| {
+            VortexQueryPrimitiveRequest::sort_rows(
+                uri,
+                ProjectionRequest::All,
+                Some(PredicateExpr::Compare {
+                    column: ColumnRef::new("c1").unwrap(),
+                    op: ComparisonOp::GtEq,
+                    value: StatValue::Int64(15_708),
+                }),
+                VortexSortRowsRequest::new(vec![VortexAggregateOrderExpr::new("c0", true)])
+                    .with_offset(1),
+                3,
+            )
+        };
+        let mut work = Vec::new();
+        for parallelism in [1, 4] {
+            let policy =
+                VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(parallelism, 1).unwrap();
+            for multiple in [false, true] {
+                let observation = Session::start();
+                let report = if multiple {
+                    execute_vortex_local_partitioned_primitive_with_policy(
+                        &query(left.uri()),
+                        &[left.uri(), right.uri()],
+                        policy,
+                    )
+                    .unwrap()
+                } else {
+                    execute_vortex_local_primitive_with_policy(&query(right.uri()), policy).unwrap()
+                };
+                let counts = observation.finish();
+                let values = summary_values(report.result_summary.as_deref());
+                let rows = values.as_array().unwrap();
+                assert_eq!(rows.len(), 3);
+                for (position, row) in rows.iter().enumerate() {
+                    let index = 598 - position;
+                    let ordinal = i64::try_from(index).unwrap();
+                    assert_eq!(row["key"], ((ordinal * 17 + 10_007) % 50) - 10);
+                    assert_eq!(row["label"], format!("lbl_{:03}", (ordinal + 10_007) % 40));
+                    for c in 0..8_i64 {
+                        assert_eq!(row[format!("c{c}")], 10_007 + ordinal * 10 + c);
+                    }
+                }
+                assert_eq!(report.rows_selected, Some(3));
+                assert!(
+                    report
+                        .result_summary
+                        .as_deref()
+                        .unwrap()
+                        .contains("input_rows=30 output_rows=3")
+                );
+                assert!(!report.fallback_execution_allowed);
+                work.push((
+                    counts.sort_prefetched_segments,
+                    counts.projection_name_bindings,
+                ));
+            }
+        }
+        assert_eq!(work, [(1, 1); 4]);
+    }
+
+    #[test]
     fn parallel_sort_topk_single_file_parity_native_fallback_ties_and_wide_pushdown() {
         let wide = ChunkedSortFixture::write_wide_native(600, 150, 7);
         let fallback = ChunkedSortFixture::write_fallback_types(480, 120);
@@ -681,6 +929,46 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn assert_streamed_sort_keys(
+        op: &super::super::partitioned_native::PartitionedNativeOperation<'_>,
+        summary: Option<&str>,
+    ) {
+        use shardloom_exec::compute_pool::CancellationToken;
+        use vortex::array::VortexSessionExecute as _;
+
+        #[cfg(debug_assertions)]
+        let observation = super::super::native_relational_observation::Session::start();
+        let mut streamed_keys = Vec::new();
+        op.for_each_batch(&CancellationToken::default(), |batch, context| {
+            let mut exec_ctx = context.native_session().create_execution_ctx();
+            let col = super::super::logical_field_from_native_array(&batch, "key")?;
+            for row in 0..batch.len() {
+                let scalar = col
+                    .execute_scalar(row, &mut exec_ctx)
+                    .map_err(super::vortex_error)?;
+                streamed_keys.push(serde_json::json!(
+                    scalar.as_primitive().typed_value::<i64>().unwrap()
+                ));
+            }
+            Ok(())
+        })
+        .unwrap();
+        #[cfg(debug_assertions)]
+        {
+            let counts = observation.finish();
+            assert_eq!(counts.sort_output_rows_constructed, 5);
+            assert_eq!(counts.sort_payload_rows_validated, 5);
+        }
+        let expected_keys = summary_values(summary)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["key"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(streamed_keys, expected_keys);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn parallel_sort_topk_partitioned_and_streaming_parity_and_memory_release() {
         use super::super::execution::execute_partitioned_in_session;
@@ -688,7 +976,6 @@ mod tests {
         use crate::resident_session::ResidentVortexSession;
         use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
         use shardloom_exec::compute_pool::CancellationToken;
-        use vortex::array::VortexSessionExecute as _;
 
         let left = ChunkedSortFixture::write_wide_native(450, 150, 3);
         let right = ChunkedSortFixture::write_wide_native(450, 150, 11);
@@ -753,28 +1040,7 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        let mut streamed_keys = Vec::new();
-        op.for_each_batch(&CancellationToken::default(), |batch, context| {
-            let mut exec_ctx = context.native_session().create_execution_ctx();
-            let col = super::super::logical_field_from_native_array(&batch, "key")?;
-            for row in 0..batch.len() {
-                let scalar = col
-                    .execute_scalar(row, &mut exec_ctx)
-                    .map_err(super::vortex_error)?;
-                streamed_keys.push(serde_json::json!(
-                    scalar.as_primitive().typed_value::<i64>().unwrap()
-                ));
-            }
-            Ok(())
-        })
-        .unwrap();
-        let expected_keys = summary_values(s1.result_summary.as_deref())
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["key"].clone())
-            .collect::<Vec<_>>();
-        assert_eq!(streamed_keys, expected_keys);
+        assert_streamed_sort_keys(&op, s1.result_summary.as_deref());
         drop(op);
         drop(prepared_sources);
         assert_eq!(

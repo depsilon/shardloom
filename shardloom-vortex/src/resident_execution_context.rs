@@ -277,10 +277,10 @@ impl NativeExecutionContext<'_> {
     }
 
     #[cfg(all(feature = "vortex-local-primitives", unix))]
-    pub(crate) fn path_source_and_read_work(
+    pub(crate) fn path_source_identity(
         &self,
         path: &std::path::Path,
-    ) -> Result<Option<(Arc<SourceIdentity>, Arc<super::file_evidence::ReadWork>)>> {
+    ) -> Result<Option<Arc<SourceIdentity>>> {
         let path = std::path::absolute(path).map_err(super::native_error)?;
         Ok(self
             .file_evidence

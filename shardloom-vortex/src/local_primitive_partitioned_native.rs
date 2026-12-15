@@ -202,7 +202,7 @@ impl<'a> PartitionedNativeOperation<'a> {
                 context.float_policy(),
                 consume,
             )?;
-            let scan = super::read_local_vortex_sort_rows_partitioned_scan(
+            let scan = super::sort_input::partitioned(
                 &self.paths,
                 self.request,
                 policy,

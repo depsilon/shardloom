@@ -1,7 +1,7 @@
 //! A stable bounded prefix owns its payload before the next source batch.
 
 use super::{ArrayRef, CopyPolicy, NativeExecutionContext, Result, Sort, Spec, failed};
-use crate::local_primitives::native_payload;
+use crate::local_primitives::{native_order, native_payload};
 
 pub(in crate::local_primitives) struct CopyReport {
     pub(in crate::local_primitives) rows: usize,
@@ -21,7 +21,7 @@ impl<'a> StreamingPrefix<'a> {
         cap: Option<usize>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
-        let Some(cap) = cap.filter(|cap| *cap <= 16_384) else {
+        let Some(cap) = cap.filter(|cap| *cap <= native_order::MAX_PREFIX) else {
             return Ok(None);
         };
         if spec.copy_policy != CopyPolicy::ValidateValues || !spec.unobserved_fields.is_empty() {

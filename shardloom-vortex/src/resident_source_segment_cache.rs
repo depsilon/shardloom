@@ -517,6 +517,33 @@ impl ScanHits {
         }
     }
 
+    /// The next scan in this operation may borrow a complete immutable
+    /// segment read by a previous phase. This does not publish the entry to
+    /// another operation. A different identity, grant or generation misses.
+    pub(super) fn staged_segment(
+        &self,
+        id: SegmentId,
+        memory: &LiveMemoryPool,
+    ) -> VortexResult<Option<ByteBuffer>> {
+        if !self.store.memory.owns_same_pool(memory) {
+            return Ok(None);
+        }
+        let Some(_owner) = self.source.upgrade() else {
+            return Ok(None);
+        };
+        let state = self.store.lock()?;
+        Ok(state
+            .entries
+            .iter()
+            .find(|entry| {
+                !entry.completed
+                    && entry.operation == self.operation
+                    && entry.source.ptr_eq(&self.source)
+                    && entry.segment == id
+            })
+            .map(|entry| entry.buffer.clone()))
+    }
+
     /// Return the store's own clone, never a view supplied by the caller.
     /// Both buffers are live during comparison. Eviction or another operation
     /// taking over the entry simply leaves the ordinary bounded copy in place.
@@ -538,8 +565,15 @@ impl ScanHits {
             .entries
             .iter()
             .find(|entry| {
-                entry.completed
-                    && entry.operation != self.operation
+                // The same operation can hold its own uncommitted bytes.
+                // Other operations require a completed, observed cache hit.
+                let same_operation = entry.operation == self.operation;
+                let readable = if same_operation {
+                    !entry.completed
+                } else {
+                    entry.completed
+                };
+                readable
                     && entry.accessed_operation == self.operation
                     && entry.segment == segment
                     && entry.source.ptr_eq(&self.source)

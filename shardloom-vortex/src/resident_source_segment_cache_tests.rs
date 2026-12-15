@@ -164,6 +164,95 @@ fn source_segment_cache_scan_requires_exact_recent_hit_not_matching_contents() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+#[test]
+fn optional_read_ahead_cannot_evict_the_generation_it_would_borrow() {
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    retain(&store, &owner, 0, 1);
+    let before = store.snapshot();
+    let remaining = memory.snapshot().limit_bytes - memory.snapshot().reserved_bytes;
+    let held = memory.reserve(remaining).unwrap();
+    let cache = ScanSegmentReuse::try_new(
+        Arc::new(ReturnedSegment(ByteBuffer::from(vec![99; 1024]))),
+        memory.clone(),
+        SegmentReusePolicy::default(),
+        Some(ScanHits::new(&store, &owner, 1)),
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(cache.is_none());
+    assert_eq!(store.snapshot(), before);
+    drop((held, owner, store));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn staged_sort_segment_only_serves_its_own_operation_and_whole_allocation() {
+    let runtime = CurrentThreadRuntime::new();
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let store = Store::new(&memory).unwrap();
+    let owner = source();
+    let other = source();
+    let id = SegmentId::from(0);
+    let scope = ScanHits::new(&store, &owner, 7);
+    retain(&store, &owner, 0, 7);
+    let original = scope.staged_segment(id, &memory).unwrap().unwrap();
+    // Ordinary lookups never expose a pending call, including its own.
+    miss(&store, &owner, 0, 7);
+    miss(&store, &owner, 0, 8);
+    for wrong in [
+        ScanHits::new(&store, &owner, 8),
+        ScanHits::new(&store, &other, 7),
+    ] {
+        assert!(wrong.staged_segment(id, &memory).unwrap().is_none());
+    }
+    let separate = LiveMemoryPool::new(8 << 20).unwrap();
+    assert!(scope.staged_segment(id, &separate).unwrap().is_none());
+    assert!(scope.staged_segment(1.into(), &memory).unwrap().is_none());
+    let capacity = store.snapshot().retained_capacity_bytes;
+    for wrong in [original.slice(0..512), input(1024).unwrap_host()] {
+        assert!(
+            scope
+                .whole_buffer(id, &wrong, capacity, &memory)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let scan = ScanSegmentReuse::try_new(
+        Arc::new(ReturnedSegment(ByteBuffer::from(vec![99; 1024]))),
+        memory.clone(),
+        SegmentReusePolicy::default(),
+        Some(scope),
+        || Ok(()),
+    )
+    .unwrap()
+    .unwrap();
+    let before = memory.snapshot().reserved_bytes;
+    runtime
+        .block_on(scan.prefetch(std::iter::once(id)))
+        .unwrap();
+    let result = runtime.block_on(scan.request(id)).unwrap();
+    assert_eq!(result.as_host().as_ptr(), original.as_ptr());
+    assert_eq!(memory.snapshot().reserved_bytes, before);
+    let counts = scan.snapshot().unwrap().counters;
+    assert_eq!(counts.shared_session_bytes, 1024);
+    assert_eq!(counts.copied_bytes, 0);
+    assert_eq!(counts.downstream_requests, 0);
+    let held = result.as_host().slice(8..9);
+    drop((result, original));
+    scan.close().unwrap();
+    drop(scan);
+    store.discard_uncompleted_operation(7);
+    miss(&store, &owner, 0, 8);
+    assert_eq!(store.snapshot().retained_entries, 0);
+    assert_eq!(memory.snapshot().reserved_bytes, capacity);
+    assert_eq!(held.as_slice(), &[37]);
+    drop(held);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 struct ReturnedSegment(ByteBuffer);
 impl SegmentSource for ReturnedSegment {
     fn request(&self, _id: SegmentId) -> SegmentFuture {

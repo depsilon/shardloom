@@ -663,7 +663,7 @@ pub(crate) fn execute_sort_in_context(
     super::prepared_relational::validate_session_policy(policy, &session)?;
     context.register_native_file_scan_source(source)?;
     let (policy, physical) = policy.with_physical_policy_for_request(request);
-    let sort = super::required_sort_rows(request)?;
+    let bounds = super::sort_input::Bounds::new(request)?;
     let uri = request
         .source_uri
         .as_ref()
@@ -672,27 +672,26 @@ pub(crate) fn execute_sort_in_context(
         .ok_or_else(|| failed("sort source is not local"))?;
     // The sort owns no separate compute pool. Drive provider tasks within
     // this grant; existing persistent drivers are counted, not duplicated.
-    let (mut scan, drivers) = source.with_admitted_native_execution_temporary_drivers(
-        context,
-        |file, native_session, runtime| {
+    let (mut scan, drivers) =
+        source.with_admitted_native_execution_temporary_drivers(context, |file, _, _| {
             let collect = consumer.is_some();
             let columns =
                 super::projected_column_names(source.dtype(), &request.projection, request.kind)?;
-            let fields = columns
-                .iter()
-                .map(|name| {
-                    Ok((
-                        name.clone(),
-                        super::completed_result::source_field(source.dtype(), name)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
             let mut consume = |array| {
                 consumer
                     .as_mut()
                     .ok_or_else(|| failed("sort sink is absent"))?(array, context)
             };
             let mut output = if collect {
+                let fields = columns
+                    .iter()
+                    .map(|name| {
+                        Ok((
+                            name.clone(),
+                            super::completed_result::source_field(source.dtype(), name)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 Some(super::completed_result::CompletedRows::streaming_native(
                     fields,
                     context.memory(),
@@ -704,27 +703,21 @@ pub(crate) fn execute_sort_in_context(
             } else {
                 None
             };
-            let generation = sort
-                .spill
-                .as_ref()
-                .map(|_| {
-                    super::sort_spill::SortSourceGeneration::capture(&path).map(std::sync::Arc::new)
-                })
-                .transpose()?;
-            super::read_opened_local_vortex_sort_rows_scan_with_output(
-                uri,
+            super::sort_input::read(
+                &[super::sort_payload::Source {
+                    uri,
+                    path: &path,
+                    file,
+                }],
                 request,
                 policy,
+                context,
+                columns,
                 output.as_mut(),
-                file,
-                native_session,
-                runtime,
-                generation.as_ref(),
-                Some(context),
-                None,
+                bounds,
+                1,
             )
-        },
-    )?;
+        })?;
     let mut summary: serde_json::Value =
         serde_json::from_str(&scan.result_summary).map_err(|error| failed(&error.to_string()))?;
     let work = summary

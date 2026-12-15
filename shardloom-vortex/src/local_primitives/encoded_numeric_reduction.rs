@@ -1197,4 +1197,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "encoded_numeric_probe_tests.rs"]
-mod probe_tests;
+pub(super) mod probe_tests;

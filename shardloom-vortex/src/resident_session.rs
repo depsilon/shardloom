@@ -112,6 +112,9 @@ pub use result_arrow::{
 };
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
+#[path = "resident_segment_prefetch.rs"]
+pub(crate) mod segment_prefetch;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "resident_segment_reuse.rs"]
 pub(crate) mod segment_reuse;
 
@@ -1004,7 +1007,7 @@ struct SourceAlias {
 #[path = "resident_file_evidence.rs"]
 mod file_evidence;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
-pub(crate) use file_evidence::{ReadWork, contract_bytes as native_scan_contract_bytes};
+pub(crate) use file_evidence::contract_bytes as native_scan_contract_bytes;
 
 impl PreparedVortexSource {
     fn new(owner: Arc<PreparedSourceOwner>) -> Self {

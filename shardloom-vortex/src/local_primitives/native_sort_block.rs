@@ -1,6 +1,8 @@
 //! Consume native decoded sort columns and own only possible Top-K survivors.
 //! Provider decoding still allocates; this is not a zero-decode or RSS bound.
 
+use super::{native_numeric_owner::BoundNumericColumn, native_order};
+use shardloom_exec::compute_pool::CancellationToken;
 use std::cmp::Ordering;
 
 use shardloom_core::{Result, ShardLoomError};
@@ -22,37 +24,243 @@ enum Column {
     Utf8(VarBinViewArray, Mask),
 }
 
+/// The ordered key contract is shared by selection and retained comparisons.
+/// Indices in the order refer to the (possibly permuted) output value list.
+#[derive(Clone, Copy)]
+pub(super) struct Spec<'a> {
+    pub(super) value_indices: &'a [usize],
+    pub(super) order_indices: &'a [usize],
+    pub(super) order_by: &'a [crate::VortexAggregateOrderExpr],
+    pub(super) tie_policy: VortexSortTiePolicy,
+    pub(super) retained_cap: usize,
+    pub(super) source_id_index: Option<usize>,
+}
+
+impl Spec<'_> {
+    fn short(&self, rows: usize) -> bool {
+        self.retained_cap != 0
+            && self.tie_policy != VortexSortTiePolicy::All
+            && native_order::bounded_prefix(self.retained_cap, rows)
+    }
+
+    pub(super) fn initial_scratch(&self, rows: usize, columns: usize) -> u64 {
+        let columns = columns.max(self.value_indices.len());
+        if !self.short(rows) {
+            return super::sort_memory::scalar_scratch_bytes(rows, columns);
+        }
+        let cap = self.retained_cap;
+        let positions = cap.saturating_mul(size_of::<usize>());
+        let keys = self.order_by.len().saturating_mul(size_of::<Key<'_>>());
+        super::sort_memory::scalar_scratch_bytes(cap, columns)
+            .saturating_add(positions as u64)
+            .saturating_add(keys as u64)
+    }
+}
+
 /// One provider decode shared by admission accounting and Top-K consumption.
-pub(super) struct Prepared {
+pub(super) struct Prepared<'a> {
     columns: Vec<Column>,
+    rows: usize,
+    order: Spec<'a>,
+    selected: Option<Vec<usize>>,
+    cancellation: &'a CancellationToken,
+}
+
+/// Bind the logical fields once for the entire chunk. A short prefix and a
+/// full sort differ in ownership, never in how they resolve the input.
+pub(super) struct Input<'a> {
+    names: &'a [String],
+    arrays: Vec<ArrayRef>,
     rows: usize,
 }
 
-pub(super) fn prepare(
-    chunk: &ArrayRef,
-    declared_columns: &[String],
-    tie_policy: VortexSortTiePolicy,
-    retained_cap: usize,
-    ctx: &mut ExecutionCtx,
-) -> Result<Option<Prepared>> {
-    if tie_policy == VortexSortTiePolicy::All || retained_cap == 0 || retained_cap > 16_384 {
-        return Ok(None);
-    }
-    Ok(
-        decode_columns(chunk, declared_columns, ctx)?.map(|columns| Prepared {
-            columns,
+impl<'a> Input<'a> {
+    pub(super) fn bind(chunk: &ArrayRef, names: &'a [String]) -> Result<Self> {
+        let arrays = if chunk.dtype().is_struct() {
+            names
+                .iter()
+                .map(|name| logical_field_from_native_array(chunk, name))
+                .collect::<Result<Vec<_>>>()?
+        } else if names.len() == 1 {
+            vec![chunk.clone()]
+        } else {
+            return Err(failed("a scalar sort input requires a single column"));
+        };
+        if arrays.iter().any(|array| array.len() != chunk.len()) {
+            return Err(failed("mismatched sort column lengths"));
+        }
+        Ok(Self {
+            names,
+            arrays,
             rows: chunk.len(),
-        }),
-    )
+        })
+    }
 }
 
-impl Prepared {
+impl Input<'_> {
+    pub(super) fn scalar_scratch(&mut self, ctx: &mut ExecutionCtx) -> Result<u64> {
+        super::sort_memory::scratch_bytes(self.rows, &mut self.arrays, ctx)
+    }
+
+    pub(super) fn into_values(self, ctx: &mut ExecutionCtx) -> Result<Vec<Vec<StatValue>>> {
+        self.names
+            .iter()
+            .zip(self.arrays)
+            .map(|(name, field)| super::row_export_values_from_vortex_array(name, &field, ctx))
+            .collect()
+    }
+
+    pub(super) fn prepare<'a>(
+        &self,
+        order: Spec<'a>,
+        cancellation: &'a CancellationToken,
+        ctx: &mut ExecutionCtx,
+    ) -> Result<Option<Prepared<'a>>> {
+        cancellation.check()?;
+        if order.tie_policy == VortexSortTiePolicy::All
+            || order.retained_cap == 0
+            || order.retained_cap > native_order::MAX_PREFIX
+        {
+            return Ok(None);
+        }
+        let Some(columns) = decode_columns(&self.arrays, cancellation, ctx)? else {
+            return Ok(None);
+        };
+        if order
+            .value_indices
+            .iter()
+            .any(|&index| index >= columns.len())
+            || order
+                .source_id_index
+                .is_some_and(|index| index >= columns.len())
+        {
+            return Err(failed("mismatched sort column lengths or indices"));
+        }
+        let mut prepared = Prepared {
+            columns,
+            rows: self.rows,
+            order,
+            selected: None,
+            cancellation,
+        };
+        if order.short(self.rows) {
+            prepared.selected = Some(prepared.select()?);
+        }
+        Ok(Some(prepared))
+    }
+}
+
+enum Key<'a> {
+    Integer(BoundNumericColumn<'a>),
+    Text(&'a VarBinViewArray, &'a Mask),
+    Null,
+}
+
+impl Key<'_> {
+    fn compare(
+        &self,
+        left: usize,
+        right: usize,
+        order: &crate::VortexAggregateOrderExpr,
+    ) -> Result<Ordering> {
+        Ok(match self {
+            Self::Integer(column) => {
+                let a = column.is_null_at(left);
+                let b = column.is_null_at(right);
+                let compared = if a || b {
+                    Ordering::Equal
+                } else {
+                    column
+                        .compare_same_width(left, *column, right)
+                        .ok_or_else(|| failed("bound ordering key type changed"))?
+                };
+                order.compare(a, b, || compared)
+            }
+            Self::Text(values, valid) => {
+                order.compare(!valid.value(left), !valid.value(right), || {
+                    borrowed_bytes(values, left).cmp(borrowed_bytes(values, right))
+                })
+            }
+            Self::Null => Ordering::Equal,
+        })
+    }
+}
+
+impl Prepared<'_> {
+    fn select(&self) -> Result<Vec<usize>> {
+        // Earlier ownership validated every hidden id, even for losing rows.
+        // A non-null u64 column on a 64-bit host proves the entire domain.
+        if let Some(index) = self.order.source_id_index {
+            let column = &self.columns[index];
+            if !(usize::BITS >= u64::BITS
+                && matches!(column, Column::Integer(owner) if owner.u64_values().is_some()))
+            {
+                for row in 0..self.rows {
+                    if row.is_multiple_of(4096) {
+                        self.cancellation.check()?;
+                    }
+                    column.source_ordinal(row)?;
+                }
+            }
+        }
+        let keys = self
+            .order
+            .order_indices
+            .iter()
+            .take(self.order.order_by.len())
+            .map(|&index| {
+                match self
+                    .order
+                    .value_indices
+                    .get(index)
+                    .map(|&column| &self.columns[column])
+                {
+                    Some(Column::Integer(owner)) => Key::Integer(owner.bind_column()),
+                    Some(Column::Utf8(values, valid)) => Key::Text(values, valid),
+                    None => Key::Null,
+                }
+            })
+            .collect::<Vec<_>>();
+        let cap = self.order.retained_cap;
+        let mut positions = (0..cap).collect::<Vec<_>>();
+        native_order::select(
+            &mut positions,
+            cap..self.rows,
+            self.cancellation,
+            native_order::Finish::Retain,
+            |left, right| {
+                for (key, order) in keys.iter().zip(self.order.order_by) {
+                    let compared = key.compare(left, right, order)?;
+                    if !compared.is_eq() {
+                        return Ok(compared);
+                    }
+                }
+                // The source address has one checked base for the whole block.
+                Ok(match self.order.tie_policy {
+                    VortexSortTiePolicy::Last => right.cmp(&left),
+                    VortexSortTiePolicy::First | VortexSortTiePolicy::All => left.cmp(&right),
+                })
+            },
+        )?;
+        Ok(positions)
+    }
+
+    fn positions(&self) -> impl Iterator<Item = usize> + '_ {
+        let positions = self.selected.as_deref();
+        (0..positions.map_or(self.rows, <[usize]>::len))
+            .map(move |i| positions.map_or(i, |rows| rows[i]))
+    }
+
     pub(super) fn scratch_bytes(&self) -> Result<u64> {
-        let mut bytes =
-            super::sort_output_stream::scalar_scratch_bytes(self.rows, self.columns.len());
-        for column in &self.columns {
-            if let Column::Utf8(values, valid) = column {
-                bytes = super::sort_output_stream::add_utf8_scratch_bytes(bytes, values, valid)?;
+        let mut bytes = self.order.initial_scratch(self.rows, self.columns.len());
+        for &index in self.order.value_indices {
+            if let Column::Utf8(values, valid) = &self.columns[index] {
+                bytes = super::sort_memory::add_utf8_scratch_bytes(
+                    bytes,
+                    values,
+                    valid,
+                    self.positions(),
+                )?;
             }
         }
         Ok(bytes)
@@ -75,7 +283,22 @@ pub(super) fn validate_partition_dtype(
 }
 
 impl Column {
-    fn decode(array: &ArrayRef, ctx: &mut ExecutionCtx) -> Result<Self> {
+    fn source_ordinal(&self, row: usize) -> Result<usize> {
+        let Self::Integer(owner) = self else {
+            return Err(failed("hidden row-id projection produced a non-u64 value"));
+        };
+        let StatValue::UInt64(value) = owner.stat_value(row)? else {
+            return Err(failed("hidden row-id projection produced a non-u64 value"));
+        };
+        usize::try_from(value).map_err(|_| failed("hidden row-id exceeded usize"))
+    }
+
+    fn decode(
+        array: &ArrayRef,
+        cancellation: &CancellationToken,
+        ctx: &mut ExecutionCtx,
+    ) -> Result<Self> {
+        cancellation.check()?;
         if matches!(array.dtype(), DType::Primitive(_, _)) {
             let primitive = array
                 .clone()
@@ -103,6 +326,9 @@ impl Column {
         // The previous materializer validates every valid value, including rows
         // later rejected by Top-K. A cutoff must not hide malformed UTF8.
         for row in 0..utf8.len() {
+            if row.is_multiple_of(4096) {
+                cancellation.check()?;
+            }
             if valid.value(row) {
                 utf8.utf8_slice_at(row)
                     .map_err(|_| failed("invalid UTF8 in a valid sort value"))?;
@@ -200,6 +426,7 @@ impl Work {
 
 /// `None` means the existing sort path retains ownership of this chunk. Once
 /// admitted, errors propagate; no failed provider is retried through another path.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn append(
     chunk: &ArrayRef,
@@ -216,47 +443,43 @@ pub(super) fn append(
     candidates: &mut Vec<SortRowCandidate>,
     ctx: &mut ExecutionCtx,
 ) -> Result<Option<Work>> {
-    let Some(prepared) = prepare(chunk, declared_columns, tie_policy, retained_cap, ctx)? else {
+    let cancellation = CancellationToken::default();
+    let order = Spec {
+        value_indices,
+        order_indices,
+        order_by,
+        tie_policy,
+        retained_cap,
+        source_id_index,
+    };
+    let input = Input::bind(chunk, declared_columns)?;
+    let Some(prepared) = input.prepare(order, &cancellation, ctx)? else {
         return Ok(None);
     };
     prepared
-        .append(
+        .append(next_ordinal, source_partition, source_base, candidates)
+        .map(Some)
+}
+
+impl Prepared<'_> {
+    pub(super) fn append(
+        &self,
+        next_ordinal: usize,
+        source_partition: usize,
+        source_base: usize,
+        candidates: &mut Vec<SortRowCandidate>,
+    ) -> Result<Work> {
+        self.cancellation.check()?;
+        let columns = &self.columns;
+        let rows = self.rows;
+        let Spec {
             value_indices,
             order_indices,
             order_by,
             tie_policy,
             retained_cap,
-            next_ordinal,
-            source_partition,
-            source_base,
             source_id_index,
-            candidates,
-        )
-        .map(Some)
-}
-
-impl Prepared {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn append(
-        &self,
-        value_indices: &[usize],
-        order_indices: &[usize],
-        order_by: &[crate::VortexAggregateOrderExpr],
-        tie_policy: VortexSortTiePolicy,
-        retained_cap: usize,
-        next_ordinal: usize,
-        source_partition: usize,
-        source_base: usize,
-        source_id_index: Option<usize>,
-        candidates: &mut Vec<SortRowCandidate>,
-    ) -> Result<Work> {
-        let columns = &self.columns;
-        let rows = self.rows;
-        if value_indices.iter().any(|&index| index >= columns.len())
-            || source_id_index.is_some_and(|index| index >= columns.len())
-        {
-            return Err(failed("mismatched sort column lengths or indices"));
-        }
+        } = self.order;
         next_ordinal
             .checked_add(rows)
             .ok_or_else(|| failed("selected ordinal overflow"))?;
@@ -294,13 +517,13 @@ impl Prepared {
             rows: rows as u64,
             ..Work::default()
         };
-        for row in 0..rows {
+        for (position, row) in self.positions().enumerate() {
+            if position.is_multiple_of(4096) {
+                self.cancellation.check()?;
+            }
             let ordinal = next_ordinal + row;
             let source_ordinal = if let Some(index) = source_id_index {
-                let StatValue::UInt64(value) = columns[index].owned_value(row)? else {
-                    return Err(failed("hidden row-id projection produced a non-u64 value"));
-                };
-                usize::try_from(value).map_err(|_| failed("hidden row-id exceeded usize"))?
+                columns[index].source_ordinal(row)?
             } else {
                 source_base + row
             };
@@ -347,20 +570,10 @@ impl Prepared {
 }
 
 fn decode_columns(
-    chunk: &ArrayRef,
-    declared_columns: &[String],
+    arrays: &[ArrayRef],
+    cancellation: &CancellationToken,
     ctx: &mut ExecutionCtx,
 ) -> Result<Option<Vec<Column>>> {
-    let arrays = declared_columns
-        .iter()
-        .map(|name| {
-            if chunk.dtype().is_struct() {
-                logical_field_from_native_array(chunk, name)
-            } else {
-                Ok(chunk.clone())
-            }
-        })
-        .collect::<Result<Vec<_>>>()?;
     // Float partial comparison is not transitive around NaNs. Preserve its
     // existing algorithm, along with unsupported types and numeric Dict routing.
     if arrays.iter().any(|array| match array.dtype() {
@@ -372,12 +585,9 @@ fn decode_columns(
     }) {
         return Ok(None);
     }
-    if arrays.iter().any(|array| array.len() != chunk.len()) {
-        return Err(failed("mismatched sort column lengths"));
-    }
     arrays
         .iter()
-        .map(|array| Column::decode(array, ctx))
+        .map(|array| Column::decode(array, cancellation, ctx))
         .collect::<Result<Vec<_>>>()
         .map(Some)
 }

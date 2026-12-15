@@ -424,6 +424,31 @@ fn numeric_prefix_uses_parent_validity_and_avoids_generic_row_locations() {
         .unwrap();
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn numeric_prefix_sorts_the_selected_heap_without_rebuilding_it() {
+    let values = record(&PrimitiveArray::from_iter(0..8192_u64).into_array());
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = spec(&values, &["key"]);
+            let mut sort = Sort::new(&binding, context.memory())?;
+            sort.build(values, context)?;
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let actual = sort.ordered_prefix(context, 2)?;
+            let counts = observation.finish();
+            assert_eq!(actual.values, [0, 1]);
+            assert_eq!(counts.sort_numeric_prefixes, 1);
+            // One comparison builds the two-slot heap. Each later value loses
+            // against its root. Delivering the two entries needs only a swap.
+            assert_eq!(counts.sort_numeric_prefix_comparisons, 8191);
+            assert_eq!(counts.order_heap_sorts, 1);
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn numeric_prefix_declines_large_prefix_without_allocating_or_mutating_ordinals() {
     let column = PrimitiveArray::from_iter((0_i64..16_385).rev()).into_array();

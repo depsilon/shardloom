@@ -1485,17 +1485,24 @@ class NativePrimitiveBindingTests(unittest.TestCase):
                 [None if row_id % 11 == 0 else row_id * 10 + index for row_id in row_ids],
                 type=self.pa.int64(),
             )
+        def label(row_id):
+            return None if row_id % 13 == 0 else f"shipment-雪-{row_id:05d}"
+
+        arrays["label"] = self.pa.array([label(row_id) for row_id in row_ids])
         table = self.pa.table(arrays)
 
         parts_dir = self.root / "selected-sort-parts.vortex"
         parts_dir.mkdir()
         part_paths = [parts_dir / "a.vortex", parts_dir / "b.vortex"]
-        self._write_table_fixture(part_paths[0], table.slice(0, 4_001))
-        self._write_table_fixture(part_paths[1], table.slice(4_001))
+        # Every output window needs both files, in alternating order.
+        for start, path in enumerate(part_paths):
+            positions = self.pa.array(range(start, len(row_ids), 2), type=self.pa.int64())
+            self._write_table_fixture(path, table.take(positions))
         manifest = self.root / "selected-sort-parts.vortex-manifest"
         self._write_manifest(manifest, part_paths)
 
-        fields = [f"p{index}" for index in range(9)]
+        numeric = [f"p{index}" for index in range(9)]
+        fields = numeric + ["label"]
         order = json.dumps(
             {
                 "order_by": [{"column": "shipment_id", "descending": False}],
@@ -1514,8 +1521,8 @@ class NativePrimitiveBindingTests(unittest.TestCase):
         expected = [
             {
                 field: None if row_id % 11 == 0 else row_id * 10 + index
-                for index, field in enumerate(fields)
-            }
+                for index, field in enumerate(numeric)
+            } | {"label": label(row_id)}
             for row_id in range(20, 4_117)
         ]
 
@@ -1534,8 +1541,12 @@ class NativePrimitiveBindingTests(unittest.TestCase):
                 collected_table = self.pa.RecordBatchReader.from_stream(collected).read_all()
                 self.assertEqual(collected_table.schema.names, fields)
                 self.assertEqual(
-                    [field.type for field in collected_table.schema],
-                    [self.pa.int64()] * len(fields),
+                    [collected_table.schema.field(name).type for name in numeric],
+                    [self.pa.int64()] * len(numeric),
+                )
+                self.assertIn(
+                    collected_table.schema.field("label").type,
+                    (self.pa.string(), self.pa.large_string(), self.pa.string_view()),
                 )
                 self.assertEqual(collected_table.to_pylist(), expected)
                 # Collections now compose ordinary native scan/sort operators.
