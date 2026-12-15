@@ -1277,6 +1277,61 @@ table had no extra misses on this input. Separate [boundary tests](../../shardlo
 exercise signed extremes, changes after the sample, NULLs, allocation
 denial and cancellation. These are work and correctness checks.
 
+### Grouping on plain fields and dictionary pairs
+
+The file compiler used to replace a plain grouped sum on Vortex with
+a separate group map. The December 15 observations
+identify that map for both a one-key and a two-key sum. Ten new [public controls](../../python/tests/test_native_grouped_state_binding.py)
+reproduced it on all five interfaces. Each answer was correct. Arrow IPC
+and Parquet batches already used the
+[bound aggregate](../../shardloom-vortex/src/local_primitives/native_relational_aggregate.rs).
+
+For a resident reduction over plain fields, including renamed fields,
+the [compiler](../../shardloom-vortex/src/local_primitive_relational_provider_plan.rs)
+now consults the [same measure rule](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_typed_state.rs)
+as the bound operator. The scan still prunes and projects physical
+fields. Group identity, measure state, HAVING, ordering and output
+stay in the bound pipeline. A missing grant, invalid row or cancelled
+execution does not retry on the other implementation. Count-only file
+kernels for COUNT(*), scalar footer answers, transformed file expressions,
+distinct-specific kernels and explicit spill keep their own admission
+conditions. Grouped counts of a column continue to use shared state.
+
+The [key directory](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+can combine small integer ranges and resident dictionary positions.
+One or both keys can use a dictionary. Each field reserves a NULL slot.
+The combined limit remains 512 slots and at most a quarter of the rows.
+Only the exact index can establish a group. Two codes for the same label
+may point at one group. The directory expires with the batch, even
+when the next dictionary has the same size. Mixed borrowed sources use
+logical values across dictionaries.
+
+No code is sampled to admit the directory. The lookup reads fields
+in key order after selection. For a membership test where NULLs never
+match, a missing first key leaves an invalid second code unobserved.
+With NULL equality or a present first key that code must still fail.
+[Set controls](../../shardloom-vortex/src/local_primitives/native_relational_set_cache_tests.rs)
+exercise both key orders, changing dictionaries, binary keys, aliases
+and NULLs. [Windows](../../shardloom-vortex/src/local_primitives/native_relational_window_order_tests.rs)
+project the partition columns in either order, even with another
+ordering key between them. Stable peer order and group membership
+continue across dictionary boundaries.
+
+For [8,192 stored rows](../../shardloom-vortex/src/local_primitive_relational_dictionary_exposure_tests.rs)
+each batch of 2,048 combines ten integer values with six dictionary
+positions. The directory reserves 77 slots, including one NULL slot
+per field. Both ordinary grouping and grouping on LOWER use 60 first
+visits per batch and 7,952 hits across the four batches. The first
+produces 60 logical groups. The second produces 50 because two labels
+become equal. Independent sums cover every group, including NULL.
+The [projection control](../../shardloom-vortex/src/local_primitive_native_file_scan_evidence_tests.rs)
+keeps both required physical fields and reads each row once. The
+sum alias appears only in the result. The [numeric checks](../../shardloom-vortex/src/local_primitive_relational_provider_group_tests.rs)
+distinguish integer extrema from rounded sums and averages around
+`2^53`. They check admission pressure, cancellation, source order,
+repeated consumption, restoration of the memory grant and the original
+result types. These observations measure work and correctness.
+
 ### Reusing exact partition membership
 
 A [window](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)

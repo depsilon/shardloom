@@ -196,6 +196,176 @@ fn membership_cache_does_not_intern_nulls_under_join_null_policy() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
+type PairedKey = (Option<i16>, Option<&'static str>);
+
+fn paired_batch(
+    labels: [Option<&'static str>; 6],
+    binary: bool,
+    reverse: bool,
+    first: &mut Vec<PairedKey>,
+) -> (ArrayRef, Vec<usize>) {
+    let number = |i: usize| (i % 11 != 10).then(|| i16::try_from(i % 11).unwrap() - 5);
+    let code = |i: usize| (i % 7 != 6).then(|| u8::try_from(i % 7).unwrap());
+    let numbers = PrimitiveArray::from_option_iter((0..2048).map(number)).into_array();
+    let codes = PrimitiveArray::from_option_iter((0..2048).map(code)).into_array();
+    let domain = if binary {
+        VarBinArray::from(labels.map(|v| v.map(str::as_bytes)).to_vec()).into_array()
+    } else {
+        VarBinViewArray::from_iter_nullable_str(labels).into_array()
+    };
+    let text = DictArray::try_new(codes, domain).unwrap().into_array();
+    let mut columns = [("n", numbers), ("label", text)];
+    if reverse {
+        columns.reverse();
+    }
+    let input = StructArray::from_fields(&columns).unwrap().into_array();
+    let expected = (0..2048)
+        .map(|row| {
+            let logical = (number(row), code(row).and_then(|c| labels[usize::from(c)]));
+            first
+                .iter()
+                .position(|pair| pair == &logical)
+                .unwrap_or_else(|| {
+                    first.push(logical);
+                    first.len() - 1
+                })
+        })
+        .collect::<Vec<_>>();
+    (input, expected)
+}
+
+#[test]
+fn paired_key_directory_keeps_logical_groups_across_dictionary_epochs() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let domains = [
+                [
+                    Some("a"),
+                    Some("a"),
+                    None,
+                    Some(""),
+                    Some("東京\0"),
+                    Some("longer than twelve bytes"),
+                ],
+                [
+                    Some("東京\0"),
+                    None,
+                    Some("a"),
+                    Some("new"),
+                    Some("new"),
+                    Some(""),
+                ],
+            ];
+            for binary in [false, true] {
+                for reverse in [false, true] {
+                    let mut fields = vec![
+                        (
+                            "n".to_owned(),
+                            DType::Primitive(PType::I16, Nullability::Nullable),
+                        ),
+                        (
+                            "label".to_owned(),
+                            if binary {
+                                DType::Binary(Nullability::Nullable)
+                            } else {
+                                DType::Utf8(Nullability::Nullable)
+                            },
+                        ),
+                    ];
+                    if reverse {
+                        fields.reverse();
+                    }
+                    let names = fields
+                        .iter()
+                        .map(|(name, _)| name.clone())
+                        .collect::<Vec<_>>();
+                    let mut groups = RowSet::new(&fields, &names, context.memory())?;
+                    let mut distinct =
+                        RowSet::with_nulls_equal(&fields, &names, false, context.memory())?;
+                    let mut first = Vec::new();
+                    for labels in domains {
+                        let (input, expected) = paired_batch(labels, binary, reverse, &mut first);
+                        #[cfg(debug_assertions)]
+                        let work = super::super::native_relational_observation::Session::start();
+                        let mapping = groups.intern_batch(input.clone(), context, 7)?;
+                        assert_eq!(mapping.values, expected);
+                        assert_eq!(groups.rows(), first.len());
+                        #[cfg(debug_assertions)]
+                        {
+                            let work = work.finish();
+                            // The NULL code and NULL value share one position.
+                            // Aliased non-null values resolve separately on first use.
+                            assert_eq!(work.key_cache_slots, 11 * 7);
+                            assert_eq!(work.key_cache_hits, 2048 - 11 * 6);
+                        }
+                        distinct.insert_batch(input, None, context, 5, None)?;
+                        assert_eq!(
+                            distinct.rows(),
+                            first
+                                .iter()
+                                .filter(|(n, v)| n.is_some() && v.is_some())
+                                .count()
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn paired_key_directory_reads_codes_only_after_the_preceding_join_key() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let labels = VarBinViewArray::from_iter_str(["yes", "no"]).into_array();
+            let codes =
+                PrimitiveArray::from_iter((0..2048).map(|i| if i == 2047 { 2_u8 } else { 1 }))
+                    .into_array();
+            let text = DictArray::try_new(codes, labels).unwrap().into_array();
+            let fields = [
+                (
+                    "n".to_owned(),
+                    DType::Primitive(PType::I32, Nullability::Nullable),
+                ),
+                ("key".to_owned(), text.dtype().clone()),
+            ];
+            let names = ["n".to_owned(), "key".to_owned()];
+            for (nulls_equal, last, rejects) in [
+                (false, None, false),
+                (true, None, true),
+                (false, Some(3), true),
+            ] {
+                let mut set =
+                    RowSet::with_nulls_equal(&fields, &names, nulls_equal, context.memory())?;
+                let numbers = PrimitiveArray::from_option_iter(
+                    std::iter::repeat_n(Some(3_i32), 2047).chain([last]),
+                )
+                .into_array();
+                let input = StructArray::from_fields(&[("n", numbers), ("key", text.clone())])
+                    .unwrap()
+                    .into_array();
+                let result = set.insert_batch(input, None, context, 8, None);
+                if rejects {
+                    let error = result.unwrap_err();
+                    assert!(error.to_string().contains("dictionary code"), "{error}");
+                } else {
+                    assert_eq!(result?, 1);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn dictionary_key_cache_keeps_duplicate_values_null_codes_and_changing_dictionaries() {
     for binary in [false, true] {

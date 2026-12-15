@@ -119,6 +119,14 @@ fn native_pipeline_admits_both_file_sources_inside_a_join() {
 
 #[test]
 fn native_pipeline_nested_aggregate_evidence_survives_window_composition() {
+    // COUNT(*) retains the grouped file kernel. SUM keeps the projected
+    // scan beneath shared typed group state and the same window consumer.
+    for count in [false, true] {
+        check_nested_aggregate(count);
+    }
+}
+
+fn check_nested_aggregate(count: bool) {
     use crate::relational_query::{
         VortexRelationalNullOrder, VortexRelationalOrderKey, VortexRelationalWindow,
         VortexRelationalWindowExpression, VortexRelationalWindowFunction,
@@ -129,8 +137,8 @@ fn native_pipeline_nested_aggregate_evidence_survives_window_composition() {
         group_by: vec![ColumnRef::new("entity").unwrap()],
         grouping_sets: None,
         measures: vec![VortexSimpleAggregateMeasure::new(
-            "sum",
-            Some(ColumnRef::new("amount").unwrap()),
+            if count { "count" } else { "sum" },
+            (!count).then(|| ColumnRef::new("amount").unwrap()),
             "total".into(),
         )],
     }));
@@ -159,7 +167,13 @@ fn native_pipeline_nested_aggregate_evidence_survives_window_composition() {
     let NodeKind::Window { input, .. } = &root.kind else {
         panic!("native window")
     };
-    assert!(input.has_file_kernel());
+    assert_eq!(input.has_file_kernel(), count);
+    if !count {
+        let NodeKind::Aggregate { input, .. } = &input.kind else {
+            panic!("shared grouped state")
+        };
+        assert!(input.is_file_projection());
+    }
     let actual = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
@@ -176,25 +190,41 @@ fn native_pipeline_nested_aggregate_evidence_survives_window_composition() {
     let rows = json_rows(&actual);
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|row| row["entity"] == 1
-        && row["total"].as_f64() == Some(30.0)
+        && row["total"].as_f64() == Some(if count { 2.0 } else { 30.0 })
         && row["position"] == 2));
     assert!(rows.iter().any(|row| row["entity"] == 2
-        && row["total"].as_f64() == Some(5.0)
+        && row["total"].as_f64() == Some(if count { 1.0 } else { 5.0 })
         && row["position"] == 1));
     pipeline(&actual.execution, 1);
     assert!(actual.execution.primitive_execution.is_none());
     let certificate = &actual.execution.native_io_certificate;
-    assert!(certificate.side_effects.data_materialized);
-    assert!(
-        certificate
-            .materialization_boundaries
-            .iter()
-            .any(|boundary| {
-                boundary.boundary_id == "local_primitive.simple_aggregate.bounded_materialization"
-                    && boundary.rows_materialized == 2
-            })
-    );
-    assert_ne!(certificate.representation_transitions, []);
+    let bound = certificate
+        .materialization_boundaries
+        .iter()
+        .find(|boundary| {
+            boundary.boundary_id == "local_primitive.simple_aggregate.bounded_materialization"
+        });
+    if count {
+        assert!(certificate.side_effects.data_materialized);
+        assert_eq!(bound.unwrap().rows_materialized, 2);
+        assert_ne!(certificate.representation_transitions, []);
+    } else {
+        assert!(bound.is_none());
+        let [scan] = certificate.file_scans.contracts.as_slice() else {
+            panic!("single projected scan")
+        };
+        assert_eq!(
+            scan.route,
+            shardloom_core::native_file_scan::NativeFileScanRoute::Projection
+        );
+        assert_eq!(scan.provider_scan_invocations, Some(1));
+        assert_eq!(
+            scan.projected_columns,
+            Some(vec!["entity".into(), "amount".into()])
+        );
+        assert_eq!(scan.output_columns, scan.projected_columns);
+        assert_eq!(scan.delivered_rows, 3);
+    }
 }
 
 #[test]

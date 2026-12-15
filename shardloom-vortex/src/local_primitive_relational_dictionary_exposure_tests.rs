@@ -159,6 +159,131 @@ fn checked(plan: &VortexRelationalPlan, dictionary_slots: usize) -> Vec<serde_js
 }
 
 #[test]
+fn stored_pair_grouping_reuses_codes_for_plain_and_transformed_columns() {
+    for lowercase in [false, true] {
+        verify_stored_grouping(lowercase);
+    }
+}
+
+fn paired_group_plan(fixture: &Fixture, lowercase: bool) -> VortexRelationalPlan {
+    let source = if lowercase {
+        project(
+            fixture.scan(),
+            vec![
+                ("n", col("n")),
+                ("key", function("lower", vec![col("key")])),
+                ("v", col("v")),
+            ],
+        )
+    } else {
+        fixture.scan()
+    };
+    VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
+        input: source,
+        group_by: vec![ColumnRef::new("n").unwrap(), ColumnRef::new("key").unwrap()],
+        grouping_sets: None,
+        measures: vec![VortexSimpleAggregateMeasure::new(
+            "sum",
+            Some(ColumnRef::new("v").unwrap()),
+            "total".into(),
+        )],
+    }))
+}
+
+fn verify_stored_grouping(lowercase: bool) {
+    const LABELS: [Option<&str>; 6] = [
+        Some("ABC"),
+        Some("abc"),
+        None,
+        Some(""),
+        Some("東京"),
+        Some("Mixed Case Beyond Inline Width"),
+    ];
+    const ROWS: i64 = 8192;
+    let code = |row: i64| usize::try_from((row / 10) % 6).unwrap();
+    let value = |row: i64| (row % 37) - 18;
+    let text = DictArray::try_new(
+        PrimitiveArray::from_iter((0..ROWS).map(|row| u8::try_from(code(row)).unwrap()))
+            .into_array(),
+        VarBinViewArray::from_iter_nullable_str(LABELS).into_array(),
+    )
+    .unwrap()
+    .into_array();
+    let input = StructArray::from_fields(&[
+        (
+            "n",
+            PrimitiveArray::from_iter((0..ROWS).map(|i| i % 10)).into_array(),
+        ),
+        ("key", text),
+        (
+            "v",
+            PrimitiveArray::from_iter((0..ROWS).map(value)).into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array();
+    let fixture = Fixture::new(input, 2048);
+    let plan = paired_group_plan(&fixture, lowercase);
+    let mut expected = std::collections::BTreeMap::new();
+    for row in 0..ROWS {
+        let key = (
+            row % 10,
+            LABELS[code(row)].map(|label| {
+                if lowercase {
+                    label.to_lowercase()
+                } else {
+                    label.to_owned()
+                }
+            }),
+        );
+        *expected.entry(key).or_insert(0_i64) += value(row);
+    }
+    for form in [plan.clone(), plan.compact_streaming()] {
+        let prepared = prepare_relational(&form, policy()).unwrap();
+        let memory = prepared.session.memory().clone();
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let actual = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let work = observation.finish();
+        let rows = json_rows(&actual);
+        assert_eq!(rows.len(), expected.len());
+        let mut remaining = expected.clone();
+        for row in rows {
+            let n = row["n"].as_i64().unwrap();
+            let key = row["key"].as_str().map(str::to_owned);
+            let signed_sum = remaining.remove(&(n, key.clone())).unwrap();
+            let total = f64::from(i32::try_from(signed_sum).unwrap());
+            assert_eq!(row, serde_json::json!({"n": n,"key": key,"total": total}));
+        }
+        assert!(remaining.is_empty());
+        let cert = &actual.execution.native_io_certificate;
+        assert!(cert.is_certified());
+        assert!(!cert.fallback_attempted);
+        assert!(
+            !prepared.root_has_file_kernel(),
+            "plain keys and transformed keys should use the same group owner"
+        );
+        if lowercase {
+            assert!(
+                cert.source_pushdown_report
+                    .proof_basis
+                    .split_whitespace()
+                    .any(|p| p == "dictionary_text_retained_dictionary_rows=8192")
+            );
+        }
+        // The single measure binds its existing page for each source batch.
+        assert_eq!(work.aggregate_typed_contiguous_state_binds, 4);
+        assert_eq!(work.aggregate_typed_paged_state_binds, 0);
+        assert_eq!(work.key_cache_batches, 4);
+        assert_eq!(work.key_cache_slots, 4 * 11 * 7);
+        assert_eq!(work.key_cache_hits, 8192 - 4 * 10 * 6);
+        drop((actual, prepared));
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn dictionary_text_group_and_distinct_use_transformed_values_across_dictionaries() {
     let fixture = different_dictionary_chunks();
     let left = dictionary_fixture([Some(" A "), Some("a"), None]);

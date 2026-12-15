@@ -450,7 +450,7 @@ fn native_file_scan_evidence_aggregate_separates_input_columns_from_output_alias
         )],
     }));
     let prepared = prepare_relational(&plan, policy()).unwrap();
-    assert!(prepared.root_has_file_kernel());
+    assert!(!prepared.root_has_file_kernel());
     let baseline = prepared.snapshot().reserved_without_source_segment_cache();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())
@@ -469,7 +469,7 @@ fn native_file_scan_evidence_aggregate_separates_input_columns_from_output_alias
     assert_eq!(report.sources.len(), 1);
     assert_eq!(report.contracts.len(), 1);
     let contract = &report.contracts[0];
-    assert_eq!(contract.route, NativeFileScanRoute::AggregatePass);
+    assert_eq!(contract.route, NativeFileScanRoute::Projection);
     assert_eq!(
         contract.projected_columns,
         Some(vec!["entity".into(), "amount".into()])

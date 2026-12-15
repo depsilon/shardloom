@@ -179,133 +179,9 @@ fn prepared_file_prefix_validates_payload_and_keeps_stable_winners() {
         }
     }
 }
-#[test]
-fn grouped_nullable_count_keeps_session_owned_state_and_empty_groups() {
-    let fixture = Fixture::new(
-        keyed(
-            &[Some(4), None, Some(7), None, None, Some(1)],
-            &[1, 2, 3, 2, 1, 3],
-        ),
-        2,
-    );
-    let plan = range(
-        sort(
-            aggregate(
-                fixture.scan(),
-                &["amount"],
-                vec![measure("count", Some("entity"), "n")],
-            ),
-            "n",
-        ),
-        3,
-        0,
-    );
-    for plan in [plan.clone(), plan.compact_streaming()] {
-        let prepared = prepare_relational(&plan, policy()).unwrap();
-        assert!(
-            !prepared.root_has_file_kernel(),
-            "a grouped nullable count must not own a second group map"
-        );
-        let initial = prepared.snapshot().reserved_without_source_segment_cache();
-        for _ in 0..2 {
-            let result = prepared
-                .collect_jsonl(&CancellationToken::default())
-                .unwrap();
-            assert_eq!(
-                json_rows(&result),
-                [
-                    serde_json::json!({"amount": 2, "n": 0}),
-                    serde_json::json!({"amount": 1, "n": 1}),
-                    serde_json::json!({"amount": 3, "n": 2}),
-                ]
-            );
-            drop(result);
-            assert_eq!(
-                prepared.snapshot().reserved_without_source_segment_cache(),
-                initial
-            );
-        }
-    }
-}
 
-#[test]
-fn sparse_group_counts_refund_credit_on_pressure_cancel_and_retry() {
-    const ROWS: u64 = 32_771;
-    let fixture = Fixture::new(
-        StructArray::new(
-            ["bucket", "value"].into(),
-            vec![
-                PrimitiveArray::from_iter(
-                    (0..ROWS).map(|i| if i % 3 == 0 { 7 } else { u64::MAX - i }),
-                )
-                .into_array(),
-                PrimitiveArray::from_option_iter((0..ROWS).map(|i| (i % 5 != 0).then_some(i)))
-                    .into_array(),
-            ],
-            usize::try_from(ROWS).unwrap(),
-            Validity::NonNullable,
-        )
-        .into_array(),
-        2048,
-    );
-    let grouped = aggregate(
-        fixture.scan(),
-        &["bucket"],
-        vec![measure("count", Some("value"), "n")],
-    );
-    let plan = range(sort(grouped, "bucket"), 4, 0).compact_streaming();
-    let prepared = prepare_relational(&plan, policy()).unwrap();
-    assert!(!prepared.root_has_file_kernel());
-    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
-    let pressure = prepared
-        .session
-        .memory()
-        .reserve((32 << 20) - baseline - (256 << 10))
-        .unwrap();
-    let denied = prepared
-        .collect_jsonl(&CancellationToken::default())
-        .err()
-        .unwrap();
-    assert!(denied.to_string().contains("memory"), "{denied}");
-    drop(pressure);
-    assert_eq!(
-        prepared.snapshot().reserved_without_source_segment_cache(),
-        baseline
-    );
-    let cancelled = CancellationToken::default();
-    let error = prepared
-        .for_each_batch(&cancelled, |_, _| {
-            cancelled.cancel();
-            Ok(())
-        })
-        .err()
-        .unwrap();
-    assert_eq!(error.to_diagnostic().code.as_str(), "SL_CANCELLED");
-    assert_eq!(prepared.snapshot().completed_executions, 0);
-    assert_eq!(
-        prepared.snapshot().reserved_without_source_segment_cache(),
-        baseline
-    );
-    let result = prepared
-        .collect_jsonl(&CancellationToken::default())
-        .unwrap();
-    let mut expected = vec![serde_json::json!({
-        "bucket": 7, "n": (0..ROWS).filter(|i| i % 3 == 0 && i % 5 != 0).count()
-    })];
-    expected.extend(
-        (0..ROWS)
-            .rev()
-            .filter(|i| i % 3 != 0)
-            .take(3)
-            .map(|i| serde_json::json!({"bucket": u64::MAX - i, "n": u64::from(i % 5 != 0)})),
-    );
-    assert_eq!(json_rows(&result), expected);
-    drop(result);
-    assert_eq!(
-        prepared.snapshot().reserved_without_source_segment_cache(),
-        baseline
-    );
-}
+#[path = "local_primitive_relational_provider_group_tests.rs"]
+mod group_tests;
 
 fn fixture() -> Fixture {
     Fixture::new(
@@ -827,24 +703,7 @@ fn shared_provider_conditional_groups_use_expression_roles_and_preserve_nullable
 }
 
 #[test]
-fn shared_provider_grouped_nonnull_measures_do_not_require_null_ordering() {
-    let fixture = fixture();
-    for function in ["sum", "avg", "min", "max"] {
-        let plan = range(
-            sort_without_null_order(
-                aggregate(
-                    fixture.scan(),
-                    &["entity"],
-                    vec![measure(function, Some("amount"), "value")],
-                ),
-                "value",
-            ),
-            3,
-            0,
-        );
-        assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
-    }
-
+fn shared_provider_computed_group_measures_keep_proven_nonnull_order() {
     let text = Fixture::new(
         single(
             "text",
@@ -1212,24 +1071,8 @@ fn shared_provider_having_nullable_keys_and_empty_scalar_reductions_keep_typed_f
 }
 
 #[test]
-fn shared_provider_having_proven_nonnull_reductions_and_counts_keep_provider() {
+fn shared_provider_having_on_empty_scalar_counts_keeps_the_provider() {
     let fixture = having_fixture();
-    for function in ["min", "max", "sum", "avg"] {
-        let plan = sort(
-            filter(
-                aggregate(
-                    fixture.scan(),
-                    &["entity"],
-                    vec![measure(function, Some("amount"), "value")],
-                ),
-                "value",
-                ComparisonOp::Gt,
-                ScalarValue::UInt64(0),
-            ),
-            "entity",
-        );
-        assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
-    }
     for function in ["count", "count_distinct"] {
         let empty = filter(
             fixture.scan(),
@@ -1244,44 +1087,6 @@ fn shared_provider_having_proven_nonnull_reductions_and_counts_keep_provider() {
             ScalarValue::UInt64(1),
         );
         assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
-    }
-}
-
-#[test]
-fn shared_provider_having_exact_mixed_numeric_ranges_keep_provider() {
-    for values in [
-        PrimitiveArray::from_iter([-0.0_f64, 0.0, 9_007_199_254_740_992.0]).into_array(),
-        PrimitiveArray::from_iter([0_u64, 1, 9_007_199_254_740_993, u64::MAX]).into_array(),
-        PrimitiveArray::from_iter([i64::MIN, -9_007_199_254_740_993, 0, 1, i64::MAX]).into_array(),
-    ] {
-        let fixture = numeric_having_fixture(values);
-        for function in ["min", "max", "sum", "avg"] {
-            for threshold in [
-                ScalarValue::Int64(-9_007_199_254_740_992),
-                ScalarValue::UInt64(9_007_199_254_740_992),
-                ScalarValue::Float64(-9_007_199_254_740_991.0),
-                ScalarValue::Float64(9_007_199_254_740_991.0),
-                ScalarValue::Float64(-1.5),
-                ScalarValue::Float64(-0.0),
-                ScalarValue::Float64(0.0),
-                ScalarValue::Float64(1.5),
-            ] {
-                let plan = sort(
-                    filter(
-                        aggregate(
-                            fixture.scan(),
-                            &["group"],
-                            vec![measure(function, Some("value"), "reduced")],
-                        ),
-                        "reduced",
-                        ComparisonOp::LtEq,
-                        threshold,
-                    ),
-                    "group",
-                );
-                assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
-            }
-        }
     }
 }
 

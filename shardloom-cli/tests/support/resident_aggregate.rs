@@ -92,7 +92,7 @@ fn worker_reuses_integer_extrema_and_average_with_filters_order_and_empty_result
         .to_string();
         for execution in 1..=3 {
             executions += 1;
-            completed_with_footer(
+            completed_by_typed_pipeline(
                 &worker.aggregate(&path, &grouped, None, Some("2"), "1", workers),
                 &json!([
                     {"value":4,"lo":40,"hi":40,"mean":40.0},
@@ -138,8 +138,8 @@ fn completed_with_footer(
     );
 }
 
-// A transformed input can require the typed projection and checked arithmetic
-// stages. It must retain their real evidence, never a synthetic kernel report.
+// Plain grouped reductions and transformed inputs keep the typed operator
+// evidence. A projected scan alone does not produce a root kernel report.
 fn completed_by_typed_pipeline(
     result: &Value,
     expected: &Value,
@@ -470,7 +470,7 @@ fn worker_reuses_noninteger_aggregate_with_complete_fresh_results() {
         {"function":"count","alias":"rows_alias"},{"function":"sum","column":"amount","alias":"total_alias"}],
         "order_by":[{"column":"text_key","descending":false}]}).to_string();
     for execution in 1..=3 {
-        completed(
+        completed_by_typed_pipeline(
             &worker.aggregate(&source, &aggregate, None, None, "1", "2"),
             &json!([
                 {"text_key":"a","rows_alias":2,"total_alias":5.0},
@@ -479,6 +479,7 @@ fn worker_reuses_noninteger_aggregate_with_complete_fresh_results() {
             "1",
             &execution.to_string(),
             execution == 1,
+            execution > 1,
         );
     }
     drop(worker);
