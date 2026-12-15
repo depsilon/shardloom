@@ -34,27 +34,79 @@ fn float_fixture(ptype: PType, statistics: bool, nonfinite: Option<f64>) -> Fixt
         &mut session.create_execution_ctx(),
     )
     .unwrap();
+    payload_fixture(encoded.into_array(), statistics)
+}
+
+fn payload_fixture(column: ArrayRef, statistics: bool) -> Fixture {
+    let rows = column.len();
     let array = StructArray::new(
         ["row_id", "value"].into(),
         vec![
-            PrimitiveArray::from_iter(0_i64..8).into_array(),
-            encoded.into_array(),
+            PrimitiveArray::from_iter(0..i64::try_from(rows).unwrap()).into_array(),
+            column,
         ],
-        8,
+        rows,
         Validity::NonNullable,
     )
     .into_array();
     Fixture::with_strategy_statistics(
         array,
-        8,
+        rows,
         vec![],
-        super::super::super::super::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
         if statistics {
             vec![Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
         } else {
             vec![]
         },
     )
+}
+
+#[test]
+fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
+    use vortex::array::{
+        ArrayParts,
+        arrays::{VarBin, VarBinArray},
+    };
+    let binary = VarBinArray::from(vec![&b"ok"[..], &b"\xff"[..], &b"last"[..]]);
+    let slots = binary.slots().iter().cloned().collect();
+    let text = VarBinArray::try_from_parts(ArrayParts::new(
+        VarBin,
+        DType::Utf8(Nullability::NonNullable),
+        3,
+        binary.into_data(),
+        slots,
+    ))
+    .unwrap();
+    let invalid = payload_fixture(text.into_array(), false);
+    let valid = payload_fixture(
+        VarBinArray::from(vec!["good", "also good", "last"]).into_array(),
+        false,
+    );
+    let rows = || union(valid.scan(), invalid.scan());
+    let cases = [
+        aggregate(rows(), &[], vec![measure("count", None, "n")]),
+        aggregate(rows(), &[], vec![measure("sum", Some("row_id"), "n")]),
+        project(
+            range(sort(rows(), "row_id"), 1, 0),
+            vec![("id", column("row_id"))],
+        ),
+    ];
+    let expected = cases.each_ref().map(|plan| aggregate_result(plan, false));
+    for result in &expected {
+        assert!(
+            result
+                .as_ref()
+                .unwrap_err()
+                .to_ascii_lowercase()
+                .contains("utf"),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        cases.each_ref().map(|plan| aggregate_result(plan, true)),
+        expected
+    );
 }
 
 fn ids(result: &CollectedVortexRelational) -> Vec<i64> {

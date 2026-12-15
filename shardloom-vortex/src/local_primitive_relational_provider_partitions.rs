@@ -150,6 +150,11 @@ fn gather<'a>(
 // consumes it. Even COUNT(*) cannot remove a failure in a hidden field.
 fn alignment_is_infallible(source: &PreparedVortexSource, fields: &[(String, DType)]) -> bool {
     fields.iter().all(|(name, dtype)| {
+        // A key can be compared as bytes even when the aligned payload
+        // would reject invalid UTF-8. A file type cannot prove text validity.
+        if matches!(dtype, DType::Utf8(_)) {
+            return false;
+        }
         matches!(dtype, DType::Null)
             || native::native_relational_probe_filter::is_infallible_key_dtype(dtype)
             || super::finite_payload(source.file(), name, dtype)
