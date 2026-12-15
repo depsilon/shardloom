@@ -70,6 +70,50 @@ fn sorted_inputs(count: usize) -> (Vec<ArrayRef>, Vec<u64>) {
 }
 
 #[test]
+fn sort_admission_skips_only_fully_covered_key_domains() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let (inputs, _) = sorted_inputs(8193);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for keys in inputs.into_iter().take(4) {
+                let array = record(keys, PrimitiveArray::from_iter(0..8193_u64).into_array());
+                let mut binding = spec(&array, &["order", "tie"]);
+                binding.keys[1].nulls = None;
+                let mut sort = Sort::new(&binding, ctx.memory())?;
+                let observed = native_relational_observation::Session::start();
+                sort.build(array.clone(), ctx)?;
+                assert_eq!(
+                    observed.finish().key_validation_cells,
+                    0,
+                    "{}",
+                    array.dtype()
+                );
+                drop(sort);
+                binding.keys[0].nulls = None;
+                let mut restricted = Sort::new(&binding, ctx.memory())?;
+                let error = restricted.build(array, ctx).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("ORDER BY requires explicit NULLS")
+                );
+            }
+            let array = record(
+                PrimitiveArray::from_iter([1.0, 2.0, 3.0]).into_array(),
+                PrimitiveArray::from_iter(0..3_u64).into_array(),
+            );
+            let binding = spec(&array, &["order", "tie"]);
+            let observed = native_relational_observation::Session::start();
+            Sort::new(&binding, ctx.memory())?.build(array, ctx)?;
+            assert_eq!(observed.finish().key_validation_cells, 6);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn prepared_order_uses_only_winning_positions_after_complete_key_validation() {
     const ROWS: usize = 8193;
     let (inputs, expected) = sorted_inputs(ROWS);

@@ -367,11 +367,13 @@ impl DynamicFirstBatchProfileBuilder {
         }
         self.sample_rows += 1;
         for (name, value) in values {
-            let acc = self
-                .columns
-                .entry(name.clone())
-                .or_insert_with(|| ColumnAccumulator::new(name.clone(), DataType::Null));
-            acc.observe_scalar_value(value);
+            if let Some(acc) = self.columns.get_mut(name) {
+                acc.observe_scalar_value(value);
+            } else {
+                let mut acc = ColumnAccumulator::new(name.clone(), DataType::Null);
+                acc.observe_scalar_value(value);
+                self.columns.insert(name.clone(), acc);
+            }
         }
     }
 

@@ -154,3 +154,91 @@ fn prepared_join_payload_mask_releases_state_on_cancel_pressure_and_retry() {
         assert_eq!(session.memory().snapshot().reserved_bytes, 0);
     }
 }
+
+/// Repeated build and probe coordinates must not require a new selection
+/// array for every discarded view. Exercise the real join output mask.
+#[test]
+fn masked_join_validates_resident_views_without_gathering_the_payload() {
+    use vortex::array::arrays::{BoolArray, VarBinViewArray};
+
+    let input = |keys: [Option<u64>; 4], start: u32| {
+        StructArray::new(
+            FieldNames::from(["key", "id", "name", "bytes", "flag"]),
+            vec![
+                PrimitiveArray::from_option_iter(keys).into_array(),
+                PrimitiveArray::from_iter(start..start + 4).into_array(),
+                VarBinViewArray::from_iter_nullable_str([
+                    Some("短"),
+                    None,
+                    Some("longer than twelve bytes λ"),
+                    Some(""),
+                ])
+                .into_array(),
+                VarBinViewArray::from_iter_nullable_bin([
+                    Some(b"\0\xff".as_slice()),
+                    Some(&[0xff; 31]),
+                    None,
+                    Some(b""),
+                ])
+                .into_array(),
+                BoolArray::from_iter([Some(true), Some(false), None, Some(true)]).into_array(),
+            ],
+            4,
+            Validity::NonNullable,
+        )
+        .into_array()
+    };
+    let left = input([Some(1), Some(2), Some(2), None], 10);
+    let right = input([Some(2), None, Some(1), Some(2)], 20);
+    let mut binding = spec(Kind::Inner);
+    for (side, prefix) in [(Side::Left, "left"), (Side::Right, "right")] {
+        for name in ["name", "bytes", "flag"] {
+            let dtype = logical_field_from_native_array(&left, name)
+                .unwrap()
+                .dtype()
+                .clone();
+            binding.fields.push((format!("{prefix}_{name}"), dtype));
+            binding.columns.push((side, name.into()));
+        }
+    }
+    binding.retained = Some(vec![true, true, false, false, false, false, false, false]);
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let mut delivered = Vec::new();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut join = Join::new(&binding, context.memory())?;
+            join.build(right, context, 16)?;
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let mut consume = |batch: ArrayRef| {
+                assert_eq!(batch.dtype().as_struct_fields().nfields(), 2);
+                delivered.extend(pairs(&batch));
+                Ok(())
+            };
+            join.consume(left, context, 16, &mut consume)?;
+            join.finish(context, 16, &mut consume)?;
+            #[cfg(debug_assertions)]
+            {
+                let work = observation.finish();
+                assert_eq!(work.join_payload_validation_only_cells, 30);
+                assert_eq!(work.payload_validation_view_gather_rows, 0);
+                assert_eq!(work.payload_validation_view_proved_rows, 30);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        delivered,
+        [
+            (Some(10), Some(22)),
+            (Some(11), Some(20)),
+            (Some(11), Some(23)),
+            (Some(12), Some(20)),
+            (Some(12), Some(23)),
+        ]
+    );
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

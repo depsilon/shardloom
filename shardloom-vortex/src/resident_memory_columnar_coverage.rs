@@ -83,6 +83,15 @@ impl ResidentMemorySource {
             .map_err(native_error)
     }
 
+    /// Reserve the schema and fragment wrappers together before sharing any
+    /// arrays. Cold delivery can already use the decoded source. Its extra
+    /// wrappers exist only to allow optional retention.
+    pub(crate) fn composition_bytes(names: &[&str], extra: u64) -> Result<u64> {
+        crate::native_payload_schema::names_bytes(names.len(), |i| names[i])?
+            .checked_add(extra)
+            .ok_or_else(|| memory_error("native column coverage composition overflow"))
+    }
+
     /// The caller provides only slices of validated, credited native intake.
     /// Each independent field wrapper retains the new composition metadata.
     pub(crate) fn from_columnar_coverage(
@@ -90,19 +99,12 @@ impl ResidentMemorySource {
         context: &NativeExecutionContext<'_>,
         names: &[&str],
         rows: usize,
-        extra_metadata_bytes: u64,
+        credit: MemoryLease,
         newly_read: Option<&Self>,
         build: impl FnOnce(&Arc<MemoryLease>) -> Result<Vec<ArrayRef>>,
     ) -> Result<Self> {
         session.validate_execution_context(context)?;
-        let mut credit =
-            crate::native_payload_schema::reserve_names(context.memory(), names.len(), |index| {
-                names[index]
-            })?;
-        let wrappers = extra_metadata_bytes
-            .checked_add(credit.bytes())
-            .ok_or_else(|| memory_error("native column coverage composition overflow"))?;
-        credit.resize(wrappers)?;
+        crate::native_payload_schema::unique_names(names.len(), |index| names[index])?;
         let metadata = Arc::new(credit);
         let columns = build(&metadata)?;
         let array = StructArray::try_new(

@@ -208,6 +208,272 @@ fn decoder() -> TextRecordDecoder {
 }
 
 #[test]
+fn field_resolution_preserves_first_position_and_last_value_for_every_interleaving() {
+    // Deliberately quadratic independent oracle, including adjacent repeats
+    // and a winning position that crosses another field's first occurrence.
+    let names = ["x", "X", "λ", "long field name"];
+    let mut bound = [record::Occurrence::default(), record::Occurrence::default()];
+    for code in 0..4usize.pow(6) {
+        let mut input = Vec::new();
+        let mut expected = Vec::<(String, ScalarValue)>::new();
+        for i in 0..6 {
+            let name = names[(code >> (i * 2)) & 3];
+            let value = if i == 4 {
+                ScalarValue::Null
+            } else {
+                ScalarValue::Int64(i)
+            };
+            input.push((name.to_owned(), value.clone()));
+            if let Some((_, previous)) = expected.iter_mut().find(|(key, _)| key == name) {
+                *previous = value;
+            } else {
+                expected.push((name.to_owned(), value));
+            }
+        }
+        let mut visits = 0;
+        let mixed = record::resolve(input.clone(), |name, next| {
+            visits += 1;
+            let index = match name {
+                "x" => 0,
+                "λ" => 1,
+                _ => return None,
+            };
+            Some(bound[index].position(code, next))
+        });
+        assert_eq!(visits, input.len());
+        assert_eq!(mixed, expected, "mixed bound and new names {code}");
+        assert_eq!(resolve_record_fields(input), expected, "input {code}");
+    }
+    assert_eq!(resolve_record_fields(Vec::new()), Vec::new());
+}
+
+#[test]
+fn text_discovery_keeps_declaration_and_header_validation_in_source_order() {
+    let file = Fixture::new("a\nb\n");
+    let memory = LiveMemoryPool::new(2 << 20).unwrap();
+    let cancel = CancellationToken::default();
+    let admit = |seeds: &[String], hints: &[&str]| {
+        let declared = Schema::new(
+            hints
+                .iter()
+                .map(|name| Field::new(*name, DataType::Utf8, true))
+                .collect::<Vec<_>>(),
+        );
+        TextSource::admit_adapted(
+            &file.0,
+            TextFraming::JsonLines,
+            false,
+            Arc::new(|line| {
+                let value = if line.trim() == "a" {
+                    ScalarValue::Int64(1)
+                } else {
+                    ScalarValue::Utf8("mixed".into())
+                };
+                Ok(vec![("v".into(), value)])
+            }),
+            Some(Arc::new(declared)),
+            None,
+            seeds,
+            None,
+            &memory,
+            &cancel,
+        )
+    };
+    for (seeds, hints, diagnostic) in [
+        (
+            vec!["v".into(), "v".into()],
+            vec!["v"],
+            "duplicate column names",
+        ),
+        (
+            Vec::new(),
+            vec!["v", "z", "a"],
+            "declared column 'z' is absent",
+        ),
+        (Vec::new(), vec!["missing"], "column 'v' changes type"),
+    ] {
+        let error = admit(&seeds, &hints).err().expect("must reject");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+    let source = admit(&["header_only".into()], &["v"]).unwrap();
+    assert!(source.schema.field(0).is_nullable());
+    assert_eq!(source.schema.field(1).data_type(), &DataType::Utf8);
+    assert!(!source.schema.field(1).is_nullable());
+    drop(source);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+fn duplicate_row(line: &str) -> Result<Vec<(String, ScalarValue)>> {
+    let cells = match line.trim() {
+        "0" => vec![("x", -1), ("z", 1), ("x", 2), ("y", 3)],
+        "1" => vec![("z", -1), ("x", 4), ("z", 5), ("z", 6)],
+        "2" => vec![("y", 7), ("x", -1), ("y", 8), ("x", 9)],
+        "3" => vec![("x", 10), ("x", 11), ("z", 12), ("y", 13)],
+        _ => return Err(failed("bad input")),
+    };
+    Ok(cells
+        .into_iter()
+        .map(|(key, number)| {
+            let value = if number < 0 {
+                ScalarValue::Utf8("shadowed".to_owned())
+            } else {
+                ScalarValue::Int64(number)
+            };
+            (key.to_owned(), value)
+        })
+        .collect())
+}
+
+#[test]
+fn text_discovery_and_replay_reuse_only_the_current_rows_winners() {
+    let file = Fixture::new("0\n1\n2\n3\n");
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let cancel = CancellationToken::default();
+    let declared = Arc::new(Schema::new(vec![Field::new("z", DataType::Int64, true)]));
+    let visits = Arc::new(AtomicU64::default());
+    let observed = Arc::clone(&visits);
+    let source = TextSource::admit_records(
+        &file.0,
+        TextFraming::JsonLines,
+        false,
+        TextRecordAdapter {
+            discover: Arc::new(duplicate_row),
+            replay: None,
+            coerce_field: Some(Arc::new(move |_, value| {
+                observed.fetch_add(1, Ordering::Relaxed);
+                match value {
+                    ScalarValue::Int64(_) => Ok(value),
+                    _ => Err(failed("adapter observed a superseded type")),
+                }
+            })),
+        },
+        Some(declared),
+        None,
+        &[],
+        Some(TextTypePolicy {
+            merge: |_, _| Err(failed("observed a superseded type")),
+            coerce: |value, _, _| match value {
+                ScalarValue::Int64(_) => Ok(value),
+                _ => Err(failed("attempted to coerce a superseded field")),
+            },
+        }),
+        &memory,
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        source
+            .schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect::<Vec<_>>(),
+        ["x", "z", "y"]
+    );
+    assert_eq!(visits.swap(0, Ordering::Relaxed), 10);
+    let bound = memory.snapshot().reserved_bytes;
+    let expected = [
+        [Some(2), Some(1), Some(3)],
+        [Some(4), Some(6), None],
+        [Some(9), None, Some(8)],
+        [Some(11), Some(12), Some(13)],
+    ];
+    for (projection, batch_rows) in [([2, 0], 1), ([1, 2], 2), ([0, 1], 4)] {
+        let reader = source
+            .open(
+                &projection,
+                batch_rows,
+                &cancel,
+                Arc::new(TextReadMetrics::default()),
+            )
+            .unwrap();
+        let mut offset = 0;
+        for batch in reader {
+            let batch = batch.unwrap();
+            for (slot, key) in projection.into_iter().enumerate() {
+                let cells = batch
+                    .column(slot)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                for (i, cell) in cells.iter().enumerate() {
+                    assert_eq!(cell, expected[offset + i][key]);
+                }
+            }
+            offset += batch.num_rows();
+        }
+        assert_eq!(offset, 4);
+        assert_eq!(visits.swap(0, Ordering::Relaxed), 10);
+        assert_eq!(memory.snapshot().reserved_bytes, bound);
+    }
+    drop(source);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn wide_readers_share_the_source_index_and_own_independent_record_slots() {
+    let file = Fixture::new("0\n1\n");
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let cancel = CancellationToken::default();
+    let decode: TextRecordDecoder = Arc::new(|line| {
+        let mut row: Vec<_> = (0..257)
+            .map(|n| (format!("key{n}"), ScalarValue::Int64(n)))
+            .collect();
+        if line.trim() == "1" {
+            row.reverse();
+        }
+        row.push(("key0".to_owned(), ScalarValue::Int64(-1)));
+        Ok(row)
+    });
+    let source = TextSource::admit(
+        &file.0,
+        TextFraming::JsonLines,
+        false,
+        decode,
+        None,
+        None,
+        &memory,
+        &cancel,
+    )
+    .unwrap();
+    let held = memory.snapshot().reserved_bytes;
+    let reader = |slots: &[usize]| {
+        source
+            .open(slots, 1, &cancel, Arc::new(TextReadMetrics::default()))
+            .unwrap()
+    };
+    {
+        let mut left = reader(&[256, 0]);
+        let mut right = reader(&[0, 128]);
+        assert!(Arc::ptr_eq(&left.source, &right.source));
+        assert_eq!(source.ordinals.get("key256"), Some(&256));
+        assert_eq!(left.positions.len(), 257);
+        assert_ne!(left.positions.as_ptr(), right.positions.as_ptr());
+        for _ in 0..2 {
+            for (reader, expected) in [(&mut left, [256, -1]), (&mut right, [-1, 128])] {
+                let batch = reader.next().unwrap().unwrap();
+                for (slot, value) in expected.into_iter().enumerate() {
+                    assert_eq!(
+                        batch
+                            .column(slot)
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .unwrap()
+                            .value(0),
+                        value
+                    );
+                }
+            }
+        }
+        assert!(left.next().is_none() && right.next().is_none());
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, held);
+    drop(source);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn demanded_text_replay_borrows_the_current_projection_and_operation() {
     let fixture = Fixture::new(r#"[{"id":1,"payload":"x","score":9}]"#);
     let memory = LiveMemoryPool::new(8 << 20).unwrap();

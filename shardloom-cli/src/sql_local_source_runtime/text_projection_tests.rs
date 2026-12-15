@@ -1,6 +1,7 @@
 //! Verify work at the adapter boundary, before the output row discards fields.
 use super::super::TEXT_PAYLOADS;
 use super::*;
+use shardloom_vortex::universal_format_io::text_stream::resolve_record_fields;
 
 impl RecordDecoder {
     // The outer text reader resolves duplicate fields before observing a row.
@@ -120,11 +121,7 @@ fn demanded_text_real_reader_compiles_reordered_slots_once_and_changes_projectio
     ] {
         let path = root.join(format!("fields.{format}"));
         std::fs::write(&path, content).unwrap();
-        let hints = Arc::new(Hints {
-            values: Vec::new(),
-            temporal: Vec::new(),
-            _metadata: pool.reserve(4096).unwrap(),
-        });
+        let hints = Hints::parsed(&[], &pool).unwrap();
         let discovery = CancellationToken::default();
         let source = prepare(&path, format, &hints, None, &pool, &discovery).unwrap();
         discovery.cancel();
@@ -173,6 +170,134 @@ fn demanded_text_real_reader_compiles_reordered_slots_once_and_changes_projectio
     assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
+#[test]
+fn demanded_text_header_hints_are_file_local_and_granted_before_binding() {
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let fields = (0..257)
+        .map(|i| {
+            (
+                format!("k{i}"),
+                if i == 256 {
+                    LogicalDType::Utf8
+                } else {
+                    LogicalDType::Int64
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    let hints = Hints::parsed(&fields, &memory).unwrap();
+    let held = memory.snapshot().reserved_bytes;
+    let header = |names: &[&str]| {
+        names
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let bind = |delimiter, names: &[&str]| {
+        RecordDecoder::bind(Some(delimiter), header(names), Arc::clone(&hints), &memory)
+    };
+    let spare = memory.snapshot().limit_bytes - held;
+    let denied = memory.reserve(spare - 1).unwrap();
+    assert!(bind(',', &["k256", "k0"]).is_err());
+    drop(denied);
+    assert_eq!(memory.snapshot().reserved_bytes, held);
+    {
+        let csv = bind(',', &["k256", "free", "k0"]).unwrap();
+        let tsv = bind('\t', &["k0", "k256", "free"]).unwrap();
+        assert!(Arc::ptr_eq(&csv.hints, &tsv.hints));
+        assert_eq!(
+            csv.delimited_hints.as_ref().unwrap().value(),
+            &[Some(256), None, Some(0)]
+        );
+        assert_eq!(
+            tsv.delimited_hints.as_ref().unwrap().value(),
+            &[Some(0), Some(256), None]
+        );
+        assert_eq!(
+            memory.snapshot().reserved_bytes - held,
+            6 * std::mem::size_of::<Option<usize>>() as u64
+        );
+        let key = ("k0".to_owned(), ScalarValue::Int64(27));
+        let padded = value("k256", "0007");
+        let free = value("free", "hello");
+        assert_eq!(
+            csv.decode("0007,hello,27", None).unwrap(),
+            [padded.clone(), free.clone(), key.clone()]
+        );
+        assert_eq!(
+            tsv.decode("27\t0007\thello", None).unwrap(),
+            [key, padded, free]
+        );
+        assert!(csv.decode("0007,hello,bad", None).is_err());
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, held);
+    drop(hints);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn demanded_text_json_hints_apply_to_winners_before_profile_and_after_projection() {
+    use crate::test_dir::TestDir;
+    use arrow_array::{Array as _, Int64Array, StringArray};
+    use shardloom_vortex::universal_format_io::text_stream::TextReadMetrics;
+
+    let root = TestDir::new("bound-text-json-hints");
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let token = CancellationToken::default();
+    let hints = Hints::parsed(
+        &[
+            ("code".to_owned(), LogicalDType::Utf8),
+            ("id".to_owned(), LogicalDType::Int64),
+        ],
+        &memory,
+    )
+    .unwrap();
+    let held = memory.snapshot().reserved_bytes;
+    for format in ["json", "jsonl", "ndjson"] {
+        let path = root.join(format!("hints.{format}"));
+        let rows = [
+            r#"{"id":"bad","code":120,"extra":true,"\u0069d":3}"#,
+            r#"{"code":false,"id":5,"id":null,"extra":false,"code":"007"}"#,
+        ];
+        let content = if format == "json" {
+            format!("[{}]", rows.join(","))
+        } else {
+            rows.join("\n")
+        };
+        std::fs::write(&path, content).unwrap();
+        let source = prepare(&path, format, &hints, None, &memory, &token).unwrap();
+        assert_eq!(source.schema().fields().len(), 3);
+        let mut reader = source
+            .open(&[1, 0], 2, &token, Arc::new(TextReadMetrics::default()))
+            .unwrap();
+        let batch = reader.next().unwrap().unwrap();
+        assert_eq!(batch.schema().field(0).name(), "id");
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        let codes = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(ids.value(0), 3);
+        assert!(ids.is_null(1));
+        assert_eq!((codes.value(0), codes.value(1)), ("120", "007"));
+        assert!(reader.next().is_none());
+        drop((reader, batch, source));
+        assert_eq!(memory.snapshot().reserved_bytes, held);
+        for invalid in [r#"{"id":1,"id":"bad"}"#, r#"{"id":[1,],"id":8}"#] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(prepare(&path, format, &hints, None, &memory, &token).is_err());
+            assert_eq!(memory.snapshot().reserved_bytes, held);
+        }
+    }
+    drop(hints);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 fn adapter(delimiter: Option<char>, names: &[&str]) -> (RecordDecoder, Schema) {
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let header = names.iter().map(|name| (*name).to_owned()).collect();
@@ -182,15 +307,13 @@ fn adapter(delimiter: Option<char>, names: &[&str]) -> (RecordDecoder, Schema) {
             .map(|name| Field::new(*name, DataType::Utf8, true))
             .collect::<Vec<_>>(),
     );
-    let decoder = RecordDecoder {
+    let decoder = RecordDecoder::bind(
         delimiter,
         header,
-        hints: Arc::new(Hints {
-            values: Vec::new(),
-            temporal: Vec::new(),
-            _metadata: memory.reserve(4096).unwrap(),
-        }),
-    };
+        Hints::parsed(&[], &memory).unwrap(),
+        &memory,
+    )
+    .unwrap();
     (decoder, schema)
 }
 

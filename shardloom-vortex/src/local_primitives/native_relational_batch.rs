@@ -25,6 +25,9 @@ use vortex::array::{
 #[path = "native_relational_position_tests.rs"]
 mod position_tests;
 
+#[path = "native_relational_key_checks.rs"]
+mod key_checks;
+
 #[path = "native_relational_indices.rs"]
 mod indices;
 pub(crate) use indices::{IndexInput, TakeIndices, index_array, take_indices};
@@ -158,17 +161,15 @@ impl Batch {
         });
     }
 
-    pub(super) fn validate_keys(&self, row: usize) -> Result<()> {
-        self.validate_key_prefix(row, self.keys.values.len())
-    }
-
-    pub(super) fn validate_key_prefix(&self, row: usize, keys: usize) -> Result<()> {
+    fn validate_key_prefix(&self, row: usize, keys: usize) -> Result<()> {
         let columns = self
             .keys
             .values
             .get(..keys)
             .ok_or_else(|| failed("key prefix exceeds bound arity"))?;
         for column in columns {
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| counts.key_validation_cells += 1);
             column.validate_at(row)?;
         }
         Ok(())

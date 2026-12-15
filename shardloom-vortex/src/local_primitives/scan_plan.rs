@@ -409,22 +409,40 @@ fn projection_with_hidden_inputs(
 ) -> Result<LocalVortexScanPlan> {
     let outputs = projected_column_names(dtype, &request.projection, request.kind)?;
     let keys = if request.kind == VortexQueryPrimitiveKind::DropDuplicateRows {
-        Some(drop_duplicate_key_columns(dtype, request)?)
+        Some(drop_duplicate_key_columns(dtype, request, &outputs)?)
     } else {
         None
     };
-    let mut inputs = outputs
-        .iter()
-        .map(ColumnRef::new)
-        .collect::<Result<Vec<_>>>()?;
-    if let Some(keys) = &keys {
-        for key in keys {
-            append_unique_column(&mut inputs, &ColumnRef::new(key)?);
+    // Explicit references already passed ColumnRef validation. A wildcard
+    // can introduce names from the file, including invalid empty names.
+    if request.projection == ProjectionRequest::All {
+        for name in &outputs {
+            ColumnRef::new(name)?;
         }
-    } else if let Some(weight) = request.sample_weight_column.as_ref() {
-        append_unique_column(&mut inputs, weight);
     }
-    let names = projected_column_names(dtype, &ProjectionRequest::columns(inputs), request.kind)?;
+    let mut names = outputs.clone();
+    if let Some(keys) = &keys {
+        if keys != &outputs {
+            let mut present: rustc_hash::FxHashSet<&str> =
+                outputs.iter().map(String::as_str).collect();
+            for key in keys {
+                if matches!(
+                    request.deduplicate_key_projection,
+                    Some(ProjectionRequest::All)
+                ) {
+                    ColumnRef::new(key)?;
+                }
+                if present.insert(key) {
+                    names.push(key.clone());
+                }
+            }
+        }
+    } else if let Some(weight) = request.sample_weight_column.as_ref()
+        && !names.iter().any(|name| name == weight.as_str())
+    {
+        require_field(source_fields(dtype, request.kind)?, weight.as_str())?;
+        names.push(weight.as_str().to_owned());
+    }
     let mut plan = LocalVortexScanPlan::declared(names, outputs);
     plan.duplicate_keys = keys;
     Ok(plan)
@@ -564,6 +582,7 @@ pub(super) fn row_export_columns_for_output_and_residual(
 fn drop_duplicate_key_columns(
     dtype: &DType,
     request: &VortexQueryPrimitiveRequest,
+    outputs: &[String],
 ) -> Result<Vec<String>> {
     let key_projection = request.deduplicate_key_projection.as_ref().ok_or_else(|| {
         ShardLoomError::InvalidOperation(
@@ -571,7 +590,11 @@ fn drop_duplicate_key_columns(
                 .to_string(),
         )
     })?;
-    let key_columns = projected_column_names(dtype, key_projection, request.kind)?;
+    let key_columns = if key_projection == &request.projection {
+        outputs.to_vec()
+    } else {
+        projected_column_names(dtype, key_projection, request.kind)?
+    };
     if key_columns.is_empty() {
         return Err(ShardLoomError::InvalidOperation(
             "local Vortex drop_duplicates requires at least one row-key column; no fallback execution was attempted"
@@ -840,6 +863,44 @@ mod tests {
         );
         assert!(projected_column_names(&dtype, &projection(&["other"]), kind).is_err());
         assert!(projected_column_names(&DType::Utf8(REQUIRED), &projection(&[]), kind).is_err());
+    }
+
+    #[test]
+    fn hidden_projection_reuses_checked_names_and_preserves_role_order() {
+        let dtype = source();
+        let uri = DatasetUri::new("fixture.vortex").unwrap();
+        let same = VortexQueryPrimitiveRequest::drop_duplicate_rows(
+            uri.clone(),
+            ProjectionRequest::All,
+            ProjectionRequest::All,
+        );
+        let reordered = VortexQueryPrimitiveRequest::drop_duplicate_rows(
+            uri.clone(),
+            projection(&["a"]),
+            projection(&["b", "a", "c", "b"]),
+        );
+        let mut sample =
+            VortexQueryPrimitiveRequest::sample_rows(uri, projection(&["c", "b"]), None, 2, 7);
+        sample.sample_weight_column = Some(ColumnRef::new("b").unwrap());
+        for input in [Input::Relation, Input::File] {
+            #[cfg(all(unix, debug_assertions))]
+            let observation = super::super::native_relational_observation::Session::start();
+            let mut all = bind_rows(&same, &dtype, input).unwrap();
+            assert_eq!(all.take_duplicate_keys().unwrap(), all.projected_columns);
+            let mut hidden = bind_rows(&reordered, &dtype, input).unwrap();
+            assert_eq!(hidden.projected_columns, ["a", "b", "c"]);
+            assert_eq!(hidden.take_duplicate_keys().unwrap(), ["b", "a", "c", "b"]);
+            assert_eq!(hidden.take_declared_outputs().unwrap(), ["a"]);
+            let mut weighted = bind_rows(&sample, &dtype, input).unwrap();
+            assert_eq!(weighted.projected_columns, ["c", "b"]);
+            assert_eq!(weighted.take_declared_outputs().unwrap(), ["c", "b"]);
+            #[cfg(all(unix, debug_assertions))]
+            {
+                let counts = observation.finish();
+                assert_eq!(counts.projection_name_bindings, 4);
+                assert_eq!(counts.scan_field_name_lists, 1);
+            }
+        }
     }
 
     #[test]

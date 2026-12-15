@@ -257,7 +257,16 @@ fn count_distinct_range_merge_unions_overlaps_filters_and_canonical_measures() {
                     let mut serial = spec.start(context.memory())?;
                     serial.consume(&array, context, 2)?;
                     let actual = merged(&spec, &array, &[0..0, 0..4, 4..4, 4..7, 7..12], context)?;
+                    #[cfg(debug_assertions)]
+                    let observation = super::super::native_relational_observation::Session::start();
                     assert_eq!(actual, output(&serial, context)?);
+                    #[cfg(debug_assertions)]
+                    // Two aliases, filtered distinct and row count share the
+                    // result builder, even when the aliases also share state.
+                    compact_tests::assert_count_output(
+                        &observation.finish(),
+                        actual.len() as u64 * 4,
+                    );
                     let expected = if grouped {
                         [
                             (Cell::NonnegativeInteger(2), 2, 1, 3, 10.0),

@@ -17,7 +17,7 @@ use shardloom_exec::{
     live_memory::{Budgeted, LiveMemoryPool, MemoryLease},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
@@ -26,6 +26,10 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+
+mod discovery;
+mod record;
+pub use record::resolve_record_fields;
 
 /// Framing only; record syntax is validated by the supplied text adapter.
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +58,8 @@ pub struct TextReplay<'a> {
     pub source_order: Option<&'a [usize]>,
     /// Cancellation belongs to the current reader, even on a reused source.
     pub cancellation: &'a CancellationToken,
-    positions: &'a HashMap<String, Option<usize>>,
+    ordinals: &'a HashMap<String, usize>,
+    positions: &'a [ReplayField],
 }
 
 impl TextReplay<'_> {
@@ -62,13 +67,29 @@ impl TextReplay<'_> {
     /// surface unexpected names to the reader for generation validation.
     #[must_use]
     pub fn requests(&self, name: &str) -> bool {
-        self.positions.get(name).is_some_and(Option::is_some)
+        self.ordinals
+            .get(name)
+            .is_some_and(|&ordinal| self.positions[ordinal].output.is_some())
     }
 }
 
 /// Decode one validated record with the reader's binding and cancellation.
 pub type TextReplayDecoder =
     Arc<dyn Fn(&str, TextReplay<'_>) -> Result<Vec<(String, ScalarValue)>> + Send + Sync>;
+
+/// Optional adapter conversion of a winning field. Both admission and replay
+/// run this after full record parsing and duplicate resolution, before any
+/// observation, promotion or construction of output values.
+pub type TextFieldCoercion = Arc<dyn Fn(&str, ScalarValue) -> Result<ScalarValue> + Send + Sync>;
+
+/// The syntax and declared codecs for one file. A projected decoder, when
+/// supplied, still validates the complete record. Field order, duplicate
+/// resolution and generation checks always belong to the text reader.
+pub struct TextRecordAdapter {
+    pub discover: TextRecordDecoder,
+    pub replay: Option<TextReplayDecoder>,
+    pub coerce_field: Option<TextFieldCoercion>,
+}
 
 /// Existing adapter inference/coercion rules, kept outside source ownership.
 #[derive(Clone, Copy)]
@@ -118,7 +139,9 @@ pub fn read_header(
 pub struct TextSource {
     identity: Arc<SourceIdentity>,
     schema: SchemaRef,
+    ordinals: HashMap<String, usize>,
     decoder: TextReplayDecoder,
+    coerce_field: Option<TextFieldCoercion>,
     framing: TextFraming,
     skip_first: bool,
     max_rows: Option<usize>,
@@ -165,11 +188,7 @@ impl TextSource {
     /// As `admit`, with the adapter's existing type-promotion/coercion policy.
     /// # Errors
     /// Propagates schema, adapter, resource and generation errors.
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        clippy::needless_pass_by_value
-    )] // Public schema ownership matches admit; retained field types are copied into discovery.
+    #[allow(clippy::too_many_arguments)]
     pub fn admit_adapted(
         path: &Path,
         framing: TextFraming,
@@ -182,8 +201,47 @@ impl TextSource {
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Arc<Self>> {
+        Self::admit_records(
+            path,
+            framing,
+            skip_first,
+            TextRecordAdapter {
+                discover: decoder,
+                replay: None,
+                coerce_field: None,
+            },
+            declared,
+            max_rows,
+            seed_columns,
+            type_policy,
+            memory,
+            cancellation,
+        )
+    }
+
+    /// Discover and replay a text file under one field resolution policy.
+    /// # Errors
+    /// Propagates syntax, conversion, schema, resource and generation errors.
+    #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)] // Matches admit's schema ownership.
+    pub fn admit_records(
+        path: &Path,
+        framing: TextFraming,
+        skip_first: bool,
+        adapter: TextRecordAdapter,
+        declared: Option<SchemaRef>,
+        max_rows: Option<usize>,
+        seed_columns: &[String],
+        type_policy: Option<TextTypePolicy>,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<Self>> {
+        let TextRecordAdapter {
+            discover,
+            replay,
+            coerce_field,
+        } = adapter;
         cancellation.check()?;
-        let mut metadata = memory.reserve(8192)?;
+        let metadata = memory.reserve(8192)?;
         let identity = Arc::new(SourceIdentity::capture(path)?);
         let metrics = Arc::new(TextReadMetrics::default());
         let mut reader = Frames::new(
@@ -194,29 +252,7 @@ impl TextSource {
             cancellation,
             Arc::clone(&metrics),
         )?;
-        let mut inferred = BTreeMap::<String, usize>::new();
-        let mut fields = Vec::<ObservedField>::new();
-        for name in seed_columns {
-            metadata.resize(
-                metadata
-                    .bytes()
-                    .checked_add(record_charge(name.len(), 16)? + 1024)
-                    .ok_or_else(|| failed("text schema capacity overflow"))?,
-            )?;
-            if inferred.insert(name.clone(), fields.len()).is_some() {
-                return Err(failed("text source has duplicate column names"));
-            }
-            let dtype = declared
-                .as_ref()
-                .and_then(|schema| schema.fields().iter().find(|field| field.name() == name))
-                .map(|field| field.data_type().clone());
-            fields.push(ObservedField {
-                name: name.clone(),
-                dtype,
-                present: 0,
-                null: false,
-            });
-        }
+        let mut discovery = discovery::Discovery::new(declared.as_deref(), seed_columns, metadata)?;
         let mut rows = 0_usize;
         let mut largest_record_bytes = 0;
         let mut profile_builder =
@@ -226,97 +262,28 @@ impl TextSource {
             largest_record_bytes = largest_record_bytes.max(record.value().len());
             let _scratch = memory.reserve(record_charge(record.value().len(), 32)?)?;
             let raw = std::str::from_utf8(record.value()).map_err(failed)?;
-            let decoded = resolve_record_fields(decoder(raw)?);
+            let decoded = discovery.resolve(discover(raw)?, coerce_field.as_ref(), rows)?;
             profile_builder.observe_named_row(&decoded);
             rows = rows
                 .checked_add(1)
                 .ok_or_else(|| failed("text row count overflow"))?;
             enforce_rows(rows, max_rows)?;
-            // Resolve duplicate fields before observing types, preserving the
-            // previous adapter's last-value-wins semantics and first-name order.
-            for (name, value) in &decoded {
-                let name = name.as_str();
-                let index = if let Some(&index) = inferred.get(name) {
-                    index
-                } else {
-                    metadata.resize(
-                        metadata
-                            .bytes()
-                            .checked_add(record_charge(name.len(), 16)? + 1024)
-                            .ok_or_else(|| failed("text schema capacity overflow"))?,
-                    )?;
-                    super::validate_flat_columns(&[name.to_owned()], "text source")?;
-                    let index = fields.len();
-                    fields.push(ObservedField {
-                        name: name.to_owned(),
-                        dtype: None,
-                        present: 0,
-                        null: false,
-                    });
-                    inferred.insert(name.to_owned(), index);
-                    index
-                };
-                let field = &mut fields[index];
-                field.present += 1;
-                if matches!(value, ScalarValue::Null) {
-                    field.null = true;
-                } else {
-                    let dtype = declared
-                        .as_ref()
-                        .and_then(|schema| {
-                            schema.fields().iter().find(|field| field.name() == name)
-                        })
-                        .map_or_else(
-                            || super::primitive_arrow_dtype(name, value, "text source"),
-                            |field| Ok(field.data_type().clone()),
-                        )?;
-                    field.dtype = Some(match field.dtype.as_ref() {
-                        Some(previous) if previous != &dtype => {
-                            if let Some(policy) = type_policy {
-                                (policy.merge)(previous, &dtype)?
-                            } else {
-                                return Err(failed(format!(
-                                    "column '{name}' changes type during schema discovery"
-                                )));
-                            }
-                        }
-                        _ => dtype,
-                    });
-                }
-            }
+            discovery.observe(&decoded, type_policy)?;
         }
-        if fields.is_empty() || (rows == 0 && seed_columns.is_empty()) {
-            return Err(failed(
-                "text source must include at least one object row and field",
-            ));
-        }
-        if let Some(declared) = &declared {
-            for hint in declared.fields() {
-                let index = inferred.get(hint.name()).ok_or_else(|| {
-                    failed(format!("declared column '{}' is absent", hint.name()))
-                })?;
-                fields[*index].dtype = Some(hint.data_type().clone());
-            }
-        }
-        let schema = Arc::new(Schema::new(
-            fields
-                .into_iter()
-                .map(|field| {
-                    Field::new(
-                        field.name,
-                        field.dtype.unwrap_or(DataType::Utf8),
-                        rows == 0 || field.null || field.present != rows,
-                    )
-                })
-                .collect::<Vec<_>>(),
-        ));
+        let discovery::Discovered {
+            schema,
+            ordinals,
+            metadata,
+        } = discovery.finish(rows)?;
         let first_batch_profile = (rows > 0).then(|| profile_builder.finish(schema.as_ref()));
         identity.validate()?;
         cancellation.check()?;
         Ok(Arc::new(Self {
             identity,
             schema,
-            decoder: Arc::new(move |raw, _| decoder(raw)),
+            ordinals,
+            decoder: replay.unwrap_or_else(|| Arc::new(move |raw, _| discover(raw))),
+            coerce_field,
             framing,
             skip_first,
             max_rows,
@@ -441,31 +408,10 @@ impl TextSource {
     }
 }
 
-struct ObservedField {
-    name: String,
-    dtype: Option<DataType>,
-    present: usize,
-    null: bool,
-}
-
-/// Resolve a completely parsed record before schema observation or coercion.
-/// Later duplicate values replace earlier values while first-name order stays
-/// stable. Parsing/validation of discarded syntax remains the decoder's duty.
-#[must_use]
-pub fn resolve_record_fields(mut fields: Vec<(String, ScalarValue)>) -> Vec<(String, ScalarValue)> {
-    let mut index = 0;
-    while index < fields.len() {
-        if let Some(previous) = fields[..index]
-            .iter()
-            .position(|(name, _)| name == &fields[index].0)
-        {
-            let (_, value) = fields.remove(index);
-            fields[previous].1 = value;
-        } else {
-            index += 1;
-        }
-    }
-    fields
+#[derive(Default)]
+struct ReplayField {
+    output: Option<usize>,
+    occurrence: record::Occurrence,
 }
 
 pub struct TextReader {
@@ -474,7 +420,8 @@ pub struct TextReader {
     projection: Vec<usize>,
     source_order: Option<Budgeted<Vec<usize>>>,
     names: Vec<String>,
-    positions: HashMap<String, Option<usize>>,
+    positions: Vec<ReplayField>,
+    _binding: MemoryLease,
     frames: Frames,
     batch_rows: usize,
     sizing: AdaptiveWorkSizer,
@@ -499,24 +446,38 @@ impl TextReader {
         let mut cost = super::work_sizing::schema_cost(&schema, 8192 + 4096, 2)?;
         cost.bytes_per_unit = cost.bytes_per_unit.max(builder_row_bytes(&schema)?);
         let record_workspace = record_charge(source.largest_record_bytes, 34)?;
+        // Discovery owns the name index. Concurrent readers need only their
+        // ordinal slots and current record state. Grant those separately from
+        // the batches, which can outlive this reader.
+        let width = source.schema.fields().len();
+        let slots_bytes = (width as u64)
+            .checked_mul(std::mem::size_of::<ReplayField>() as u64)
+            .ok_or_else(|| failed("text reader capacity overflow"))?;
+        let binding_bytes = schema
+            .fields()
+            .iter()
+            .try_fold(slots_bytes, |total, field| {
+                total
+                    .checked_add(
+                        (std::mem::size_of::<String>() + std::mem::size_of::<usize>()) as u64,
+                    )
+                    .and_then(|sum| sum.checked_add(field.name().len() as u64))
+                    .ok_or_else(|| failed("text reader capacity overflow"))
+            })?;
+        let binding = source.metadata.pool().reserve(binding_bytes)?;
         let names = schema
             .fields()
             .iter()
             .map(|f| f.name().clone())
             .collect::<Vec<_>>();
-        // A missing key is an unknown field. A known name without a slot is
-        // a validated, unrequested field. One map supports both decisions.
-        let mut positions = source
-            .schema
-            .fields()
-            .iter()
-            .map(|field| (field.name().clone(), None))
-            .collect::<HashMap<_, _>>();
-        for (slot, name) in names.iter().enumerate() {
-            *positions
-                .get_mut(name)
-                .ok_or_else(|| failed("text projection introduced an undiscovered field"))? =
-                Some(slot);
+        let mut positions = Vec::new();
+        positions.try_reserve_exact(width).map_err(failed)?;
+        positions.resize_with(width, ReplayField::default);
+        for (slot, &ordinal) in projection.iter().enumerate() {
+            positions
+                .get_mut(ordinal)
+                .ok_or_else(|| failed("text projection introduced an undiscovered field"))?
+                .output = Some(slot);
         }
         let source_order = if matches!(source.framing, TextFraming::Csv) && !projection.is_sorted()
         {
@@ -537,6 +498,7 @@ impl TextReader {
             source_order,
             names,
             positions,
+            _binding: binding,
             frames,
             batch_rows: batch_rows.clamp(1, 8192),
             sizing: AdaptiveWorkSizer::default(),
@@ -620,7 +582,7 @@ impl TextReader {
         Ok((selected, capacity, initial))
     }
 
-    fn decode_row(&self, record: &[u8]) -> Result<Vec<ScalarValue>> {
+    fn decode_row(&mut self, record: &[u8]) -> Result<Vec<ScalarValue>> {
         let raw = std::str::from_utf8(record).map_err(failed)?;
         let replay = TextReplay {
             source_schema: self.source.schema.as_ref(),
@@ -630,15 +592,20 @@ impl TextReader {
                 .as_ref()
                 .map(|order| order.value().as_slice()),
             cancellation: &self.frames.cancellation,
+            ordinals: &self.source.ordinals,
             positions: &self.positions,
         };
-        let decoded = resolve_record_fields((self.source.decoder)(raw, replay)?);
+        let fields = (self.source.decoder)(raw, replay)?;
+        let decoded = record::decode(fields, self.source.coerce_field.as_ref(), |name, next| {
+            let &ordinal = self.source.ordinals.get(name)?;
+            Some(self.positions[ordinal].occurrence.position(self.rows, next))
+        })?;
         let mut values = vec![ScalarValue::Null; self.names.len()];
         for (name, value) in decoded {
-            let Some(&position) = self.positions.get(&name) else {
+            let Some(&ordinal) = self.source.ordinals.get(&name) else {
                 return Err(failed("text replay introduced an undiscovered field"));
             };
-            if let Some(index) = position {
+            if let Some(index) = self.positions[ordinal].output {
                 values[index] = if let Some(policy) = self.source.type_policy {
                     (policy.coerce)(value, self.schema.field(index).data_type(), &name)?
                 } else {

@@ -62,7 +62,7 @@ pub(crate) fn names_bytes<'a>(count: usize, name_at: impl Fn(usize) -> &'a str) 
 }
 
 // Call only while the corresponding names_bytes reservation is held.
-fn unique_names<'a>(count: usize, name_at: impl Fn(usize) -> &'a str) -> Result<()> {
+pub(crate) fn unique_names<'a>(count: usize, name_at: impl Fn(usize) -> &'a str) -> Result<()> {
     let mut names = std::collections::BTreeSet::new();
     for index in 0..count {
         if !names.insert(name_at(index)) {

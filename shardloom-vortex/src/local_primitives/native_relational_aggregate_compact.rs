@@ -53,7 +53,42 @@ pub(super) struct Table {
     groups: usize,
 }
 
+/// One bound U64 column in the completed group directory. The directory
+/// retains its lease while the result takes independent storage.
+pub(super) struct CountColumn<'a> {
+    pages: &'a DensePages<u64>,
+    stride: usize,
+    offset: usize,
+}
+
+impl CountColumn<'_> {
+    pub(super) fn copy_into(&self, first: usize, output: &mut [u64]) {
+        if self.stride == 1 {
+            self.pages.copy_into(first, output);
+        } else {
+            for (row, value) in output.iter_mut().enumerate() {
+                *value = self.pages[(first + row) * self.stride + self.offset];
+            }
+        }
+    }
+}
+
 impl Table {
+    /// Bind one completed count slot once for the entire output batch.
+    pub(super) fn count_column(&self, index: usize) -> Result<CountColumn<'_>> {
+        if let Some(table) = &self.typed {
+            return table.count_column(index);
+        }
+        let Slot::Count(offset) = self.slots.values[index] else {
+            return Err(failed("aggregate count requires a count slot"));
+        };
+        Ok(CountColumn {
+            pages: &self.counts,
+            stride: self.count_width,
+            offset,
+        })
+    }
+
     pub(super) fn add_count_weights(
         &mut self,
         ordinals: &[usize],

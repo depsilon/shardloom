@@ -12,6 +12,12 @@ fn contiguous_binding_borrows_only_a_complete_single_page_without_new_credit() {
         }
         let before = memory.snapshot().reserved_bytes;
         let pressure = memory.reserve((1 << 20) - before).unwrap();
+        let mut last = [u64::MAX; 3];
+        let n = len.min(last.len());
+        values.copy_into(len - n, &mut last[..n]);
+        for (i, value) in last[..n].iter().enumerate() {
+            assert_eq!(*value, (len - n + i) as u64);
+        }
         let pointer = values.pages.first().map(|page| page.values.as_ptr());
         if let Some(slice) = values.single_page_mut() {
             assert!(len <= PAGE_ITEMS);
@@ -55,6 +61,11 @@ fn dense_ordinals_survive_first_page_growth_and_multiple_pages() {
         values.iter().copied().collect::<Vec<_>>(),
         (7..(PAGE_ITEMS * 3 + 24) as u64).collect::<Vec<_>>()
     );
+    let mut output = [0u64; PAGE_ITEMS + 15];
+    values.copy_into(PAGE_ITEMS - 3, &mut output);
+    for (row, value) in output.iter().enumerate() {
+        assert_eq!(*value, (PAGE_ITEMS + 4 + row) as u64);
+    }
     let charged = values.metadata.bytes()
         + values
             .pages

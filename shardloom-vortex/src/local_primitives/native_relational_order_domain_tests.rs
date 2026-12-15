@@ -146,6 +146,15 @@ fn ordered_input_flat_domain_proof_keeps_width_kind_decimal_and_temporal_metadat
         .map(|(kind, array)| (*kind, key(array, &memory, FloatPolicy::Strict)))
         .collect::<Vec<_>>();
     for (a, left) in &keys {
+        // An exact mask proof must imply that no observed row can be NULL.
+        for row in 0..left.len() {
+            if left.validated_storage() {
+                left.validate_at(row).unwrap();
+            }
+            if left.all_present() {
+                assert!(!left.is_null(row).unwrap(), "{a}");
+            }
+        }
         for (b, right) in &keys {
             assert_eq!(
                 left.same_flat_order_domain(right),
@@ -168,11 +177,85 @@ fn ordered_input_flat_domain_proof_keeps_width_kind_decimal_and_temporal_metadat
 }
 
 #[test]
+fn ordered_input_bound_checks_keep_masks_extents_and_error_order_independent() {
+    use super::super::native_relational_batch::Batch;
+    use crate::relational_query::VortexRelationalOrderKey;
+    use shardloom_core::ColumnRef;
+
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let cancel = CancellationToken::default();
+    session
+        .with_native_execution_context(&cancel, |context| {
+            let make = |values: [Option<i64>; 2], days: [i64; 2]| {
+                let column = ExtensionArray::new(
+                    Date::new(TimeUnit::Milliseconds, Nullability::NonNullable).erased(),
+                    PrimitiveArray::from_iter(days).into_array(),
+                )
+                .into_array();
+                Batch::with_names(
+                    StructArray::new(
+                        FieldNames::from(["id", "day"]),
+                        vec![
+                            PrimitiveArray::from_option_iter(values).into_array(),
+                            column,
+                        ],
+                        2,
+                        Validity::NonNullable,
+                    )
+                    .into_array(),
+                    ["id", "day"],
+                    context,
+                )
+            };
+            let order = ["id", "day"].map(|name| VortexRelationalOrderKey {
+                column: ColumnRef::new(name).unwrap(),
+                descending: false,
+                nulls: None,
+            });
+            let first = make([None, Some(7)], [0, 1])?;
+            assert!(first.key(0)?.validated_storage());
+            assert!(!first.key_always_present(0));
+            assert!(!first.key(1)?.validated_storage());
+            assert!(first.key_always_present(1));
+            assert!(!first.key_always_present(2));
+            first.key_checks(1).all(context)?;
+            assert!(first.key_checks(1).selected(2).is_err());
+            assert!(first.key_checks(3).all(context).is_err());
+            let err = first.sort_checks(&order).all(context).unwrap_err();
+            assert!(
+                err.to_string().contains("ORDER BY requires explicit NULLS"),
+                "{err}"
+            );
+            // A selector can omit the row with the NULL. Its participating row
+            // still owes validation of the unaligned date.
+            let err = first
+                .aggregate_checks(&order, false)
+                .selected(1)
+                .unwrap_err();
+            assert!(err.to_string().contains("date64"), "{err}");
+            let same = make([None, Some(7)], [1, 0])?;
+            let err = same.sort_checks(&order).all(context).unwrap_err();
+            assert!(err.to_string().contains("date64"), "{err}");
+            same.aggregate_checks(&order, false).selected(1)?;
+            // An argument selector has a preceding value key. Its ORDER BY
+            // policy belongs to the following key, never the argument.
+            first.aggregate_checks(&order[1..], true).selected(0)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn ordered_input_domain_proof_does_not_replace_strict_float_validation() {
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let array = PrimitiveArray::from_iter([0.0f64, -0.0, f64::NAN, f64::INFINITY]).into_array();
     let strict = key(&array, &memory, FloatPolicy::Strict);
     let extended = key(&array, &memory, FloatPolicy::Extended);
+    assert!(!strict.validated_storage());
+    assert!(!extended.validated_storage());
+    assert!(strict.all_present());
     assert!(strict.same_flat_order_domain(&strict));
     assert!(extended.same_flat_order_domain(&extended));
     assert!(!strict.same_flat_order_domain(&extended));
@@ -217,7 +300,7 @@ fn ordered_input_table_proof_declines_missing_and_changed_late_domains_without_a
                     ["key"],
                     context,
                 )?;
-                batch.validate_keys(0)?;
+                batch.key_checks(1).all(context)?;
                 table.push(batch)?;
             }
             let before = memory.snapshot().reserved_bytes;
@@ -230,7 +313,7 @@ fn ordered_input_table_proof_declines_missing_and_changed_late_domains_without_a
                 ["key"],
                 context,
             )?;
-            later.validate_keys(0)?;
+            later.key_checks(1).all(context)?;
             table.push(later)?;
             assert!(!table.has_uniform_order_domain(1, context)?);
             cancel.cancel();

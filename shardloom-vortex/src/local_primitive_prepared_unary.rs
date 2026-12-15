@@ -463,45 +463,24 @@ fn prepare_canonical_file(
         open_source,
         failed,
     )?;
-    let plan = super::row_export_scan_plan(request, source.dtype())?;
-    if optional
-        && !schema::retained_source_admitted(
-            request,
-            source.dtype(),
-            &plan,
-            (session.memory(), cancellation).into(),
-        )?
-    {
+    let scope = (session.memory(), cancellation).into();
+    let Some((bound, mut plan)) = BoundUnary::bind(
+        request,
+        source.dtype(),
+        super::scan_plan::Input::File,
+        scope,
+        metadata,
+        optional,
+    )?
+    else {
         cancellation.check()?;
         return Ok(None);
-    }
-    let prepared = bind_unary(
-        request,
-        policy,
-        physical_policy,
-        source,
-        plan,
-        metadata,
-        (session.memory(), cancellation).into(),
-    )?;
-    cancellation.check()?;
-    Ok(Some(prepared))
-}
-
-fn bind_unary(
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
-    source: PreparedVortexSource,
-    mut plan: LocalVortexScanPlan,
-    metadata: MemoryLease,
-    scope: crate::native_payload_schema::Scope<'_>,
-) -> Result<PreparedVortexUnary> {
-    let bound = BoundUnary::bind(request, source.dtype(), &mut plan, scope, metadata)?;
+    };
     let expressions = super::scan_plan::BoundScanExpressions::bind(source.dtype(), &plan, scope)?;
     plan.projection = None;
     let session = source.retained_session();
-    Ok(PreparedVortexUnary {
+    cancellation.check()?;
+    Ok(Some(PreparedVortexUnary {
         policy,
         physical_policy,
         source,
@@ -509,7 +488,7 @@ fn bind_unary(
         plan,
         expressions,
         bound,
-    })
+    }))
 }
 
 /// Bind the existing unary operator against a source retained by its caller.
@@ -593,14 +572,16 @@ impl BoundUnary {
         let memory = scope.memory();
         canonical(request, false)?;
         let metadata = memory.reserve(memory::request_bytes(request)?)?;
-        let mut plan =
-            super::scan_plan::bind_rows(request, dtype, super::scan_plan::Input::Relation)?;
-        if !schema::retained_source_admitted(request, dtype, &plan, scope)? {
-            return Err(failed(
-                "composed unary state does not admit its selected input types",
-            ));
-        }
-        Self::bind(request, dtype, &mut plan, scope, metadata)
+        Self::bind(
+            request,
+            dtype,
+            super::scan_plan::Input::Relation,
+            scope,
+            metadata,
+            true,
+        )?
+        .map(|(bound, _)| bound)
+        .ok_or_else(|| failed("composed unary state does not admit its selected input types"))
     }
 
     pub(super) fn synthesizes_variant(&self) -> bool {
@@ -774,13 +755,19 @@ impl BoundUnary {
         Ok((usage, before_limit))
     }
 
+    /// File and relation inputs share one grant, projection and type check.
+    /// Optional preparation may decline a representation. A refused reservation
+    /// or a cancelled operation must always reach the caller as an error.
     fn bind(
         request: &VortexQueryPrimitiveRequest,
         dtype: &DType,
-        plan: &mut LocalVortexScanPlan,
+        input: super::scan_plan::Input,
         scope: crate::native_payload_schema::Scope<'_>,
         mut metadata: MemoryLease,
-    ) -> Result<Self> {
+        check_support: bool,
+    ) -> Result<Option<(Self, LocalVortexScanPlan)>> {
+        scope.check_cancelled()?;
+        // Credit the schema before expanding the projection or its hidden fields.
         let width = dtype
             .as_struct_fields_opt()
             .map_or(1, |fields| fields.names().len());
@@ -796,6 +783,16 @@ impl BoundUnary {
                 .and_then(|bytes| bytes.checked_add(sample_preparation::POINTER_BYTES))
                 .ok_or_else(|| failed("metadata size overflow"))?,
         )?;
+        let mut plan = super::scan_plan::bind_rows(request, dtype, input)?;
+        if plan.projected_columns.is_empty() {
+            plan.projected_columns = super::local_field_names(dtype, request.kind)?;
+        }
+        if let Some(predicate) = &request.predicate {
+            schema::predicate_types(predicate, dtype)?;
+        }
+        if check_support && !schema::retained_source_admitted(request, dtype, &plan, scope)? {
+            return Ok(None);
+        }
         let mut request = request.clone();
         let schema::Binding {
             columns,
@@ -808,7 +805,7 @@ impl BoundUnary {
             melt,
             explode,
             pivot,
-        } = schema::bind(&mut request, dtype, plan, scope)?;
+        } = schema::bind(&mut request, dtype, &mut plan, scope)?;
         // Validate declared types even for reports and empty sources.
         drop(super::completed_result::CompletedRows::new_native(
             fields.clone(),
@@ -831,7 +828,7 @@ impl BoundUnary {
             .as_ref()
             .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &columns))
             .transpose()?;
-        Ok(Self {
+        let bound = Self {
             request,
             columns,
             output_columns,
@@ -846,7 +843,8 @@ impl BoundUnary {
             pivot,
             sampling_preparation: None,
             _metadata: metadata,
-        })
+        };
+        Ok(Some((bound, plan)))
     }
 }
 

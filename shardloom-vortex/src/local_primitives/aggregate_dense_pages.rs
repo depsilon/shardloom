@@ -96,6 +96,21 @@ impl<T: Copy> DensePages<T> {
         self.len += 1;
     }
 
+    /// Copy a known resident interval directly into the admitted output.
+    /// Dense ordinals have the same layout as the Index implementation,
+    /// including the short first page during growth.
+    pub(super) fn copy_into(&self, mut first: usize, mut output: &mut [T]) {
+        while !output.is_empty() {
+            let offset = first % PAGE_ITEMS;
+            let count = output.len().min(PAGE_ITEMS - offset);
+            let page = &self.pages[first / PAGE_ITEMS].values;
+            let (part, rest) = output.split_at_mut(count);
+            part.copy_from_slice(&page[offset..offset + count]);
+            output = rest;
+            first += count;
+        }
+    }
+
     pub(super) fn len(&self) -> usize {
         self.len
     }

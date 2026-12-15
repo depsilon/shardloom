@@ -1,8 +1,7 @@
 //! As-of lookup over the existing bounded native ordering and lookup owners.
 
 use super::{
-    Batch, NativeExecutionContext, Pairs, Result, Search, Spec, candidate, compare, options,
-    select, validate,
+    Batch, NativeExecutionContext, Pairs, Result, Search, Spec, candidate, compare, options, select,
 };
 use crate::{
     local_primitives::{
@@ -91,7 +90,7 @@ pub(in crate::local_primitives) fn run(
     left_input(&mut |array| {
         add(&mut report.probe_rows, array.len() as u64)?;
         let left = Batch::for_ordering(array, &spec.left_keys, context)?;
-        validate(&left, context)?;
+        left.key_checks(spec.left_keys.len()).all(context)?;
         let mut flush = |pairs: &mut Pairs, lookup: &mut Lookup<'_, '_>| {
             // Bind on the first right field only, preserving left-side error
             // order and skipping all work for a probe-only projection.

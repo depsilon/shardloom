@@ -180,6 +180,18 @@ fn input_matches(measure: &Measure, dtype: &DType) -> bool {
 }
 
 impl Table {
+    pub(super) fn count_column(&self, index: usize) -> Result<super::CountColumn<'_>> {
+        let slot = self.slots[index];
+        if !matches!(slot.kind, Kind::Count) {
+            return Err(failed("typed aggregate count requires a count slot"));
+        }
+        Ok(super::CountColumn {
+            pages: &self.counts,
+            stride: self.widths[Kind::Count as usize],
+            offset: slot.index,
+        })
+    }
+
     pub(super) fn add_count_weights(
         &mut self,
         ordinals: &[usize],

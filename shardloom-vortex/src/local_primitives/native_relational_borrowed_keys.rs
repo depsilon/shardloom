@@ -10,7 +10,10 @@ use super::{
     KeyColumn, NativeNumericOwner, VariableColumn, VariableDomain, VariableHashing, failed,
     vortex_error,
 };
-use crate::{local_primitives::result_batch::Value, resident_session::NativeExecutionContext};
+use crate::{
+    local_primitives::{native_payload::resident_validity, result_batch::Value},
+    resident_session::NativeExecutionContext,
+};
 use shardloom_core::Result;
 use std::borrow::Cow;
 use std::ops::Range;
@@ -25,15 +28,7 @@ use vortex::array::{
         varbinview::VarBinViewArrayExt as _,
     },
     dtype::{DType, PType},
-    validity::Validity,
 };
-
-pub(super) fn resident_validity(validity: &Validity) -> bool {
-    match validity {
-        Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => true,
-        Validity::Array(array) => array.is_host() && array.is::<Bool>(),
-    }
-}
 
 /// Native memory scans retain metadata with single-chunk wrappers and bounded
 /// slices. Resolve those coordinates without invoking an unknown provider.
@@ -211,26 +206,6 @@ impl KeyColumn {
             _ => return Ok(None),
         };
         Ok(Some(column))
-    }
-
-    /// No selected value can fail observation after proving row bounds.
-    /// A code, raw offset, float or nested child still needs its ordered
-    /// check. A logical UTF-8 declaration alone is insufficient.
-    pub(in crate::local_primitives) fn validated_storage(&self) -> bool {
-        match self {
-            Self::Null(_) => true,
-            Self::Boolean { values, valid } => values.len() == valid.len(),
-            Self::Numeric(values) => values.is_integer(),
-            Self::Variable(column) if column.codes.is_none() => {
-                column.values.views().is_some_and(|values| {
-                    values.len() == column.rows
-                        && column.valid.len() == column.rows
-                        && values.as_ref().is_host()
-                        && (column.binary || values.has_validated_utf8())
-                })
-            }
-            _ => false,
-        }
     }
 
     /// Only observed, first-occurrence group payloads are copied. Variable

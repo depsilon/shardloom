@@ -32,7 +32,8 @@ pub(crate) struct Coverage {
     path: PathBuf,
     generation: FileGeneration,
     pub(crate) region: Region,
-    pub(crate) fields: Vec<usize>,
+    /// Strictly increasing source ordinals in detached batch order.
+    fields: Vec<usize>,
     pub(crate) fragments: Vec<Fragment>,
     filled: u64,
     bytes: u64,
@@ -123,9 +124,9 @@ pub(crate) struct Ticket {
 pub(crate) struct Hit {
     pub(crate) coverage: Arc<Coverage>,
     pub(crate) field: usize,
-    /// Charge the shared schema of each intersecting fragment on its first
-    /// demanded field. The entry may serve nonadjacent output positions.
-    pub(crate) first_for_entry: bool,
+    /// First hit counts every requested field supplied by this record.
+    /// Other hits carry zero. Visit the record's fragments once per batch.
+    pub(crate) charged_fields: u64,
 }
 
 pub(crate) struct Acquisition {
@@ -148,6 +149,13 @@ impl Store {
         }
     }
 
+    fn metadata_limit(&self, bytes: u64) -> Option<u64> {
+        let grant = self.memory.snapshot();
+        let limit = (grant.limit_bytes / 16).min(MAX_BYTES);
+        (bytes <= limit && bytes <= grant.limit_bytes.saturating_sub(grant.reserved_bytes) / 16)
+            .then_some(limit)
+    }
+
     /// Caller validates the current held generation before and after use.
     /// Contention/admission refusal declines optional reuse before any decoding.
     pub(crate) fn acquire(
@@ -157,13 +165,12 @@ impl Store {
         fields: &[usize],
         operation: u64,
     ) -> Option<Acquisition> {
-        if fields.is_empty() || fields.len() > 128 || region.rows == 0 {
+        if fields.is_empty() || region.rows == 0 {
             return None;
         }
         let bytes = 4096_u64.checked_add((fields.len() as u64).checked_mul(128)?)?;
+        let limit = self.metadata_limit(bytes)?;
         let credit = self.memory.try_reserve(bytes).ok()??;
-        let grant = self.memory.snapshot();
-        let limit = (grant.limit_bytes / 16).min(MAX_BYTES);
         let mut state = self.state.try_lock().ok()?;
         if state.disabled {
             return None;
@@ -174,6 +181,17 @@ impl Store {
         if state.bytes() > limit {
             state.clear();
         }
+        // Pin eligible, completed batches in FIFO order. The store lock covers
+        // only the bounded record inventory, never work proportional to width.
+        let mut candidates = [const { None }; MAX_RECORDS];
+        for (slot, entry) in candidates.iter_mut().zip(&state.entries) {
+            if entry.completed && entry.operation != operation && entry.data.matches(source, region)
+            {
+                *slot = Some(Arc::clone(&entry.data));
+            }
+        }
+        drop(state);
+
         let mut hits = Vec::new();
         let mut missing = Vec::new();
         hits.try_reserve_exact(fields.len()).ok()?;
@@ -181,26 +199,33 @@ impl Store {
         if hits.capacity() > fields.len() || missing.capacity() > fields.len() {
             return None;
         }
-        // The bounded entry positions are stable while we hold the store lock.
-        let mut seen = [false; MAX_RECORDS];
-        for &field in fields {
-            let hit = state.entries.iter().enumerate().find_map(|(index, entry)| {
-                (entry.completed
-                    && entry.operation != operation
-                    && entry.data.matches(source, region))
-                .then(|| entry.data.fields.iter().position(|&index| index == field))
-                .flatten()
-                .map(|field| Hit {
-                    coverage: Arc::clone(&entry.data),
-                    field,
-                    first_for_entry: !std::mem::replace(&mut seen[index], true),
-                })
-            });
-            if hit.is_none() {
-                missing.push(field);
+        hits.resize_with(fields.len(), || None);
+        let mut remaining = fields.len();
+        for entry in candidates.into_iter().flatten() {
+            let mut first_hit: Option<&mut Hit> = None;
+            for (hit, field) in hits.iter_mut().zip(fields) {
+                if hit.is_none()
+                    && let Ok(index) = entry.fields.binary_search(field)
+                {
+                    let found = hit.insert(Hit {
+                        coverage: Arc::clone(&entry),
+                        field: index,
+                        charged_fields: 0,
+                    });
+                    first_hit.get_or_insert(found).charged_fields += 1;
+                    remaining -= 1;
+                }
             }
-            hits.push(hit);
+            if remaining == 0 {
+                break;
+            }
         }
+        missing.extend(
+            fields
+                .iter()
+                .zip(&hits)
+                .filter_map(|(&field, hit)| hit.is_none().then_some(field)),
+        );
         Some(Acquisition {
             hits,
             missing,
@@ -215,7 +240,7 @@ impl Store {
         fields: &[usize],
         operation: u64,
     ) -> Option<Ticket> {
-        if fields.is_empty() || fields.len() > 128 || region.rows == 0 {
+        if fields.is_empty() || region.rows == 0 || !fields.is_sorted_by(|a, b| a < b) {
             return None;
         }
         let path_bytes = source.path().as_os_str().len();
@@ -223,13 +248,25 @@ impl Store {
             .checked_add((MAX_FRAGMENTS * size_of::<Fragment>()) as u64)?
             .checked_add(std::mem::size_of_val(fields) as u64)?
             .checked_add(path_bytes as u64)?;
-        let grant = self.memory.snapshot();
-        let limit = (grant.limit_bytes / 16).min(MAX_BYTES);
-        if bytes > limit || bytes > grant.limit_bytes.saturating_sub(grant.reserved_bytes) / 16 {
+        let limit = self.metadata_limit(bytes)?;
+        let metadata = self.memory.try_reserve(bytes).ok()??;
+        let mut path = PathBuf::new();
+        path.try_reserve_exact(path_bytes).ok()?;
+        path.push(source.path());
+        let mut owned_fields = Vec::new();
+        owned_fields.try_reserve_exact(fields.len()).ok()?;
+        owned_fields.extend_from_slice(fields);
+        let mut fragments = Vec::new();
+        fragments.try_reserve_exact(MAX_FRAGMENTS).ok()?;
+        if path.capacity() > path_bytes
+            || owned_fields.capacity() > fields.len()
+            || fragments.capacity() > MAX_FRAGMENTS
+        {
             return None;
         }
+
         let mut state = self.state.try_lock().ok()?;
-        if state.disabled || !state.make_room(bytes, limit, None) {
+        if state.disabled {
             return None;
         }
         if state.metadata.is_none() {
@@ -246,21 +283,6 @@ impl Store {
             state.metadata = Some(credit);
         }
         if !state.make_room(bytes, limit, None) {
-            return None;
-        }
-        let metadata = self.memory.try_reserve(bytes).ok()??;
-        let mut path = PathBuf::new();
-        path.try_reserve_exact(path_bytes).ok()?;
-        path.push(source.path());
-        let mut owned_fields = Vec::new();
-        owned_fields.try_reserve_exact(fields.len()).ok()?;
-        owned_fields.extend_from_slice(fields);
-        let mut fragments = Vec::new();
-        fragments.try_reserve_exact(MAX_FRAGMENTS).ok()?;
-        if path.capacity() > path_bytes
-            || owned_fields.capacity() > fields.len()
-            || fragments.capacity() > MAX_FRAGMENTS
-        {
             return None;
         }
         let id = state.next_id.checked_add(1)?;
@@ -289,31 +311,36 @@ impl Store {
         })
     }
 
-    pub(crate) fn append(&self, ticket: Ticket, first_row: u64, batch: DetachedColumnarBatch) {
+    pub(crate) fn append(
+        &self,
+        ticket: Ticket,
+        first_row: u64,
+        batch: DetachedColumnarBatch,
+    ) -> bool {
         let limit = (self.memory.snapshot().limit_bytes / 16).min(MAX_BYTES);
         let Ok(mut state) = self.state.try_lock() else {
-            return;
+            return false;
         };
         if state.disabled || state.epoch != ticket.epoch {
-            return;
+            return false;
         }
         if !state.entries.iter().any(|entry| {
             entry.id == ticket.id && entry.operation == ticket.operation && !entry.completed
         }) {
-            return;
+            return false;
         }
         let bytes = batch.retained_bytes();
         if !state.make_room(bytes, limit, Some(ticket.id)) {
             state.remove(ticket.id);
-            return;
+            return false;
         }
         let Some(entry) = state.entries.iter_mut().find(|entry| {
             entry.id == ticket.id && entry.operation == ticket.operation && !entry.completed
         }) else {
-            return;
+            return false;
         };
         let Some(data) = Arc::get_mut(&mut entry.data) else {
-            return;
+            return false;
         };
         let rows = batch.rows() as u64;
         let end = data.filled.checked_add(rows);
@@ -330,11 +357,12 @@ impl Store {
             || data.bytes.checked_add(bytes).is_none()
         {
             state.remove(ticket.id);
-            return;
+            return false;
         }
         data.filled = end.expect("checked region extent");
         data.bytes += bytes;
         data.fragments.push(Fragment { first_row, batch });
+        true
     }
 
     /// Decoder EOF/extent and current source generation must already be checked.

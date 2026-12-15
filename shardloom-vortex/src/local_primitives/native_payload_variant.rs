@@ -176,8 +176,7 @@ pub(super) fn enter<'a, const RETAIN: bool>(
                     None
                 } else {
                     Some(
-                        code.as_primitive()
-                            .as_::<usize>()
+                        crate::local_primitives::native_payload::scalar_position(&code)
                             .filter(|index| *index < dictionary.values().len())
                             .ok_or_else(|| failed("Variant dictionary index exceeds its values"))?,
                     )

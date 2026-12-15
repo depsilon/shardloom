@@ -106,6 +106,10 @@ impl Table {
             && let Some(first) = consecutive_start(count, context, &ordinal)?
             && let Some(end) = first.checked_add(count)
         {
+            #[cfg(all(test, debug_assertions))]
+            super::super::native_relational_observation::record(|counts| {
+                counts.gather_checked_consecutive_rows += count as u64;
+            });
             return self.source_range(first..end);
         }
         let sources = Sources::resolve(self, count, &ordinal, context)?;

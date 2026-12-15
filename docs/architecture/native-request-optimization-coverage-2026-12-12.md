@@ -240,14 +240,16 @@ can be reordered safely. The 24-level limit remains in force.
 
 The [reader](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs)
 reserves metadata once per intersecting input batch, including any variadic
-handles. It also reserves space for each field delivered. The existing
+handles. It also reserves space for each field delivered. The original
 [resident store](../../shardloom-vortex/src/resident_columnar_coverage.rs)
-admits up to 128 fields. A wider projection skips optional reuse, which
-explains why the old accounting could reject 128 fields and admit 256. The
+skipped optional reuse beyond 128 fields. That explains the historical
+failure at 128 fields while 256 succeeded. The
+[shared reader](source-aware-execution-review-2026-12-13.md#reusing-wide-parquet-projections-within-the-session-grant)
+now admits coverage within the session grant. The
 [coverage test](../../shardloom-vortex/src/universal_format_io/demanded/coverage_tests.rs)
-starts with 64 columns, requests all 128 and repeats that request under the
-same 64 MiB grant. It checks values, partial and complete hits, and release
-of the output's credit while the cached columns remain available. The
+extends a 64-column request through 128 and 257 columns under 64 MiB.
+It checks values, partial and complete hits, delivery under pressure and
+release of output credit while completed columns remain available. The
 [public tests](../../python/tests/test_native_source_schema_binding.py)
 compare SQL filters and DataFrame `dropna` over 128 and 256 columns under
 128 MiB on both transports. Other cases bind partial declarations on CSV,

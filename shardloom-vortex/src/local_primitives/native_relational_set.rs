@@ -347,12 +347,8 @@ impl<'a> RowSet<'a> {
         self.index.join_work()
     }
 
-    pub(super) fn gather<'b>(
-        &'b self,
-        rows: &[Option<usize>],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Gather<'b>> {
-        self.table.gather(rows, false, context)
+    pub(super) fn source_range(&self, rows: std::ops::Range<usize>) -> Result<Gather<'_>> {
+        self.table.source_range(rows)
     }
 
     fn ingest(

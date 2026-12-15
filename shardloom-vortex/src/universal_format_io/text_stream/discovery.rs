@@ -1,0 +1,179 @@
+//! One stable name binding for schema discovery and subsequent text readers.
+
+use super::{
+    DataType, Field, HashMap, MemoryLease, Result, ScalarValue, Schema, SchemaRef,
+    TextFieldCoercion, TextTypePolicy, failed, record, record_charge,
+};
+use crate::universal_format_io::{primitive_arrow_dtype, validate_flat_columns};
+use std::{collections::HashSet, sync::Arc};
+
+struct ObservedField {
+    name: String,
+    dtype: Option<DataType>,
+    declared: bool,
+    present: usize,
+    null: bool,
+    occurrence: record::Occurrence,
+}
+
+impl ObservedField {
+    fn observe(&mut self, value: &ScalarValue, policy: Option<TextTypePolicy>) -> Result<()> {
+        self.present += 1;
+        if matches!(value, ScalarValue::Null) {
+            self.null = true;
+        } else if !self.declared {
+            let dtype = primitive_arrow_dtype(&self.name, value, "text source")?;
+            self.dtype = Some(match self.dtype.as_ref() {
+                Some(previous) if previous != &dtype => {
+                    let policy = policy.ok_or_else(|| {
+                        failed(format!(
+                            "column '{}' changes type during schema discovery",
+                            self.name
+                        ))
+                    })?;
+                    (policy.merge)(previous, &dtype)?
+                }
+                _ => dtype,
+            });
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Discovery<'a> {
+    declared: Option<&'a Schema>,
+    hints: HashSet<&'a str>,
+    _hint_credit: MemoryLease,
+    ordinals: HashMap<String, usize>,
+    fields: Vec<ObservedField>,
+    metadata: MemoryLease,
+}
+
+pub(super) struct Discovered {
+    pub(super) schema: SchemaRef,
+    pub(super) ordinals: HashMap<String, usize>,
+    pub(super) metadata: MemoryLease,
+}
+
+impl<'a> Discovery<'a> {
+    pub(super) fn new(
+        declared: Option<&'a Schema>,
+        seeds: &[String],
+        metadata: MemoryLease,
+    ) -> Result<Self> {
+        // Only membership is needed while reading. Install declared types
+        // once at the end, preserving declaration order and missing errors.
+        let count = declared.map_or(0, |schema| schema.fields().len());
+        let credit = metadata.pool().reserve(
+            (count as u64)
+                .checked_mul(128)
+                .ok_or_else(|| failed("text hint capacity overflow"))?,
+        )?;
+        let mut hints = HashSet::new();
+        hints.try_reserve(count).map_err(failed)?;
+        if let Some(schema) = declared {
+            hints.extend(schema.fields().iter().map(|field| field.name().as_str()));
+        }
+        let mut state = Self {
+            declared,
+            hints,
+            _hint_credit: credit,
+            ordinals: HashMap::new(),
+            fields: Vec::new(),
+            metadata,
+        };
+        for name in seeds {
+            state.bind(name, true)?;
+        }
+        Ok(state)
+    }
+
+    fn bind(&mut self, name: &str, seeded: bool) -> Result<usize> {
+        let bytes = record_charge(name.len(), 16)?;
+        self.metadata.resize(
+            self.metadata
+                .bytes()
+                .checked_add(bytes)
+                .and_then(|total| total.checked_add(1024))
+                .ok_or_else(|| failed("text schema capacity overflow"))?,
+        )?;
+        let index = self.fields.len();
+        let key = name.to_owned();
+        if !seeded {
+            // The adapter has already admitted the header.
+            validate_flat_columns(std::slice::from_ref(&key), "text source")?;
+        }
+        if self.ordinals.insert(key, index).is_some() {
+            return Err(failed("text source has duplicate column names"));
+        }
+        self.fields.push(ObservedField {
+            name: name.to_owned(),
+            declared: self.hints.contains(name),
+            dtype: None,
+            present: 0,
+            null: false,
+            occurrence: record::Occurrence::default(),
+        });
+        Ok(index)
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        fields: Vec<(String, ScalarValue)>,
+        coerce: Option<&TextFieldCoercion>,
+        row: usize,
+    ) -> Result<Vec<(String, ScalarValue)>> {
+        record::decode(fields, coerce, |name, next| {
+            let &index = self.ordinals.get(name)?;
+            Some(self.fields[index].occurrence.position(row, next))
+        })
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        fields: &[(String, ScalarValue)],
+        policy: Option<TextTypePolicy>,
+    ) -> Result<()> {
+        for (name, value) in fields {
+            let index = match self.ordinals.get(name) {
+                Some(&index) => index,
+                None => self.bind(name, false)?,
+            };
+            self.fields[index].observe(value, policy)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self, rows: usize) -> Result<Discovered> {
+        if self.fields.is_empty() {
+            return Err(failed(
+                "text source must include at least one object row and field",
+            ));
+        }
+        if let Some(declared) = self.declared {
+            for hint in declared.fields() {
+                let index = self.ordinals.get(hint.name()).ok_or_else(|| {
+                    failed(format!("declared column '{}' is absent", hint.name()))
+                })?;
+                self.fields[*index].dtype = Some(hint.data_type().clone());
+            }
+        }
+        let schema = Schema::new(
+            self.fields
+                .into_iter()
+                .map(|field| {
+                    Field::new(
+                        field.name,
+                        field.dtype.unwrap_or(DataType::Utf8),
+                        rows == 0 || field.null || field.present != rows,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        Ok(Discovered {
+            schema: Arc::new(schema),
+            ordinals: self.ordinals,
+            metadata: self.metadata,
+        })
+    }
+}

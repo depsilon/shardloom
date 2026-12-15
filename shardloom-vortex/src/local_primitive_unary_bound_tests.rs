@@ -22,7 +22,7 @@ fn weighted(weights: &[Option<f64>]) -> ArrayRef {
     .into_array()
 }
 
-fn consume(
+pub(super) fn consume(
     request: &VortexQueryPrimitiveRequest,
     input: &ArrayRef,
     upper_rows: Option<u64>,

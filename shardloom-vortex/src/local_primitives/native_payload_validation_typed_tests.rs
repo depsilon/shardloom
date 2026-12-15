@@ -92,7 +92,7 @@ fn compare(array: &ArrayRef, declared: &[(String, DType)], error: Option<&str>, 
             #[cfg(debug_assertions)]
             let observation = super::super::native_relational_observation::Session::start();
             let actual = validate_record(array, declared, context).map_err(|e| e.to_string());
-            assert_eq!(actual, expected);
+            assert_eq!(actual, expected, "expected scalar validation = {scalar}");
             if let Some(error) = error {
                 let actual = actual.unwrap_err();
                 assert!(actual.contains(error), "expected {error:?} in {actual:?}");
@@ -363,4 +363,140 @@ fn typed_payload_validation_does_not_allocate_numeric_scratch_and_cancels_in_ord
     });
     assert!(result.unwrap_err().to_string().contains("cancel"));
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn selected_views_keep_checked_bounds_masks_and_ownership() {
+    use crate::local_primitives::native_local_selection::Take;
+    use vortex::array::arrays::VarBinArray;
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let verified =
+                VarBinArray::from(vec!["", "東京", "a long value outside the view", "é"])
+                    .into_array()
+                    .execute::<VarBinViewArray>(
+                        &mut context.native_session().create_execution_ctx(),
+                    )
+                    .unwrap()
+                    .into_array();
+            let columns = [
+                verified,
+                VarBinViewArray::from_iter_nullable_str([
+                    Some("短"),
+                    None,
+                    Some("a long value outside the view"),
+                    Some(""),
+                ])
+                .into_array(),
+                VarBinViewArray::from_iter_nullable_bin([
+                    Some(&b"\0\xff"[..]),
+                    None,
+                    Some(&[0xff; 31]),
+                    Some(b""),
+                ])
+                .into_array(),
+                BoolArray::from_iter([None, Some(true), Some(false), None]).into_array(),
+            ];
+            let selected = Take::indexed(4, 2053, false, context, |i| {
+                Ok(Some([3, 1, 2, 3, 0][i % 5]))
+            })?;
+            let gaps = Take::indexed(4, 4, true, context, |i| {
+                Ok([Some(1), None, Some(0), Some(3)][i])
+            })?;
+            for column in columns {
+                let (source, indices) = selected.parts(&column, context)?;
+                let before = context.memory().snapshot().reserved_bytes;
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                validate_selection(&source, indices, column.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observation.finish();
+                    assert_eq!(
+                        counts.payload_validation_view_gather_rows,
+                        0,
+                        "{:?}",
+                        column.dtype()
+                    );
+                    assert_eq!(counts.payload_validation_view_proved_rows, 2053);
+                }
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+                let actual = take(&source, indices, column.dtype(), context)?;
+                let mut execution = context.native_session().create_execution_ctx();
+                for row in [0, 1, 2, 3, 4, 1024, 2052] {
+                    let position = [3, 1, 2, 3, 0][row % 5];
+                    assert_eq!(
+                        actual.execute_scalar(row, &mut execution).unwrap(),
+                        column.execute_scalar(position, &mut execution).unwrap()
+                    );
+                }
+                drop(actual);
+                let shorter = source.slice(0..3).unwrap();
+                let err =
+                    validate_selection(&shorter, indices, shorter.dtype(), context).unwrap_err();
+                assert!(err.to_string().contains("source extent changed"), "{err}");
+                let (source, indices) = gaps.parts(&column, context)?;
+                let dtype = column.dtype().as_nullable();
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                validate_selection(&source, indices, &dtype, context)?;
+                #[cfg(debug_assertions)]
+                assert_eq!(observation.finish().payload_validation_view_proved_rows, 0);
+                let output = take(&source, indices, &dtype, context)?;
+                assert!(output.execute_scalar(1, &mut execution).unwrap().is_null());
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+/// The raw-byte provider accepts unproved text in release builds. An
+/// unmatched bad value must stay hidden. The reported index for a selected
+/// bad value belongs to the selection, even when its source index differs.
+#[cfg(not(debug_assertions))]
+#[test]
+fn selected_views_preserve_the_first_utf8_error_in_output_order() {
+    use crate::local_primitives::native_local_selection::Take;
+
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let source = VarBinViewArray::from_iter(
+                [
+                    Some(&b"hidden\xff"[..]),
+                    Some(b"ok"),
+                    Some(b"bad outlined bytes \xfe"),
+                    Some(b"also valid"),
+                ],
+                DType::Utf8(Nullability::NonNullable),
+            )
+            .into_array();
+            for positions in [[1, 3, 1], [3, 2, 0], [3, 1, 0]] {
+                let selected = Take::indexed(4, positions.len(), false, context, |i| {
+                    Ok(Some(positions[i]))
+                })?;
+                let (values, indices) = selected.parts(&source, context)?;
+                let validated = validate_selection(&values, indices, source.dtype(), context)
+                    .map_err(|e| e.to_string());
+                let copied = take(&values, indices, source.dtype(), context)
+                    .map(drop)
+                    .map_err(|e| e.to_string());
+                assert_eq!(validated, copied);
+                if let Some(index) = positions.iter().position(|&i| i == 0 || i == 2) {
+                    let err = validated.unwrap_err();
+                    assert!(
+                        err.contains("invalid utf-8") && err.contains(&format!("at index {index}"))
+                    );
+                } else {
+                    validated.unwrap();
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
 }

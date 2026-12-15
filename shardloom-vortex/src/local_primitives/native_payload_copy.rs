@@ -321,6 +321,27 @@ fn enter<'a, const RETAIN: bool>(
         if !RETAIN && rows.indexed_identity(source.len()) {
             Some(source.clone())
         } else {
+            #[cfg(all(test, debug_assertions))]
+            if !RETAIN
+                && matches!(rows, Rows::Native(_))
+                && matches!(
+                    visit.dtype,
+                    DType::Utf8(_) | DType::Binary(_) | DType::Bool(_)
+                )
+            {
+                super::super::native_relational_observation::record(|counts| {
+                    counts.payload_validation_view_gather_rows += rows.len() as u64;
+                });
+            }
+            #[cfg(all(test, debug_assertions))]
+            if !RETAIN
+                && matches!(rows, Rows::Native(_))
+                && matches!(visit.dtype, DType::List(..) | DType::Struct(..))
+            {
+                super::super::native_relational_observation::record(|counts| {
+                    counts.payload_validation_nested_gather_rows += rows.len() as u64;
+                });
+            }
             Some(rows.select(source, context, &visit.allocator)?)
         }
     } else {

@@ -4,6 +4,59 @@
 use super::*;
 
 #[test]
+fn window_admission_uses_bound_integer_values_and_per_batch_null_masks() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let spec = window_spec(true, true, false, None);
+    let rows = (0..8193_i64).collect::<Vec<_>>();
+    let parts = rows
+        .iter()
+        .map(|&i| (i % 17 != 0).then_some(i % 11))
+        .collect::<Vec<_>>();
+    let sequence = rows.iter().copied().map(Some).collect::<Vec<_>>();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut window = Window::new(&spec, ctx.memory())?;
+            let observed = native_relational_observation::Session::start();
+            for span in [0..13, 13..4095, 4095..8193] {
+                window.build(
+                    nullable_input(&rows[span.clone()], &parts[span.clone()], &sequence[span]),
+                    ctx,
+                )?;
+            }
+            let order = super::super::order(&window, &spec.groups[0], true, ctx)?;
+            let mut expected = (0..rows.len()).collect::<Vec<_>>();
+            expected.sort_by_key(|&i| (parts[i], rows[i]));
+            assert!(order.rows().iter().eq(expected));
+            let counts = observed.finish();
+            assert_eq!(
+                (counts.key_validation_cells, counts.window_null_checks),
+                (0, 0)
+            );
+            drop(order);
+
+            // A later segment has the same nullable dtype and a different mask.
+            // Earlier grants cannot certify the new segment's NULL policy.
+            window.build(
+                nullable_input(&[8193, 8194], &[Some(4), Some(4)], &[Some(1), None]),
+                ctx,
+            )?;
+            let observed = native_relational_observation::Session::start();
+            let err = super::super::order(&window, &spec.groups[0], true, ctx)
+                .err()
+                .expect("missing null order");
+            assert!(
+                err.to_string()
+                    .contains("window ORDER BY requires explicit NULLS")
+            );
+            assert_eq!(observed.finish().window_null_checks, 2);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn reverse_window_positions_keep_only_endpoints_after_domain_validation() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();

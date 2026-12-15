@@ -13,6 +13,7 @@ use vortex::array::{
 
 #[path = "native_payload_validation_typed.rs"]
 mod typed;
+pub(super) use typed::prove_selection;
 
 /// Visit the same complete field domains as `detach`, keeping no payload rows.
 /// Rich and nullable records share the copier's parent masks and field order;

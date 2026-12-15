@@ -92,19 +92,7 @@ impl<'a> Sort<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = Batch::for_ordering(array, &self.spec.names, context)?;
-        for row in 0..batch.array.len() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            batch.validate_keys(row)?;
-            for (index, key) in self.spec.keys.iter().enumerate() {
-                if key.nulls.is_none() && batch.key_is_null(row, index)? {
-                    return Err(failed(
-                        "ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
-                    ));
-                }
-            }
-        }
+        batch.sort_checks(&self.spec.keys).all(context)?;
         self.table.push(batch)?;
         Ok(())
     }

@@ -8,6 +8,16 @@ use vortex::array::{
     dtype::Nullability,
 };
 
+#[cfg(debug_assertions)]
+pub(super) fn assert_count_output(
+    work: &super::super::native_relational_observation::Counts,
+    expected: u64,
+) {
+    assert_eq!(work.gather_checked_consecutive_rows, 0);
+    assert_eq!(work.aggregate_scalar_count_outputs, 0);
+    assert_eq!(work.aggregate_typed_count_outputs, expected);
+}
+
 pub(super) fn measure(function: Function, column: Option<&str>) -> Measure {
     Measure {
         function,
@@ -94,6 +104,8 @@ fn grouped_additive_many_groups_fit_declared_memory_and_preserve_every_result() 
                 }
             }
             let mut checked = 0u64;
+            #[cfg(debug_assertions)]
+            let observation = super::super::native_relational_observation::Session::start();
             aggregate.finish(context, 1024, &mut |batch| {
                 let values = spec
                     .fields
@@ -124,9 +136,109 @@ fn grouped_additive_many_groups_fit_declared_memory_and_preserve_every_result() 
                 Ok(())
             })?;
             assert_eq!(checked, 65536);
+            #[cfg(debug_assertions)]
+            assert_count_output(&observation.finish(), 65_536);
             Ok(())
         })
         .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn count_column_preserves_nulls_and_repeated_groups_across_irregular_pages() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let mut spec = binding();
+    spec.measures = vec![measure(Function::Count, Some("width"))];
+    spec.fields.truncate(3);
+    let program = Program::new(spec);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut aggregate = program.start(context.memory())?;
+            for (start, end) in [(0, 31), (31, 1109), (1109, 2053), (43, 2047)] {
+                aggregate.consume(&input(start, end), context, 317)?;
+            }
+            assert!(aggregate.compact.is_some());
+            assert!(aggregate.states.values.is_empty());
+
+            #[cfg(debug_assertions)]
+            let observation = super::super::native_relational_observation::Session::start();
+            let mut group = 0u64;
+            let mut lengths = Vec::new();
+            aggregate.finish(context, 1031, &mut |batch| {
+                lengths.push(batch.len());
+                let ids = keys(
+                    &logical_field_from_native_array(&batch, "identity")?,
+                    context,
+                )?;
+                let counts = keys(&logical_field_from_native_array(&batch, "count")?, context)?;
+                for row in 0..batch.len() {
+                    let copies = 1 + u64::from((43..2047).contains(&group));
+                    let expected = if group.is_multiple_of(11) { 0 } else { copies };
+                    assert_eq!(ids.raw_cell(row)?, Cell::NonnegativeInteger(group));
+                    assert_eq!(counts.raw_cell(row)?, Cell::NonnegativeInteger(expected));
+                    group += 1;
+                }
+                Ok(())
+            })?;
+            assert_eq!(group, 2053);
+            assert_eq!(lengths, [1031, 1022]);
+            #[cfg(debug_assertions)]
+            assert_count_output(&observation.finish(), group);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn cancelled_group_output_preserves_only_the_delivered_count_column() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cancel = CancellationToken::default();
+    let mut delivered = None;
+    let mut spec = binding();
+    spec.measures.truncate(1);
+    spec.fields.truncate(3);
+    let outcome = session.with_native_execution_context(&cancel, |context| {
+        let mut aggregate = Aggregate::new(&spec, context.memory())?;
+        aggregate.consume(&input(0, 2053), context, 317)?;
+        aggregate.consume(&input(201, 1099), context, 317)?;
+
+        let before = memory.snapshot();
+        let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+        let denied = aggregate.finish(context, 1031, &mut |_| panic!("output was not admitted"));
+        assert!(denied.is_err());
+        assert!(memory.snapshot().denied_reservations > before.denied_reservations);
+        drop(pressure);
+        assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+
+        aggregate.finish(context, 1031, &mut |batch| {
+            assert!(delivered.is_none());
+            delivered = Some(logical_field_from_native_array(&batch, "count")?);
+            cancel.cancel();
+            Ok(())
+        })
+    });
+    assert!(outcome.is_err());
+    let counts = delivered.unwrap();
+    assert_eq!(counts.len(), 1031);
+    assert!(memory.snapshot().reserved_bytes >= 1031 * 8);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let values = keys(&counts, context)?;
+            for row in 0..counts.len() {
+                assert_eq!(
+                    values.raw_cell(row)?,
+                    Cell::NonnegativeInteger(if row < 201 { 1 } else { 2 })
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(counts);
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
@@ -199,6 +311,8 @@ fn compact_groups_preserve_filtered_nullable_dictionary_and_chunked_measures() {
                 assert!(aggregate.states.values.is_empty());
             }
             let mut checked = 0usize;
+            #[cfg(debug_assertions)]
+            let observation = super::super::native_relational_observation::Session::start();
             aggregate.finish(context, 257, &mut |batch| {
                 let values = spec
                     .fields
@@ -243,6 +357,8 @@ fn compact_groups_preserve_filtered_nullable_dictionary_and_chunked_measures() {
                 Ok(())
             })?;
             assert_eq!(checked, 8193);
+            #[cfg(debug_assertions)]
+            assert_count_output(&observation.finish(), 2 * 8_193);
             Ok(())
         })
         .unwrap();
