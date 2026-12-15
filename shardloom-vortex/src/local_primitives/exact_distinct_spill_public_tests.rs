@@ -264,7 +264,7 @@ fn prepared_spill_distinct_rejects_late_cancel_and_rebinds_only_the_token() {
     let evidence = &result.native_io_certificate.file_scans;
     assert_eq!(evidence.sources.len(), 1);
     let [scan] = evidence.contracts.as_slice() else {
-        panic!("expected one provider scan: {evidence:?}");
+        panic!("expected one provider scan");
     };
     assert_eq!(
         scan.route,
