@@ -1,5 +1,6 @@
 //! Fallible, cancellable ordinal ordering with no auxiliary allocation.
 
+use super::native_order::{self, Finish};
 use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::cmp::Ordering;
@@ -173,63 +174,22 @@ fn classify_order<T: Copy>(
     Ok(ExistingOrder::Preserved)
 }
 
-/// Heap ordering is unstable; callers include source ordinals as the final key
-/// when stable ties are required. Errors stop before any sorted output is used.
+/// Callers include the original source ordinal as the last key for stable ties.
 pub(super) fn sort<T: Copy>(
     rows: &mut [T],
     cancellation: &CancellationToken,
-    mut compare: impl FnMut(T, T) -> Result<Ordering>,
+    compare: impl FnMut(T, T) -> Result<Ordering>,
 ) -> Result<()> {
-    cancellation.check()?;
-    #[cfg(all(test, debug_assertions))]
-    super::native_relational_observation::record(|counts| counts.order_heap_sorts += 1);
-    let mut comparisons = 0usize;
-    let mut compare = |left, right| {
-        if comparisons.is_multiple_of(1024) {
-            cancellation.check()?;
-        }
-        comparisons = comparisons.wrapping_add(1);
-        compare(left, right)
-    };
-    for root in (0..rows.len() / 2).rev() {
-        sift(rows, root, &mut compare)?;
-    }
-    for end in (1..rows.len()).rev() {
-        rows.swap(0, end);
-        sift(&mut rows[..end], 0, &mut compare)?;
-    }
-    cancellation.check()
+    select_prefix_from(rows, std::iter::empty(), cancellation, compare)
 }
 
-fn sift<T: Copy>(
-    rows: &mut [T],
-    mut root: usize,
-    compare: &mut impl FnMut(T, T) -> Result<Ordering>,
-) -> Result<()> {
-    // A node has a child exactly while root < floor(len / 2). This also
-    // establishes the bounds for 2 * root + 1 without saturating arithmetic.
-    while root < rows.len() / 2 {
-        let mut child = root * 2 + 1;
-        if child + 1 < rows.len() && compare(rows[child], rows[child + 1])?.is_lt() {
-            child += 1;
-        }
-        if !compare(rows[root], rows[child])?.is_lt() {
-            break;
-        }
-        rows.swap(root, child);
-        root = child;
-    }
-    Ok(())
-}
-
-/// Reuse the same fallible heap for a prefix of an already validated row
-/// domain. `rows` initially contains ordinals 0..K. Only those K slots are
-/// retained; the caller's comparator includes stable source ordinals.
+/// General row comparison can include unproved or mixed domains. Preserve
+/// the original final validation order in that case, including its errors.
 pub(super) fn select_prefix(
     rows: &mut [usize],
     total_rows: usize,
     cancellation: &CancellationToken,
-    compare: impl FnMut(usize, usize) -> Result<Ordering>,
+    mut compare: impl FnMut(usize, usize) -> Result<Ordering>,
 ) -> Result<()> {
     cancellation.check()?;
     if rows.len() > total_rows {
@@ -237,40 +197,26 @@ pub(super) fn select_prefix(
             "ordering prefix exceeds its source domain",
         ));
     }
-    select_prefix_from(rows, rows.len()..total_rows, cancellation, compare)
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let candidates = rows.len()..total_rows;
+    native_order::select(rows, candidates, cancellation, Finish::Retain, &mut compare)?;
+    sort(rows, cancellation, compare)
 }
 
-/// The caller supplies the initial K entries and every remaining candidate in
-/// source order. Entries may carry borrowed row locations; the heap retains
-/// exactly K entries and uses the same comparison/cancellation order as ordinals.
+/// Numeric prefixes have a verified common physical key domain. Drain the
+/// selected heap directly. A full sort has no remaining candidates.
 pub(super) fn select_prefix_from<T: Copy>(
     rows: &mut [T],
     candidates: impl Iterator<Item = T>,
     cancellation: &CancellationToken,
-    mut compare: impl FnMut(T, T) -> Result<Ordering>,
+    compare: impl FnMut(T, T) -> Result<Ordering>,
 ) -> Result<()> {
     cancellation.check()?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let mut comparisons = 0usize;
-    let mut compare = |left, right| {
-        if comparisons.is_multiple_of(1024) {
-            cancellation.check()?;
-        }
-        comparisons = comparisons.wrapping_add(1);
-        compare(left, right)
-    };
-    for root in (0..rows.len() / 2).rev() {
-        sift(rows, root, &mut compare)?;
-    }
-    for row in candidates {
-        if compare(row, rows[0])?.is_lt() {
-            rows[0] = row;
-            sift(rows, 0, &mut compare)?;
-        }
-    }
-    sort(rows, cancellation, compare)
+    #[cfg(all(test, debug_assertions))]
+    super::native_relational_observation::record(|counts| counts.order_heap_sorts += 1);
+    native_order::select(rows, candidates, cancellation, Finish::Sort, compare)
 }
 
 #[cfg(test)]

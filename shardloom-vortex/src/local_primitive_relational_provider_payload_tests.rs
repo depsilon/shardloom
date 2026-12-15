@@ -293,6 +293,125 @@ fn projection_before_sort_retains_file_kernel_with_unobserved_source_payload() {
     assert_eq!(json_rows(&result), [serde_json::json!({"chosen": 0})]);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn file_sort_kernel_reuses_one_bound_projection_for_ordered_payload() {
+    use std::sync::Arc;
+    use vortex::layout::layouts::{
+        chunked::writer::ChunkedLayoutStrategy, flat::writer::FlatLayoutStrategy,
+        struct_::StructStrategy,
+    };
+
+    let rows = StructArray::new(
+        ["id", "value"].into(),
+        vec![
+            PrimitiveArray::from_iter((0..1_024_i64).rev()).into_array(),
+            PrimitiveArray::from_iter((0..1_024_i64).rev().map(|row| row * 10)).into_array(),
+        ],
+        1_024,
+        Validity::NonNullable,
+    )
+    .into_array();
+    let flat = Fixture::new(rows.clone(), 128);
+    let column: Arc<dyn vortex::layout::LayoutStrategy> = Arc::new(FlatLayoutStrategy::default());
+    let split = StructStrategy::new(column.clone(), Arc::new(ChunkedLayoutStrategy::new(column)));
+    let separate = Fixture::with_strategy(rows, 128, vec![], Arc::new(split));
+    // Each flat key read already owns the payload. Independent column
+    // layouts need one more segment for the three winners.
+    assert_ordered_payload(&flat, 8);
+    assert_ordered_payload(&separate, 9);
+}
+
+#[cfg(debug_assertions)]
+fn ordered_reference(plan: &VortexRelationalPlan) -> (Vec<serde_json::Value>, String, u64) {
+    let mut general = prepare_relational(plan, policy()).unwrap();
+    general.remove_file_kernels_for_reference().unwrap();
+    let memory = general.session.shared_memory_pool();
+    // Struct layouts decode each child layout and its chunk offsets on
+    // first use. Isolate that persistent footer allocation before any read.
+    let before = memory.snapshot().reserved_bytes;
+    let root = general.sources[0].file().footer().layout();
+    for index in 0..root.nslots() {
+        // The reserved validity slot is absent for a nonnullable record.
+        let _ = root.slot(index).unwrap();
+    }
+    let metadata = memory.snapshot().reserved_bytes - before;
+    let result = general
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let expected = (
+        json_rows(&result),
+        result.result_schema_json.value().clone(),
+        metadata,
+    );
+    drop((result, general));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    expected
+}
+
+#[cfg(debug_assertions)]
+fn assert_ordered_payload(fixture: &Fixture, segments: u64) {
+    use crate::local_primitives::native_relational_observation::Session;
+    let input = filter(
+        fixture.scan(),
+        "id",
+        ComparisonOp::GtEq,
+        ScalarValue::Int64(200),
+    );
+    let ordered = range(sort_without_null_order(input, "id"), 3, 1);
+    let plan = project(ordered, vec![("chosen", column("value"))]);
+    let (rows, schema, metadata) = ordered_reference(&plan);
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    assert!(prepared.root_has_file_kernel());
+    let memory = prepared.session.shared_memory_pool();
+    let initial = prepared.snapshot().reserved_without_source_segment_cache();
+    for repeat in [false, true] {
+        let observation = Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let work = observation.finish();
+        assert_eq!(json_rows(&result), rows);
+        assert_eq!(result.result_schema_json.value(), &schema);
+        let report = result.execution.primitive_execution.as_ref().unwrap();
+        assert_eq!(report.primitive_kind, VortexQueryPrimitiveKind::SortRows);
+        assert!(!report.fallback_execution_allowed);
+        assert_eq!(
+            json_rows(&result),
+            [2_010, 2_020, 2_030].map(|value| serde_json::json!({"chosen": value}))
+        );
+        assert_eq!(work.projection_name_bindings, 1);
+        assert_eq!(work.sort_output_rows_constructed, 3);
+        assert_eq!(work.sort_payload_rows_validated, 3);
+        assert_eq!(work.sort_prefetched_segments, 1);
+        let scans = &result.execution.native_io_certificate.file_scans;
+        assert_eq!(scans.sources.len(), 1);
+        let reads = &scans.sources[0];
+        if repeat {
+            assert!(reads.segment_reuse.cross_call_hits > 0, "{reads:?}");
+            assert_eq!(reads.completed_read_requests, 0, "{reads:?}");
+            assert_eq!(reads.completed_read_bytes, 0);
+        } else {
+            assert!(reads.completed_read_requests > 0);
+            assert_eq!(reads.segment_reuse.stored_segments, segments, "{reads:?}");
+            // Concurrent filter and key readers can request the same live
+            // future. Count distinct provider misses after that sharing.
+            assert_eq!(reads.segment_reuse.misses, segments, "{reads:?}");
+            assert_eq!(reads.segment_reuse.lookups, segments, "{reads:?}");
+            assert!(reads.segment_requests >= segments);
+            assert_eq!(reads.segment_reuse.cross_call_hits, 0);
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial + metadata,
+            "unchanged query allocation outside lazy child layouts and source reuse"
+        );
+    }
+    drop(prepared);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn text_order_keys_retain_file_kernel_with_integer_payload() {
     let fixture = Fixture::new(

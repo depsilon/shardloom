@@ -199,9 +199,49 @@ pub(super) fn projection_scan_plan(
     projection: &ProjectionRequest,
     primitive_kind: VortexQueryPrimitiveKind,
 ) -> Result<LocalVortexScanPlan> {
-    let mut plan = declared_projection(dtype, projection, primitive_kind)?;
-    plan.projection = field_projection(dtype, &plan.projected_columns);
+    let columns = projected_column_names(dtype, projection, primitive_kind)?;
+    Ok(bound_projection(dtype, columns))
+}
+
+/// The requested fields are the output contract. A late sort needs only
+/// ordering keys and, after a pushed filter, the original Vortex row index.
+pub(super) fn sort_keys(
+    dtype: &DType,
+    request: &VortexQueryPrimitiveRequest,
+    outputs: &[String],
+    late: bool,
+) -> Result<LocalVortexScanPlan> {
+    let mut names = if late { Vec::new() } else { outputs.to_vec() };
+    let fields = source_fields(dtype, request.kind)?;
+    for order in &super::required_sort_rows(request)?.order_by {
+        let column = ColumnRef::new(&order.column)?;
+        if !names.iter().any(|name| name == column.as_str()) {
+            require_field(fields, column.as_str())?;
+            names.push(order.column.clone());
+        }
+    }
+    let mut plan = LocalVortexScanPlan::declared(names, outputs.to_vec());
+    if let Some(predicate) = &request.predicate {
+        attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
+    }
+    if late && plan.filter.is_some() {
+        plan.projection = Some(sort_rows_source_row_id_projection_expr(
+            &plan.projected_columns,
+        )?);
+        plan.projected_columns
+            .push(SHARDLOOM_SOURCE_ROW_ID_COLUMN.to_owned());
+    } else {
+        plan.projection = field_projection(dtype, &plan.projected_columns);
+    }
     Ok(plan)
+}
+
+/// Use a validated field list on its own physical schema without resolving
+/// the public projection a second time when the winning rows are known.
+pub(super) fn bound_projection(dtype: &DType, columns: Vec<String>) -> LocalVortexScanPlan {
+    let mut plan = LocalVortexScanPlan::declared(columns.clone(), columns);
+    plan.projection = field_projection(dtype, &plan.projected_columns);
+    plan
 }
 
 fn declared_projection(
@@ -252,9 +292,7 @@ pub(super) fn projection_request_from_declared_columns(
         .map(ProjectionRequest::columns)
 }
 
-pub(super) fn sort_rows_source_row_id_projection_expr(
-    projected_columns: &[String],
-) -> Result<Expression> {
+fn sort_rows_source_row_id_projection_expr(projected_columns: &[String]) -> Result<Expression> {
     use vortex::array::dtype::Nullability;
     use vortex::array::expr::{col, pack};
     use vortex::layout::layouts::row_idx::row_idx;
@@ -489,7 +527,7 @@ pub(super) fn append_predicate_columns(predicate: &PredicateExpr, out: &mut Vec<
     }
 }
 
-pub(super) fn append_unique_column(out: &mut Vec<ColumnRef>, column: &ColumnRef) {
+fn append_unique_column(out: &mut Vec<ColumnRef>, column: &ColumnRef) {
     if !out
         .iter()
         .any(|existing| existing.as_str() == column.as_str())

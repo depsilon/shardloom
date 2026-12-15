@@ -429,26 +429,51 @@ fn native_sort_source_handoff_preserves_layout_batches_and_encoded_text() {
             session.snapshot().reserved_without_source_segment_cache(),
             baseline
         );
-        let mut narrow = policy();
-        narrow.resource_envelope.memory_budget_bytes = 1 << 20;
-        let narrow_source = prepared_dispatch::prepare_source(&request, narrow).unwrap();
-        let narrow_session = narrow_source.retained_session();
-        let baseline = narrow_session
-            .snapshot()
-            .reserved_without_source_segment_cache();
-        let error = prepared_dispatch::execute_sort(&request, narrow, &narrow_source).unwrap_err();
-        assert!(
-            error.to_string().contains("memory reservation denied"),
-            "{error}"
-        );
-        assert_eq!(narrow_session.snapshot().prepared_source_opens, 1);
-        assert_eq!(
-            narrow_session
-                .snapshot()
-                .reserved_without_source_segment_cache(),
-            baseline
-        );
+        assert_bounded_sort_handoff(&request, &result["values"]);
     }
+}
+
+fn assert_bounded_sort_handoff(request: &VortexQueryPrimitiveRequest, expected: &Value) {
+    let mut narrow = policy();
+    narrow.resource_envelope.memory_budget_bytes = 1 << 20;
+    let source = prepared_dispatch::prepare_source(request, narrow).unwrap();
+    let session = source.retained_session();
+    let baseline = session.snapshot().reserved_without_source_segment_cache();
+    // Force real contention instead of assuming the seven winners require
+    // the old full-batch text and candidate allocation.
+    let snapshot = session.memory().snapshot();
+    let pressure = session
+        .reserve_input_scratch(snapshot.limit_bytes - snapshot.reserved_bytes - (128 << 10))
+        .unwrap();
+    let error = prepared_dispatch::execute_sort(request, narrow, &source).unwrap_err();
+    assert!(
+        error.to_string().contains("memory reservation denied"),
+        "{error}"
+    );
+    drop(pressure);
+    assert_eq!(
+        session.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+
+    let recovered = prepared_dispatch::execute_sort(request, narrow, &source).unwrap();
+    let (_, values) = recovered
+        .result_summary
+        .as_deref()
+        .unwrap()
+        .rsplit_once(" values=")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(values).unwrap()["values"],
+        *expected
+    );
+    assert_eq!(recovered.rows_selected, Some(7));
+    assert!(!recovered.fallback_execution_allowed);
+    assert_eq!(session.snapshot().prepared_source_opens, 1);
+    assert_eq!(
+        session.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
 }
 
 #[test]

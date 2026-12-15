@@ -1,10 +1,10 @@
 use super::tests::{unique_vortex_path, write_array};
 use super::{
     VortexLocalPrimitiveExecutionPolicy, VortexQueryPrimitiveRequest, VortexSortRowsRequest,
-    materialize_local_vortex_sort_output_rows_by_source_ordinals,
+    inspect_selected_sort_rows,
 };
 use crate::local_primitives::execution::execute_partitioned_in_session;
-use shardloom_core::{DatasetUri, ExecutionResourceOrigin, ExecutionResources, Result, StatValue};
+use shardloom_core::{DatasetUri, ExecutionResourceOrigin, ExecutionResources, Result};
 use shardloom_exec::compute_pool::CancellationToken;
 use shardloom_plan::ProjectionRequest;
 use std::{
@@ -175,31 +175,16 @@ fn selected_sort_rows_retain_payload_credits_after_context_returns() {
     let session = crate::resident_session::ResidentVortexSession::new(SESSION_BYTES, 1)
         .expect("resident session");
     let columns = vec!["key".to_string(), "payload".to_string()];
-    let request = request(DatasetUri::new(fixture.path().display().to_string()).unwrap());
     let selected = [2, 0, 2];
     let materialized = session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            materialize_local_vortex_sort_output_rows_by_source_ordinals(
-                fixture.path(),
-                &request,
-                &columns,
-                &selected,
-                None,
-                session_policy(),
-                context.native_session(),
-                context.runtime(),
-                Some(context),
-            )
+            inspect_selected_sort_rows(fixture.path(), &columns, &selected, context)
         })
         .expect("materialize selected rows");
 
     assert_eq!(
-        materialized.rows,
-        vec![
-            vec![StatValue::Int64(3), StatValue::Utf8("long\nvalue".into())],
-            vec![StatValue::Int64(1), StatValue::Utf8("a\"雪".into())],
-            vec![StatValue::Int64(3), StatValue::Utf8("long\nvalue".into())],
-        ]
+        materialized.1,
+        serde_json::json!([[3, "long\nvalue"], [1, "a\"雪"], [3, "long\nvalue"]])
     );
     assert!(session.snapshot().memory.reserved_bytes > 0);
     drop(materialized);
@@ -212,24 +197,13 @@ fn selected_sort_materialization_denial_releases_temporary_credits_and_can_retry
     let session = crate::resident_session::ResidentVortexSession::new(SESSION_BYTES, 1)
         .expect("resident session");
     let columns = vec!["key".to_string(), "payload".to_string()];
-    let request = request(DatasetUri::new(fixture.path().display().to_string()).unwrap());
     let selected = [2, 0, 2];
     let held_bytes = SESSION_BYTES - 96 * 1024;
     let held = session
         .reserve_input_scratch(held_bytes)
         .expect("hold all but the bounded materialization allowance");
     let denied = session.with_native_execution_context(&CancellationToken::default(), |context| {
-        materialize_local_vortex_sort_output_rows_by_source_ordinals(
-            fixture.path(),
-            &request,
-            &columns,
-            &selected,
-            None,
-            session_policy(),
-            context.native_session(),
-            context.runtime(),
-            Some(context),
-        )
+        inspect_selected_sort_rows(fixture.path(), &columns, &selected, context)
     });
     let Err(error) = denied else {
         panic!("held credits should deny materialization");
@@ -244,26 +218,12 @@ fn selected_sort_materialization_denial_releases_temporary_credits_and_can_retry
 
     let materialized = session
         .with_native_execution_context(&CancellationToken::default(), |context| {
-            materialize_local_vortex_sort_output_rows_by_source_ordinals(
-                fixture.path(),
-                &request,
-                &columns,
-                &selected,
-                None,
-                session_policy(),
-                context.native_session(),
-                context.runtime(),
-                Some(context),
-            )
+            inspect_selected_sort_rows(fixture.path(), &columns, &selected, context)
         })
         .expect("retry selected rows");
     assert_eq!(
-        materialized.rows,
-        vec![
-            vec![StatValue::Int64(3), StatValue::Utf8("long\nvalue".into())],
-            vec![StatValue::Int64(1), StatValue::Utf8("a\"雪".into())],
-            vec![StatValue::Int64(3), StatValue::Utf8("long\nvalue".into())],
-        ]
+        materialized.1,
+        serde_json::json!([[3, "long\nvalue"], [1, "a\"雪"], [3, "long\nvalue"]])
     );
     drop(materialized);
     assert_eq!(session.snapshot().memory.reserved_bytes, 0);
@@ -272,17 +232,7 @@ fn selected_sort_materialization_denial_releases_temporary_credits_and_can_retry
     cancelled.cancel();
     let missing = fixture.0[0].with_file_name("missing-sort-source.vortex");
     let error = session.with_native_execution_context(&cancelled, |context| {
-        materialize_local_vortex_sort_output_rows_by_source_ordinals(
-            &missing,
-            &request,
-            &columns,
-            &selected,
-            None,
-            session_policy(),
-            context.native_session(),
-            context.runtime(),
-            Some(context),
-        )
+        inspect_selected_sort_rows(&missing, &columns, &selected, context)
     });
     let Err(error) = error else {
         panic!("pre-cancelled call must reject before opening");

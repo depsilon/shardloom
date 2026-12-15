@@ -3,7 +3,8 @@
 //! and encoded validity may allocate in the admitted execution context; this
 //! adapter does not copy or widen a column-sized numeric payload.
 
-use shardloom_core::{FloatPolicy, Result};
+use shardloom_core::{FloatPolicy, Result, float_policy::float_key_bits};
+use std::cmp::Ordering;
 use vortex::array::{
     ExecutionCtx,
     arrays::{PrimitiveArray, primitive::PrimitiveArrayExt as _},
@@ -78,7 +79,7 @@ impl BoundNumericColumn<'_> {
         if row >= self.len() {
             return Err(failed("native typed row index was out of bounds"));
         }
-        Ok(self.valid.is_none_or(|valid| valid.value(row)))
+        Ok(!self.is_null_at(row))
     }
 
     pub(super) fn exact_at(self, row: usize) -> Result<Option<BoundNumericCell>> {
@@ -103,6 +104,60 @@ impl BoundNumericColumn<'_> {
             ),
         }))
     }
+
+    /// Sorting has already validated each array length and position.
+    pub(super) fn is_null_at(self, row: usize) -> bool {
+        self.valid.is_some_and(|valid| !valid.value(row))
+    }
+
+    pub(super) fn compare_same_width(
+        self,
+        row: usize,
+        other: Self,
+        other_row: usize,
+    ) -> Option<Ordering> {
+        Some(match (self.values, other.values) {
+            (BoundNumericValues::I8(left), BoundNumericValues::I8(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::I16(left), BoundNumericValues::I16(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::I32(left), BoundNumericValues::I32(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::I64(left), BoundNumericValues::I64(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::U8(left), BoundNumericValues::U8(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::U16(left), BoundNumericValues::U16(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::U32(left), BoundNumericValues::U32(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::U64(left), BoundNumericValues::U64(right)) => {
+                left[row].cmp(&right[other_row])
+            }
+            (BoundNumericValues::F16(left), BoundNumericValues::F16(right)) => float_order(
+                shardloom_core::float_policy::widen_f16_bits(left[row].to_bits()),
+                shardloom_core::float_policy::widen_f16_bits(right[other_row].to_bits()),
+            ),
+            (BoundNumericValues::F32(left), BoundNumericValues::F32(right)) => {
+                float_order(f64::from(left[row]), f64::from(right[other_row]))
+            }
+            (BoundNumericValues::F64(left), BoundNumericValues::F64(right)) => {
+                float_order(left[row], right[other_row])
+            }
+            _ => return None,
+        })
+    }
+}
+
+fn float_order(left: f64, right: f64) -> Ordering {
+    f64::from_bits(float_key_bits(left)).total_cmp(&f64::from_bits(float_key_bits(right)))
 }
 
 // Physical type dispatch occurs once around each typed loop. Narrow values are

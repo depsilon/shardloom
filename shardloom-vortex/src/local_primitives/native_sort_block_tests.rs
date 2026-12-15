@@ -162,6 +162,164 @@ fn native_sort_block_matches_complete_sort_across_epochs_ties_offsets_and_source
 }
 
 #[test]
+fn native_sort_block_selects_before_copying_the_first_chunk_or_worker_block() {
+    use crate::relational_query::VortexRelationalNullOrder::{First, Last};
+    const N: usize = 4_097;
+    const K: usize = 7;
+    let labels = [
+        Some("ℤ東京"),
+        Some("shared-long-value-α"),
+        None,
+        Some(""),
+        Some("ab\0cd"),
+    ];
+    let key = |row: usize| (!row.is_multiple_of(11)).then_some(u64::MAX - (row % 13) as u64);
+    let text = |row: usize| labels[(row * 7) % labels.len()];
+    let payload = |row: usize| format!("shipment-{row:05}-original-payload");
+    let names = names();
+    let chunk = StructArray::new(
+        ["payload", "number", "言葉", "source_id"].into(),
+        vec![
+            VarBinViewArray::from_iter_str((0..N).map(payload)).into_array(),
+            PrimitiveArray::from_option_iter((0..N).map(key)).into_array(),
+            VarBinViewArray::from_iter_nullable_str((0..N).map(text)).into_array(),
+            PrimitiveArray::from_iter((0..N).map(|row| row as u64 * 3 + 101)).into_array(),
+        ],
+        N,
+        Validity::NonNullable,
+    )
+    .into_array();
+    let mut context = vortex::session::VortexSession::empty().create_execution_ctx();
+    for tie in [VortexSortTiePolicy::First, VortexSortTiePolicy::Last] {
+        for descending in [false, true] {
+            let order = [
+                crate::VortexAggregateOrderExpr::new("number", descending).with_nulls(Last),
+                crate::VortexAggregateOrderExpr::new("言葉", !descending)
+                    .with_nulls(if descending { Last } else { First }),
+            ];
+            let mut expected = (0..N).collect::<Vec<_>>();
+            // Independent reference over source values, including numbers
+            // above 2^53 and ties separated by thousands of positions.
+            expected.sort_by(|&a, &b| {
+                let reverse = |order: Ordering, flip| if flip { order.reverse() } else { order };
+                key(a)
+                    .is_none()
+                    .cmp(&key(b).is_none())
+                    .then_with(|| reverse(key(a).cmp(&key(b)), descending))
+                    .then_with(|| reverse(text(a).is_some().cmp(&text(b).is_some()), descending))
+                    .then_with(|| reverse(text(a).cmp(&text(b)), !descending))
+                    .then_with(|| reverse(a.cmp(&b), tie == VortexSortTiePolicy::Last))
+            });
+            expected.truncate(K);
+            let mut actual = Vec::new();
+            let work = append(
+                &chunk,
+                &names,
+                &[2, 0, 1],
+                &[2, 0],
+                &order,
+                tie,
+                K,
+                10_000,
+                4,
+                0,
+                Some(3),
+                &mut actual,
+                &mut context,
+            )
+            .unwrap()
+            .unwrap();
+            sort_materialized_rows(&mut actual, &order, &[2, 0], tie);
+            let mut copied = 0;
+            for (result, &row) in actual.iter().zip(&expected) {
+                assert_eq!(result.ordinal, 10_000 + row);
+                assert_eq!(result.source_partition_index, 4);
+                assert_eq!(result.source_ordinal, row * 3 + 101);
+                assert_eq!(
+                    result.values,
+                    [
+                        text(row).map_or(StatValue::Null, |s| StatValue::Utf8(s.into())),
+                        StatValue::Utf8(payload(row)),
+                        key(row).map_or(StatValue::Null, StatValue::UInt64),
+                    ]
+                );
+                copied += (text(row).map_or(0, str::len) + payload(row).len()) as u64;
+            }
+            assert_eq!(work.rows, N as u64);
+            assert_eq!(
+                (work.candidate_rows, work.copied_utf8_bytes),
+                (K as u64, copied)
+            );
+            assert_eq!(actual.len(), K);
+        }
+    }
+}
+
+#[test]
+fn native_sort_block_losing_hidden_ids_and_cancellation_are_checked_before_copy() {
+    let names = ["key".to_owned(), "id".to_owned()];
+    let order = [crate::VortexAggregateOrderExpr::new("key", false)];
+    let request = Spec {
+        value_indices: &[0],
+        order_indices: &[0],
+        order_by: &order,
+        tie_policy: VortexSortTiePolicy::First,
+        retained_cap: 1,
+        source_id_index: Some(1),
+    };
+    let mut ctx = vortex::session::VortexSession::empty().create_execution_ctx();
+    let cancellation = CancellationToken::default();
+    let make = |last| {
+        StructArray::new(
+            ["key", "id"].into(),
+            vec![
+                PrimitiveArray::from_iter(0..8_u64).into_array(),
+                PrimitiveArray::from_option_iter((0..7_u64).map(Some).chain([last])).into_array(),
+            ],
+            8,
+            Validity::NonNullable,
+        )
+        .into_array()
+    };
+    let error = Input::bind(&make(None), &names)
+        .unwrap()
+        .prepare(request, &cancellation, &mut ctx)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("hidden row-id projection produced a non-u64 value")
+    );
+    let array = make(Some(7));
+    let prepared = Input::bind(&array, &names)
+        .unwrap()
+        .prepare(request, &cancellation, &mut ctx)
+        .unwrap()
+        .unwrap();
+    let mut candidates = Vec::new();
+    assert!(
+        prepared
+            .append(usize::MAX - 6, 0, 0, &mut candidates)
+            .is_err()
+    );
+    assert!(
+        prepared
+            .append(0, 0, usize::MAX - 6, &mut candidates)
+            .is_err()
+    );
+    cancellation.cancel();
+    assert!(prepared.append(0, 0, 0, &mut candidates).is_err());
+    assert!(candidates.is_empty());
+    assert!(
+        Input::bind(&array, &names)
+            .unwrap()
+            .prepare(request, &cancellation, &mut ctx)
+            .is_err()
+    );
+}
+
+#[test]
 fn native_sort_block_explicit_null_order_survives_cutoff_and_stable_ties() {
     use crate::relational_query::VortexRelationalNullOrder::{First, Last};
     // Independent source ordinals, frozen before the candidate algorithm runs.
@@ -450,7 +608,18 @@ fn native_sort_block_rejects_malformed_utf8_before_sort_and_normalizes_null_payl
             source_ordinal: 0,
             values: vec![StatValue::Int64(0), StatValue::Utf8("cutoff".into())],
         }];
-        let prepared = prepare(&masked, &names, VortexSortTiePolicy::First, 1, &mut ctx)
+        let cancellation = CancellationToken::default();
+        let request = Spec {
+            value_indices: &[0, 1],
+            order_indices: &[0],
+            order_by: &order,
+            tie_policy: VortexSortTiePolicy::First,
+            retained_cap: 1,
+            source_id_index: None,
+        };
+        let prepared = Input::bind(&masked, &names)
+            .unwrap()
+            .prepare(request, &cancellation, &mut ctx)
             .unwrap()
             .unwrap();
         // Null payloads are normalized before sorting and add no copied-string
@@ -458,7 +627,10 @@ fn native_sort_block_rejects_malformed_utf8_before_sort_and_normalizes_null_payl
         let bytes = 64 * 1024 + 2 * 2 * 256 + 4 * 5;
         assert_eq!(prepared.scratch_bytes().unwrap(), bytes);
         assert_eq!(
-            super::super::sort_output_stream::scratch_bytes(&masked, &names, &mut ctx).unwrap(),
+            Input::bind(&masked, &names)
+                .unwrap()
+                .scalar_scratch(&mut ctx)
+                .unwrap(),
             bytes
         );
         let work = append(
@@ -492,14 +664,16 @@ fn native_sort_borrows_sliced_inline_and_external_views_but_retains_independent_
     let second = "z-shared-prefix-東京-second";
     let values = ["outside", "123456789012", first, second, first, "", "tail"];
     let seed = "m-cutoff-long-seed-東京";
-    for descending in [false, true] {
-        let mut candidates = vec![SortRowCandidate {
-            ordinal: 0,
-            source_partition_index: 0,
-            source_ordinal: 0,
-            values: vec![StatValue::Utf8(seed.to_owned())],
-        }];
-        let expected = values[1..6]
+    for (descending, cap) in [(false, 2), (true, 2), (false, 1), (true, 1)] {
+        let mut candidates = (0..cap)
+            .map(|ordinal| SortRowCandidate {
+                ordinal,
+                source_partition_index: 0,
+                source_ordinal: 0,
+                values: vec![StatValue::Utf8(seed.to_owned())],
+            })
+            .collect::<Vec<_>>();
+        let mut expected = values[1..6]
             .iter()
             .enumerate()
             .filter(|(_, value)| {
@@ -511,6 +685,11 @@ fn native_sort_borrows_sliced_inline_and_external_views_but_retains_independent_
             })
             .map(|(row, value)| (row, (*value).to_owned()))
             .collect::<Vec<_>>();
+        if cap == 1 {
+            // Only the best borrowed position can affect this prefix.
+            expected.sort_by(|(_, a), (_, b)| if descending { b.cmp(a) } else { a.cmp(b) });
+            expected.truncate(1);
+        }
         let work = {
             let buffers = vec![
                 ByteBuffer::from(format!("pad{first}").into_bytes()),
@@ -546,8 +725,8 @@ fn native_sort_borrows_sliced_inline_and_external_views_but_retains_independent_
                     descending,
                 )],
                 VortexSortTiePolicy::First,
-                1,
-                1,
+                cap,
+                cap,
                 2,
                 50,
                 None,
@@ -563,10 +742,10 @@ fn native_sort_borrows_sliced_inline_and_external_views_but_retains_independent_
             work.copied_utf8_bytes,
             expected.iter().map(|(_, s)| s.len() as u64).sum::<u64>()
         );
-        assert_eq!(candidates.len(), expected.len() + 1);
-        for (actual, (row, text)) in candidates[1..].iter().zip(expected) {
+        assert_eq!(candidates.len(), expected.len() + cap);
+        for (actual, (row, text)) in candidates[cap..].iter().zip(expected) {
             assert_eq!(actual.values, vec![StatValue::Utf8(text)]);
-            assert_eq!(actual.ordinal, row + 1);
+            assert_eq!(actual.ordinal, row + cap);
             assert_eq!(actual.source_partition_index, 2);
             assert_eq!(actual.source_ordinal, row + 50);
         }

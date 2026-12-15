@@ -3,6 +3,7 @@
 
 #[cfg(feature = "vortex-write")]
 use super::query_run_store;
+#[cfg(not(unix))]
 pub(super) use super::query_run_store::RunSourceGeneration as SortSourceGeneration;
 use super::query_run_store::{
     MARKER_BYTE_RESERVATION, MAX_LIVE_RUNS, NativeQueryRun, QueryRunBlock, QueryRunReader,

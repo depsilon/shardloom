@@ -230,14 +230,11 @@ impl Evidence {
         self.begin(contract, memory)
     }
 
-    pub(super) fn source_for_path(
-        &self,
-        path: &std::path::Path,
-    ) -> Option<(Arc<SourceIdentity>, Arc<ReadWork>)> {
+    pub(super) fn source_for_path(&self, path: &std::path::Path) -> Option<Arc<SourceIdentity>> {
         self.sources
             .iter()
             .find(|source| source.identity.path() == path)
-            .map(|source| (Arc::clone(&source.identity), Arc::clone(&source.work)))
+            .map(|source| Arc::clone(&source.identity))
     }
 
     /// The operation must drain all reader work before taking this snapshot.

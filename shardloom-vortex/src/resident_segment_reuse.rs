@@ -343,7 +343,9 @@ impl ScanSegmentReuse {
             .checked_mul(std::mem::size_of::<Entry>())
             .and_then(|bytes| u64::try_from(bytes).ok())
             .ok_or_else(|| resident_error("segment reuse table size overflow"))?;
-        let Ok(table_lease) = memory.reserve(table_bytes) else {
+        // An optional scan table cannot evict the session segments it
+        // may be about to borrow, or turn an allocator error into a miss.
+        let Some(table_lease) = memory.try_reserve(table_bytes)? else {
             return Ok(None);
         };
         let mut entries = Vec::new();
@@ -371,6 +373,17 @@ impl ScanSegmentReuse {
                 counters: SegmentReuseCounters::default(),
             }),
         }))))
+    }
+
+    /// Register one bounded batch with the same scan owner as ordinary
+    /// demand. The native file provider decides which reads can coalesce.
+    pub(super) async fn prefetch(&self, ids: impl Iterator<Item = SegmentId>) -> VortexResult<()> {
+        self.0.validate()?;
+        futures::future::try_join_all(
+            ids.map(|id| async move { self.0.request(id, true)?.await.map_err(VortexError::from) }),
+        )
+        .await?;
+        self.0.validate()
     }
 
     pub(crate) fn snapshot(&self) -> VortexResult<SegmentReuseSnapshot> {
@@ -426,7 +439,11 @@ impl Inner {
         Ok(())
     }
 
-    fn request(self: &Arc<Self>, id: SegmentId) -> VortexResult<Shared<ReadFuture>> {
+    fn request(
+        self: &Arc<Self>,
+        id: SegmentId,
+        prefetch: bool,
+    ) -> VortexResult<Shared<ReadFuture>> {
         let mut state = self.lock()?;
         if state.closed {
             return Err(vortex_err!("scan segment reuse is closed"));
@@ -482,25 +499,13 @@ impl Inner {
         };
         let future = async move {
             let mut guard = guard;
-            let result = async {
-                let result = inner.read(id).await?;
-                let retained = inner.retain(id, &result)?;
-                inner.validate()?;
-                if let Some(buffer) = retained {
-                    let mut state = inner.lock()?;
-                    if !state.closed && let Ok(index) = state.entries.binary_search_by_key(&id, |entry| entry.id)
-                        && matches!(state.entries[index].value, EntryValue::Loading { token, .. } if token == accessed)
-                    {
-                        state.entries[index].value = EntryValue::Ready(buffer.clone());
-                    }
-                    Ok(BufferHandle::new_host(buffer))
-                } else {
-                    Ok(result)
-                }
-            }.await;
+            let result = inner.load(id, accessed, prefetch).await;
             guard.finish(result.is_err());
             result
-        }.map_err(Arc::new).boxed().shared();
+        }
+        .map_err(Arc::new)
+        .boxed()
+        .shared();
         let weak = future
             .downgrade()
             .expect("a newly constructed unpolled shared future is live");
@@ -521,6 +526,39 @@ impl Inner {
         );
         state.counters.peak_entries = state.counters.peak_entries.max(state.entries.len());
         Ok(future)
+    }
+
+    async fn load(&self, id: SegmentId, token: u64, prefetch: bool) -> VortexResult<BufferHandle> {
+        // Only prefetch for a subsequent scan can name a segment
+        // already delivered during this operation. A miss uses the
+        // ordinary generation-bound file source and its I/O evidence.
+        let staged = if prefetch && let Some(hits) = &self.scan_hits {
+            hits.staged_segment(id, &self.memory)?
+        } else {
+            None
+        };
+        let result = match staged {
+            Some(buffer) => BufferHandle::new_host(buffer),
+            None => self.read(id).await?,
+        };
+        let retained = self.retain(id, &result)?;
+        self.validate()?;
+        if let Some(buffer) = retained {
+            let mut state = self.lock()?;
+            if !state.closed
+                && let Ok(index) = state.entries.binary_search_by_key(&id, |entry| entry.id)
+                && matches!(state.entries[index].value, EntryValue::Loading { token: owner, .. } if owner == token)
+            {
+                state.entries[index].value = EntryValue::Ready(buffer.clone());
+                #[cfg(all(test, debug_assertions))]
+                if prefetch {
+                    crate::local_primitives::native_relational_observation::record_sort_prefetch();
+                }
+            }
+            Ok(BufferHandle::new_host(buffer))
+        } else {
+            Ok(result)
+        }
     }
 
     async fn read(&self, id: SegmentId) -> VortexResult<BufferHandle> {
@@ -654,7 +692,7 @@ impl SegmentSource for ScanSegmentReuse {
         let inner = Arc::clone(&self.0);
         async move {
             inner.validate()?;
-            let result = inner.request(id)?.await.map_err(VortexError::from)?;
+            let result = inner.request(id, false)?.await.map_err(VortexError::from)?;
             inner.validate()?;
             Ok(result)
         }
