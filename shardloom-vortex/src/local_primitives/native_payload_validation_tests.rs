@@ -99,7 +99,12 @@ fn selected_records_reuse_checked_coordinates_and_detach_the_selected_children()
                 validate_selection(&input, &indices, input.dtype(), context)?;
                 let output = take_record(&input, &indices, input.dtype(), context)?;
                 #[cfg(debug_assertions)]
-                assert_eq!(work.finish().take_index_bytes, 0);
+                {
+                    let work = work.finish();
+                    assert_eq!(work.take_index_bytes, 0);
+                    assert_eq!(work.raw_index_rows_validated, 8);
+                    assert_eq!(work.bound_index_rows_reused, 0);
+                }
                 let mut execution = context.native_session().create_execution_ctx();
                 let child = super::super::logical_field_from_native_array(&output, "a")?
                     .execute::<PrimitiveArray>(&mut execution)
@@ -117,6 +122,67 @@ fn selected_records_reuse_checked_coordinates_and_detach_the_selected_children()
     assert!(memory.snapshot().reserved_bytes > 0);
     assert_eq!(result.len(), 2);
     drop(result);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn checked_positions_preserve_payload_nulls_identity_and_late_failures() {
+    use crate::local_primitives::native_local_selection::Take;
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input = decimal(&[2, 999, 4]);
+            let nullable = input.dtype().as_nullable();
+            let rows = [Some(2), None, Some(0)];
+            let checked = Take::indexed(input.len(), rows.len(), true, context, |i| Ok(rows[i]))?;
+            let (values, coords) = checked.parts(&input, context)?;
+            for err in [
+                validate_selection(&values, coords, input.dtype(), context).unwrap_err(),
+                take(&values, coords, input.dtype(), context).unwrap_err(),
+            ] {
+                assert!(err.to_string().contains("null gather index"), "{err}");
+            }
+            validate_selection(&values, coords, &nullable, context)?;
+            let output = take(&values, coords, &nullable, context)?;
+            let mut exec = context.native_session().create_execution_ctx();
+            for (i, row) in rows.into_iter().enumerate() {
+                let actual = output.execute_scalar(i, &mut exec).unwrap();
+                if let Some(row) = row {
+                    let expected = input.execute_scalar(row, &mut exec).unwrap();
+                    assert_eq!(
+                        actual.as_decimal().decimal_value(),
+                        expected.as_decimal().decimal_value()
+                    );
+                } else {
+                    assert!(actual.is_null());
+                }
+            }
+            let changed = decimal(&[1, 2, 3, 4]);
+            assert!(checked.parts(&changed, context).is_err());
+            // A caller cannot carry a proof from parts() onto a second
+            // extent, even when all individual positions would still fit.
+            for err in [
+                validate_selection(&changed, coords, &nullable, context).unwrap_err(),
+                take(&changed, coords, &nullable, context).unwrap_err(),
+            ] {
+                assert!(err.to_string().contains("source extent changed"), "{err}");
+            }
+            let repeated = [Some(2), Some(0), Some(2)];
+            let checked = Take::indexed(3, 3, true, context, |i| Ok(repeated[i]))?;
+            let (values, coords) = checked.parts(&input, context)?;
+            validate_selection(&values, coords, input.dtype(), context)?;
+            let identity = Take::indexed(3, 3, true, context, |i| Ok(Some(i)))?;
+            let (values, coords) = identity.parts(&input, context)?;
+            let err = validate_selection(&values, coords, input.dtype(), context).unwrap_err();
+            assert!(err.to_string().contains("precision"), "{err}");
+            let out_of_bounds = Take::indexed(3, 3, false, context, |i| Ok(Some(i + 1)));
+            assert!(out_of_bounds.is_err());
+            assert!(Take::indexed(3, 3, false, context, |_| Ok(None)).is_err());
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 

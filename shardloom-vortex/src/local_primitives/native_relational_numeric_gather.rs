@@ -3,7 +3,8 @@
 use crate::local_primitives::{
     native_capacity::ReservedVec,
     native_numeric_owner::NativeNumericOwner,
-    native_payload::{Positions, Rows, index_leaf, primitive_leaf},
+    native_payload::{Positions, Rows, primitive_leaf},
+    native_relational_batch::IndexInput,
     result_batch,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -26,25 +27,21 @@ struct Chunk {
 
 pub(super) fn try_copy<'a>(
     array: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
     let DType::Primitive(ptype, _) = dtype else {
         return Ok(None);
     };
-    let indices = match indices.into() {
-        Some(array) => {
-            let Some(leaf) = index_leaf(array) else {
-                return Ok(None);
-            };
-            Some(leaf)
-        }
-        None => None,
+    let Some(indices) = indices.into().host_leaf() else {
+        return Ok(None);
     };
+    let array_indices = indices.array(array.len())?;
     if array.dtype().as_nonnullable() != dtype.as_nonnullable()
         || (!dtype.is_nullable()
-            && (array.dtype().is_nullable() || indices.is_some_and(|i| i.dtype().is_nullable())))
+            && (array.dtype().is_nullable()
+                || array_indices.is_some_and(|i| i.dtype().is_nullable())))
     {
         return Ok(None);
     }

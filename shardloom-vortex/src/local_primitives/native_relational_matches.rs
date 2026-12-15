@@ -56,6 +56,10 @@ impl Selections {
         let indices = frame.source_rows(source)?;
         let selection = Take::bind(source_len, Positions::Positions(indices), context)?;
         self.0.push((source, selection))?;
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.join_selection_bindings += 1;
+        });
         Ok(&self.0.values.last().expect("published match selection").1)
     }
 }
@@ -228,7 +232,7 @@ impl<'a> Input<'a> {
                     continue;
                 }
                 if !self.selected.values.iter().any(|(key, _)| *key == origin) {
-                    let values = selected_values(&array, indices, context)?;
+                    let values = selected_values(&array, indices.array(array.len())?, context)?;
                     self.selected.push((origin, values))?;
                 }
             }
@@ -481,6 +485,99 @@ mod tests {
             })
             .unwrap();
         assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn deferred_matches_share_checked_positions_without_hiding_payload_errors() {
+        use vortex::{
+            array::{
+                arrays::{DecimalArray, DictArray, ListArray, PrimitiveArray},
+                dtype::DecimalDType,
+            },
+            buffer::Buffer,
+        };
+
+        let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+        let memory = session.memory().clone();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let values = PrimitiveArray::from_iter(0_i64..5).into_array();
+                let amount = DecimalArray::try_new(
+                    Buffer::from(vec![0_i128, 1, 2, 3, 4]),
+                    DecimalDType::new(6, 2),
+                    Validity::NonNullable,
+                )
+                .unwrap()
+                .into_array();
+                let label = DictArray::try_new(
+                    PrimitiveArray::from_iter([1_u8, 0, 1, 2, 0]).into_array(),
+                    VarBinViewArray::from_iter_nullable_str([Some("west"), None, Some("東京")])
+                        .into_array(),
+                )
+                .unwrap()
+                .into_array();
+                let detail = StructArray::from_fields(&[("n", values.clone())])
+                    .unwrap()
+                    .into_array();
+                let items = ListArray::try_new(
+                    values,
+                    PrimitiveArray::from_iter([0_u64, 0, 3, 4, 4, 5]).into_array(),
+                    Validity::NonNullable,
+                    &mut context.native_session().create_execution_ctx(),
+                )
+                .unwrap()
+                .into_array();
+                let metric =
+                    PrimitiveArray::from_iter([1.0_f64, f64::NAN, 2.0, 3.0, 4.0]).into_array();
+                let batch = StructArray::from_fields(&[
+                    ("amount", amount),
+                    ("label", label),
+                    ("detail", detail),
+                    ("items", items),
+                    ("metric", metric),
+                ])
+                .unwrap()
+                .into_array();
+                let schema = batch.dtype().as_struct_fields_opt().unwrap();
+                let fields = ["amount", "label", "detail", "items", "metric"]
+                    .map(|name| (name.to_owned(), schema.field(name).unwrap()));
+                let origins = [0, 1, 2, 3, 4].map(|column| Origin { source: 0, column });
+                // Multiple segments and selected access force all five fields
+                // through one source extent, without a borrowed primitive key.
+                let inputs = [batch.clone(), batch];
+                let source = Source::try_new(&fields, &inputs.iter(), context, |_| true)?.unwrap();
+                for origin in origins {
+                    assert!(source.column(origin.column)?.selected().is_some());
+                }
+                let execute = |positions: &[usize]| -> Result<()> {
+                    let frame = Frame::extend(None, positions, positions, context)?;
+                    let mut rows = Input::new(&source, &[], &frame, &[], context)?;
+                    rows.validate(&origins, &[], context)
+                };
+                // Same length as the source, with repeats, omissions and reversals.
+                let mut positions = vec![9, 0, 7, 9, 2, 3, 5, 8, 2, 5];
+                let before = memory.snapshot().reserved_bytes;
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                execute(&positions)?;
+                let work = work.finish();
+                // Nested elements have separate coordinates. Count only the match source.
+                assert_eq!(work.join_selection_bindings, 1);
+                assert_eq!(work.raw_index_rows_validated, 0);
+                assert_eq!(work.bound_index_rows_reused, 50);
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+                positions.push(6);
+                let err = execute(&positions).unwrap_err();
+                assert!(err.to_string().contains("finite"), "{err}");
+                positions.push(10);
+                let err = execute(&positions).unwrap_err();
+                assert!(err.to_string().contains("gather index exceeds"), "{err}");
+                assert_eq!(memory.snapshot().reserved_bytes, before);
+                Ok(())
+            })
+            .unwrap();
+        drop(session);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]

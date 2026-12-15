@@ -16,7 +16,7 @@ use vortex::array::{
     ArrayRef, Columnar, IntoArray as _, VortexSessionExecute as _,
     arrays::{PrimitiveArray, StructArray},
     builtins::ArrayBuiltins as _,
-    dtype::{DType, FieldNames, Nullability, PType},
+    dtype::{DType, FieldNames, PType},
     memory::HostMemorySessionExt as _,
     validity::Validity,
 };
@@ -24,6 +24,11 @@ use vortex::array::{
 #[cfg(test)]
 #[path = "native_relational_position_tests.rs"]
 mod position_tests;
+
+#[path = "native_relational_indices.rs"]
+mod indices;
+pub(crate) use indices::{IndexInput, TakeIndices, index_array, take_indices};
+pub(super) use indices::{index_type, take_indices_in};
 
 #[path = "native_relational_numeric_gather.rs"]
 mod numeric_gather;
@@ -650,121 +655,12 @@ impl Table {
     }
 }
 
-/// The whole source extent bounds a position. Output cardinality alone
-/// cannot prove that an address fits. Semantic ordinal fields stay U64.
-pub(super) fn index_type(source_len: usize) -> PType {
-    if source_len <= usize::from(u16::MAX) + 1 {
-        PType::U16
-    } else {
-        PType::U64
-    }
-}
-
-pub(crate) fn take_indices(
-    source_len: usize,
-    rows: usize,
-    nullable: bool,
-    context: &NativeExecutionContext<'_>,
-    value: impl FnMut(usize) -> Result<Option<usize>>,
-) -> Result<ArrayRef> {
-    take_indices_in(
-        source_len,
-        rows,
-        nullable,
-        context,
-        &context.native_session().host_allocator(),
-        value,
-    )
-}
-
-/// Nested copies use the same coordinate validation under their own allocator.
-pub(super) fn take_indices_in(
-    source_len: usize,
-    rows: usize,
-    nullable: bool,
-    context: &NativeExecutionContext<'_>,
-    allocator: &vortex::array::memory::HostAllocatorRef,
-    mut value: impl FnMut(usize) -> Result<Option<usize>>,
-) -> Result<ArrayRef> {
-    context.check_cancelled()?;
-    index_column(
-        index_type(source_len),
-        rows,
-        nullable,
-        context,
-        allocator,
-        |row| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let coordinate = value(row)?;
-            if coordinate.is_some_and(|c| c >= source_len) {
-                return Err(failed("gather index exceeds native input"));
-            }
-            Ok(coordinate)
-        },
-    )
-}
-
-/// Ordinal values and list offsets are part of the logical output.
-pub(crate) fn index_array(
-    rows: usize,
-    nullable: bool,
-    context: &NativeExecutionContext<'_>,
-    value: impl FnMut(usize) -> Result<Option<usize>>,
-) -> Result<ArrayRef> {
-    index_column(
-        PType::U64,
-        rows,
-        nullable,
-        context,
-        &context.native_session().host_allocator(),
-        value,
-    )
-}
-
-fn index_column(
-    ptype: PType,
-    rows: usize,
-    nullable: bool,
-    context: &NativeExecutionContext<'_>,
-    allocator: &vortex::array::memory::HostAllocatorRef,
-    mut value: impl FnMut(usize) -> Result<Option<usize>>,
-) -> Result<ArrayRef> {
-    #[cfg(all(test, debug_assertions))]
-    super::native_relational_observation::record(|counts| {
-        counts.take_index_bytes = counts
-            .take_index_bytes
-            .saturating_add((rows as u64).saturating_mul(ptype.byte_width() as u64));
-    });
-    let dtype = DType::Primitive(
-        ptype,
-        if nullable {
-            Nullability::Nullable
-        } else {
-            Nullability::NonNullable
-        },
-    );
-    result_batch::build_column_with_float_policy(
-        &dtype,
-        rows,
-        allocator,
-        context.float_policy(),
-        |row| {
-            Ok(match value(row)? {
-                Some(row) => result_batch::Value::UInt(u64::try_from(row).map_err(vortex_error)?),
-                None => result_batch::Value::Null,
-            })
-        },
-    )
-}
-
 /// Copy selected values into independent native storage. An absent index
 /// means the complete source in its original order. An explicit gather is
 /// never assumed to be identity, even if it has the same cardinality.
 pub(crate) fn take_column<'a>(
     array: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
@@ -779,14 +675,14 @@ pub(crate) fn take_column<'a>(
 
 fn take_column_with_policy(
     array: &ArrayRef,
-    indices: Option<&ArrayRef>,
+    indices: IndexInput<'_>,
     dtype: &DType,
     policy: native_payload::CopyPolicy,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     context.check_cancelled()?;
     if float16_promotion(array.dtype(), dtype) {
-        let selected = select_rows(array, indices)?;
+        let selected = select_rows(array, indices.array(array.len())?)?;
         let float_policy = if policy == native_payload::CopyPolicy::PreserveUnobserved {
             shardloom_core::FloatPolicy::Extended
         } else {
@@ -811,7 +707,7 @@ fn take_column_with_policy(
         return Ok(output);
     }
     let mut execution = context.native_session().create_execution_ctx();
-    let selected = select_column(array, indices, dtype, &mut execution)?;
+    let selected = select_column(array, indices.array(array.len())?, dtype, &mut execution)?;
     if dtype == &DType::Null {
         // The provider has checked selection and cardinality. Untyped NULL
         // intermediates have no value buffers to compact; projection gives
@@ -967,14 +863,15 @@ pub(super) fn take_batch_with_policy(
 
 /// A full input or an already bounded native slice needs no row index.
 /// An explicit take retains its original order, multiplicity and nulls.
-pub(super) fn copy_batch(
+pub(super) fn copy_batch<'a>(
     array: &ArrayRef,
     fields: &[(String, DType)],
-    indices: Option<&ArrayRef>,
+    indices: impl Into<IndexInput<'a>>,
     policy: native_payload::CopyPolicy,
     unobserved_fields: &[usize],
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
+    let indices = indices.into();
     let mut columns = ReservedVec::new(context.memory())?;
     copy_columns(
         array,
@@ -992,23 +889,26 @@ pub(super) fn copy_batch(
             .map(|(name, _)| name.as_str())
             .collect::<FieldNames>(),
         columns,
-        indices.map_or(array.len(), ArrayRef::len),
+        indices
+            .array(array.len())?
+            .map_or(array.len(), ArrayRef::len),
         Validity::NonNullable,
     )
     .map_err(vortex_error)
     .map(vortex::array::IntoArray::into_array)
 }
 
-pub(super) fn copy_columns(
+pub(super) fn copy_columns<'a>(
     array: &ArrayRef,
     fields: &[(String, DType)],
-    indices: Option<&ArrayRef>,
+    indices: impl Into<IndexInput<'a>>,
     policy: native_payload::CopyPolicy,
     unobserved_fields: &[usize],
     columns: &mut ReservedVec<ArrayRef>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     context.check_cancelled()?;
+    let indices = indices.into();
     columns.reserve(fields.len())?;
     for (index, (name, dtype)) in fields.iter().enumerate() {
         columns.values.push(take_column_with_policy(

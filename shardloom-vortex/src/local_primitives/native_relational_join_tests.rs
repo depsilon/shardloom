@@ -263,6 +263,7 @@ fn retained_coordinates_charge_one_word_per_nullable_join_side() {
             let mut execution = context.native_session().create_execution_ctx();
             for row in 0..ROWS {
                 let actual = indices
+                    .array()
                     .execute_scalar(row, &mut execution)
                     .map_err(vortex_error)?;
                 assert_eq!(

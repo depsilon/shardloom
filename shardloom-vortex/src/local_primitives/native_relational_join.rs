@@ -3,7 +3,9 @@
 use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
-    native_relational_batch::{Batch, SourceRow, Table, failed, take_column, take_indices},
+    native_relational_batch::{
+        Batch, IndexInput, SourceRow, Table, TakeIndices, failed, take_column, take_indices,
+    },
     native_relational_expression::Expression,
     native_relational_index::{JoinKeys, RowIndex},
     native_relational_set::{RowSet, SharedRef},
@@ -563,7 +565,7 @@ impl Spec {
                 Side::Left => match left {
                     Some(left) => {
                         let source = logical_field_from_native_array(left, name)?;
-                        let indices = left_indices.as_ref();
+                        let indices = IndexInput::optional(left_indices.as_ref());
                         if retained {
                             Some(probe_column(&source, indices, dtype, context)?)
                         } else {
@@ -641,12 +643,12 @@ impl Spec {
 /// Only the complete in-order probe mapping arrives without indices.
 fn probe_column(
     source: &ArrayRef,
-    indices: Option<&ArrayRef>,
+    indices: IndexInput<'_>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     context.check_cancelled()?;
-    if indices.is_none()
+    if indices.array(source.len())?.is_none()
         && let Some((column, capacity)) =
             super::native_payload::whole_integer(source, dtype, context, None)
     {
@@ -703,7 +705,7 @@ impl Pairs {
         source_rows: usize,
         nullable: bool,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<ArrayRef>> {
+    ) -> Result<Option<TakeIndices>> {
         if self.probe_prefix == Some(source_rows) {
             return Ok(None);
         }

@@ -6,7 +6,7 @@ use crate::local_primitives::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_payload::{self, CopyPolicy},
-    native_relational_batch::{SourceRow, take_indices},
+    native_relational_batch::{IndexInput, SourceRow, TakeIndices, take_indices},
     vortex_error,
 };
 use std::ops::Range;
@@ -21,7 +21,7 @@ pub(in crate::local_primitives) enum Selection<'a> {
 /// by source position, then restore exactly that order before validation.
 pub(in crate::local_primitives) struct Permutation {
     ordered: ReservedVec<(SourceRow, usize)>,
-    restore: Option<ArrayRef>,
+    restore: Option<TakeIndices>,
 }
 
 impl Permutation {
@@ -71,7 +71,7 @@ impl Permutation {
         begin: usize,
         block: Range<usize>,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<(usize, ArrayRef)> {
+    ) -> Result<(usize, TakeIndices)> {
         let mut end = begin + 1;
         while end < self.ordered.values.len()
             && self.ordered.values[end]
@@ -166,7 +166,7 @@ impl<const N: usize> Lookup<'_, '_, N> {
             };
             chunks.push(native_payload::take_with_policy(
                 &input,
-                indices.as_ref(),
+                IndexInput::optional(indices.as_ref()),
                 dtype,
                 CopyPolicy::PreserveUnobserved,
                 context,
@@ -181,7 +181,7 @@ impl<const N: usize> Lookup<'_, '_, N> {
             .map_err(vortex_error)?
             .into_array();
         let restore = permutation.and_then(|order| order.restore.as_ref());
-        let output = native_payload::take(&chunked, restore, dtype, context)?;
+        let output = native_payload::take(&chunked, IndexInput::optional(restore), dtype, context)?;
         drop((chunked, ownership));
         Ok(output)
     }

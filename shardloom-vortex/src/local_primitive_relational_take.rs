@@ -3,7 +3,9 @@
 
 use super::{Rows, failed, selected_range, vortex_error};
 use crate::{
-    local_primitives::native_relational_batch::{consecutive_start, take_indices},
+    local_primitives::native_relational_batch::{
+        IndexInput, TakeIndices, consecutive_start, take_indices,
+    },
     resident_session::NativeExecutionContext,
 };
 use shardloom_core::Result;
@@ -17,7 +19,7 @@ pub(in crate::local_primitives) struct Take {
 
 enum Positions {
     Slice(Range<usize>),
-    Indices(ArrayRef),
+    Indices(TakeIndices),
 }
 
 impl Take {
@@ -70,11 +72,11 @@ impl Take {
     pub(in crate::local_primitives) fn len(&self) -> usize {
         match &self.positions {
             Positions::Slice(rows) => rows.len(),
-            Positions::Indices(indices) => indices.len(),
+            Positions::Indices(indices) => indices.array().len(),
         }
     }
 
-    pub(in crate::local_primitives) fn indices(&self) -> Option<&ArrayRef> {
+    pub(in crate::local_primitives) fn indices(&self) -> Option<&TakeIndices> {
         match &self.positions {
             Positions::Slice(_) => None,
             Positions::Indices(indices) => Some(indices),
@@ -102,14 +104,16 @@ impl Take {
         &self,
         input: &ArrayRef,
         context: &NativeExecutionContext<'_>,
-    ) -> Result<(ArrayRef, Option<&ArrayRef>)> {
+    ) -> Result<(ArrayRef, IndexInput<'_>)> {
         context.check_cancelled()?;
         if input.len() != self.source_len {
             return Err(failed("native selection source extent changed"));
         }
         match &self.positions {
-            Positions::Slice(range) => Ok((selected_range(input, range.clone(), context)?, None)),
-            Positions::Indices(indices) => Ok((input.clone(), Some(indices))),
+            Positions::Slice(range) => {
+                Ok((selected_range(input, range.clone(), context)?, None.into()))
+            }
+            Positions::Indices(indices) => Ok((input.clone(), indices.into())),
         }
     }
 
@@ -119,7 +123,7 @@ impl Take {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         let (array, indices) = self.parts(input, context)?;
-        match indices {
+        match indices.array(array.len())? {
             None => Ok(array),
             Some(indices) => array.take(indices.clone()).map_err(vortex_error),
         }

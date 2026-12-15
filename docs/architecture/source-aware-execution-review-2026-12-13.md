@@ -1411,7 +1411,7 @@ source reader also serves the [expression evaluator](../../shardloom-vortex/src/
 Both can keep a valid Boolean buffer and apply nulls or an earlier
 selection during a single credited pass.
 
-The [coordinate builder](../../shardloom-vortex/src/local_primitives/native_relational_batch.rs)
+The [coordinate builder](../../shardloom-vortex/src/local_primitives/native_relational_indices.rs)
 uses 16-bit physical positions through 65,536 source rows and 64-bit
 positions above that boundary. Logical ordinals, list lengths and offsets
 keep their declared widths. Numeric, text dictionary and nested gathers
@@ -1425,6 +1425,29 @@ a streamed result split into three deliveries. The [Parquet control](../../shard
 pairs two batches of selected keys with three different payload boundaries.
 A complete sequence of staged keys needs no identity index. A mask with
 gaps still needs exact survivor coordinates.
+
+The builder also keeps its bounds check and the validity mask with the
+immutable positions. It records identity while generating the values.
+Having as many positions as input rows is insufficient. A copy still
+checks its source length, output nullability and every required value.
+Provider positions supplied without that proof retain ordered validation.
+The [payload controls](../../shardloom-vortex/src/local_primitives/native_payload_validation_tests.rs)
+exercise both contracts, including a changed extent on which the same
+individual positions would still fit.
+
+In the [match control](../../shardloom-vortex/src/local_primitives/native_relational_matches.rs),
+five hidden fields use one selection of ten rows. They include a dictionary,
+a decimal, a list and a struct. Previously the fields repeated 50 position
+checks. They now borrow the same ten positions. The list's elements keep
+their own coordinates. A selected invalid float still fails. An invalid
+source index still fails before the gather observes a payload.
+
+The same check used to repeat 16,386 times when validating and copying
+[8,193 nullable positions](../../shardloom-vortex/src/local_primitives/native_relational_gather_tests.rs).
+The sparse Parquet control repeated eight checks for two columns and four
+survivors. Both now reuse the checked positions while preserving the
+expected values. These counts describe correctness fixtures collected
+after the December 15 comparison.
 
 ### Copying selected values into owned records
 
