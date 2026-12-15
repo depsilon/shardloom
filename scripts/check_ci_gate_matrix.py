@@ -262,6 +262,9 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         commands=(
             "python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt",
             "python scripts/run_python_test_shard.py --shard ${{ matrix.shard }}",
+            "python -B scripts/run_python_test_shard.py --script-tests",
+            "python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03",
+            'python -B benchmarks/traditional_analytics/query_surface/expanded_replay.py --packet "$packet/packet" --reports "$packet"',
         ),
         artifact_refs=(
             "target/python-test-shards/${{ matrix.shard }}.json",
@@ -282,9 +285,7 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
         job_id="python-tests",
         commands=(
             "python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics",
-            "python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt",
-            "python -B scripts/run_python_test_shard.py --script-tests",
-            "python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03",
+            'test "${{ needs.python-test-shards.result }}" = success',
             "python scripts/merge_python_test_shard_evidence.py",
         ),
         artifact_refs=(
@@ -823,6 +824,40 @@ def workflow_job_section(workflow: str, job_id: str) -> str:
     return match.group(0) if match else ""
 
 
+def python_gate_blockers(lane: CiLane, job: str) -> list[str]:
+    """Check which shard owns each step and which steps can publish evidence."""
+    if "continue-on-error:" in job:
+        return [f"workflow job {lane.job_id} must propagate Python gate failures"]
+    if lane.job_id == "python-tests":
+        if "--script-tests" in job or "python -B " in job:
+            return ["the evidence merger must not repeat shard checks"]
+        # Even a failed replay may leave a successful unittest artifact.
+        stages = tuple(f"        run: {command}" for command in lane.commands)
+    else:
+        install, tests, scripts, first_packet, expanded = lane.commands
+        replay = "        shell: bash\n        run: |\n          set -euxo pipefail\n"
+        # Keep the non-core test environments dependency-free. Each runner
+        # executes one locked install before its own additional checks.
+        stages = (
+            f"        if: matrix.shard == 'core'\n        run: &locked-python-readers |\n          {install}",
+            f"        run: {tests}",
+            "        if: matrix.shard != 'core'\n        run: *locked-python-readers",
+            f"        if: matrix.shard == 'release_scripts'\n        run: {scripts}",
+            f"        if: matrix.shard == 'front_door_benchmark_publication'\n{replay}          {first_packet}",
+            f"        if: matrix.shard == 'core'\n{replay}"
+            f"          packet=docs/benchmarks/evidence/native-expanded-query-2026-11-03\n          {expanded}",
+        )
+    cursor = 0
+    for stage in stages:
+        pattern = r"(?m)^      - name: [^\n]+\n" + re.escape(stage) + "$"
+        matches = list(re.finditer(pattern, job))
+        if len(matches) != 1 or matches[0].start() < cursor:
+            step = stage.splitlines()[-1].strip()
+            return [f"workflow job {lane.job_id} has a missing, repeated or misplaced step {step}"]
+        cursor = matches[0].end()
+    return []
+
+
 def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
     blockers: list[str] = []
     job_section = workflow_job_section(workflow, lane.job_id)
@@ -838,10 +873,12 @@ def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
             )
         if not re.search(rf"(?m)^    if: {re.escape(condition)}$", job_section):
             blockers.append(f"workflow job {lane.job_id} must aggregate failures but honor cancellation")
+    if lane.job_id in {"python-test-shards", "python-tests"}:
+        blockers.extend(python_gate_blockers(lane, job_section))
     # Require each grouped check exactly once. A comment or a different
     # command with the same prefix cannot satisfy a missing check.
     if lane.job_id in {"rust-baseline", "rust-feature-matrix", "python-test-shards", "python-tests"}:
-        commands = re.findall(r"(?m)^ +(?:run: )?((?:cargo|python) [^\n]+)$", job_section)
+        commands = re.findall(r"(?m)^ +(?:run: )?((?:cargo|python|test) [^\n]+)$", job_section)
         if lane.job_id == "rust-feature-matrix" and not re.search(
             r"(?m)^        run: \$\{\{ matrix\.command \}\}$", job_section
         ):

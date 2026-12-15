@@ -389,10 +389,44 @@ jobs:
           python-version: "3.11"
       - name: Install locked readers for the core Python tests
         if: matrix.shard == 'core'
-        run: |
+        run: &locked-python-readers |
           python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt
       - name: Python test shard
         run: python scripts/run_python_test_shard.py --shard ${{ matrix.shard }}
+      - name: Install locked readers after the dependency-free tests
+        if: matrix.shard != 'core'
+        run: *locked-python-readers
+      - name: Script tests and saved evidence checks
+        if: matrix.shard == 'release_scripts'
+        run: python -B scripts/run_python_test_shard.py --script-tests
+      - name: Verify saved I/O and operator results
+        if: matrix.shard == 'front_door_benchmark_publication'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03
+          python -B scripts/verify_shared_performance_packet.py docs/benchmarks/evidence/native-shared-performance-2026-10-30
+          python -B scripts/verify_shared_followthrough_packet.py docs/benchmarks/evidence/native-shared-followthrough-2026-10-30
+          python -B scripts/verify_single_predicate_mask_packet.py docs/benchmarks/evidence/native-single-predicate-masks-2026-10-30
+          python -B scripts/verify_grouped_cost_packet.py docs/benchmarks/evidence/native-grouped-cost-2026-10-31
+          python -B scripts/verify_grouped_state_packet.py docs/benchmarks/evidence/native-grouped-state-access-2026-10-31
+          python -B scripts/verify_adjacent_reads_packet.py docs/benchmarks/evidence/native-adjacent-parquet-reads-2026-10-31
+          python -B scripts/verify_ordered_input_packet.py docs/benchmarks/evidence/native-ordered-inputs-2026-10-31
+          python -B scripts/verify_typed_ordering_packet.py docs/benchmarks/evidence/native-typed-ordering-2026-10-31
+          python -B scripts/verify_native_performance_batch_packet.py docs/benchmarks/evidence/native-performance-batch-2026-10-31
+      - name: Verify expanded analytical cases and preparation
+        if: matrix.shard == 'core'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          packet=docs/benchmarks/evidence/native-expanded-query-2026-11-03
+          python -B benchmarks/traditional_analytics/query_surface/expanded_replay.py --packet "$packet/packet" --reports "$packet"
+          python -B benchmarks/traditional_analytics/query_surface/expanded_membership_replay.py --baseline "$packet/packet" --candidate "$packet/membership"
+          python -B -S benchmarks/traditional_analytics/query_surface/expanded_operator_replay.py --repo . --archive "$packet/operator-investigations"
+          python -B -S benchmarks/traditional_analytics/query_surface/expanded_batch_replay.py --archive "$packet/batch-investigations"
+          python -B -S benchmarks/traditional_analytics/query_surface/expanded_updated_replay.py --baseline "$packet/packet" --archive "$packet/updated-native"
+          python -B -S benchmarks/traditional_analytics/query_surface/expanded_shared_replay.py --baseline "$packet/packet" --previous "$packet/updated-native" --archive "$packet/shared-mechanisms"
+          python -B -S benchmarks/traditional_analytics/query_surface/expanded_selection_replay.py --baseline "$packet/packet" --previous "$packet/shared-mechanisms" --archive "$packet/selection-retention"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
         if: always()
         with:
@@ -409,6 +443,7 @@ jobs:
     if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with: *source-checkout
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
@@ -420,41 +455,8 @@ jobs:
           merge-multiple: true
       - name: Python compile check
         run: python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics
-      - name: Install locked replay dependencies
-        run: |
-          python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt
-      - name: Script tests and saved evidence checks
-        run: python -B scripts/run_python_test_shard.py --script-tests
-      - name: Local I/O complete saved-evidence replay
-        run: python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03
-      - name: Shared performance complete saved-result replay
-        run: python -B scripts/verify_shared_performance_packet.py docs/benchmarks/evidence/native-shared-performance-2026-10-30
-      - name: Shared performance follow-through complete saved-result replay
-        run: python -B scripts/verify_shared_followthrough_packet.py docs/benchmarks/evidence/native-shared-followthrough-2026-10-30
-      - name: Rejected single-predicate mask complete saved-result replay
-        run: python -B scripts/verify_single_predicate_mask_packet.py docs/benchmarks/evidence/native-single-predicate-masks-2026-10-30
-      - name: Grouped attribution complete saved-result replay
-        run: python -B scripts/verify_grouped_cost_packet.py docs/benchmarks/evidence/native-grouped-cost-2026-10-31
-      - name: Compact grouped-state complete saved-result replay
-        run: python -B scripts/verify_grouped_state_packet.py docs/benchmarks/evidence/native-grouped-state-access-2026-10-31
-      - name: Rejected adjacent-read complete saved-result replay
-        run: python -B scripts/verify_adjacent_reads_packet.py docs/benchmarks/evidence/native-adjacent-parquet-reads-2026-10-31
-      - name: Ordered-input complete saved-result replay
-        run: python -B scripts/verify_ordered_input_packet.py docs/benchmarks/evidence/native-ordered-inputs-2026-10-31
-      - name: Rejected typed-ordering complete saved-result replay
-        run: python -B scripts/verify_typed_ordering_packet.py docs/benchmarks/evidence/native-typed-ordering-2026-10-31
-      - name: Combined native performance batch complete saved-result replay
-        run: python -B scripts/verify_native_performance_batch_packet.py docs/benchmarks/evidence/native-performance-batch-2026-10-31
-      - name: Expanded analytical case and preparation replay
-        run: |
-          packet=docs/benchmarks/evidence/native-expanded-query-2026-11-03
-          python -B benchmarks/traditional_analytics/query_surface/expanded_replay.py --packet "$packet/packet" --reports "$packet"
-          python -B benchmarks/traditional_analytics/query_surface/expanded_membership_replay.py --baseline "$packet/packet" --candidate "$packet/membership"
-          python -B -S benchmarks/traditional_analytics/query_surface/expanded_operator_replay.py --repo . --archive "$packet/operator-investigations"
-          python -B -S benchmarks/traditional_analytics/query_surface/expanded_batch_replay.py --archive "$packet/batch-investigations"
-          python -B -S benchmarks/traditional_analytics/query_surface/expanded_updated_replay.py --baseline "$packet/packet" --archive "$packet/updated-native"
-          python -B -S benchmarks/traditional_analytics/query_surface/expanded_shared_replay.py --baseline "$packet/packet" --previous "$packet/updated-native" --archive "$packet/shared-mechanisms"
-          python -B -S benchmarks/traditional_analytics/query_surface/expanded_selection_replay.py --baseline "$packet/packet" --previous "$packet/shared-mechanisms" --archive "$packet/selection-retention"
+      - name: Require successful tests and saved-result checks on all shards
+        run: test "${{ needs.python-test-shards.result }}" = success
       - name: Merge Python test shard evidence
         run: python scripts/merge_python_test_shard_evidence.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7
