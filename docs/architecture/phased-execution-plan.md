@@ -296,41 +296,47 @@ split the two references. Keep `70e1d4f32` for the 318 same-file calls
 (28.974586 s). Advance to `3c26f9c29` for the 159 prepared calls
 (25.769997 s). Both comparisons use engine execution only. Preserve
 the 12 interface controls and both original failures separately.
-The same-file loss remains on record until another approved pass.
+The [December 15 operator comparison](../benchmarks/native-requests-operators-2026-12-15/README.md)
+restored the second filter on all 12 same-file star requests. Their
+match count fell from 2,174,836 to 87,971. The complete same-file total
+increased to 30.839060 s. Retain `70e1d4f32` for those calls. The complete
+prepared total fell to 25.366097 s. Advance that reference to `6c52d0a85`.
+Both runs used local integrations. Track hosted delivery separately.
 
 ### Remaining work within item 20
 
-The shared route is established. Each remaining change needs a check
-through the public request that triggered it. Preserve complete results,
-late errors, memory grants, cancellation and honest declines at every step.
+The December 15 maintainer direction prioritizes faster execution through
+the shared operators. Joins, grouping and windows account for 70.48% of
+the same-file public collection gap. Keep the public clock separate from
+engine acceptance. Exercise changes through ordinary requests, including
+the negative cases where the engine must retain work.
 
-1. **Join filters and exact matches.** Twelve two-dimension calls lost
-   their second filter when a text field crossed the first join. Check
-   both join orders and the number of processed matches. Tie any proof
-   to the exact reader, field and generation. Keep validation for unread
-   text, empty and all-null builds, plus duplicate, outer, residual and
-   spill controls. The 34 prepared joins still take 14.627762 s. Follow
-   exact match positions, validation and reduction together.
-2. **Group identity and ordered frames.** Together with joins these
-   account for 71.87% of same-file engine time. Trace bucket visits,
-   exact equality, group metadata and resize work. Check permutation
-   ownership, frame entry and departure on low and high cardinalities,
-   shuffled input, ties, nulls and signed zero. Preserve stable order
-   and dictionary identity. Cover the last short batch and repeat an
-   operation after a refused grant.
-3. **Projected values and reader ownership.** Check which projections
-   actually reach a reader, which payloads stay encoded, and when a
-   rejected row still owes an error. Follow aliases and hidden text or
-   decimal fields through selection and the last consumer. Keep the
-   common selector behind every public binding. Require one generation
-   and charged metadata through admission, reads and delivery. Retain
-   the prerequisites for Orders 6 and 7 before scheduling or layout
-   feedback.
-4. **Acceptance.** Verify physical work with independent results and a
-   negative control on the shared owner. Keep evidence from untimed
-   fixes separate. A new broad comparison needs its own approval and
-   must compare each population with its retained reference. CG-5 and
-   CG-6 still govern competitive claims.
+1. **Direct joins.** Follow each projected field from reader admission
+   to its last use. On the largest prepared join, distinguish logical
+   validation counts from repeated physical checks. Share proofs only
+   for the same owner, generation and coordinates. Check both join orders,
+   empty and all-null builds, duplicates, unmatched bad values, late text
+   and decimal errors, outer joins, residuals and spill boundaries.
+2. **Ordered windows and top-k.** Trace partition assignment, permutation,
+   frame updates and final selection on five million rows. Preserve
+   partition-local ordering, ties, nulls, signed zero and short batches.
+   Keep rejected rows observable when they still owe an error.
+3. **Grouping and rank selection.** Check dictionary identity, bucket
+   visits, equality, resize work and retained keys at both cardinalities.
+   Separate one-shot median selection from frames with departing values.
+   Preserve exact interpolation and compare against independent results.
+4. **Reader and selection costs.** The 24 largest same-file requests
+   added 1.820802 s despite unchanged reported work. Locate repeated
+   passes over bytes, validity, selectors and payloads before changing
+   reader policy. Keep a single selector behind every public binding.
+   Retain the prerequisites for Orders 6 and 7 before scheduling or
+   layout feedback.
+5. **Acceptance.** Keep charged memory, cancellation, reuse after refusal
+   and explicit no-fallback errors under test. Verify work at the shared
+   owner and results at the public boundary. Keep untimed changes distinct
+   from accepted timing. A new broad comparison requires separate approval.
+   Compare both complete populations with their own retained references.
+   CG-5 and CG-6 still govern competitive claims.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the

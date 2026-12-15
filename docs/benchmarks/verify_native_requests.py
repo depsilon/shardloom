@@ -19,6 +19,7 @@ class Snapshot(NamedTuple):
     components: int
     inventory: int
     surfaces: str | None = None
+    installed_tests: int = 615
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +39,15 @@ SERIES = (
         "3172edc0ea798828c1f7afd994078e77c79b72c6",
         "held-join-validation", 7, 4985,
         "b54ca5094b8223d2b54c077a4cc8d12a657c80a0009c9ba7a48a130be8da4056",
+    ),
+    Snapshot(
+        "native-requests-operators-2026-12-15",
+        "d9829179901a7212a70bbc3e27992e73bfc4adcf1f49e6394f3dc52e70e63e10",
+        "6c52d0a85ae3ecf96a89987eef8ec450337eb4c1",
+        "6245f0f3a82a64a18c750c66a0b3ca8b509c4c69",
+        "verified-source-operators", 9, 5022,
+        "04f79501198b55d77a03bb0705b9ea7d7e30bc0b46d66829d7a16b0fc75c6802",
+        installed_tests=616,
     ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
@@ -73,7 +83,7 @@ def observations(read, snapshot, baseline, baseline_digest, old):
     assert len(checks["component_heads"]) == snapshot.components
     assert checks["component_heads"][snapshot.final_component] == current["current"]["revision"]
     assert checks["native_inventory"] == snapshot.inventory and checks["native_ignored"] == 42
-    assert checks["unmodified_reference_checks"] == 153 and checks["installed_tests"] == 615
+    assert checks["unmodified_reference_checks"] == 153 and checks["installed_tests"] == snapshot.installed_tests
     rows = read(folder, "observations.csv", current["observations_sha256"])
     assert Counter(r["role"] for r in rows) == dict(matched=318, prepared=159, interface=12)
     slots = [int(r["seq"]) for r in rows]
@@ -215,6 +225,8 @@ def source_work(rows, work):
             "native_input_parquet_key_filter_rows_decoded", "native_input_parquet_payload_rows_decoded",
             "vortex_completed_read_requests", "vortex_completed_read_bytes", "segment_hits",
             "relational_ordered_window_stages", "direct_aggregate_source_batches_direct",
+            "direct_aggregate_probe_filters_pushed", "direct_aggregate_match_rows",
+            "direct_aggregate_aggregate_rows",
         ]
         print(fmt, "work per field as (observed requests, positive requests, sum)")
         for key in fields:
@@ -226,17 +238,65 @@ def source_work(rows, work):
                 print(" ", key, changes[0], changes[1])
 
 
+def engine_decisions(history):
+    """Track each full engine population independently across verified local runs."""
+    for role, size in (("matched", 318), ("prepared", 159)):
+        reference = None
+        for revision, rows in history:
+            group = [r for r in rows if r["role"] == role]
+            assert len(group) == size
+            times = [Decimal(r["current_engine_s"]) for r in group]
+            assert all(t.is_finite() and t > 0 for t in times)
+            total = sum(times)
+            if reference is not None:
+                prior, before = reference
+                action = "advance" if total < before else "retain"
+                print(role, revision[:9], "engine seconds", total, "reference", prior[:9], before, action)
+            if reference is None or total < reference[1]:
+                reference = revision, total
+
+
+def work_breakdown(prior, rows, work):
+    """Separate input scale from format and distinguish missing work from a zero."""
+    before = {w["seq"]: w for w in work if w["side"] == "prior"}
+    after = {w["seq"]: w for w in work if w["side"] == "current"}
+    matched = [r for r in rows if r["role"] == "matched"]
+    for large in (True, False):
+        group = [r for r in matched if (r["profile"] == "scale") == large]
+        assert len(group) == (24 if large else 294)
+        same = sum(
+            all(before[r["seq"]][k] == after[r["seq"]][k] for k in before[r["seq"]] if k != "side")
+            for r in group
+        )
+        prior["report"]("scale" if large else "other sizes", group)
+        print("  identical observed work", same, "of", len(group))
+
+    def gap(group):
+        return prior["total"](group, "current_collect_s") - prior["total"](group, "polars_collect_s")
+
+    families = {"joins", "grouped_aggregation", "windows"}
+    core = [r for r in matched if r["family"] in families]
+    print("public gap for", sorted(families), gap(core), "of", gap(matched))
+    stars = [r for r in matched if r["family"] == "multiway_joins"]
+    prior["report"]("two dimensions", stars)
+    for key in ("probe_filters_pushed", "match_rows", "aggregate_rows"):
+        field = "direct_aggregate_" + key
+        print(" ", key, *(sum(int(side[r["seq"]][field]) for r in stars) for side in (before, after)))
+
+
 def verify(directory):
     if not __debug__ or len(sys.argv) != 1:
         raise SystemExit("Run with assertions enabled and no arguments")
     prior, old, before = previous()
     digest = prior["MANIFEST"]
     baseline = prior["read"](PRIOR, "requests.json", digest)
+    history = [(baseline["current"]["revision"], old)]
     for snapshot in SERIES:
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
         check_work(prior, rows, before, work)
         if snapshot.surfaces:
             check_audits(prior["read"], ROOT / snapshot.directory, snapshot, current, rows)
+        history.append((snapshot.revision, rows))
         if ROOT / snapshot.directory == directory:
             break
         baseline, digest, old = current, snapshot.manifest, rows
@@ -251,6 +311,8 @@ def verify(directory):
             for value in sorted({r[field] for r in group}):
                 prior["report"](value, [r for r in group if r[field] == value])
         prior["report"]("all joins", [r for r in group if r["family"] in ("joins", "multiway_joins")])
+    engine_decisions(history)
+    work_breakdown(prior, rows, work)
     source_work(rows, work)
 
 

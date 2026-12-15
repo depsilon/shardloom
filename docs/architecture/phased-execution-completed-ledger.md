@@ -17,6 +17,14 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Shared operator comparison, December 15**
+  — The [verified local build](../benchmarks/native-requests-operators-2026-12-15/README.md)
+  passed all 489 requests. Both star orders recovered the second filter
+  on Parquet and IPC. The 318 same-file requests rose from 29.276650 s
+  to 30.839060 s. Keep the 28.974586 s reference. The 159 prepared
+  requests fell from 25.769997 s to 25.366097 s. Advance only that
+  reference. Retain both original failures and all individual increases.
+
 - [x] **Shared grouping, window and join comparison, December 15**
   — The [combined build](../benchmarks/native-requests-grouping-2026-12-15/README.md)
   passed all 489 native calls. Prepared engine time fell from 34.534558 s
