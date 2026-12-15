@@ -303,10 +303,17 @@ increased to 30.839060 s. Retain `70e1d4f32` for those calls. The complete
 prepared total fell to 25.366097 s. Advance that reference to `6c52d0a85`.
 Both runs used local integrations. Track hosted delivery separately.
 
+The [shared execution comparison](../benchmarks/native-requests-shared-engine-2026-12-15/README.md)
+advances both engine references to local integration `b11de4c1d`.
+The 318 same-file requests took 24.474887 s, down from the retained
+28.974586 s. The 159 prepared requests took 22.940651 s, down from
+25.366097 s. All 489 requests passed, including the 12 additional
+interface checks. Preserve the two earlier failures in the original run.
+
 ### Remaining work within item 20
 
 The December 15 maintainer direction prioritizes faster execution through
-the shared operators. Joins, grouping and windows account for 70.48% of
+the shared operators. Joins, grouping and windows account for 77.95% of
 the same-file public collection gap. Keep the public clock separate from
 engine acceptance. Exercise changes through ordinary requests, including
 the negative cases where the engine must retain work.
@@ -325,10 +332,12 @@ the negative cases where the engine must retain work.
    visits, equality, resize work and retained keys at both cardinalities.
    Separate one-shot median selection from frames with departing values.
    Preserve exact interpolation and compare against independent results.
-4. **Reader and selection costs.** The 24 largest same-file requests
-   added 1.820802 s despite unchanged reported work. Locate repeated
-   passes over bytes, validity, selectors and payloads before changing
-   reader policy. Keep a single selector behind every public binding.
+4. **Reader and selection costs.** IPC top-k fetched payload from 8
+   of 611 batches at five million rows. Preserve the rank and payload
+   accounting, including extra metadata. For the other 316 same-file
+   requests the reported work stayed constant. Locate repeated passes
+   over bytes, validity and selectors in the shared owners. Keep a
+   single selector behind every public binding.
    Retain the prerequisites for Orders 6 and 7 before scheduling or
    layout feedback.
 5. **Acceptance.** Keep charged memory, cancellation, reuse after refusal

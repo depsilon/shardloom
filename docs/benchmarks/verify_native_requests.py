@@ -20,6 +20,7 @@ class Snapshot(NamedTuple):
     inventory: int
     surfaces: str | None = None
     installed_tests: int = 615
+    ranked_formats: tuple[str, ...] = ()
 
 
 ROOT = Path(__file__).resolve().parent
@@ -48,6 +49,16 @@ SERIES = (
         "verified-source-operators", 9, 5022,
         "04f79501198b55d77a03bb0705b9ea7d7e30bc0b46d66829d7a16b0fc75c6802",
         installed_tests=616,
+    ),
+    Snapshot(
+        "native-requests-shared-engine-2026-12-15",
+        "cfae7d5589ca4e10facd58e6ddbcb9741cb8f33111f9b5d3bde8f8abbe9c37e1",
+        "b11de4c1d93cb23b1ef5e6c92ec5fdf354863f5d",
+        "bab261669cdbc25dc4fcc84569ecaca15f6307c9",
+        "shared-count-merge", 10, 5045,
+        "7352e873b8ed01ce7e10ed49c18688723ff1d7525dab109754cba5d5d346296c",
+        installed_tests=618,
+        ranked_formats=("arrow-ipc", "parquet"),
     ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
@@ -215,6 +226,52 @@ def check_work(prior, rows, before, work):
                 assert bool(declined) == bool(w[name + "_decline_reasons"])
 
 
+def check_ranked_formats(rows, work, formats):
+    """Match winner selection and whole-group accounting across the declared ranked inputs."""
+    by_seq = {row["seq"]: row for row in rows}
+    prior = {w["seq"]: w for w in work if w["side"] == "prior"}
+    current = {w["seq"]: w for w in work if w["side"] == "current"}
+    ranked = {
+        seq for seq, w in current.items() if int(w["native_source_ranked_sources"] or 0)
+    }
+    expected = {
+        seq for seq, r in by_seq.items() if r["role"] == "matched" and r["query"] == "top_k"
+        and r["profile"] in ("million", "scale") and r["format"] in formats
+    }
+    assert ranked == expected and len(ranked) == 2 * len(formats)
+    for profile, size in (("million", 1_000_000), ("scale", 5_000_000)):
+        decisions = {}
+        for seq in sorted(ranked, key=int):
+            row = by_seq[seq]
+            if row["profile"] != profile:
+                continue
+            previous, now = prior[seq], current[seq]
+            groups = int(now["native_source_ranked_rank_group_visits"])
+            visits = int(now["native_source_ranked_payload_group_visits"])
+            winners = int(now["native_source_ranked_selected_rows"])
+            payload = int(now["native_source_ranked_payload_rows"])
+            assert int(now["native_source_ranked_sources"]) == 1
+            rank_bytes = int(now["native_source_ranked_rank_read_bytes"])
+            payload_bytes = int(now["native_source_ranked_payload_read_bytes"])
+            assert rank_bytes > 0 and payload_bytes > 0
+            assert rank_bytes + payload_bytes == int(now["input_data_read_bytes"])
+            assert size == int(now["native_source_ranked_rank_rows"])
+            assert winners == int(row["rows"]) == 31
+            assert 0 < visits <= winners < groups and winners <= payload <= size
+            assert int(now["region_exclusion_considered"]) == groups
+            assert int(now["region_exclusion_admitted"]) == groups - visits
+            assert int(now["region_exclusion_declined"]) == visits
+            assert int(now["region_exclusion_executed"]) == groups - visits
+            assert int(now["region_exclusion_observed_regions"]) == groups
+            assert int(now["region_exclusion_observed_excluded_regions"]) == groups - visits
+            fmt = row["format"]
+            decisions[fmt] = (groups, visits, winners, payload)
+            print("ranked", seq, fmt, profile, "groups, payload groups, winners, payload rows", decisions[fmt])
+            for key in ("input_data_read_bytes", "input_metadata_read_bytes", "input_data_read_requests"):
+                print(" ", key, int(previous[key]), int(now[key]))
+        assert set(decisions) == set(formats) and len(set(decisions.values())) == 1
+
+
 def source_work(rows, work):
     for fmt in ("arrow-ipc", "parquet", "vortex"):
         ids = {r["seq"] for r in rows if r["format"] == fmt and r["role"] != "interface"}
@@ -294,6 +351,8 @@ def verify(directory):
     for snapshot in SERIES:
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
         check_work(prior, rows, before, work)
+        if snapshot.ranked_formats:
+            check_ranked_formats(rows, work, snapshot.ranked_formats)
         if snapshot.surfaces:
             check_audits(prior["read"], ROOT / snapshot.directory, snapshot, current, rows)
         history.append((snapshot.revision, rows))
