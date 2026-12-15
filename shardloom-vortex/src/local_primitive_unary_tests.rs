@@ -214,6 +214,56 @@ mod expression_tests;
 #[path = "local_primitive_unary_melt_tests.rs"]
 mod melt_tests;
 
+#[cfg(debug_assertions)]
+#[test]
+fn unary_optional_admission_transfers_the_projection_once() {
+    use crate::local_primitives::native_relational_observation::Session;
+
+    let fixture = Fixture::new(
+        &[Some(3), None, Some(3), None, Some(1)],
+        &[9, 8, 7, 6, 5],
+        3,
+    );
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 1).unwrap();
+    for (request, expected) in [
+        (
+            VortexQueryPrimitiveRequest::drop_duplicate_rows(
+                fixture.uri(),
+                projection(&[VALUE]),
+                projection(&[KEY]),
+            )
+            .with_duplicate_keep(VortexDuplicateKeepPolicy::Last),
+            vec![
+                serde_json::json!({"amount":7}),
+                serde_json::json!({"amount":6}),
+                serde_json::json!({"amount":5}),
+            ],
+        ),
+        (
+            VortexQueryPrimitiveRequest::distinct_rows(fixture.uri(), projection(&[KEY]), None),
+            vec![
+                serde_json::json!({"account_key":3}),
+                serde_json::json!({"account_key":null}),
+                serde_json::json!({"account_key":1}),
+            ],
+        ),
+    ] {
+        let observation = Session::start();
+        let prepared = prepare_unary_for_optional_reuse(&request, policy)
+            .unwrap()
+            .unwrap();
+        for _ in 0..2 {
+            let output = prepared.execute_owned().unwrap();
+            assert_eq!(json_rows(&output.result), expected);
+            assert_eq!(output.execution.runtime.prepared_source_opens, 1);
+            assert!(output.execution.native_io_certificate.is_certified());
+        }
+        assert_eq!(observation.finish().row_export_scan_plans, 1);
+        assert_eq!(prepared.plan.projected_columns, Vec::<String>::new());
+        assert!(prepared.plan.output_columns.is_none());
+    }
+}
+
 #[test]
 fn unary_first_deduplicate_stops_once_limit_is_complete() {
     let fixture = Fixture::new(

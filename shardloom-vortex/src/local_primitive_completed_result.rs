@@ -42,18 +42,23 @@ fn failed(message: &str) -> ShardLoomError {
 }
 
 pub(super) fn source_field(dtype: &DType, name: &str) -> Result<DType> {
-    let field = dtype
-        .as_struct_fields_opt()
-        .map(|fields| fields.try_field(name))
-        .transpose()
-        .map_err(vortex_error)?
-        .flatten()
-        .ok_or_else(|| failed(&format!("source column '{name}' is absent")))?;
-    if dtype.is_nullable() {
-        Ok(field.as_nullable())
-    } else {
-        Ok(field)
-    }
+    optional_source_field(dtype, name)?
+        .ok_or_else(|| failed(&format!("source column '{name}' is absent")))
+}
+
+/// A candidate provider may have a different result shape. Absence declines
+/// that candidate, but a malformed lazy field must still fail explicitly.
+pub(super) fn optional_source_field(dtype: &DType, name: &str) -> Result<Option<DType>> {
+    let Some(fields) = dtype.as_struct_fields_opt() else {
+        return Ok(None);
+    };
+    Ok(fields.try_field(name).map_err(vortex_error)?.map(|field| {
+        if dtype.is_nullable() {
+            field.as_nullable()
+        } else {
+            field
+        }
+    }))
 }
 
 fn transformed_dtype(dtype: DType, transform: AggregateValueTransform) -> Result<DType> {

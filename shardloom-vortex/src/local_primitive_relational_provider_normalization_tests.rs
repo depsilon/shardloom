@@ -387,6 +387,130 @@ fn projection_provider_preserves_aliases_nulls_filter_order_and_limit() {
     }
 }
 
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn projection_provider_forwards_exact_records_and_maps_aliases_once_per_batch() {
+    use crate::local_primitives::native_relational_observation::Session;
+
+    let fixture = fixture();
+    for (plan, identity) in [
+        (fixture.scan(), true),
+        (
+            project(
+                fixture.scan(),
+                vec![("alias", column("entity")), ("same", column("entity"))],
+            ),
+            false,
+        ),
+    ] {
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        assert!(prepared.root_has_file_kernel());
+        let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+        let observations = Session::start();
+        let mut delivered = 0;
+        let mut rows = 0;
+        prepared
+            .for_each_batch(&CancellationToken::default(), |batch, _| {
+                let fields = batch.dtype().as_struct_fields_opt().unwrap();
+                let names = fields
+                    .names()
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<&str>>();
+                assert_eq!(
+                    names,
+                    if identity {
+                        ["entity", "amount"]
+                    } else {
+                        ["alias", "same"]
+                    }
+                );
+                delivered += 1;
+                rows += batch.len();
+                Ok(())
+            })
+            .unwrap();
+        let work = observations.finish();
+        assert_eq!(rows, 5);
+        assert_eq!(
+            (
+                work.provider_records_forwarded,
+                work.provider_records_mapped
+            ),
+            if identity {
+                (delivered, 0)
+            } else {
+                (0, delivered)
+            }
+        );
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            baseline
+        );
+    }
+}
+
+#[test]
+fn projection_provider_preserves_match_access_after_computed_selection() {
+    use crate::local_primitives::{
+        logical_field_from_native_array, native_local_selection::LocalSelection,
+        native_relational_matches::Source,
+    };
+    use vortex::array::arrays::VarBinViewArray;
+
+    let rows = 255;
+    let source = Fixture::new(
+        StructArray::from_fields(&[
+            ("k", PrimitiveArray::from_iter(0..255_i64).into_array()),
+            (
+                "s",
+                VarBinViewArray::from_iter_str((0..rows).map(|_| "hidden")).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        rows,
+    );
+    let prepared = prepare_relational(&source.scan(), policy()).unwrap();
+    assert!(prepared.root_has_file_kernel());
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let mut seen = 0;
+    prepared
+        .for_each_batch(&CancellationToken::default(), |batch, context| {
+            let fields = ["k", "s"].map(|name| {
+                (
+                    name.to_owned(),
+                    logical_field_from_native_array(&batch, name)
+                        .unwrap()
+                        .dtype()
+                        .clone(),
+                )
+            });
+            let selection =
+                LocalSelection::from_predicate(batch.len(), context, |row| Ok(row % 3 == 1))?;
+            selection.for_each_batch(&batch, &fields, 128, context, &mut |projected| {
+                let fact =
+                    Source::try_new(&fields, &std::iter::once(&projected), context, |_| false)?;
+                assert!(
+                    fact.is_some(),
+                    "selected fields must remain usable by the join, got {:?}",
+                    projected
+                        .depth_first_traversal()
+                        .map(|node| node.encoding_id().to_string())
+                        .collect::<Vec<_>>()
+                );
+                seen += projected.len();
+                Ok(())
+            })
+        })
+        .unwrap();
+    assert_eq!(seen, 85);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
+
 #[test]
 fn projection_provider_respects_bounded_delivery_and_terminal_consumer_failure() {
     let fixture = fixture();

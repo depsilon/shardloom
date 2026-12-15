@@ -8,6 +8,11 @@ use crate::local_primitives::{
 };
 use shardloom_core::{PredicateExpr, StatValue};
 
+pub(super) fn available(memory: &super::LiveMemoryPool) -> u64 {
+    let snapshot = memory.snapshot();
+    snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes)
+}
+
 struct Size(u64);
 
 impl Size {

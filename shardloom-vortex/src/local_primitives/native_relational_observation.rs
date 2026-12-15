@@ -27,6 +27,15 @@ pub(crate) struct Counts {
     pub(crate) key_cache_batches: u64,
     pub(crate) key_cache_slots: u64,
     pub(crate) key_cache_hits: u64,
+    pub(crate) provider_records_forwarded: u64,
+    pub(crate) provider_records_mapped: u64,
+    pub(crate) row_export_scan_plans: u64,
+    pub(crate) projection_name_bindings: u64,
+    pub(crate) scan_field_name_lists: u64,
+    pub(crate) file_projection_expressions: u64,
+    pub(crate) unary_key_writes: u64,
+    pub(crate) unary_key_copies: u64,
+    pub(crate) unary_row_copies: u64,
     pub(crate) key_inline_cache_batches: u64,
     pub(crate) key_inline_cache_hits: u64,
     pub(crate) key_exact_lookups: u64,
@@ -234,6 +243,10 @@ impl Drop for Session {
         ACTIVE.with_borrow_mut(|active| *active = None);
         WINDOW_CANCEL.with_borrow_mut(|cancel| *cancel = None);
     }
+}
+
+pub(crate) fn record_projection_expression() {
+    record(|counts| counts.file_projection_expressions += 1);
 }
 
 pub(super) fn record(change: impl FnOnce(&mut Counts)) {

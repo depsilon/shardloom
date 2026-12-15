@@ -205,7 +205,7 @@ fn unary_key_reuse_rejects_blocked_and_too_wide_codes() {
 
 #[test]
 fn unary_key_reuse_returns_optional_credits_before_exact_misses() {
-    use crate::local_primitives::prepared_unary::values::NativeBatch;
+    use crate::local_primitives::prepared_unary::values::{NativeBatch, UnaryInput};
     for (budget, distinct) in [(8 << 20, true), (128 << 10, false), (8 << 20, false)] {
         let n = pack(
             &PrimitiveArray::from_iter(
@@ -223,9 +223,12 @@ fn unary_key_reuse_returns_optional_credits_before_exact_misses() {
         let pool = session.shared_memory_pool();
         let cancellation = CancellationToken::default();
         let stopped = session.with_native_execution_context(&cancellation, |context| {
-            let mut batch = NativeBatch::new(&input, &["n".into(), "s".into()], context)?;
+            let baseline = pool.snapshot().reserved_bytes;
+            let columns = ["n".into(), "s".into()];
+            let batch = NativeBatch::new(&input, &columns, context)?;
             let before = pool.snapshot().reserved_bytes;
-            batch.with_key_cache(Some(&[0, 1]), 1024, context, |_, cache| {
+            let mut bound = UnaryInput::bind(batch, Some(&[0, 1]), context)?;
+            bound.with_key_cache(context, |_, cache| {
                 if !distinct && budget == 8 << 20 {
                     assert!(cache.is_some());
                     assert!(pool.snapshot().reserved_bytes >= before + 2048);
@@ -236,13 +239,16 @@ fn unary_key_reuse_returns_optional_credits_before_exact_misses() {
                 Ok(())
             })?;
             assert_eq!(pool.snapshot().reserved_bytes, before);
+            drop(bound);
+            assert_eq!(pool.snapshot().reserved_bytes, baseline);
+            let batch = NativeBatch::new(&input, &columns, context)?;
             cancellation.cancel();
-            let result = batch.with_key_cache(Some(&[0, 1]), 1024, context, |_, _| Ok(()));
+            let result = UnaryInput::bind(batch, Some(&[0, 1]), context).map(drop);
             assert!(matches!(
                 result,
                 Err(shardloom_core::ShardLoomError::Cancelled(_))
             ));
-            assert_eq!(pool.snapshot().reserved_bytes, before);
+            assert_eq!(pool.snapshot().reserved_bytes, baseline);
             result
         });
         assert!(matches!(

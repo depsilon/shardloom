@@ -411,6 +411,57 @@ formats and five user surfaces. Vortex records the pushed predicate
 separately from the returned columns. A count of projected roots describes
 decoder demand. Physical byte savings depend on the file layout and provider.
 
+### From a bound scan to a prepared projection
+
+The [relational binder](../../shardloom-vortex/src/local_primitive_relational_bind.rs)
+takes the declared outputs from the checked
+[scan plan](../../shardloom-vortex/src/local_primitives/scan_plan.rs).
+The plan keeps its physical fields. Projection and sort resolve each
+alias in output order and request each physical name at first use.
+A reader may also need a predicate field that the result omits.
+
+The [file provider](../../shardloom-vortex/src/local_primitive_relational_provider.rs)
+can borrow that plan only when the predicate and ordered physical names
+match at the held input. A different predicate, a change in field order
+or a new combination of columns gets a fresh check. A residual keeps its
+typed evaluation. The [resident reader](../../shardloom-vortex/src/resident_session.rs)
+binds a named selection over the root, checks bounds and generation and
+validates the source again at completion. The provider compares each alias
+with the bound selection's result type. A permitted prefix belongs to the
+consumer.
+
+The [handoff test](../../shardloom-vortex/src/local_primitive_relational_source_handoff_tests.rs)
+prepares a filtered, limited projection over a file with additional types.
+Before reuse it recorded four scan plans, six calls to resolve projection
+names and five file projection expressions. The same test records one of
+each across preparation and two executions. The [negative controls](../../shardloom-vortex/src/local_primitive_relational_provider_view.rs)
+change the predicate and the order independently.
+
+[Delivery](../../shardloom-vortex/src/local_primitive_relational_provider_output.rs)
+can forward a physical Vortex struct or a native selection view on an
+exact name and order match with a non-nullable parent. In the
+[file check](../../shardloom-vortex/src/local_primitive_relational_provider_normalization_tests.rs)
+all three selection views pass through. An alias or repeated input creates
+a new record over the logical fields. A nullable parent requires logical
+field access to apply validity. The consumer still controls batch bounds,
+cancellation and early failure.
+
+A downstream computed predicate can select nonconsecutive rows from a
+forwarded record. Gathering the record before extracting fields put
+a Vortex selection under a dictionary and left an unevaluated field
+lookup over it. The [join](../../shardloom-vortex/src/local_primitives/native_relational_match_source.rs)
+correctly declined direct access to that storage. Both join orders in
+the [star query](../../python/tests/native_join_selection_cases.py)
+returned correct values but recorded zero direct batches.
+
+The [selector](../../shardloom-vortex/src/local_primitive_relational_selection.rs)
+now binds the row positions once, resolves each requested logical field
+on the original record and applies those positions to its encoded column.
+The storage checks stay in place. The file control requires the join to
+admit all 85 selected rows. The star query still evaluates the computed
+predicate before any probe exclusion and requires direct aggregation
+in both orders.
+
 ### Carrying key selections into the Parquet payload
 
 [One selected-chunk reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)
@@ -621,13 +672,47 @@ values and patched blocks keep ordinary scalar observation. A failed
 sample releases temporary memory before the exact index grows. Neither
 a sample nor a hash match supplies a result.
 
-Predicates, source-order limits, explicit spill and precomputed keys
-keep their existing observation order. [Selector checks](../../shardloom-vortex/src/local_primitive_relational_unary_key_tests.rs)
-cover all keep policies, signed zero, dictionary changes and output
-ownership. [Encoded controls](../../shardloom-vortex/src/local_primitive_relational_unary_packed_tests.rs)
-cover sliced blocks, aliases, low memory, cancellation, late invalid
-codes and a stored Vortex request. These checks measure avoided key
-construction. The December 14 timing pass predates this change.
+The [projection planner](../../shardloom-vortex/src/local_primitives/scan_plan.rs)
+binds the visible result, hidden duplicate keys, sampling weight and
+predicate fields together. An admitted file transfers those names to
+the operator once. Reusing the prepared declaration twice still builds
+one plan. A filter on an already produced relation keeps its hidden
+input and constructs no file projections. It previously constructed two.
+[Derived field checks](../../shardloom-vortex/src/local_primitives/embedded_derived.rs)
+use the index on the held Vortex schema. An explicit filter and an
+aggregate previously copied the entire field list once each. Both
+still recognize the same stored length. A wildcard still enumerates
+the visible schema.
+
+During an admitted [prepared scan](../../shardloom-vortex/src/local_primitive_unary_scan.rs),
+workers can resolve columns and prepare candidate identities. The
+selector observes exact keys and commits payloads in input order. It
+no longer receives an owned string for every row from a second selector.
+A limit disables speculative identity preparation. A first occurrence
+can complete a prefix before a later invalid key. Last and unique
+occurrences may still depend on that key. A residual, an explicit spill,
+a concurrent provider or an incompatible schema keeps its own admission
+and validation requirements.
+
+The [key writer](../../shardloom-vortex/src/local_primitive_unary_keys.rs)
+can compare a complete framed key of up to 128 bytes in the current
+batch's buffer. Longer keys still use the entire value and reserve
+their storage. On 1,024 signed zeros, the selector observes both bit
+patterns, writes 1,024 keys and owns two. For a repeating batch of
+resident integer outputs with no residual or limit, the last occurrence
+needs one payload per touched key at the end of the batch. A 1,024-row
+control made five copies for last and one for unique. Fallible decimal
+payloads keep their original first error.
+
+[Selector checks](../../shardloom-vortex/src/local_primitive_relational_unary_key_tests.rs)
+and [stored scan checks](../../shardloom-vortex/src/local_primitives/parallel_distinct_rows.rs)
+cover all keep policies, a long shared prefix, dictionary changes, one
+and four requested workers and credit release. [Encoded controls](../../shardloom-vortex/src/local_primitive_relational_unary_packed_tests.rs)
+cover sliced blocks, aliases, low memory, cancellation and late invalid
+codes. A [public control](../../python/tests/test_native_shared_provider_binding.py)
+puts a unique key just before a final update to an earlier key. All
+five interfaces must select the same source rows on Vortex, Parquet
+and Arrow IPC. The December 14 timing pass predates these changes.
 
 ### Reusing exact partition membership
 
@@ -802,6 +887,40 @@ checks the opposite case. Each compacted text value incurs one sizing
 visit. The count must agree with the copied integer, text, offsets and
 validity buffers. The readback checks all 8,193 rows under the original
 grant. Forwarding an existing array adds no copy or scalar charge.
+
+## What an ordinary request can use
+
+The [component inventory](native-shared-capability-owner-map-2026-11-17.md)
+records the original designs. To check incorporation, follow a fact to a
+decision and then to the operation that performed or avoided work.
+The [admission rules](native-request-optimization-coverage-2026-12-12.md#admission-boundaries)
+still apply to each source, representation and consumer.
+
+| Mechanism | Where the engine uses it | Limit |
+| --- | --- | --- |
+| Source identity, demand and Chrysalis coverage | [Bound demand](../../shardloom-vortex/src/local_primitive_relational_source_demand.rs) narrows fields. The [reader](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs) can reuse retained columns of the same population. | A sparse selection cannot certify a complete region. A new generation needs new evidence. |
+| Capillary units and adaptive sizing | [Scan jobs](../../shardloom-vortex/src/local_primitives/aggregate_count_workers.rs) retain credit through delivery. [Sizing](../../shardloom-vortex/src/native_work_sizing.rs) and [pool limits](../../shardloom-exec/src/compute_pool.rs) bound admitted work. | A worker count in a request is a ceiling. Ordered numeric updates, memory pressure or a small source can keep execution serial. |
+| Encoded identity and completed state | [Dictionary keys](../../shardloom-vortex/src/local_primitives/native_relational_set_dictionary.rs) use their own domain. The [join](../../shardloom-vortex/src/local_primitives/native_relational_join.rs) lends its completed index and accepted matches to consumers. | Equal codes from different dictionaries or a possible Bloom hit cannot prove equality. A bound condition must still accept each pair. |
+| PulseWeave and dynamic admission | [FlowInventory, ScarcityLedger, EndoPulse and ProofBound](../../shardloom-exec/src/pulseweave.rs) inform a proposal. The [morsel scheduler](../../shardloom-vortex/src/scheduler_bridge.rs) assigns work inside an applied pool grant. | A proposal alone changes no assignment. Automatic skew feedback still needs the evidence for Order 7. |
+| Scout and layout advice | [Explicit intake](../../shardloom-cli/src/sql_local_source_runtime.rs) can request triage. [Vortex writing](../../shardloom-vortex/src/vortex_ingest.rs) can select a layout when a write is authorized. | Samples cannot certify a full read. A query cannot silently prepare a new file. Order 6 needs repeated reads of the same regions. The negative decision on Resonance stands. |
+
+The [December 14 evidence](https://github.com/depsilon/shardloom/pull/1763)
+covers 159 requests in each of three representations plus twelve interface
+controls. Excluding the controls, nine requests reported a metadata count.
+Across 35 Parquet requests the staged reader decoded 10,937,205 key rows
+and 909,266 payload rows. The observed payload count matched the surviving
+key count on each request. These are rows at the reader, before any
+join expansion or reduction in the query.
+
+A filter grant, a scan rejection and an avoided index lookup answer
+different questions. Each representation recorded 32 requests with at
+least one admitted lookup filter, six with recorded index filter probes
+and three with recorded rejections. An exact integer directory can bypass the
+hash probe. A reader can apply a [membership mask](../../shardloom-vortex/src/local_primitives/native_relational_probe_filter.rs)
+without increasing the [index counter](../../shardloom-core/src/native_join_work.rs).
+The counts alone cannot identify the consumer of every filter. Unreported
+observations stay unknown. The run predates the later operator changes
+in this review.
 
 ## History and limits of the evidence
 

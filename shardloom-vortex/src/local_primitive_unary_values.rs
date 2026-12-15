@@ -26,6 +26,10 @@ use vortex::array::{
 
 pub(super) use super::super::result_batch::scalar_value;
 
+#[path = "local_primitive_unary_keys.rs"]
+mod keys;
+pub(super) use keys::{ByteCount, ExactKey, KeyBuffer, scalar_key};
+
 pub(super) type SharedKeyColumn = Arc<Budgeted<KeyColumn>>;
 
 pub(super) fn shared_key(
@@ -206,33 +210,57 @@ pub(in crate::local_primitives) struct NativeBatch {
     _metadata: MemoryLease,
 }
 
+/// One bound input for the ordered unary consumer. Identities borrow the
+/// same immutable columns as the values and expire with this batch. Workers
+/// may bind them, but only the owning selector can publish a hit.
+pub(in crate::local_primitives) struct UnaryInput {
+    pub(super) batch: NativeBatch,
+    identities: Option<BatchIdentities>,
+}
+
+impl UnaryInput {
+    pub(in crate::local_primitives) fn bind(
+        batch: NativeBatch,
+        projection: Option<&[usize]>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        let identities = match projection {
+            Some(indices) => {
+                BatchIdentities::bind(&batch.columns, indices, batch.source_rows, context)?
+            }
+            None => None,
+        };
+        Ok(Self { batch, identities })
+    }
+
+    /// A declined sample returns all its optional credits before the exact
+    /// index or a selected payload grows.
+    pub(in crate::local_primitives) fn with_key_cache<T>(
+        &mut self,
+        context: &NativeExecutionContext<'_>,
+        consume: impl FnOnce(&mut NativeBatch, Option<KeyLookupCache<'_>>) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(keys) = self.identities.take()
+            && let Some(cache) = keys.cache(context)?
+        {
+            return consume(&mut self.batch, Some(cache));
+        }
+        consume(&mut self.batch, None)
+    }
+}
+
 impl NativeBatch {
     pub(in crate::local_primitives) fn new(
         array: &ArrayRef,
         columns: &[String],
         context: &crate::resident_session::NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        Self::new_detached(
-            array,
-            columns,
-            context.native_session(),
-            context.memory(),
-            context.cancellation(),
-            context.float_policy(),
-        )
-    }
-
-    pub(in crate::local_primitives) fn new_detached(
-        array: &ArrayRef,
-        columns: &[String],
-        session: &vortex::session::VortexSession,
-        memory: &LiveMemoryPool,
-        cancellation: &CancellationToken,
-        float_policy: FloatPolicy,
-    ) -> Result<Self> {
+        let memory = context.memory();
+        let cancellation = context.cancellation();
+        let float_policy = context.float_policy();
         let mut metadata = memory
             .reserve(u64::try_from(columns.len().saturating_mul(512)).map_err(vortex_error)?)?;
-        let mut execution = session.create_execution_ctx();
+        let mut execution = context.native_session().create_execution_ctx();
         let values = columns
             .iter()
             .map(|name| {
@@ -261,22 +289,6 @@ impl NativeBatch {
         })
     }
 
-    pub(in crate::local_primitives) fn extract_keys(
-        &mut self,
-        columns: &[usize],
-        rows: usize,
-    ) -> Result<ReservedVec<Budgeted<String>>> {
-        let mut keys = ReservedVec::new(&self.memory)?;
-        keys.reserve(rows)?;
-        for row in 0..rows {
-            if row % 256 == 0 {
-                self.cancellation.check()?;
-            }
-            keys.push(self.key(columns, row)?)?;
-        }
-        Ok(keys)
-    }
-
     pub(super) fn value(&mut self, column: usize, row: usize) -> Result<Value<'static>> {
         let array = self
             .columns
@@ -292,12 +304,26 @@ impl NativeBatch {
             .ok_or_else(|| failed("column index is absent"))
     }
 
+    /// All ticks of an already readable integer are valid. Deferred
+    /// encodings, extension types and other values keep row-order checks.
+    pub(super) fn resident_integers(&self, columns: &[usize]) -> bool {
+        columns.iter().all(|&column| {
+            self.columns.get(column).is_some_and(|array| {
+                array.len() == self.source_rows
+                    && array.dtype().is_int()
+                    && native_payload::primitive_leaf(array).is_some()
+            })
+        })
+    }
+
     pub(super) fn row(
         &mut self,
         columns: &[usize],
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<OwnedRow> {
+        #[cfg(all(test, debug_assertions))]
+        super::super::native_relational_observation::record(|counts| counts.unary_row_copies += 1);
         self.row_with_padding(columns, row, 0, context)
     }
 
@@ -379,80 +405,6 @@ impl NativeBatch {
         let value = self.value(column, row)?;
         let value = owned_scalar(value, self.columns[column].dtype(), &mut lease)?;
         Ok(OwnedScalar(Budgeted::new(value, lease)))
-    }
-
-    /// Any declined lookup (including a low-hit sample) must return all
-    /// optional credits before the exact index or its payload grows.
-    pub(in crate::local_primitives) fn with_key_cache<T>(
-        &mut self,
-        projection: Option<&[usize]>,
-        rows: usize,
-        context: &NativeExecutionContext<'_>,
-        consume: impl FnOnce(&mut Self, Option<KeyLookupCache<'_>>) -> Result<T>,
-    ) -> Result<T> {
-        if let Some(projection) = projection
-            && let Some(keys) = BatchIdentities::bind(&self.columns, projection, rows, context)?
-            && let Some(cache) = keys.cache(context)?
-        {
-            return consume(self, Some(cache));
-        }
-        consume(self, None)
-    }
-
-    pub(super) fn key(&mut self, columns: &[usize], row: usize) -> Result<Budgeted<String>> {
-        let mut count = ByteCount::default();
-        self.write_key(columns, row, &mut count)?;
-        let lease = self
-            .memory
-            .reserve(u64::try_from(count.0).map_err(vortex_error)?)?;
-        let mut key = String::new();
-        key.try_reserve_exact(count.0).map_err(vortex_error)?;
-        if key.capacity() > count.0 {
-            return Err(failed("exact key exceeded reserved capacity"));
-        }
-        self.write_key(columns, row, &mut key)?;
-        if key.len() != count.0 {
-            return Err(failed("native key changed during construction"));
-        }
-        Ok(Budgeted::new(key, lease))
-    }
-
-    fn write_key(
-        &mut self,
-        columns: &[usize],
-        row: usize,
-        output: &mut impl std::fmt::Write,
-    ) -> Result<()> {
-        for &column in columns {
-            if native_payload::is_nested(self.column(column)?.dtype()) {
-                let cancellation = self.cancellation.clone();
-                let key = self.nested_key(column)?;
-                let mut count = ByteCount::default();
-                key.value()
-                    .write_exact_key(row, &mut count, &cancellation)?;
-                write!(output, "|{}:", count.0).map_err(vortex_error)?;
-                key.value().write_exact_key(row, output, &cancellation)?;
-                continue;
-            }
-            let value = self.value(column, row)?;
-            let mut count = ByteCount::default();
-            let dtype = self.columns[column].dtype();
-            let value = if let Value::Float(value) = value {
-                if self.float_policy == FloatPolicy::Extended {
-                    Value::Float(f64::from_bits(
-                        shardloom_core::float_policy::float_key_bits(value),
-                    ))
-                } else {
-                    Value::Float(value)
-                }
-            } else {
-                value
-            };
-            write_value_key(&mut count, &value, dtype).map_err(vortex_error)?;
-            write!(output, "|{}:", count.0).map_err(vortex_error)?;
-            write_value_key(output, &value, dtype).map_err(vortex_error)?;
-        }
-        Ok(())
     }
 
     pub(super) fn nested_key(&mut self, column: usize) -> Result<SharedKeyColumn> {
@@ -822,34 +774,6 @@ pub(super) fn common_value<'a>(value: Value<'a>, target: &DType) -> Result<Value
     Ok(value)
 }
 
-pub(super) fn scalar_key(value: &ScalarValue) -> Result<String> {
-    let mut count = ByteCount::default();
-    write_scalar_key(&mut count, value)?;
-    let mut key = String::new();
-    key.try_reserve_exact(count.0).map_err(vortex_error)?;
-    if key.capacity() > count.0 {
-        return Err(failed("pivot key exceeded reserved capacity"));
-    }
-    write_scalar_key(&mut key, value)?;
-    Ok(key)
-}
-
-fn write_scalar_key(output: &mut impl std::fmt::Write, value: &ScalarValue) -> Result<()> {
-    match value {
-        ScalarValue::Date32(value) => write!(output, "d32:{value}"),
-        ScalarValue::TimestampMicros(value) => write!(output, "tsus:{value}"),
-        ScalarValue::Temporal(value) => write!(
-            output,
-            "temporal:{}:{}:{}",
-            value.dtype().as_str().len(),
-            value.dtype().as_str(),
-            value.value()
-        ),
-        _ => write_value_key(output, &borrowed(value)?, &DType::Null),
-    }
-    .map_err(vortex_error)
-}
-
 fn owned_scalar(value: Value<'_>, dtype: &DType, lease: &mut MemoryLease) -> Result<ScalarValue> {
     Ok(match value {
         Value::Uuid(_) => {
@@ -979,52 +903,4 @@ fn copy_text(value: &str, lease: &mut MemoryLease) -> Result<String> {
     }
     text.push_str(value);
     Ok(text)
-}
-
-#[derive(Default)]
-pub(super) struct ByteCount(pub(super) usize);
-
-impl std::fmt::Write for ByteCount {
-    fn write_str(&mut self, value: &str) -> std::fmt::Result {
-        self.0 = self.0.checked_add(value.len()).ok_or(std::fmt::Error)?;
-        Ok(())
-    }
-}
-
-// Identical type tags, length framing and floating bit identity to the existing
-// exact row-key contract. Hash equality alone never establishes key equality.
-fn write_value_key(
-    output: &mut impl std::fmt::Write,
-    value: &Value<'_>,
-    dtype: &DType,
-) -> std::fmt::Result {
-    match value {
-        Value::Null => output.write_str("n:null"),
-        Value::Uuid(value) => write!(output, "uuid:{:032x}", u128::from_be_bytes(*value)),
-        Value::Bool(value) => write!(output, "b:{value}"),
-        Value::Int(value) if matches!(dtype, DType::Extension(_)) => {
-            crate::native_temporal::write_key(output, dtype, *value)
-        }
-        Value::Int(value) => write!(output, "i:{value}"),
-        Value::UInt(value) => write!(output, "u:{value}"),
-        Value::Float(value) => write!(output, "f:{:016x}", value.to_bits()),
-        Value::Text(value) => write!(output, "s:{}:{value}", value.len()),
-        Value::SharedText(value) => write!(output, "s:{}:{}", value.as_str().len(), value.as_str()),
-        Value::Binary(value) => write_binary_key(output, value),
-        Value::SharedBinary(value) => write_binary_key(output, value),
-        Value::Decimal(value, dtype) => write!(
-            output,
-            "dec:{}:{}:{value}",
-            dtype.precision(),
-            dtype.scale()
-        ),
-    }
-}
-
-fn write_binary_key(output: &mut impl std::fmt::Write, value: &[u8]) -> std::fmt::Result {
-    write!(output, "bin:{}:", value.len())?;
-    for byte in value {
-        write!(output, "{byte:02x}")?;
-    }
-    Ok(())
 }

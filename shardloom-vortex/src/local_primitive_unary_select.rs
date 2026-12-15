@@ -3,15 +3,32 @@
 use super::{
     BATCH_ROWS, BoundUnary, NativeBatch, NativeExecutionContext, ReservedVec, Result, UnaryOutput,
     Value, VortexDuplicateKeepPolicy as Keep, VortexQueryPrimitiveKind as Kind, failed,
-    memory::KeyIndex, values::OwnedRow,
+    memory::KeyIndex,
+    values::{ExactKey, KeyBuffer, OwnedRow, UnaryInput},
 };
-use shardloom_exec::live_memory::{Budgeted, LiveMemoryPool, MemoryLease};
+use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
+
+/// A pending entry identifies one touched key in the current batch.
+/// The link uses the space otherwise needed for its retained payload.
+enum Payload {
+    Empty,
+    Pending(Option<usize>),
+    Owned(OwnedRow),
+}
+
+impl Payload {
+    fn retained(&self) -> Option<&OwnedRow> {
+        match self {
+            Self::Owned(value) => Some(value),
+            Self::Empty | Self::Pending(_) => None,
+        }
+    }
+}
 
 struct Entry {
-    first: usize,
     last: usize,
     count: usize,
-    row: Option<OwnedRow>,
+    row: Payload,
     _key: MemoryLease,
 }
 
@@ -43,20 +60,25 @@ impl Keys {
         Ok((index, false))
     }
 
-    fn observe(&mut self, key: Budgeted<String>, ordinal: usize) -> Result<(usize, bool)> {
+    fn observe(
+        &mut self,
+        key: ExactKey<'_>,
+        ordinal: usize,
+        memory: &LiveMemoryPool,
+    ) -> Result<(usize, bool)> {
         if let Some(&index) = self.index.values.get(key.value()) {
             return self.repeat(index, ordinal);
         }
+        let key = key.into_owned(memory)?;
         self.index.reserve_one()?;
         self.entries.reserve_one()?;
         let index = self.entries.values.len();
         let (key, lease) = key.into_parts();
         self.index.values.insert(key, index);
         self.entries.values.push(Entry {
-            first: ordinal,
             last: ordinal,
             count: 1,
-            row: None,
+            row: Payload::Empty,
             _key: lease,
         });
         Ok((index, true))
@@ -90,7 +112,7 @@ impl State {
                         .entries
                         .values
                         .iter()
-                        .filter(|entry| entry.row.is_some())
+                        .filter(|entry| entry.row.retained().is_some())
                         .count()
                         == state.ordinal,
             },
@@ -151,13 +173,14 @@ impl State {
     pub(super) fn consume(
         &mut self,
         plan: &BoundUnary,
-        batch: &mut NativeBatch,
-        rows: usize,
+        mut input: UnaryInput,
         context: &NativeExecutionContext<'_>,
         output: &mut UnaryOutput<'_, '_>,
     ) -> Result<bool> {
+        let rows = input.batch.source_rows;
+        let batch = &mut input.batch;
         match self {
-            Self::Select(state) => state.consume(plan, batch, rows, context, output),
+            Self::Select(state) => state.consume(plan, input, context, output),
             Self::Tail(state) => state.consume(plan, batch, rows, context),
             Self::Rolling(state) => state.consume(plan, batch, rows, context, output),
             Self::Expression(state) => state.consume(plan, batch, rows, context, output),
@@ -171,23 +194,6 @@ impl State {
                 state.consume(plan, batch, rows, context, output.payload.is_some())?;
                 Ok(false)
             }
-        }
-    }
-
-    pub(super) fn consume_precomputed_keys(
-        &mut self,
-        plan: &BoundUnary,
-        batch: &mut NativeBatch,
-        rows: usize,
-        keys: ReservedVec<Budgeted<String>>,
-        context: &NativeExecutionContext<'_>,
-        output: &mut UnaryOutput<'_, '_>,
-    ) -> Result<bool> {
-        match self {
-            Self::Select(state) => {
-                state.consume_with_keys(plan, batch, rows, Some(keys), context, output)
-            }
-            _ => Err(failed("precomputed keys require a selector unary state")),
         }
     }
 
@@ -282,6 +288,8 @@ struct SelectionBuffers<'a> {
     mask: &'a mut ReservedVec<bool>,
     output_rows: usize,
     has_payload: bool,
+    defer_payload: bool,
+    pending: Option<usize>,
 }
 
 pub(super) struct Selector {
@@ -293,17 +301,6 @@ pub(super) struct Selector {
 }
 
 impl Selector {
-    fn consume(
-        &mut self,
-        plan: &BoundUnary,
-        batch: &mut NativeBatch,
-        rows: usize,
-        context: &NativeExecutionContext<'_>,
-        output: &mut UnaryOutput<'_, '_>,
-    ) -> Result<bool> {
-        self.consume_with_keys(plan, batch, rows, None, context, output)
-    }
-
     fn record_observed_row(
         &mut self,
         plan: &BoundUnary,
@@ -346,18 +343,16 @@ impl Selector {
                         .saturating_add(buffers.selected.values.len())
                         >= limit;
                 }
-                Keep::Last => {
-                    if buffers.has_payload {
-                        self.keys.entries.values[index].row =
-                            Some(batch.row(&plan.output_indices, row, context)?);
-                    }
-                }
-                Keep::AllDuplicates => {
-                    if first && buffers.has_payload {
-                        self.keys.entries.values[index].row =
-                            Some(batch.row(&plan.output_indices, row, context)?);
-                    } else {
-                        self.keys.entries.values[index].row = None;
+                Keep::Last | Keep::AllDuplicates => {
+                    let payload = &mut self.keys.entries.values[index].row;
+                    if buffers.has_payload && !matches!(payload, Payload::Pending(_)) {
+                        *payload = if keep == Keep::AllDuplicates && !first {
+                            Payload::Empty
+                        } else if buffers.defer_payload {
+                            Payload::Pending(buffers.pending.replace(index))
+                        } else {
+                            Payload::Owned(batch.row(&plan.output_indices, row, context)?)
+                        };
                     }
                 }
             },
@@ -385,44 +380,23 @@ impl Selector {
         Ok(complete)
     }
 
-    fn consume_with_keys(
+    fn consume(
         &mut self,
         plan: &BoundUnary,
-        batch: &mut NativeBatch,
-        rows: usize,
-        precomputed_keys: Option<ReservedVec<Budgeted<String>>>,
+        mut input: UnaryInput,
         context: &NativeExecutionContext<'_>,
         output: &mut UnaryOutput<'_, '_>,
     ) -> Result<bool> {
+        let rows = input.batch.source_rows;
         let kind = plan.request.kind;
-        if let Some(keys) = &precomputed_keys {
-            if plan.predicate.is_some() {
-                return Err(failed(
-                    "precomputed unary keys cannot bypass residual predicates",
-                ));
-            }
-            if keys.values.len() != rows {
-                return Err(failed("precomputed unary key count mismatched chunk rows"));
-            }
-        }
         self.visited = self
             .visited
             .checked_add(rows)
             .ok_or_else(|| failed("visited row count overflow"))?;
         if kind == Kind::TailRows {
-            output.emit_selected(plan, batch, rows, context, |row| row)?;
+            output.emit_selected(plan, &mut input.batch, rows, context, |row| row)?;
             return Ok(false);
         }
-        // Keep predicates and prefix limits ahead of every key read. Parallel
-        // extraction already owns exact keys and has nothing to re-evaluate.
-        let reuse = (precomputed_keys.is_none()
-            && plan.predicate.is_none()
-            && plan.request.source_order_limit.is_none())
-        .then_some(plan.key_indices.as_slice());
-        let mut precomputed = precomputed_keys.map(|keys| {
-            let (values, lease) = keys.into_parts();
-            (values.into_iter(), lease)
-        });
         let mut selected = ReservedVec::new(context.memory())?;
         let mut mask = ReservedVec::new(context.memory())?;
         let mut buffers = SelectionBuffers {
@@ -430,8 +404,20 @@ impl Selector {
             mask: &mut mask,
             output_rows: output.rows,
             has_payload: output.payload.is_some(),
+            defer_payload: false,
+            pending: None,
         };
-        let complete = batch.with_key_cache(reuse, rows, context, |batch, mut cache| {
+        let start = self.ordinal;
+        let complete = input.with_key_cache(context, |batch, mut cache| {
+            // With no residual, ordinal differences are source positions.
+            // Delay only infallible payloads when repeated keys warrant it.
+            buffers.defer_payload = cache.is_some()
+                && buffers.has_payload
+                && kind == Kind::DropDuplicateRows
+                && plan.request.duplicate_keep != Keep::First
+                && plan.predicate.is_none()
+                && batch.resident_integers(&plan.output_indices);
+            let mut key_buffer = KeyBuffer::default();
             for row in 0..rows {
                 if row % 256 == 0 {
                     context.check_cancelled()?;
@@ -451,14 +437,8 @@ impl Selector {
                 {
                     self.keys.repeat(index, self.ordinal)?
                 } else {
-                    let key = if let Some((keys, _)) = precomputed.as_mut() {
-                        keys.next().ok_or_else(|| {
-                            failed("precomputed unary key iterator exhausted early")
-                        })?
-                    } else {
-                        batch.key(&plan.key_indices, row)?
-                    };
-                    let exact = self.keys.observe(key, self.ordinal)?;
+                    let key = batch.key(plan.key_indices(), row, &mut key_buffer)?;
+                    let exact = self.keys.observe(key, self.ordinal, context.memory())?;
                     if let (Some(cache), Some(probe)) = (&mut cache, probe) {
                         cache.insert(probe, exact.0);
                     }
@@ -470,14 +450,38 @@ impl Selector {
             }
             Ok(false)
         })?;
+        // Drain before releasing the source. A repeated key updates only
+        // its last ordinal and count and cannot add another link.
+        while let Some(index) = buffers.pending {
+            context.check_cancelled()?;
+            let entry = &mut self.keys.entries.values[index];
+            let Payload::Pending(next) = entry.row else {
+                return Err(failed("pending unary payload lost its source position"));
+            };
+            buffers.pending = next;
+            entry.row = if plan.request.duplicate_keep == Keep::AllDuplicates && entry.count > 1 {
+                Payload::Empty
+            } else {
+                let row = entry
+                    .last
+                    .checked_sub(start)
+                    .filter(|&row| row < rows)
+                    .ok_or_else(|| failed("pending unary payload exceeds its source batch"))?;
+                Payload::Owned(input.batch.row(&plan.output_indices, row, context)?)
+            };
+        }
         if kind == Kind::DuplicateMaskRows {
             output.emit(mask.values.len(), |row, _| {
                 Ok(Value::Bool(mask.values[row]))
             })?;
         } else {
-            output.emit_selected(plan, batch, selected.values.len(), context, |row| {
-                selected.values[row]
-            })?;
+            output.emit_selected(
+                plan,
+                &mut input.batch,
+                selected.values.len(),
+                context,
+                |row| selected.values[row],
+            )?;
         }
         Ok(complete)
     }
@@ -518,14 +522,12 @@ impl Selector {
                         retained.push(index)?;
                     }
                 }
-                retained.values.sort_unstable_by_key(|&index| {
-                    let entry = &self.keys.entries.values[index];
-                    if keep == Keep::Last {
-                        entry.last
-                    } else {
-                        entry.first
-                    }
-                });
+                // Surviving singletons are already in first-occurrence order.
+                if keep == Keep::Last {
+                    retained
+                        .values
+                        .sort_unstable_by_key(|&index| self.keys.entries.values[index].last);
+                }
                 let pre_limit = retained.values.len();
                 for batch in retained.values[..pre_limit.min(limit)].chunks(BATCH_ROWS) {
                     context.check_cancelled()?;
@@ -536,7 +538,7 @@ impl Selector {
                         |row| {
                             self.keys.entries.values[batch[row]]
                                 .row
-                                .as_ref()
+                                .retained()
                                 .ok_or_else(|| failed("selected retained row is absent"))
                         },
                         |column| column,

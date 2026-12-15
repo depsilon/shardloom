@@ -1,20 +1,17 @@
-//! Bounded parallel key extraction for `DistinctRows` and `DropDuplicateRows`.
+//! Bounded work on direct row-key scans. Prepared batches use the shared unary selector.
 
-#[cfg(unix)]
-use super::VortexLocalPrimitiveExecutionPolicy;
 use super::{
     LocalVortexRuntime, Result, ShardLoomError, StatValue, VortexReaderBackedSplitEvidence,
-    aggregate_chunk_jobs::{AggregateChunkJobs, CompletedChunk, SubmitOutcome},
+    aggregate_chunk_jobs::{
+        AggregateChunkJobs, CompletedChunk, initial_selection_bytes, selection_window,
+        submit_with_backpressure,
+    },
     check_local_vortex_context, row_export_columns_from_chunk,
     row_export_materialized_projected_row, row_export_materialized_row_count,
     row_key_columns_from_chunk, row_key_from_key_columns, row_key_materialized_row_count,
     vortex_error,
 };
 use crate::{DatasetUri, resident_session::NativeExecutionContext};
-#[cfg(unix)]
-use shardloom_core::FloatPolicy;
-#[cfg(unix)]
-use shardloom_exec::live_memory::Budgeted;
 use shardloom_exec::{
     compute_pool::{CancellationToken, ComputePool},
     live_memory::{LiveMemoryPool, MemoryLease},
@@ -25,207 +22,6 @@ use vortex::{
     layout::scan::scan_builder::ScanBuilder,
     session::VortexSession,
 };
-
-#[cfg(unix)]
-use super::native_capacity::ReservedVec;
-#[cfg(unix)]
-use super::prepared_unary::values::NativeBatch;
-
-const MAX_PARALLEL_DISTINCT_WINDOW: usize = 16;
-
-fn window_limit_for(workers: usize) -> usize {
-    workers
-        .saturating_mul(2)
-        .clamp(2, MAX_PARALLEL_DISTINCT_WINDOW)
-}
-
-fn initial_chunk_estimate(rows: usize, columns: usize, queue_byte_limit: u64) -> u64 {
-    let estimate = u64::try_from(rows)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(u64::try_from(columns.max(1)).unwrap_or(1))
-        .saturating_mul(32)
-        .clamp(512, 1 << 20);
-    estimate.min(queue_byte_limit)
-}
-
-/// Shared bounded-window chunk submitter with FIFO backpressure drain.
-/// Returns `Ok(true)` if an already-completed older chunk triggered early stop
-/// before or during submission.
-pub(super) fn submit_with_backpressure<T, F>(
-    jobs: &mut AggregateChunkJobs<T>,
-    initial_bytes: u64,
-    mut make_job: impl FnMut() -> F,
-    mut on_completed: impl FnMut(CompletedChunk<T>) -> Result<bool>,
-) -> Result<bool>
-where
-    T: Send + 'static,
-    F: FnOnce(&super::aggregate_chunk_jobs::ChunkWorkerContext, &mut MemoryLease) -> Result<T>
-        + Send
-        + 'static,
-{
-    let mut attempt_bytes = initial_bytes;
-    loop {
-        while jobs.is_full() {
-            let Some(completed) = jobs.join_next()? else {
-                break;
-            };
-            if on_completed(completed)? {
-                return Ok(true);
-            }
-        }
-        match jobs.try_submit(attempt_bytes, make_job())? {
-            SubmitOutcome::Submitted(_) => return Ok(false),
-            SubmitOutcome::InitialCapacityDenied(error) => {
-                if let Some(completed) = jobs.join_next()? {
-                    if on_completed(completed)? {
-                        return Ok(true);
-                    }
-                    continue;
-                }
-                if attempt_bytes > 0 {
-                    attempt_bytes = 0;
-                    continue;
-                }
-                return Err(error);
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-pub(in crate::local_primitives) struct ExtractedUnaryChunk {
-    pub(in crate::local_primitives) rows: usize,
-    pub(in crate::local_primitives) dtype: String,
-    pub(in crate::local_primitives) encoding: String,
-    pub(in crate::local_primitives) nchildren: usize,
-    pub(in crate::local_primitives) nbuffers: usize,
-    pub(in crate::local_primitives) batch: NativeBatch,
-    pub(in crate::local_primitives) keys: ReservedVec<Budgeted<String>>,
-}
-
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn extract_prepared_unary_chunk(
-    worker: &super::aggregate_chunk_jobs::ChunkWorkerContext,
-    initial_lease: &mut MemoryLease,
-    chunk: &ArrayRef,
-    columns: &[String],
-    key_indices: &[usize],
-    session: &VortexSession,
-    memory: &LiveMemoryPool,
-    cancellation: &CancellationToken,
-    float_policy: FloatPolicy,
-) -> Result<ExtractedUnaryChunk> {
-    worker.check_cancelled()?;
-    // Release the heuristic backpressure estimate before reserving exact NativeBatch
-    // and string-key leases so tight memory budgets are never double-charged.
-    initial_lease.resize(0)?;
-    let rows = chunk.len();
-    let mut batch =
-        NativeBatch::new_detached(chunk, columns, session, memory, cancellation, float_policy)?;
-    let keys = batch.extract_keys(key_indices, rows)?;
-    Ok(ExtractedUnaryChunk {
-        rows,
-        dtype: chunk.dtype().to_string(),
-        encoding: chunk.encoding_id().to_string(),
-        nchildren: chunk.nchildren(),
-        nbuffers: chunk.nbuffers(),
-        batch,
-        keys,
-    })
-}
-
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-pub(in crate::local_primitives) fn run_prepared_unary(
-    scan: ScanBuilder<ArrayRef>,
-    columns: &[String],
-    key_indices: &[usize],
-    policy: &VortexLocalPrimitiveExecutionPolicy,
-    context: &NativeExecutionContext<'_>,
-    mut consume_chunk: impl FnMut(ExtractedUnaryChunk) -> Result<bool>,
-) -> Result<usize> {
-    let workers = shardloom_exec::compute_pool::bounded_cpu_parallelism(
-        policy.resource_envelope.max_parallelism,
-    );
-    let shared_pool = context.shared_compute_pool(workers)?;
-    let window_limit = window_limit_for(workers);
-    let queue_byte_limit = context.memory().snapshot().limit_bytes;
-    let mut jobs = AggregateChunkJobs::<ExtractedUnaryChunk>::for_operation_with_pool(
-        workers,
-        window_limit,
-        queue_byte_limit,
-        context.memory().clone(),
-        Some(context.cancellation()),
-        shared_pool.as_ref(),
-    )?;
-    let job_cancellation = jobs.cancellation().clone();
-    let columns: Arc<[String]> = Arc::from(columns);
-    let key_indices: Arc<[usize]> = Arc::from(key_indices);
-    let session = context.native_session().clone();
-    let memory = context.memory().clone();
-    let float_policy = context.float_policy();
-    let mut max_chunk_rows = 0usize;
-    let mut early_stopped = false;
-
-    let mut consume_completed = |completed: CompletedChunk<ExtractedUnaryChunk>| -> Result<bool> {
-        completed.consume_owned(|extracted| {
-            max_chunk_rows = max_chunk_rows.max(extracted.rows);
-            consume_chunk(extracted)
-        })
-    };
-
-    for chunk in scan
-        .into_array_iter(context.runtime())
-        .map_err(vortex_error)?
-    {
-        context.check_cancelled()?;
-        let chunk = chunk.map_err(vortex_error)?;
-        let estimate = initial_chunk_estimate(chunk.len(), columns.len(), queue_byte_limit);
-        let cancelled_early = submit_with_backpressure(
-            &mut jobs,
-            estimate,
-            || {
-                let chunk = chunk.clone();
-                let columns = Arc::clone(&columns);
-                let key_indices = Arc::clone(&key_indices);
-                let session = session.clone();
-                let memory = memory.clone();
-                let cancellation = job_cancellation.clone();
-                move |worker, lease| {
-                    extract_prepared_unary_chunk(
-                        worker,
-                        lease,
-                        &chunk,
-                        &columns,
-                        &key_indices,
-                        &session,
-                        &memory,
-                        &cancellation,
-                        float_policy,
-                    )
-                }
-            },
-            &mut consume_completed,
-        )?;
-        if cancelled_early {
-            early_stopped = true;
-            break;
-        }
-    }
-    if !early_stopped {
-        while let Some(completed) = jobs.join_next()? {
-            if consume_completed(completed)? {
-                early_stopped = true;
-                break;
-            }
-        }
-    }
-    if !early_stopped {
-        jobs.retire()?;
-    }
-    Ok(max_chunk_rows)
-}
 
 struct DirectDistinctChunk {
     rows: usize,
@@ -352,7 +148,7 @@ pub(in crate::local_primitives) fn run_direct_distinct_scan(
     shared_pool: Option<&Arc<ComputePool>>,
     context: Option<&NativeExecutionContext<'_>>,
 ) -> Result<DirectDistinctResult> {
-    let window_limit = window_limit_for(workers);
+    let window_limit = selection_window(workers);
     let queue_byte_limit = memory.snapshot().limit_bytes;
     let mut jobs = AggregateChunkJobs::<DirectDistinctChunk>::for_operation_with_pool(
         workers,
@@ -380,7 +176,7 @@ pub(in crate::local_primitives) fn run_direct_distinct_scan(
     for chunk in scan.into_array_iter(runtime).map_err(vortex_error)? {
         check_local_vortex_context(context)?;
         let chunk = chunk.map_err(vortex_error)?;
-        let estimate = initial_chunk_estimate(chunk.len(), output_columns.len(), queue_byte_limit);
+        let estimate = initial_selection_bytes(chunk.len(), output_columns.len(), queue_byte_limit);
         let stopped = submit_with_backpressure(
             &mut jobs,
             estimate,
@@ -515,7 +311,7 @@ pub(in crate::local_primitives) fn run_direct_drop_duplicate_scan(
     shared_pool: Option<&Arc<ComputePool>>,
     context: Option<&NativeExecutionContext<'_>>,
 ) -> Result<DirectDropDuplicateResult> {
-    let window_limit = window_limit_for(workers);
+    let window_limit = selection_window(workers);
     let queue_byte_limit = memory.snapshot().limit_bytes;
     let mut jobs = AggregateChunkJobs::<DirectDropDuplicateChunk>::for_operation_with_pool(
         workers,
@@ -574,7 +370,7 @@ pub(in crate::local_primitives) fn run_direct_drop_duplicate_scan(
         check_local_vortex_context(context)?;
         let chunk = chunk.map_err(vortex_error)?;
         let estimate =
-            initial_chunk_estimate(chunk.len(), materialization_columns.len(), queue_byte_limit);
+            initial_selection_bytes(chunk.len(), materialization_columns.len(), queue_byte_limit);
         let _ = submit_with_backpressure(
             &mut jobs,
             estimate,
@@ -648,13 +444,6 @@ mod tests {
 
     impl ChunkedDistinctFixture {
         fn new(keys: &[Option<u64>], vals: &[i64], chunk_rows: usize) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "shardloom-parallel-distinct-{}-{}",
-                std::process::id(),
-                NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&dir).unwrap();
-            let fixture = Self(dir);
             let array = StructArray::try_new(
                 FieldNames::from(["key", "val"]),
                 vec![
@@ -670,6 +459,17 @@ mod tests {
             )
             .unwrap()
             .into_array();
+            Self::from_array(&array, chunk_rows)
+        }
+
+        fn from_array(array: &vortex::array::ArrayRef, chunk_rows: usize) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "shardloom-parallel-distinct-{}-{}",
+                std::process::id(),
+                NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            let fixture = Self(dir);
             let rows = array.len();
             let runtime = local_vortex_runtime(
                 VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(1, 2).unwrap(),
@@ -715,6 +515,200 @@ mod tests {
                 .map(|name| ColumnRef::new(*name).unwrap())
                 .collect(),
         )
+    }
+
+    #[cfg(all(unix, debug_assertions))]
+    fn check_selected_rows(
+        request: &VortexQueryPrimitiveRequest,
+        text: &str,
+        copies: u64,
+        batches: usize,
+    ) {
+        use VortexDuplicateKeepPolicy as Keep;
+        use serde_json::{Value, json};
+
+        let rows = text
+            .lines()
+            .map(|row| serde_json::from_str::<Value>(row).unwrap())
+            .collect::<Vec<_>>();
+        let keys = [None, Some(2), Some(3), Some(4), Some(5)];
+        if request.kind == VortexQueryPrimitiveKind::DistinctRows {
+            assert_eq!(rows, keys.map(|key| json!({"key": key})));
+            return;
+        }
+        let expected = match request.duplicate_keep {
+            Keep::First => [0, 1, 2, 3, 16_384],
+            Keep::Last => {
+                assert!(
+                    copies <= 4 * batches as u64 + 1,
+                    "{copies} copies for {batches} batches"
+                );
+                [16_380, 16_381, 16_382, 16_383, 16_384]
+            }
+            Keep::AllDuplicates => {
+                assert_eq!(copies, 1);
+                assert_eq!(rows, [json!({"key": 5, "val": 16_384})]);
+                return;
+            }
+        };
+        let expected = keys
+            .into_iter()
+            .zip(expected)
+            .map(|(key, val)| json!({"key": key, "val": val}))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, expected);
+    }
+
+    #[cfg(all(unix, debug_assertions))]
+    #[test]
+    fn prepared_distinct_workers_share_exact_repeat_selection() {
+        use super::super::{
+            aggregate_chunk_jobs::observation, native_relational_observation::Session,
+            prepared_unary::prepare_unary,
+        };
+        use shardloom_exec::compute_pool::CancellationToken;
+
+        // Include a short final chunk and a late unique key. All four
+        // policies have to preserve source order across worker handoffs.
+        let rows = 16_385_usize;
+        let mut keys = (0..rows)
+            .map(|row| [None, Some(2), Some(3), Some(4)][row % 4])
+            .collect::<Vec<_>>();
+        keys[rows - 1] = Some(5);
+        let fixture = ChunkedDistinctFixture::new(
+            &keys,
+            &(0..i64::try_from(rows).unwrap()).collect::<Vec<_>>(),
+            8192,
+        );
+        let projection = proj(&["key"]);
+        let distinct =
+            VortexQueryPrimitiveRequest::distinct_rows(fixture.uri(), projection.clone(), None);
+        let drop_duplicates = |keep| {
+            VortexQueryPrimitiveRequest::drop_duplicate_rows(
+                fixture.uri(),
+                proj(&["key", "val"]),
+                projection.clone(),
+            )
+            .with_duplicate_keep(keep)
+        };
+        for req in [
+            distinct,
+            drop_duplicates(VortexDuplicateKeepPolicy::First),
+            drop_duplicates(VortexDuplicateKeepPolicy::Last),
+            drop_duplicates(VortexDuplicateKeepPolicy::AllDuplicates),
+        ] {
+            for lanes in [1, 4] {
+                let policy =
+                    VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+                let prepared = prepare_unary(&req, policy).unwrap();
+                let before = prepared.snapshot().reserved_without_source_segment_cache();
+                let work = observation::Session::start(false);
+                let keys = Session::start();
+                let output = prepared
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                let counts = keys.finish();
+                let jobs = work.finish();
+                if lanes == 1 || shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) < 2 {
+                    assert!(jobs.is_empty());
+                } else {
+                    let [jobs] = jobs.as_slice() else {
+                        panic!("unexpected jobs {jobs:?}")
+                    };
+                    assert!(jobs.submitted >= 2);
+                    assert_eq!(jobs.joined, jobs.submitted);
+                    assert_eq!(jobs.outstanding_after_drain, 0);
+                    assert!(jobs.stage_retired_before_drop);
+                }
+                assert!(
+                    counts.key_cache_hits >= 16_000,
+                    "{lanes} lanes, {} hits",
+                    counts.key_cache_hits
+                );
+                check_selected_rows(
+                    &req,
+                    output.result_jsonl.value(),
+                    counts.unary_row_copies,
+                    output.execution.report.arrays_read_count,
+                );
+                drop(output);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_distinct_limits_do_not_extract_unobserved_invalid_keys() {
+        use super::super::prepared_unary::prepare_unary;
+        use shardloom_exec::compute_pool::CancellationToken;
+        use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+
+        let array = StructArray::new(
+            FieldNames::from(["key"]),
+            vec![DecimalArray::from_iter([1_i128, 999, 2], DecimalDType::new(2, 0)).into_array()],
+            3,
+            Validity::NonNullable,
+        )
+        .into_array();
+        let fixture = ChunkedDistinctFixture::from_array(&array, 3);
+        let keys = proj(&["key"]);
+        for lanes in [1, 4] {
+            let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+            let distinct =
+                VortexQueryPrimitiveRequest::distinct_rows(fixture.uri(), keys.clone(), None);
+            let drop_duplicates = |keep| {
+                VortexQueryPrimitiveRequest::drop_duplicate_rows(
+                    fixture.uri(),
+                    keys.clone(),
+                    keys.clone(),
+                )
+                .with_duplicate_keep(keep)
+            };
+            for (request, early) in [
+                (distinct.clone().with_source_order_limit(1), true),
+                (distinct, false),
+                (
+                    drop_duplicates(VortexDuplicateKeepPolicy::First).with_source_order_limit(1),
+                    true,
+                ),
+                (
+                    drop_duplicates(VortexDuplicateKeepPolicy::Last).with_source_order_limit(1),
+                    false,
+                ),
+                (
+                    drop_duplicates(VortexDuplicateKeepPolicy::AllDuplicates)
+                        .with_source_order_limit(1),
+                    false,
+                ),
+            ] {
+                let prepared = prepare_unary(&request, policy).unwrap();
+                let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+                let result = prepared.collect_jsonl(&CancellationToken::default());
+                if early {
+                    let output = result.unwrap_or_else(|error| {
+                        panic!("{lanes} lanes, {:?}: {error}", request.kind)
+                    });
+                    assert_eq!(
+                        output.result_jsonl.value().trim(),
+                        r#"{"key":"decimal128(2,0):1"}"#
+                    );
+                } else {
+                    let error = result
+                        .err()
+                        .expect("later invalid key must be observed")
+                        .to_string();
+                    assert!(error.contains("precision"), "{error}");
+                }
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    baseline
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

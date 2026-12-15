@@ -3,7 +3,8 @@
 use super::{
     BoundUnary, NativeBatch, NativeExecutionContext, ReservedVec, Result, UnaryOutput, Value,
     VortexDuplicateKeepPolicy as Keep, VortexQueryPrimitiveKind as Kind, failed,
-    report::StateUsage, values::OwnedRow,
+    report::StateUsage,
+    values::{KeyBuffer, OwnedRow},
 };
 use crate::local_primitives::{
     completed_result::CompletedRows,
@@ -370,6 +371,7 @@ pub(super) fn run(
             let mut batch = NativeBatch::new(&array, &plan.columns, context)?;
             let mut selected = ReservedVec::new(context.memory())?;
             let mut masks = ReservedVec::new(context.memory())?;
+            let mut key_buffer = KeyBuffer::default();
             for row in 0..array.len() {
                 context.check_cancelled()?;
                 if let Some(predicate) = &plan.predicate
@@ -378,7 +380,9 @@ pub(super) fn run(
                     continue;
                 }
                 let ordinal = report.observed_rows;
-                let key = batch.key(&plan.key_indices, row)?;
+                let key = batch
+                    .key(plan.key_indices(), row, &mut key_buffer)?
+                    .into_owned(context.memory())?;
                 if let Some(identities) = &mut identities
                     && ordinal < limit as u64
                 {

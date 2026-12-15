@@ -61,6 +61,8 @@ pub(crate) mod sample_observation;
 pub(super) mod sample_preparation;
 #[path = "local_primitive_unary_scalar.rs"]
 mod scalar;
+#[path = "local_primitive_unary_scan.rs"]
+mod scan;
 #[path = "local_primitive_unary_schema.rs"]
 mod schema;
 #[path = "local_primitive_unary_select.rs"]
@@ -116,7 +118,7 @@ pub(super) struct BoundUnary {
     columns: Vec<String>,
     output_columns: Vec<String>,
     output_indices: Vec<usize>,
-    key_indices: Vec<usize>,
+    dedup_indices: Option<Vec<usize>>,
     weight_index: Option<usize>,
     fields: Vec<(String, DType)>,
     predicate: Option<MaterializedPredicateEvaluator>,
@@ -462,24 +464,24 @@ fn prepare_candidate_with_source_loader(
     }
     source.validate_generation()?;
     cancellation.check()?;
-    if optional {
-        let plan = super::row_export_scan_plan(request, source.dtype())?;
-        if !schema::retained_source_admitted(
+    let plan = super::row_export_scan_plan(request, source.dtype())?;
+    if optional
+        && !schema::retained_source_admitted(
             request,
             source.dtype(),
             &plan,
             (session.memory(), cancellation).into(),
-        )? {
-            cancellation.check()?;
-            return Ok(None);
-        }
+        )?
+    {
+        cancellation.check()?;
+        return Ok(None);
     }
     let prepared = bind_unary(
         request,
         policy,
         physical_policy,
         source,
-        session,
+        plan,
         metadata,
         (session.memory(), cancellation).into(),
     )?;
@@ -492,17 +494,17 @@ fn bind_unary(
     policy: VortexLocalPrimitiveExecutionPolicy,
     physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
     source: PreparedVortexSource,
-    session: &ResidentVortexSession,
+    mut plan: LocalVortexScanPlan,
     metadata: MemoryLease,
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<PreparedVortexUnary> {
-    let plan = super::row_export_scan_plan(request, source.dtype())?;
-    let bound = BoundUnary::bind(request, source.dtype(), &plan, scope, metadata)?;
+    let bound = BoundUnary::bind(request, source.dtype(), &mut plan, scope, metadata)?;
+    let session = source.retained_session();
     Ok(PreparedVortexUnary {
         policy,
         physical_policy,
         source,
-        session: session.clone(),
+        session,
         plan,
         bound,
     })
@@ -524,12 +526,13 @@ pub fn prepare_unary_from_source(
     let (policy, physical) = policy.with_physical_policy_for_request(request);
     let (session, source) = super::prepared_dispatch::bind_source(source, request, Some(policy))?;
     let metadata = session.memory().reserve(memory::request_bytes(request)?)?;
+    let plan = super::row_export_scan_plan(request, source.dtype())?;
     bind_unary(
         request,
         policy,
         physical,
         source,
-        &session,
+        plan,
         metadata,
         session.memory().into(),
     )
@@ -589,34 +592,14 @@ impl BoundUnary {
         let memory = scope.memory();
         canonical(request, false)?;
         let metadata = memory.reserve(memory::request_bytes(request)?)?;
-        let mut plan = super::row_export_scan_plan(request, dtype)?;
-        // This operator consumes an already-produced relation: even predicates
-        // that a file scan could push down execute here. Keep all their hidden
-        // fields in the input binding without adding them to the output.
-        if let Some(predicate) = &request.predicate {
-            let mut columns = plan
-                .projected_columns
-                .iter()
-                .map(shardloom_core::ColumnRef::new)
-                .collect::<Result<Vec<_>>>()?;
-            super::append_predicate_columns(predicate, &mut columns);
-            if columns.len() != plan.projected_columns.len() {
-                let projection = super::projection_scan_plan(
-                    dtype,
-                    &shardloom_plan::ProjectionRequest::Columns(columns),
-                    request.kind,
-                )?;
-                plan.projected_columns = projection.projected_columns;
-                plan.projection = projection.projection;
-            }
-            plan.residual_predicate = Some(predicate.clone());
-        }
+        let mut plan =
+            super::scan_plan::bind_rows(request, dtype, super::scan_plan::Input::Relation)?;
         if !schema::retained_source_admitted(request, dtype, &plan, scope)? {
             return Err(failed(
                 "composed unary state does not admit its selected input types",
             ));
         }
-        Self::bind(request, dtype, &plan, scope, metadata)
+        Self::bind(request, dtype, &mut plan, scope, metadata)
     }
 
     pub(super) fn synthesizes_variant(&self) -> bool {
@@ -631,6 +614,14 @@ impl BoundUnary {
 
     pub(super) fn accepts_output_demand(&self) -> bool {
         self.explode.is_some()
+    }
+
+    /// Distinct and duplicate masks compare the selected columns directly.
+    /// A separate mapping is needed only for an explicit different key.
+    fn key_indices(&self) -> &[usize] {
+        self.dedup_indices
+            .as_deref()
+            .unwrap_or(&self.output_indices)
     }
 
     pub(super) fn input_columns(&self) -> &[String] {
@@ -771,8 +762,8 @@ impl BoundUnary {
         produce(&mut |array| {
             context.check_cancelled()?;
             if !stopped {
-                let mut batch = NativeBatch::new(&array, &self.columns, context)?;
-                stopped = state.consume(self, &mut batch, array.len(), context, &mut output)?;
+                let input = self.bind_input(&array, context)?;
+                stopped = state.consume(self, input, context, &mut output)?;
             }
             Ok(())
         })?;
@@ -785,7 +776,7 @@ impl BoundUnary {
     fn bind(
         request: &VortexQueryPrimitiveRequest,
         dtype: &DType,
-        plan: &LocalVortexScanPlan,
+        plan: &mut LocalVortexScanPlan,
         scope: crate::native_payload_schema::Scope<'_>,
         mut metadata: MemoryLease,
     ) -> Result<Self> {
@@ -809,7 +800,7 @@ impl BoundUnary {
             columns,
             output_columns,
             output_indices,
-            key_indices,
+            dedup_indices,
             weight_index,
             fields,
             expression,
@@ -818,11 +809,11 @@ impl BoundUnary {
             pivot,
         } = schema::bind(&mut request, dtype, plan, scope)?;
         // Validate declared types even for reports and empty sources.
+        drop(super::completed_result::CompletedRows::new_native(
+            fields.clone(),
+            scope,
+        )?);
         if request.kind == VortexQueryPrimitiveKind::ExplodeRows {
-            drop(super::completed_result::CompletedRows::new_native(
-                fields.clone(),
-                scope,
-            )?);
             for (_, dtype) in &fields {
                 let bytes = super::native_payload::metadata_bytes(dtype, scope)?;
                 metadata.resize(
@@ -832,14 +823,10 @@ impl BoundUnary {
                         .ok_or_else(|| failed("nested schema metadata overflow"))?,
                 )?;
             }
-        } else {
-            drop(super::completed_result::CompletedRows::new_native(
-                fields.clone(),
-                scope,
-            )?);
         }
         let predicate = plan
             .residual_predicate
+            .take()
             .as_ref()
             .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &columns))
             .transpose()?;
@@ -848,7 +835,7 @@ impl BoundUnary {
             columns,
             output_columns,
             output_indices,
-            key_indices,
+            dedup_indices,
             weight_index,
             fields,
             predicate,
@@ -1183,147 +1170,6 @@ impl PreparedVortexUnary {
             _evidence: evidence,
         })
     }
-
-    fn push_scan_chunk(
-        &self,
-        context: &NativeExecutionContext<'_>,
-        uri: &shardloom_core::DatasetUri,
-        meta: ScanChunkMeta,
-        splits: &mut ReservedVec<super::VortexReaderBackedSplitEvidence>,
-        evidence: &mut EvidenceOwners,
-    ) -> Result<()> {
-        evidence.reserve_chunk(context, self.bound.columns.len(), uri.as_str().len())?;
-        splits.reserve_one()?;
-        splits
-            .values
-            .push(super::VortexReaderBackedSplitEvidence::local_scan_chunk(
-                uri.clone(),
-                splits.values.len(),
-                meta.rows,
-                meta.dtype,
-                meta.encoding,
-                meta.nchildren,
-                meta.nbuffers,
-            )?);
-        Ok(())
-    }
-
-    fn consume_scan(
-        &self,
-        file: &vortex::file::VortexFile,
-        context: &NativeExecutionContext<'_>,
-        output: &mut UnaryOutput<'_, '_>,
-        state: &mut select::State,
-        splits: &mut ReservedVec<super::VortexReaderBackedSplitEvidence>,
-        evidence: &mut EvidenceOwners,
-    ) -> Result<usize> {
-        use vortex::layout::scan::split_by::SplitBy;
-        let mut scan = file
-            .scan()
-            .map_err(vortex_error)?
-            .with_ordered(true)
-            .with_split_by(SplitBy::RowCount(8192))
-            .with_concurrency(1);
-        if let Some(filter) = &self.plan.filter {
-            scan = scan.with_filter(super::bind_vortex_scan_expr(file, filter)?);
-        }
-        if let Some(projection) = &self.plan.projection {
-            scan = scan.with_projection(super::bind_vortex_scan_expr(file, projection)?);
-        }
-        if self.bound.request.kind == VortexQueryPrimitiveKind::TailRows {
-            let limit = self
-                .bound
-                .request
-                .source_order_limit
-                .ok_or_else(|| failed("tail limit is absent"))? as u64;
-            scan = scan.with_row_range(file.row_count().saturating_sub(limit)..file.row_count());
-        }
-        let uri = self
-            .bound
-            .request
-            .source_uri
-            .as_ref()
-            .ok_or_else(|| failed("source URI is absent"))?;
-        if context.provider_background_workers() == 0
-            && self.policy.resource_envelope.max_parallelism >= 2
-            && shardloom_exec::compute_pool::bounded_cpu_parallelism(
-                self.policy.resource_envelope.max_parallelism,
-            ) >= 2
-            && self.bound.predicate.is_none()
-            && matches!(
-                self.bound.request.kind,
-                VortexQueryPrimitiveKind::DistinctRows
-                    | VortexQueryPrimitiveKind::DropDuplicateRows
-            )
-        {
-            return super::parallel_distinct_rows::run_prepared_unary(
-                scan,
-                &self.bound.columns,
-                &self.bound.key_indices,
-                &self.policy,
-                context,
-                |extracted| {
-                    self.push_scan_chunk(
-                        context,
-                        uri,
-                        ScanChunkMeta {
-                            rows: extracted.rows,
-                            dtype: extracted.dtype,
-                            encoding: extracted.encoding,
-                            nchildren: extracted.nchildren,
-                            nbuffers: extracted.nbuffers,
-                        },
-                        splits,
-                        evidence,
-                    )?;
-                    let mut batch = extracted.batch;
-                    state.consume_precomputed_keys(
-                        &self.bound,
-                        &mut batch,
-                        extracted.rows,
-                        extracted.keys,
-                        context,
-                        output,
-                    )
-                },
-            );
-        }
-        let mut max_chunk_rows = 0;
-        for chunk in scan
-            .into_array_iter(context.runtime())
-            .map_err(vortex_error)?
-        {
-            context.check_cancelled()?;
-            let chunk = chunk.map_err(vortex_error)?;
-            self.push_scan_chunk(
-                context,
-                uri,
-                ScanChunkMeta {
-                    rows: chunk.len(),
-                    dtype: chunk.dtype().to_string(),
-                    encoding: chunk.encoding_id().to_string(),
-                    nchildren: chunk.nchildren(),
-                    nbuffers: chunk.nbuffers(),
-                },
-                splits,
-                evidence,
-            )?;
-            max_chunk_rows = max_chunk_rows.max(chunk.len());
-            let mut batch = NativeBatch::new(&chunk, &self.bound.columns, context)?;
-            if state.consume(&self.bound, &mut batch, chunk.len(), context, output)? {
-                break;
-            }
-        }
-        Ok(max_chunk_rows)
-    }
-}
-
-struct ScanChunkMeta {
-    rows: usize,
-    dtype: String,
-    encoding: String,
-    nchildren: usize,
-    nbuffers: usize,
 }
 
 struct ScanEvidence {

@@ -284,6 +284,26 @@ pub(super) fn lower(plan: &Node, source: &DType, names: &[String]) -> Option<Low
     }
 }
 
+/// A physical field may supply multiple declared aliases. Preserve first use
+/// for the reader and keep the complete ordered mapping for the consumer.
+fn physical_projection(input: &Input, output: &mut [String]) -> Option<ProjectionRequest> {
+    if !input.evaluated.is_empty() {
+        return None;
+    }
+    let mut columns = Vec::with_capacity(output.len().min(input.columns.len()));
+    let mut seen = std::collections::HashSet::with_capacity(columns.capacity());
+    for column in output {
+        let physical = input.columns.get(column)?.column()?;
+        if physical != column {
+            physical.clone_into(column);
+        }
+        if seen.insert(physical) {
+            columns.push(ColumnRef::new(physical).ok()?);
+        }
+    }
+    Some(ProjectionRequest::Columns(columns))
+}
+
 fn lower_projection(
     plan: View<'_>,
     source: &DType,
@@ -294,18 +314,7 @@ fn lower_projection(
         return None;
     }
     let input = input(plan, source)?;
-    if !input.evaluated.is_empty() {
-        return None;
-    }
-    let mut columns = Vec::new();
-    for column in &mut output {
-        *column = input.columns.get(column)?.column()?.to_owned();
-        let column = ColumnRef::new(column.as_str()).ok()?;
-        if !columns.contains(&column) {
-            columns.push(column);
-        }
-    }
-    let projection = ProjectionRequest::Columns(columns);
+    let projection = physical_projection(&input, &mut output)?;
     let mut request = match input.predicate {
         Some(predicate) => Request::filter_and_project(input.uri, predicate, projection),
         None => Request::project(input.uri, projection),
@@ -503,17 +512,7 @@ fn lower_sort(
     if input.prefix.is_some() {
         return None;
     }
-    if !input.evaluated.is_empty() {
-        return None;
-    }
-    let mut columns = Vec::new();
-    for column in &mut output {
-        *column = input.columns.get(column)?.column()?.to_owned();
-        let column = ColumnRef::new(column.as_str()).ok()?;
-        if !columns.contains(&column) {
-            columns.push(column);
-        }
-    }
+    let projection = physical_projection(&input, &mut output)?;
     let mut keys = Vec::new();
     for mut key in order {
         input
@@ -523,8 +522,7 @@ fn lower_sort(
             .clone_into(&mut key.column);
         keys.push(key);
     }
-    let mut request =
-        Request::for_relational_input(Kind::SortRows, ProjectionRequest::Columns(columns));
+    let mut request = Request::for_relational_input(Kind::SortRows, projection);
     request.source_uri = Some(input.uri);
     request.predicate = input.predicate;
     request.source_order_limit = Some(count);

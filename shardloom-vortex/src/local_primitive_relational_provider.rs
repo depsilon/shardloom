@@ -23,6 +23,8 @@ use vortex::array::{
 
 #[path = "local_primitive_relational_provider_memory.rs"]
 mod memory;
+#[path = "local_primitive_relational_provider_output.rs"]
+mod output;
 #[path = "local_primitive_relational_provider_partitions.rs"]
 mod partitions;
 #[path = "local_primitive_relational_provider_plan.rs"]
@@ -75,10 +77,7 @@ enum Strategy {
         source: PreparedVortexSource,
         policy: VortexLocalPrimitiveExecutionPolicy,
     },
-    Projection {
-        source: PreparedVortexSource,
-        operation: Box<PreparedVortexProjection>,
-    },
+    Projection(Box<PreparedVortexProjection>),
 }
 
 pub(super) struct Executed {
@@ -176,8 +175,7 @@ pub(super) fn prepare(
             "bound_operation_requires_relational_execution",
         ));
     };
-    let capacity = memory.snapshot();
-    if bytes > capacity.limit_bytes.saturating_sub(capacity.reserved_bytes) {
+    if bytes > memory::available(memory) {
         return Ok(Selection::declined(
             "provider_scratch_exceeds_available_credit",
         ));
@@ -200,13 +198,7 @@ pub(super) fn prepare(
         return Ok(Selection::declined(reason));
     }
     let bytes = memory::retained(&lowered.request, &lowered.output, &names)?;
-    let capacity = memory.snapshot();
-    if bytes
-        > capacity
-            .limit_bytes
-            .saturating_sub(capacity.reserved_bytes)
-            .saturating_add(metadata.bytes())
-    {
+    if bytes > memory::available(memory).saturating_add(metadata.bytes()) {
         return Ok(Selection::declined(
             "provider_retained_metadata_exceeds_available_credit",
         ));
@@ -219,7 +211,25 @@ pub(super) fn prepare(
         Some(policy),
         context,
     )?;
-    if let Some(reason) = source_requirement(&source, &request, &lowered.output, &root.fields)? {
+    if let Some(reason) = source_requirement(&source, &request)? {
+        return Ok(Selection::declined(reason));
+    }
+    let projection = match target.projection(&request, source.dtype())? {
+        Some(plan) if plan.residual_predicate.is_some() => {
+            return Ok(Selection::declined(
+                "projection_residual_requires_relational_execution",
+            ));
+        }
+        Some(plan) => Some(Box::new(prepare_projection(&source, &request, &plan)?)),
+        None => None,
+    };
+    if let Some(reason) = result_requirement(
+        &source,
+        &request,
+        projection.as_deref(),
+        &lowered.output,
+        &root.fields,
+    )? {
         return Ok(Selection::declined(reason));
     }
     let strategy = if let Some(parts) = target.partitions {
@@ -240,7 +250,7 @@ pub(super) fn prepare(
                 "aggregate_requires_typed_float_validation",
             ));
         }
-        prepare_strategy(request, &source, policy, context)?
+        prepare_strategy(request, &source, policy, context, projection)?
     };
     Ok(Selection {
         provider: Some(Prepared {
@@ -255,8 +265,6 @@ pub(super) fn prepare(
 fn source_requirement(
     source: &PreparedVortexSource,
     request: &Request,
-    output: &[String],
-    declared: &[(String, DType)],
 ) -> Result<Option<&'static str>> {
     // A scalar root has no named fields. A parent such as an offset, order
     // or HAVING above COUNT(*) must let its child own the exact footer count
@@ -267,12 +275,51 @@ fn source_requirement(
     if native::prepared_dispatch::request_requires_relational(source, request)? {
         return Ok(Some("source_types_require_relational_execution"));
     }
-    if matches!(request.kind, Kind::ProjectColumns | Kind::FilterAndProject)
-        && native::row_export_scan_plan(request, source.dtype())?
-            .residual_predicate
-            .is_some()
-    {
-        return Ok(Some("projection_residual_requires_relational_execution"));
+    Ok(None)
+}
+
+fn prepare_projection(
+    source: &PreparedVortexSource,
+    request: &Request,
+    plan: &native::LocalVortexScanPlan,
+) -> Result<PreparedVortexProjection> {
+    let selection = plan
+        .projection
+        .as_ref()
+        .ok_or_else(|| failed("missing bound field selection"))?;
+    let max_rows = request.source_order_limit.map_or_else(
+        || source.file().row_count().max(1),
+        |count| u64::try_from(count).unwrap_or(u64::MAX),
+    );
+    source
+        .prepare_projection_expr(|| selection.clone(), max_rows, u64::MAX)?
+        .with_filter(plan.filter.clone())
+}
+
+fn result_requirement(
+    source: &PreparedVortexSource,
+    request: &Request,
+    projection: Option<&PreparedVortexProjection>,
+    output: &[String],
+    declared: &[(String, DType)],
+) -> Result<Option<&'static str>> {
+    let mismatch = Some("provider_result_schema_is_not_equivalent");
+    if output.len() != declared.len() {
+        return Ok(mismatch);
+    }
+    if let Some(operation) = projection {
+        // Vortex already bound this exact selection. Consult its indexed
+        // result schema, including parent validity, for every declared alias.
+        // Never reconstruct a parallel field list from the whole source.
+        let dtype = operation.output_dtype();
+        for (name, (_, expected)) in output.iter().zip(declared) {
+            if native::completed_result::optional_source_field(dtype, name)?.as_ref()
+                != Some(expected)
+            {
+                return Ok(mismatch);
+            }
+        }
+        return Ok(None);
     }
     let fields = provider_fields(request, source.dtype())?;
     if having_requires_typed_filter(request, source.dtype(), &fields)? {
@@ -283,24 +330,15 @@ fn source_requirement(
     if ordering_requires_typed_execution(request, source.dtype(), &fields)? {
         return Ok(Some("ordering_requires_explicit_typed_null_semantics"));
     }
-    if !provider_schema_matches(output, declared, &fields) {
-        return Ok(Some("provider_result_schema_is_not_equivalent"));
+    if !output.iter().zip(declared).all(|(name, (_, dtype))| {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .is_some_and(|(_, candidate)| candidate == dtype)
+    }) {
+        return Ok(mismatch);
     }
     Ok(None)
-}
-
-fn provider_schema_matches(
-    output: &[String],
-    declared: &[(String, DType)],
-    provided: &[(String, DType)],
-) -> bool {
-    output.len() == declared.len()
-        && output.iter().zip(declared).all(|(name, (_, dtype))| {
-            provided
-                .iter()
-                .find(|(field, _)| field == name)
-                .is_some_and(|(_, candidate)| candidate == dtype)
-        })
 }
 
 fn prepare_strategy(
@@ -308,6 +346,7 @@ fn prepare_strategy(
     source: &PreparedVortexSource,
     policy: VortexLocalPrimitiveExecutionPolicy,
     context: Option<&NativeExecutionContext<'_>>,
+    projection: Option<Box<PreparedVortexProjection>>,
 ) -> Result<Strategy> {
     Ok(match request.kind {
         Kind::CountAll => Strategy::Footer {
@@ -341,25 +380,9 @@ fn prepare_strategy(
             source: source.clone(),
             policy,
         },
-        Kind::ProjectColumns | Kind::FilterAndProject => {
-            let plan = native::row_export_scan_plan(&request, source.dtype())?;
-            let columns = plan
-                .projected_columns
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            let max_rows = request.source_order_limit.map_or_else(
-                || source.file().row_count().max(1),
-                |count| u64::try_from(count).unwrap_or(u64::MAX),
-            );
-            let operation = source
-                .prepare_projection(&columns, max_rows, u64::MAX)?
-                .with_filter(plan.filter)?;
-            Strategy::Projection {
-                source: source.clone(),
-                operation: Box::new(operation),
-            }
-        }
+        Kind::ProjectColumns | Kind::FilterAndProject => Strategy::Projection(
+            projection.ok_or_else(|| failed("missing checked projection operation"))?,
+        ),
         _ => return Err(failed("unrecognized admitted provider")),
     })
 }
@@ -497,7 +520,7 @@ fn provider_fields(request: &Request, source: &DType) -> Result<Vec<(String, DTy
             DType::Primitive(PType::U64, Nullability::NonNullable),
         )]),
         Kind::SimpleAggregate => native::completed_result::aggregate_stream_fields(request, source),
-        Kind::SortRows | Kind::ProjectColumns | Kind::FilterAndProject => {
+        Kind::SortRows => {
             native::projected_column_names(source, &request.projection, request.kind)?
                 .into_iter()
                 .map(|name| {
@@ -518,7 +541,7 @@ impl Prepared {
             Strategy::CountWhere(_) => "file_count_where",
             Strategy::Aggregate(_) => "file_aggregate",
             Strategy::Sort { .. } => "file_sort",
-            Strategy::Projection { .. } => "file_projection",
+            Strategy::Projection(_) => "file_projection",
         }
     }
 
@@ -527,10 +550,9 @@ impl Prepared {
     }
 
     pub(super) fn is_projection(&self) -> bool {
-        matches!(self.strategy, Strategy::Projection { .. })
+        matches!(self.strategy, Strategy::Projection(_))
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn consume(
         &self,
         context: &NativeExecutionContext<'_>,
@@ -538,77 +560,43 @@ impl Prepared {
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<Executed> {
-        let mut emit = |array: ArrayRef| {
-            let mut columns = native::native_capacity::ReservedVec::new(context.memory())?;
-            columns.reserve(self.output.len())?;
-            for (source, _) in &self.output {
-                columns
-                    .values
-                    .push(native::logical_field_from_native_array(&array, source)?);
-            }
-            let (columns, _ownership) = columns.into_parts();
-            let output = StructArray::try_new(
-                self.output
-                    .iter()
-                    .map(|(_, name)| name.as_str())
-                    .collect::<FieldNames>(),
-                columns,
-                array.len(),
-                Validity::NonNullable,
-            )
-            .map_err(native::vortex_error)?
-            .into_array();
-            if output.is_empty() {
-                return consume(output);
-            }
-            for start in (0..output.len()).step_by(batch_rows) {
-                context.check_cancelled()?;
-                consume(
-                    output
-                        .slice(start..output.len().min(start + batch_rows))
-                        .map_err(native::vortex_error)?,
-                )?;
-            }
-            Ok(())
-        };
-        if let Strategy::Projection { source, operation } = &self.strategy {
-            add(&metrics.scans_started, 1)?;
-            let (_, _, pruned) = operation.consume_in_context(context, &mut |array| {
-                add(&metrics.scan_rows, array.len() as u64)?;
-                add(&metrics.scan_batches, 1)?;
-                emit(array)
-            })?;
-            if pruned {
-                add(&metrics.scans_pruned, 1)?;
-            } else if source.file().row_count() > 0 {
-                add(&metrics.data_scans, 1)?;
-            }
+        let mut emit = |array| output::emit(array, &self.output, context, batch_rows, consume);
+        let observe_workers = |source, operators| {
             metrics
                 .source_workers
-                .set(metrics.source_workers.get().max(1));
+                .set(metrics.source_workers.get().max(source));
             metrics
                 .operator_workers
-                .set(metrics.operator_workers.get().max(1));
-            // The ordinary relational certificate describes the actual native
-            // batches and sink. Do not fabricate aggregate/decode measurements
-            // or label this native producer as a JSON collection.
-            return Ok(Executed {
-                report: None,
-                certificate: None,
-            });
-        }
+                .set(metrics.operator_workers.get().max(operators));
+        };
         let (report, mut certificate) = match &self.strategy {
+            Strategy::Projection(operation) => {
+                add(&metrics.scans_started, 1)?;
+                let (_, _, pruned) = operation.consume_in_context(context, &mut |array| {
+                    add(&metrics.scan_rows, array.len() as u64)?;
+                    add(&metrics.scan_batches, 1)?;
+                    emit(array)
+                })?;
+                if pruned {
+                    add(&metrics.scans_pruned, 1)?;
+                } else if operation.source_row_count() > 0 {
+                    add(&metrics.data_scans, 1)?;
+                }
+                observe_workers(1, 1);
+                // The ordinary relational certificate describes the actual native
+                // batches and sink. Do not fabricate aggregate/decode measurements
+                // or label this native producer as a JSON collection.
+                return Ok(Executed {
+                    report: None,
+                    certificate: None,
+                });
+            }
             Strategy::Footer {
                 request,
                 sources,
                 policy,
             } => {
-                metrics
-                    .source_workers
-                    .set(metrics.source_workers.get().max(1));
-                metrics
-                    .operator_workers
-                    .set(metrics.operator_workers.get().max(1));
+                observe_workers(1, 1);
                 sources.consume(request, *policy, context, batch_rows, &mut emit)?
             }
             Strategy::CountWhere(operation) => {
@@ -617,46 +605,27 @@ impl Prepared {
                 // The temporary drivers are granted only for an actual scan.
                 // A pruned predicate uses the calling lane alone.
                 let src_w = 1 + execution.runtime.provider_background_workers as u64;
-                metrics
-                    .source_workers
-                    .set(metrics.source_workers.get().max(src_w));
-                metrics
-                    .operator_workers
-                    .set(metrics.operator_workers.get().max(1));
+                observe_workers(src_w, 1);
                 (execution.report, execution.native_io_certificate)
             }
             Strategy::Aggregate(operation) => {
                 let execution =
                     operation.consume_native_in_context(context, batch_rows, &mut emit)?;
-                let src_w = if execution.report.data_read {
-                    if operation.uses_worker_pool() {
-                        execution.report.physical_policy.selected_max_parallelism
-                    } else {
-                        execution
-                            .report
-                            .physical_policy
-                            .selected_scan_concurrency_per_worker
-                            .max(execution.report.scan_concurrency_per_worker)
-                    }
+                let report = &execution.report;
+                let (source, operators) = if !report.data_read {
+                    (1, 1)
+                } else if operation.uses_worker_pool() {
+                    let workers = report.physical_policy.selected_max_parallelism.max(1) as u64;
+                    (workers, workers)
                 } else {
-                    1
-                }
-                .max(1) as u64;
-                let op_w = if execution.report.data_read && operation.uses_worker_pool() {
-                    execution
-                        .report
+                    let readers = report
                         .physical_policy
-                        .selected_max_parallelism
-                        .max(1) as u64
-                } else {
-                    1
+                        .selected_scan_concurrency_per_worker
+                        .max(report.scan_concurrency_per_worker)
+                        .max(1);
+                    (readers as u64, 1)
                 };
-                metrics
-                    .source_workers
-                    .set(metrics.source_workers.get().max(src_w));
-                metrics
-                    .operator_workers
-                    .set(metrics.operator_workers.get().max(op_w));
+                observe_workers(source, operators);
                 (execution.report, execution.native_io_certificate)
             }
             Strategy::Sort {
@@ -677,15 +646,9 @@ impl Prepared {
                 } else {
                     1
                 };
-                metrics
-                    .source_workers
-                    .set(metrics.source_workers.get().max(src_w));
-                metrics
-                    .operator_workers
-                    .set(metrics.operator_workers.get().max(1));
+                observe_workers(src_w, 1);
                 (report, certificate)
             }
-            Strategy::Projection { .. } => unreachable!("projection consumed above"),
         };
         certificate.source_pushdown_report.proof_basis.push_str(
             ";complete_typed_plan_validated_before_provider_selection;shared_native_provider;encoded_output_alias_view;single_operation_resource_owner;source_generation_validated_after_final_consumer",

@@ -433,6 +433,28 @@ requests to prove activation before seeking a separate timing decision.
       source positions and repeated groups. Share ordered numeric updates
       across direct and joined inputs. Keep group retirement behind the
       existing global order proof.
+    - [x] Check [window order and partition membership](source-aware-execution-review-2026-12-13.md#reusing-exact-partition-membership)
+      on the original rows. Keep stable ties, restore source order and
+      charge the retained positions through the last consumer.
+    - [x] Apply [bounded ordering](source-aware-execution-review-2026-12-13.md#applying-a-limit-after-evaluating-a-projection)
+      only after checking the requested expressions. Carry selected
+      positions into [typed output](source-aware-execution-review-2026-12-13.md#copying-selected-values-into-owned-records)
+      with validity, precision, cancellation and memory limits intact.
+    - [x] Preserve [exact match positions](source-aware-execution-review-2026-12-13.md#keeping-exact-matches-through-grouping)
+      through joined grouping. Reuse only verified coverage and exact
+      groups. Exercise unmatched and repeated keys and hidden fields.
+    - [x] Use the [same duplicate selector](source-aware-execution-review-2026-12-13.md#reusing-exact-keys-during-duplicate-selection)
+      for admitted prepared scans and composed input. Cover hidden keys
+      and weights, last and unique winners across batches, invalid late
+      values, and exact equality through the public interfaces.
+      These controls verify behavior and work counts. The December 14
+      comparison measures the earlier source tree.
+    - [x] Carry the [bound projection](source-aware-execution-review-2026-12-13.md#from-a-bound-scan-to-a-prepared-projection)
+      into the held reader and verify the returned type before execution.
+      Check aliases, reordered fields, changed predicates, nullable
+      parents and unchanged Vortex selection views. Separate
+      [executed work](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
+      from recommendations and conditional admission (CG-1, CG-2, CG-5, CG-20).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

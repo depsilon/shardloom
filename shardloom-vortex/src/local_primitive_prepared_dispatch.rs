@@ -78,7 +78,12 @@ pub fn primitive_scan(
             .clone()
             .ok_or_else(|| failed("primitive source is absent"))?,
         projection,
-        predicate: request.predicate.clone(),
+        predicate: match request.kind {
+            Kind::FilterPredicate | Kind::FilterAndProject => {
+                Some(super::scan_plan::required_filter(request)?.clone())
+            }
+            _ => request.predicate.clone(),
+        },
     }))
 }
 
@@ -116,12 +121,6 @@ pub fn prepare_primitive_from_source(
             move |_| Ok(declaration.clone()),
             cancellation,
         );
-    }
-    if matches!(
-        request.kind,
-        Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject
-    ) {
-        super::row_export_scan_plan(request, source.dtype())?;
     }
     super::prepared_relational::prepare_relational_with_owner(
         policy,
@@ -207,6 +206,16 @@ pub fn requires_relational(
     source: &PreparedVortexSource,
     columns: Option<&[String]>,
 ) -> Result<bool> {
+    requires_relational_names(
+        source,
+        columns.map(|names| names.iter().map(String::as_str)),
+    )
+}
+
+fn requires_relational_names<'a>(
+    source: &PreparedVortexSource,
+    columns: Option<impl Iterator<Item = &'a str>>,
+) -> Result<bool> {
     source.validate_generation()?;
     let fields = source
         .dtype()
@@ -224,14 +233,10 @@ pub fn requires_relational(
     };
     if let Some(columns) = columns {
         for column in columns {
-            let index = fields
-                .names()
-                .iter()
-                .position(|name| name.as_ref() == column)
-                .ok_or_else(|| failed("referenced source column is absent"))?;
             let dtype = fields
-                .field_by_index(index)
-                .ok_or_else(|| failed("source field metadata is absent"))?;
+                .try_field(column)
+                .map_err(super::vortex_error)?
+                .ok_or_else(|| failed("referenced source column is absent"))?;
             if extended(&dtype) {
                 return Ok(true);
             }
@@ -251,14 +256,18 @@ pub fn request_requires_relational(
     request: &VortexQueryPrimitiveRequest,
 ) -> Result<bool> {
     use super::VortexQueryPrimitiveKind as Kind;
-    let mut columns = match request.kind {
+    let projected;
+    let columns: &[shardloom_core::ColumnRef] = match request.kind {
         Kind::CountAll => return Ok(false),
-        Kind::SimpleAggregate => super::required_simple_aggregate(request)?.projected_columns(),
-        Kind::CountWhere => Vec::new(),
+        Kind::SimpleAggregate => {
+            projected = super::required_simple_aggregate(request)?.projected_columns();
+            &projected
+        }
+        Kind::CountWhere => &[],
         Kind::ProjectColumns | Kind::FilterPredicate | Kind::FilterAndProject | Kind::SortRows => {
             match &request.projection {
                 shardloom_plan::ProjectionRequest::All => return requires_relational(source, None),
-                shardloom_plan::ProjectionRequest::Columns(columns) => columns.clone(),
+                shardloom_plan::ProjectionRequest::Columns(columns) => columns,
             }
         }
         _ => {
@@ -267,17 +276,18 @@ pub fn request_requires_relational(
             ));
         }
     };
+    let mut hidden = Vec::new();
     if let Some(predicate) = &request.predicate {
-        super::append_predicate_columns(predicate, &mut columns);
+        super::append_predicate_columns(predicate, &mut hidden);
     }
     if request.kind == Kind::SortRows {
-        columns.extend(super::required_sort_rows(request)?.order_columns());
+        hidden.extend(super::required_sort_rows(request)?.order_columns());
     }
-    let columns = columns
+    let names = columns
         .iter()
-        .map(|column| column.as_str().to_owned())
-        .collect::<Vec<_>>();
-    requires_relational(source, Some(&columns))
+        .chain(hidden.iter().filter(|name| !columns.contains(name)))
+        .map(shardloom_core::ColumnRef::as_str);
+    requires_relational_names(source, Some(names))
 }
 
 pub(super) fn bind_source(

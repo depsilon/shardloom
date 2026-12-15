@@ -1,3 +1,6 @@
+use super::embedded_derived::{
+    embedded_derived_column_for_transform, should_preserve_transformed_dictionary_source_lane,
+};
 use super::*;
 use crate::{VortexAggregateOrderExpr, VortexSimpleAggregateMeasure};
 use vortex::array::{
@@ -332,22 +335,37 @@ fn independent_regex_dictionary_admission_needs_shared_length_not_url_domain_met
     .with_order_by(vec![VortexAggregateOrderExpr::new("l", true)]);
     // Regex admission must not require metadata with different semantics. The
     // same-source contract also applies when that unrelated column is absent.
+    let fields = |include_domain: bool| {
+        use vortex::array::dtype::{DType, Nullability, PType, StructFields};
+        let text = DType::Utf8(Nullability::Nullable);
+        let count = DType::Primitive(PType::U64, Nullability::Nullable);
+        [("Referer", text.clone()), (length.as_str(), count)]
+            .into_iter()
+            .chain(include_domain.then_some((domain.as_str(), text)))
+            .collect::<StructFields>()
+    };
     for has_domain in [false, true] {
-        let mut available = std::collections::BTreeSet::from(["Referer", length.as_str()]);
-        if has_domain {
-            available.insert(domain.as_str());
-        }
-        assert!(should_preserve_transformed_dictionary_source_lane(&request, &available).unwrap());
+        let available = fields(has_domain);
+        assert!(
+            should_preserve_transformed_dictionary_source_lane(&request, Some(&available)).unwrap()
+        );
         let saved = request.measures[1]
             .column
             .replace(ColumnRef::new("Other").unwrap());
-        assert!(!should_preserve_transformed_dictionary_source_lane(&request, &available).unwrap());
+        assert!(
+            !should_preserve_transformed_dictionary_source_lane(&request, Some(&available))
+                .unwrap()
+        );
         request.measures[1].column = saved;
     }
-    let available = std::collections::BTreeSet::from(["Referer", length.as_str()]);
+    let available = fields(false);
     request.group_expressions[0].function = "url_domain".into();
-    assert!(!should_preserve_transformed_dictionary_source_lane(&request, &available).unwrap());
+    assert!(
+        !should_preserve_transformed_dictionary_source_lane(&request, Some(&available)).unwrap()
+    );
     request.group_expressions[0].function = "regex_domain".into();
     request.order_by.clear();
-    assert!(!should_preserve_transformed_dictionary_source_lane(&request, &available).unwrap());
+    assert!(
+        !should_preserve_transformed_dictionary_source_lane(&request, Some(&available)).unwrap()
+    );
 }

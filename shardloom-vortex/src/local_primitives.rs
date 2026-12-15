@@ -179,6 +179,9 @@ mod native_quantile;
 #[path = "local_primitives/native_collection_result.rs"]
 mod native_collection_result;
 
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "local_primitives/embedded_derived.rs"]
+mod embedded_derived;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_collection_ordinals.rs"]
 mod native_collection_ordinals;
@@ -309,6 +312,23 @@ mod pair_partition_tests;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/pair_partition_workers.rs"]
 mod pair_partition_workers;
+#[cfg(feature = "vortex-local-primitives")]
+use embedded_derived::{
+    AggregateEmbeddedDerivedRewrite, rewrite_predicate_for_embedded_derived_columns,
+    rewrite_predicate_for_embedded_derived_columns_with_evidence,
+    rewrite_simple_aggregate_for_embedded_derived_columns,
+};
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "local_primitives/scan_plan.rs"]
+mod scan_plan;
+#[cfg(feature = "vortex-local-primitives")]
+use scan_plan::{
+    LocalVortexScanPlan, append_predicate_columns, append_unique_column,
+    attach_predicate_to_scan_plan, local_field_names, project_count_where_predicate_columns,
+    projected_column_names, projection_request_from_declared_columns, projection_scan_plan,
+    row_export_columns_for_output_and_residual, row_export_scan_plan,
+    sort_rows_source_row_id_projection_expr,
+};
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/parallel_distinct_rows.rs"]
 mod parallel_distinct_rows;
@@ -3778,11 +3798,7 @@ fn local_primitive_empty_unary_predicate_scan(
         // interpreting zero returned arrays as metadata pruning or a data read.
         request.predicate.as_ref().is_some_and(|predicate| {
             matches!(
-                rewrite_predicate_for_embedded_derived_columns(
-                    predicate,
-                    &std::collections::BTreeSet::new(),
-                    &mut Vec::new(),
-                ),
+                rewrite_predicate_for_embedded_derived_columns(predicate, None, &mut Vec::new(),),
                 Ok(PredicateExpr::AlwaysFalse)
             )
         })
@@ -5263,73 +5279,6 @@ fn binary_to_hex(value: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn row_export_scan_plan(
-    request: &VortexQueryPrimitiveRequest,
-    dtype: &vortex::array::dtype::DType,
-) -> Result<LocalVortexScanPlan> {
-    match request.kind {
-        VortexQueryPrimitiveKind::FilterPredicate => {
-            let Some(predicate) = request.predicate.as_ref() else {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex row export filter primitive was missing its predicate"
-                        .to_string(),
-                ));
-            };
-            let mut plan = projection_scan_plan(dtype, &ProjectionRequest::All, request.kind)?;
-            attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-            plan.source_order_limit = request.source_order_limit;
-            Ok(plan)
-        }
-        VortexQueryPrimitiveKind::ProjectColumns
-        | VortexQueryPrimitiveKind::TailRows
-        | VortexQueryPrimitiveKind::DuplicateMaskRows => {
-            let mut plan = projection_scan_plan(dtype, &request.projection, request.kind)?;
-            plan.source_order_limit = request.source_order_limit;
-            Ok(plan)
-        }
-        VortexQueryPrimitiveKind::ExpressionProjectRows
-        | VortexQueryPrimitiveKind::DistinctRows
-        | VortexQueryPrimitiveKind::MeltRows
-        | VortexQueryPrimitiveKind::ExplodeRows
-        | VortexQueryPrimitiveKind::PivotRows
-        | VortexQueryPrimitiveKind::RollingWindowRows => {
-            let mut plan = projection_scan_plan(dtype, &request.projection, request.kind)?;
-            if let Some(predicate) = request.predicate.as_ref() {
-                attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-            }
-            plan.source_order_limit = request.source_order_limit;
-            Ok(plan)
-        }
-        VortexQueryPrimitiveKind::FilterAndProject => {
-            let Some(predicate) = request.predicate.as_ref() else {
-                return Err(ShardLoomError::InvalidOperation(
-                    "local Vortex row export filter-project primitive was missing its predicate"
-                        .to_string(),
-                ));
-            };
-            let mut plan = projection_scan_plan(dtype, &request.projection, request.kind)?;
-            attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-            plan.source_order_limit = request.source_order_limit;
-            Ok(plan)
-        }
-        VortexQueryPrimitiveKind::DropDuplicateRows => drop_duplicate_scan_plan(dtype, request),
-        VortexQueryPrimitiveKind::SampleRows => {
-            let mut plan = sample_scan_plan(dtype, request)?;
-            plan.source_order_limit = request.source_order_limit;
-            Ok(plan)
-        }
-        VortexQueryPrimitiveKind::CountAll
-        | VortexQueryPrimitiveKind::CountWhere
-        | VortexQueryPrimitiveKind::SimpleAggregate
-        | VortexQueryPrimitiveKind::SortRows
-        | VortexQueryPrimitiveKind::Unsupported => Err(ShardLoomError::InvalidOperation(
-            "local Vortex generic row export supports filter, project, filter-project, distinct, drop-duplicates, duplicate-mask, tail, sample, expression-project, melt, explode, pivot, and rolling-window primitives only; sort_rows uses its dedicated bounded row export path"
-                .to_string(),
-        )),
-    }
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -12499,37 +12448,6 @@ struct LocalVortexRowsScan {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-#[derive(Clone)]
-struct LocalVortexScanPlan {
-    filter: Option<vortex::array::expr::Expression>,
-    pushdown_predicate: Option<PredicateExpr>,
-    residual_predicate: Option<PredicateExpr>,
-    projection: Option<vortex::array::expr::Expression>,
-    projected_columns: Vec<String>,
-    output_columns: Option<Vec<String>>,
-    source_order_limit: Option<usize>,
-    // Nonzero only for an unfiltered relational scan with proven input positions.
-    source_order_offset: usize,
-    embedded_derived_column_rewrites: Vec<String>,
-}
-#[cfg(feature = "vortex-local-primitives")]
-impl LocalVortexScanPlan {
-    fn passthrough() -> Self {
-        Self {
-            filter: None,
-            pushdown_predicate: None,
-            residual_predicate: None,
-            projection: None,
-            projected_columns: Vec::new(),
-            output_columns: None,
-            source_order_limit: None,
-            source_order_offset: 0,
-            embedded_derived_column_rewrites: Vec::new(),
-        }
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 impl LocalVortexScan {
     fn upstream_filter_expression_used(&self) -> bool {
         self.filter_pushdown_applied
@@ -12566,11 +12484,7 @@ impl LocalVortexScan {
         // the same semantic rewriter as scan lowering, with no derived fields.
         let rewritten = predicate
             .map(|predicate| {
-                rewrite_predicate_for_embedded_derived_columns(
-                    predicate,
-                    &std::collections::BTreeSet::new(),
-                    &mut Vec::new(),
-                )
+                rewrite_predicate_for_embedded_derived_columns(predicate, None, &mut Vec::new())
             })
             .transpose()?;
         Ok(!matches!(rewritten, Some(PredicateExpr::AlwaysFalse)))
@@ -16486,14 +16400,14 @@ fn read_local_vortex_drop_duplicate_scan(
             ))
         })?;
     let source_row_count = file.row_count();
-    let mut plan = drop_duplicate_scan_plan(file.dtype(), request)?;
+    let mut plan = row_export_scan_plan(request, file.dtype())?;
     if plan.source_order_limit == Some(0) {
         return Err(ShardLoomError::InvalidOperation(
             "local Vortex drop_duplicates source-order limit must be >= 1".to_string(),
         ));
     }
-    let output_columns = drop_duplicate_output_columns(file.dtype(), request)?;
-    let key_columns = drop_duplicate_key_columns(file.dtype(), request)?;
+    let output_columns = plan.take_declared_outputs()?;
+    let key_columns = plan.take_duplicate_keys()?;
     let declared_columns = plan.projected_columns.clone();
     let filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
@@ -17004,7 +16918,7 @@ fn read_local_vortex_sample_scan(
             ))
         })?;
     let source_row_count = file.row_count();
-    let mut plan = sample_scan_plan(file.dtype(), request)?;
+    let mut plan = row_export_scan_plan(request, file.dtype())?;
     let source_order_limit = plan.source_order_limit;
     let sample_fraction = normalized_sample_fraction(request.sample_fraction)?;
     if source_order_limit.is_some() && sample_fraction.is_some() {
@@ -17023,7 +16937,7 @@ fn read_local_vortex_sample_scan(
             "local Vortex sample size must be >= 1".to_string(),
         ));
     }
-    let output_columns = sample_output_columns(file.dtype(), request)?;
+    let output_columns = plan.take_declared_outputs()?;
     let declared_columns = if plan.projected_columns.is_empty() {
         local_field_names(file.dtype(), request.kind)?
     } else {
@@ -35721,671 +35635,6 @@ fn deterministic_sample_score(seed: u64, row_index: usize) -> u64 {
 }
 
 #[cfg(feature = "vortex-local-primitives")]
-fn projection_scan_plan(
-    dtype: &vortex::array::dtype::DType,
-    projection: &ProjectionRequest,
-    primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<LocalVortexScanPlan> {
-    use vortex::array::expr::{root, select};
-
-    let projected_columns = projected_column_names(dtype, projection, primitive_kind)?;
-    let projection_expr = if dtype.is_primitive() {
-        None
-    } else {
-        let field_names = projected_columns
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        Some(select(field_names, root()))
-    };
-    Ok(LocalVortexScanPlan {
-        filter: None,
-        pushdown_predicate: None,
-        residual_predicate: None,
-        projection: projection_expr,
-        projected_columns: projected_columns.clone(),
-        output_columns: Some(projected_columns),
-        source_order_limit: None,
-        source_order_offset: 0,
-        embedded_derived_column_rewrites: Vec::new(),
-    })
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn projection_request_from_declared_columns(
-    declared_columns: &[String],
-) -> Result<ProjectionRequest> {
-    declared_columns
-        .iter()
-        .map(|column| ColumnRef::new(column.as_str()))
-        .collect::<Result<Vec<_>>>()
-        .map(ProjectionRequest::columns)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn sort_rows_source_row_id_projection_expr(
-    projected_columns: &[String],
-) -> Result<vortex::array::expr::Expression> {
-    use vortex::array::dtype::Nullability;
-    use vortex::array::expr::{col, pack};
-    use vortex::layout::layouts::row_idx::row_idx;
-
-    if projected_columns
-        .iter()
-        .any(|column| column == SHARDLOOM_SOURCE_ROW_ID_COLUMN)
-    {
-        return Err(ShardLoomError::InvalidOperation(format!(
-            "local Vortex sort cannot reserve internal row-id projection column '{SHARDLOOM_SOURCE_ROW_ID_COLUMN}' because the source already exposes that name; no fallback execution was attempted"
-        )));
-    }
-    let mut elements = Vec::with_capacity(projected_columns.len() + 1);
-    for column in projected_columns {
-        elements.push((column.clone(), col(column.clone())));
-    }
-    elements.push((SHARDLOOM_SOURCE_ROW_ID_COLUMN.to_string(), row_idx()));
-    Ok(pack(elements, Nullability::NonNullable))
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn attach_predicate_to_scan_plan(
-    plan: &mut LocalVortexScanPlan,
-    predicate: &PredicateExpr,
-    dtype: &vortex::array::dtype::DType,
-    primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<PredicateExpr> {
-    let rewrite = rewrite_predicate_for_embedded_derived_columns_with_evidence(
-        dtype,
-        primitive_kind,
-        predicate,
-    )?;
-    plan.embedded_derived_column_rewrites
-        .clone_from(&rewrite.rewritten_columns);
-    let predicate = rewrite.predicate;
-    let (pushdown_predicate, residual_predicate) =
-        split_predicate_for_vortex_pushdown(&predicate, primitive_kind);
-    if let Some(residual_predicate) = residual_predicate {
-        use vortex::array::expr::{root, select};
-
-        plan.residual_predicate = Some(residual_predicate.clone());
-        let mut projected_columns = plan
-            .projected_columns
-            .iter()
-            .map(ColumnRef::new)
-            .collect::<Result<Vec<_>>>()?;
-        append_predicate_columns(&residual_predicate, &mut projected_columns);
-        let projected_column_names = projected_columns
-            .into_iter()
-            .map(|column| column.as_str().to_string())
-            .collect::<Vec<_>>();
-        plan.projection = if dtype.is_primitive() {
-            None
-        } else {
-            let field_names = projected_column_names
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            Some(select(field_names, root()))
-        };
-        plan.projected_columns = projected_column_names;
-        if plan.output_columns.is_none() {
-            plan.output_columns = Some(Vec::new());
-        }
-    }
-    if let Some(pushdown_predicate) = pushdown_predicate {
-        plan.filter = Some(predicate_to_vortex_expr(
-            &pushdown_predicate,
-            dtype,
-            primitive_kind,
-        )?);
-        plan.pushdown_predicate = Some(pushdown_predicate);
-    }
-    Ok(predicate)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn project_count_where_predicate_columns(
-    plan: &mut LocalVortexScanPlan,
-    predicate: &PredicateExpr,
-    dtype: &vortex::array::dtype::DType,
-) {
-    use vortex::array::expr::{root, select};
-
-    if dtype.is_primitive()
-        || plan.residual_predicate.is_some()
-        || plan.projection.is_some()
-        || !plan.projected_columns.is_empty()
-    {
-        return;
-    }
-
-    let mut projected_columns = Vec::new();
-    append_predicate_columns(predicate, &mut projected_columns);
-    if projected_columns.is_empty() {
-        return;
-    }
-    let projected_column_names = projected_columns
-        .into_iter()
-        .map(|column| column.as_str().to_string())
-        .collect::<Vec<_>>();
-    let field_names = projected_column_names
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    plan.projection = Some(select(field_names, root()));
-    plan.projected_columns = projected_column_names;
-    plan.output_columns = Some(Vec::new());
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn sample_scan_plan(
-    dtype: &vortex::array::dtype::DType,
-    request: &VortexQueryPrimitiveRequest,
-) -> Result<LocalVortexScanPlan> {
-    let mut projected_columns = sample_output_columns(dtype, request)?
-        .iter()
-        .map(ColumnRef::new)
-        .collect::<Result<Vec<_>>>()?;
-    if let Some(column) = request.sample_weight_column.as_ref() {
-        append_unique_column(&mut projected_columns, column);
-    }
-    let projection = ProjectionRequest::columns(projected_columns);
-    let mut plan = projection_scan_plan(dtype, &projection, request.kind)?;
-    if let Some(predicate) = request.predicate.as_ref() {
-        attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-    }
-    plan.source_order_limit = request.source_order_limit;
-    Ok(plan)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn sample_output_columns(
-    dtype: &vortex::array::dtype::DType,
-    request: &VortexQueryPrimitiveRequest,
-) -> Result<Vec<String>> {
-    projected_column_names(dtype, &request.projection, request.kind)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn row_export_columns_for_output_and_residual(
-    output_columns: &[String],
-    residual_predicate: Option<&PredicateExpr>,
-) -> Result<Vec<String>> {
-    let mut columns = output_columns
-        .iter()
-        .map(|column| ColumnRef::new(column.as_str()))
-        .collect::<Result<Vec<_>>>()?;
-    if let Some(predicate) = residual_predicate {
-        append_predicate_columns(predicate, &mut columns);
-    }
-    Ok(columns
-        .into_iter()
-        .map(|column| column.as_str().to_string())
-        .collect())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn drop_duplicate_output_columns(
-    dtype: &vortex::array::dtype::DType,
-    request: &VortexQueryPrimitiveRequest,
-) -> Result<Vec<String>> {
-    projected_column_names(dtype, &request.projection, request.kind)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn drop_duplicate_key_columns(
-    dtype: &vortex::array::dtype::DType,
-    request: &VortexQueryPrimitiveRequest,
-) -> Result<Vec<String>> {
-    let key_projection = request.deduplicate_key_projection.as_ref().ok_or_else(|| {
-        ShardLoomError::InvalidOperation(
-            "local Vortex drop_duplicates requires explicit row-key columns; no fallback execution was attempted"
-                .to_string(),
-        )
-    })?;
-    let key_columns = projected_column_names(dtype, key_projection, request.kind)?;
-    if key_columns.is_empty() {
-        return Err(ShardLoomError::InvalidOperation(
-            "local Vortex drop_duplicates requires at least one row-key column; no fallback execution was attempted"
-                .to_string(),
-        ));
-    }
-    Ok(key_columns)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn drop_duplicate_scan_plan(
-    dtype: &vortex::array::dtype::DType,
-    request: &VortexQueryPrimitiveRequest,
-) -> Result<LocalVortexScanPlan> {
-    let output_columns = drop_duplicate_output_columns(dtype, request)?;
-    let key_columns = drop_duplicate_key_columns(dtype, request)?;
-    let mut projected_columns = output_columns
-        .iter()
-        .map(ColumnRef::new)
-        .collect::<Result<Vec<_>>>()?;
-    for column in &key_columns {
-        append_unique_column(&mut projected_columns, &ColumnRef::new(column)?);
-    }
-    let projection = ProjectionRequest::columns(projected_columns);
-    let mut plan = projection_scan_plan(dtype, &projection, request.kind)?;
-    if let Some(predicate) = request.predicate.as_ref() {
-        attach_predicate_to_scan_plan(&mut plan, predicate, dtype, request.kind)?;
-    }
-    plan.source_order_limit = request.source_order_limit;
-    Ok(plan)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn projected_column_names(
-    dtype: &vortex::array::dtype::DType,
-    projection: &ProjectionRequest,
-    primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<Vec<String>> {
-    match projection {
-        ProjectionRequest::All => local_user_field_names(dtype, primitive_kind),
-        ProjectionRequest::Columns(columns) => {
-            let available = local_field_names(dtype, primitive_kind)?;
-            let available_set = available
-                .iter()
-                .map(String::as_str)
-                .collect::<std::collections::BTreeSet<_>>();
-            let mut out = Vec::new();
-            for column in columns {
-                if !available_set.contains(column.as_str()) {
-                    return Err(ShardLoomError::missing_input_column(column.as_str()));
-                }
-                out.push(column.as_str().to_string());
-            }
-            Ok(out)
-        }
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn local_user_field_names(
-    dtype: &vortex::array::dtype::DType,
-    primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<Vec<String>> {
-    Ok(local_field_names(dtype, primitive_kind)?
-        .into_iter()
-        .filter(|column| !is_shardloom_hidden_derived_column(column))
-        .collect())
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn local_field_names(
-    dtype: &vortex::array::dtype::DType,
-    primitive_kind: VortexQueryPrimitiveKind,
-) -> Result<Vec<String>> {
-    use vortex::array::dtype::DType;
-
-    match dtype {
-        DType::Struct(fields, _) => Ok(fields
-            .names()
-            .iter()
-            .map(|name| name.as_ref().to_string())
-            .collect()),
-        DType::Primitive(_, _) => Ok(vec!["value".to_string()]),
-        other => Err(ShardLoomError::InvalidOperation(format!(
-            "local primitive {} does not support top-level dtype {other:?}",
-            primitive_kind.as_str()
-        ))),
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-struct AggregateEmbeddedDerivedRewrite {
-    aggregate: VortexSimpleAggregateRequest,
-    predicate: Option<PredicateExpr>,
-    rewritten_columns: Vec<String>,
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-struct PredicateEmbeddedDerivedRewrite {
-    predicate: PredicateExpr,
-    rewritten_columns: Vec<String>,
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn rewrite_simple_aggregate_for_embedded_derived_columns(
-    dtype: &vortex::array::dtype::DType,
-    aggregate: &VortexSimpleAggregateRequest,
-    predicate: Option<&PredicateExpr>,
-) -> Result<AggregateEmbeddedDerivedRewrite> {
-    let fields = local_field_names(dtype, VortexQueryPrimitiveKind::SimpleAggregate)?;
-    let available = fields
-        .iter()
-        .map(String::as_str)
-        .collect::<std::collections::BTreeSet<_>>();
-    if should_preserve_transformed_dictionary_source_lane(aggregate, &available)? {
-        return Ok(AggregateEmbeddedDerivedRewrite {
-            aggregate: aggregate.clone(),
-            predicate: predicate.cloned(),
-            rewritten_columns: Vec::new(),
-        });
-    }
-    let mut aggregate = aggregate.clone();
-    let mut rewritten_columns = Vec::new();
-    for expression in &mut aggregate.group_expressions {
-        let transform = AggregateValueTransform::from_expression(expression)?;
-        if let Some(hidden) =
-            embedded_derived_column_for_transform(transform, expression.column.as_str())
-            && available.contains(hidden.as_str())
-        {
-            expression.column = ColumnRef::new(&hidden)?;
-            expression.function = "identity".to_string();
-            expression.argument_offset = None;
-            expression.extra_columns.clear();
-            push_unique_string(&mut rewritten_columns, hidden);
-        }
-    }
-    for measure in &mut aggregate.measures {
-        let Some(column) = measure.column.as_ref() else {
-            continue;
-        };
-        let transform =
-            AggregateValueTransform::from_measure_transform(measure.value_transform.as_deref())?;
-        if let Some(hidden) = embedded_derived_column_for_transform(transform, column.as_str())
-            && available.contains(hidden.as_str())
-        {
-            measure.column = Some(ColumnRef::new(&hidden)?);
-            measure.value_transform = None;
-            push_unique_string(&mut rewritten_columns, hidden);
-        }
-    }
-    let predicate = predicate
-        .map(|predicate| {
-            rewrite_predicate_for_embedded_derived_columns(
-                predicate,
-                &available,
-                &mut rewritten_columns,
-            )
-        })
-        .transpose()?;
-    Ok(AggregateEmbeddedDerivedRewrite {
-        aggregate,
-        predicate,
-        rewritten_columns,
-    })
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn should_preserve_transformed_dictionary_source_lane(
-    aggregate: &VortexSimpleAggregateRequest,
-    available: &std::collections::BTreeSet<&str>,
-) -> Result<bool> {
-    if aggregate.order_by.is_empty()
-        || !aggregate.group_by.is_empty()
-        || aggregate.group_expressions.len() != 1
-    {
-        return Ok(false);
-    }
-    let expression = &aggregate.group_expressions[0];
-    if !expression.extra_columns.is_empty()
-        || is_shardloom_hidden_derived_column(expression.column.as_str())
-    {
-        return Ok(false);
-    }
-    let group_transform = AggregateValueTransform::from_expression(expression)?;
-    if !matches!(
-        group_transform,
-        AggregateValueTransform::Length
-            | AggregateValueTransform::UrlDomain
-            | AggregateValueTransform::RegexDomain
-    ) {
-        return Ok(false);
-    }
-    let source_column = expression.column.as_str();
-    let hidden_length_column = shardloom_utf8_length_derived_column(source_column);
-    // RegexDomain has no equivalent embedded group column. Its key and length
-    // measures can still share the source dictionary; rewriting only length
-    // would split that source and disable the admitted dictionary reduction.
-    if !available.contains(hidden_length_column.as_str())
-        || embedded_derived_column_for_transform(group_transform, source_column)
-            .is_some_and(|hidden| !available.contains(hidden.as_str()))
-    {
-        return Ok(false);
-    }
-
-    let mut has_same_source_length_measure = false;
-    for measure in &aggregate.measures {
-        let function = SimpleAggregateFunction::parse(&measure.function)?;
-        let value_transform =
-            AggregateValueTransform::from_measure_transform(measure.value_transform.as_deref())?;
-        let measure_column = measure.column.as_ref().map(ColumnRef::as_str);
-        match function {
-            SimpleAggregateFunction::Count => {
-                if let Some(column) = measure_column
-                    && (column != source_column
-                        || !matches!(
-                            value_transform,
-                            AggregateValueTransform::Identity | AggregateValueTransform::Length
-                        ))
-                {
-                    return Ok(false);
-                }
-            }
-            SimpleAggregateFunction::Sum | SimpleAggregateFunction::Avg => {
-                if measure_column != Some(source_column)
-                    || !matches!(value_transform, AggregateValueTransform::Length)
-                {
-                    return Ok(false);
-                }
-                has_same_source_length_measure = true;
-            }
-            SimpleAggregateFunction::Min | SimpleAggregateFunction::Max => {
-                if measure_column != Some(source_column)
-                    || !matches!(
-                        value_transform,
-                        AggregateValueTransform::Identity | AggregateValueTransform::Length
-                    )
-                {
-                    return Ok(false);
-                }
-                if matches!(value_transform, AggregateValueTransform::Length) {
-                    has_same_source_length_measure = true;
-                }
-            }
-            SimpleAggregateFunction::CountDistinct => return Ok(false),
-        }
-    }
-
-    Ok(has_same_source_length_measure)
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn embedded_derived_column_for_transform(
-    transform: AggregateValueTransform,
-    column: &str,
-) -> Option<String> {
-    match transform {
-        AggregateValueTransform::Length => Some(shardloom_utf8_length_derived_column(column)),
-        AggregateValueTransform::UrlDomain => Some(shardloom_url_domain_derived_column(column)),
-        AggregateValueTransform::ExtractMinute => {
-            Some(shardloom_extract_minute_derived_column(column))
-        }
-        AggregateValueTransform::DateTruncMinute => {
-            Some(shardloom_date_trunc_minute_derived_column(column))
-        }
-        AggregateValueTransform::Identity
-        | AggregateValueTransform::RegexDomain
-        | AggregateValueTransform::ConstantInt(_)
-        | AggregateValueTransform::AddOffset(_)
-        | AggregateValueTransform::SignedAddOffset(_)
-        | AggregateValueTransform::CaseSearchAdvZeroRefererElseEmpty => None,
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn rewrite_predicate_for_embedded_derived_columns(
-    predicate: &PredicateExpr,
-    available: &std::collections::BTreeSet<&str>,
-    rewritten_columns: &mut Vec<String>,
-) -> Result<PredicateExpr> {
-    match predicate {
-        PredicateExpr::And(predicates) => Ok(simplify_rewritten_and_predicates(
-            predicates
-                .iter()
-                .map(|predicate| {
-                    rewrite_predicate_for_embedded_derived_columns(
-                        predicate,
-                        available,
-                        rewritten_columns,
-                    )
-                })
-                .collect::<Result<Vec<_>>>()?,
-        )),
-        PredicateExpr::Compare { column, op, value } => {
-            if matches!(value, StatValue::Utf8(text) if text.is_empty())
-                && matches!(op, ComparisonOp::Eq | ComparisonOp::NotEq)
-            {
-                let hidden = shardloom_utf8_length_derived_column(column.as_str());
-                if available.contains(hidden.as_str()) {
-                    push_unique_string(rewritten_columns, hidden.clone());
-                    return Ok(PredicateExpr::Compare {
-                        column: ColumnRef::new(hidden)?,
-                        op: match op {
-                            ComparisonOp::Eq => ComparisonOp::Eq,
-                            ComparisonOp::NotEq => ComparisonOp::Gt,
-                            _ => *op,
-                        },
-                        value: StatValue::UInt64(0),
-                    });
-                }
-            }
-            Ok(predicate.clone())
-        }
-        PredicateExpr::StringContains { .. } => {
-            rewrite_string_contains_for_embedded_length(predicate, available, rewritten_columns)
-        }
-        PredicateExpr::InList {
-            values, negated, ..
-        } if values.is_empty() => Ok(if *negated {
-            PredicateExpr::AlwaysTrue
-        } else {
-            PredicateExpr::AlwaysFalse
-        }),
-        PredicateExpr::InList {
-            column,
-            values,
-            negated,
-        } if values.len() == 1 => match (&values[0], negated) {
-            (StatValue::Null, false) => Ok(PredicateExpr::IsNull {
-                column: column.clone(),
-            }),
-            (StatValue::Null, true) => Ok(PredicateExpr::IsNotNull {
-                column: column.clone(),
-            }),
-            (value, false) => Ok(PredicateExpr::Compare {
-                column: column.clone(),
-                op: ComparisonOp::Eq,
-                value: value.clone(),
-            }),
-            (_, true) => Ok(predicate.clone()),
-        },
-        PredicateExpr::AlwaysTrue
-        | PredicateExpr::AlwaysFalse
-        | PredicateExpr::IsNull { .. }
-        | PredicateExpr::IsNotNull { .. }
-        | PredicateExpr::InList { .. } => Ok(predicate.clone()),
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn rewrite_string_contains_for_embedded_length(
-    predicate: &PredicateExpr,
-    available: &std::collections::BTreeSet<&str>,
-    rewritten_columns: &mut Vec<String>,
-) -> Result<PredicateExpr> {
-    let PredicateExpr::StringContains {
-        column,
-        needle,
-        negated,
-    } = predicate
-    else {
-        return Ok(predicate.clone());
-    };
-    if needle.is_empty() {
-        return Ok(if *negated {
-            PredicateExpr::AlwaysFalse
-        } else {
-            PredicateExpr::IsNotNull {
-                column: column.clone(),
-            }
-        });
-    }
-    if *negated {
-        return Ok(predicate.clone());
-    }
-    let hidden = shardloom_utf8_length_derived_column(column.as_str());
-    if !available.contains(hidden.as_str()) {
-        return Ok(predicate.clone());
-    }
-    let minimum_len = u64::try_from(needle.len()).map_err(|error| {
-        ShardLoomError::InvalidOperation(format!(
-            "local primitive UTF-8 contains predicate length exceeded u64: {error}; no fallback execution was attempted"
-        ))
-    })?;
-    push_unique_string(rewritten_columns, hidden.clone());
-    Ok(simplify_rewritten_and_predicates(vec![
-        PredicateExpr::Compare {
-            column: ColumnRef::new(hidden)?,
-            op: ComparisonOp::GtEq,
-            value: StatValue::UInt64(minimum_len),
-        },
-        predicate.clone(),
-    ]))
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn simplify_rewritten_and_predicates(predicates: Vec<PredicateExpr>) -> PredicateExpr {
-    let mut simplified = Vec::new();
-    for predicate in predicates {
-        match predicate {
-            PredicateExpr::AlwaysFalse => return PredicateExpr::AlwaysFalse,
-            PredicateExpr::AlwaysTrue => {}
-            PredicateExpr::And(nested) => {
-                let nested = simplify_rewritten_and_predicates(nested);
-                match nested {
-                    PredicateExpr::AlwaysFalse => return PredicateExpr::AlwaysFalse,
-                    PredicateExpr::AlwaysTrue => {}
-                    predicate => simplified.push(predicate),
-                }
-            }
-            predicate => simplified.push(predicate),
-        }
-    }
-    match simplified.len() {
-        0 => PredicateExpr::AlwaysTrue,
-        1 => simplified.pop().expect("checked length"),
-        _ => PredicateExpr::And(simplified),
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn rewrite_predicate_for_embedded_derived_columns_with_evidence(
-    dtype: &vortex::array::dtype::DType,
-    primitive_kind: VortexQueryPrimitiveKind,
-    predicate: &PredicateExpr,
-) -> Result<PredicateEmbeddedDerivedRewrite> {
-    let fields = local_field_names(dtype, primitive_kind)?;
-    let available = fields
-        .iter()
-        .map(String::as_str)
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut rewritten_columns = Vec::new();
-    let predicate = rewrite_predicate_for_embedded_derived_columns(
-        predicate,
-        &available,
-        &mut rewritten_columns,
-    )?;
-    Ok(PredicateEmbeddedDerivedRewrite {
-        predicate,
-        rewritten_columns,
-    })
-}
-
-#[cfg(feature = "vortex-local-primitives")]
 fn annotate_simple_aggregate_rewrite_summary(
     summary: &mut String,
     rewrite: &AggregateEmbeddedDerivedRewrite,
@@ -36898,33 +36147,6 @@ fn combine_predicate_parts(mut predicates: Vec<PredicateExpr>) -> Option<Predica
         0 => None,
         1 => predicates.pop(),
         _ => Some(PredicateExpr::And(predicates)),
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn append_predicate_columns(predicate: &PredicateExpr, out: &mut Vec<ColumnRef>) {
-    match predicate {
-        PredicateExpr::AlwaysTrue | PredicateExpr::AlwaysFalse => {}
-        PredicateExpr::And(predicates) => {
-            for predicate in predicates {
-                append_predicate_columns(predicate, out);
-            }
-        }
-        PredicateExpr::IsNull { column }
-        | PredicateExpr::IsNotNull { column }
-        | PredicateExpr::Compare { column, .. }
-        | PredicateExpr::StringContains { column, .. }
-        | PredicateExpr::InList { column, .. } => append_unique_column(out, column),
-    }
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-fn append_unique_column(out: &mut Vec<ColumnRef>, column: &ColumnRef) {
-    if !out
-        .iter()
-        .any(|existing| existing.as_str() == column.as_str())
-    {
-        out.push(column.clone());
     }
 }
 

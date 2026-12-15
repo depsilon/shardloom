@@ -397,18 +397,7 @@ impl LocalSelection {
         if array.len() != self.source_rows {
             return Err(failed("selection source extent changed"));
         }
-        self.view(array, 0..self.len(), context)
-    }
-
-    // Both projection and lazy expression evaluation use this view. Only
-    // callers with an explicit projection rebuild the record's field list.
-    fn view(
-        &self,
-        array: &ArrayRef,
-        range: Range<usize>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        view_rows(array, self.rows().slice(range), context)
+        view_rows(array, self.rows(), context)
     }
 
     pub(super) fn for_each_batch(
@@ -428,8 +417,8 @@ impl LocalSelection {
         let count = self.len();
         for start in (0..count).step_by(batch_rows) {
             let end = start.saturating_add(batch_rows).min(count);
-            let selected = self.view(array, start..end, context)?;
-            consume(project_selected_batch(&selected, fields, context)?)?;
+            let rows = self.rows().slice(start..end);
+            consume(project_selected_batch(array, fields, rows, context)?)?;
         }
         context.check_cancelled()
     }
@@ -460,17 +449,21 @@ fn selected_range(
     input.slice(range).map_err(vortex_error)
 }
 
+/// Bind the coordinates once. Resolve the logical child before gathering:
+/// gathering the record first can bury a projected field under a dictionary
+/// of lazy records and hide its storage from a downstream operator.
 pub(super) fn project_selected_batch(
-    selected: &ArrayRef,
+    input: &ArrayRef,
     fields: &[(String, DType)],
+    rows: Rows<'_>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
+    let take = Take::bind(input.len(), rows, context)?;
     let mut columns = ReservedVec::new(context.memory())?;
     columns.reserve(fields.len())?;
     for (name, _) in fields {
-        columns
-            .values
-            .push(super::logical_field_from_native_array(selected, name)?);
+        let field = super::logical_field_from_native_array(input, name)?;
+        columns.values.push(take.apply(&field, context)?);
     }
     let (columns, _ownership) = columns.into_parts();
     StructArray::try_new(
@@ -479,7 +472,7 @@ pub(super) fn project_selected_batch(
             .map(|(name, _)| name.as_str())
             .collect::<FieldNames>(),
         columns,
-        selected.len(),
+        take.len(),
         Validity::NonNullable,
     )
     .map_err(vortex_error)

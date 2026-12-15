@@ -23,6 +23,41 @@ pub(super) enum View<'a> {
 pub(super) struct Target<'a> {
     pub(super) index: usize,
     pub(super) partitions: Option<&'a Node>,
+    scan: &'a LocalVortexScanPlan,
+    predicate: &'a Option<PredicateExpr>,
+}
+
+impl<'a> Target<'a> {
+    /// A retained scan is valid only for the same predicate and ordered
+    /// physical fields. Aliases and the result prefix are applied separately.
+    pub(super) fn projection(
+        &self,
+        request: &super::Request,
+        dtype: &DType,
+    ) -> super::Result<Option<std::borrow::Cow<'a, LocalVortexScanPlan>>> {
+        use shardloom_plan::ProjectionRequest;
+        use std::borrow::Cow;
+        if !matches!(
+            request.kind,
+            super::Kind::ProjectColumns | super::Kind::FilterAndProject
+        ) {
+            return Ok(None);
+        }
+        if self.predicate == &request.predicate
+            && let ProjectionRequest::Columns(columns) = &request.projection
+            && columns
+                .iter()
+                .map(shardloom_core::ColumnRef::as_str)
+                .eq(self.scan.projected_columns.iter().map(String::as_str))
+        {
+            return Ok(Some(Cow::Borrowed(self.scan)));
+        }
+        // A reordered or newly combined projection must be checked against
+        // this source. Admission and execution consume this one new plan.
+        Ok(Some(Cow::Owned(super::native::row_export_scan_plan(
+            request, dtype,
+        )?)))
+    }
 }
 
 pub(super) enum Kind<'a> {
@@ -162,11 +197,15 @@ impl<'a> View<'a> {
             self = match self.kind() {
                 Kind::Scan {
                     source: ScanSource::File(index),
+                    predicate,
+                    plan,
                     ..
                 } => {
                     return Some(Target {
                         index: *index,
                         partitions,
+                        scan: plan,
+                        predicate,
                     });
                 }
                 Kind::UnionAll { node, left } if aggregate => {
@@ -185,5 +224,70 @@ impl<'a> View<'a> {
                 _ => return None,
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_primitives::{VortexQueryPrimitiveRequest as Request, row_export_scan_plan};
+    use shardloom_core::{ColumnRef, ComparisonOp, StatValue};
+    use shardloom_plan::ProjectionRequest;
+    use std::borrow::Cow;
+    use vortex::array::dtype::{Nullability, PType};
+
+    #[test]
+    fn projection_reuse_requires_the_same_fields_in_order_and_the_same_predicate() {
+        let fields = |names: &[&str]| {
+            ProjectionRequest::columns(
+                names
+                    .iter()
+                    .map(|name| ColumnRef::new(*name).unwrap())
+                    .collect(),
+            )
+        };
+        let dtype = DType::struct_(
+            ["a", "b"]
+                .into_iter()
+                .map(|name| (name, DType::Primitive(PType::I64, Nullability::NonNullable))),
+            Nullability::NonNullable,
+        );
+        let mut request = Request::filter_and_project(
+            DatasetUri::new("file.vortex").unwrap(),
+            PredicateExpr::Compare {
+                column: ColumnRef::new("a").unwrap(),
+                op: ComparisonOp::Gt,
+                value: StatValue::Int64(3),
+            },
+            fields(&["a", "b"]),
+        );
+        let scan = row_export_scan_plan(&request, &dtype).unwrap();
+        let predicate = request.predicate.clone();
+        let target = Target {
+            index: 0,
+            partitions: None,
+            scan: &scan,
+            predicate: &predicate,
+        };
+        request.source_order_limit = Some(1);
+        assert!(
+            matches!(target.projection(&request, &dtype).unwrap(), Some(Cow::Borrowed(found)) if std::ptr::eq(found, &raw const scan))
+        );
+        request.projection = fields(&["b", "a"]);
+        let Some(Cow::Owned(reordered)) = target.projection(&request, &dtype).unwrap() else {
+            panic!("projection order changed")
+        };
+        assert_eq!(reordered.projected_columns, ["b", "a"]);
+        request.projection = fields(&["a", "b"]);
+        request.predicate = Some(PredicateExpr::AlwaysFalse);
+        let Some(Cow::Owned(filtered)) = target.projection(&request, &dtype).unwrap() else {
+            panic!("predicate changed")
+        };
+        assert_eq!(
+            filtered.pushdown_predicate,
+            Some(PredicateExpr::AlwaysFalse)
+        );
+        request.projection = fields(&["absent"]);
+        assert!(target.projection(&request, &dtype).is_err());
     }
 }
