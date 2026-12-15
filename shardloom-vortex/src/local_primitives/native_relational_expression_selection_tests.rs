@@ -524,8 +524,8 @@ fn lazy_coalesce_uses_the_source_extent_of_each_take_and_restoration() {
                 #[cfg(debug_assertions)]
                 {
                     let missing = n.div_ceil(3);
-                    let source_width = if n <= 65_536 { 2 } else { 8 };
-                    let restore_width = if n + missing <= 65_536 { 2 } else { 8 };
+                    let source_width = if n <= 65_536 { 2 } else { 4 };
+                    let restore_width = if n + missing <= 65_536 { 2 } else { 4 };
                     assert_eq!(
                         work.finish().take_index_bytes,
                         (n * restore_width + missing * source_width) as u64,

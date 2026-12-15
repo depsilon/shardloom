@@ -58,7 +58,10 @@ pub(in crate::local_primitives) fn primitive_leaf(mut array: &ArrayRef) -> Optio
 /// the typed gather. Keep deferred, encoded and signed inputs on their
 /// original evaluation boundary.
 fn index_leaf(array: &ArrayRef) -> Option<&ArrayRef> {
-    if matches!(array.dtype(), DType::Primitive(PType::U16 | PType::U64, _)) {
+    if matches!(
+        array.dtype(),
+        DType::Primitive(PType::U16 | PType::U32 | PType::U64, _)
+    ) {
         primitive_leaf(array)
     } else {
         None
@@ -79,6 +82,7 @@ impl IndexInput<'_> {
 fn position(owner: &NativeNumericOwner, row: usize) -> u64 {
     match owner.ptype() {
         PType::U16 => u64::from(owner.primitive().as_slice::<u16>()[row]),
+        PType::U32 => u64::from(owner.primitive().as_slice::<u32>()[row]),
         PType::U64 => owner.primitive().as_slice::<u64>()[row],
         _ => unreachable!("admitted unsigned coordinate leaf"),
     }

@@ -168,7 +168,7 @@ fn computed_only_window_delivers_under_the_same_grant_as_ordering() {
 }
 
 #[test]
-fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once() {
+fn interleaved_partitions_keep_source_order_without_rechecking_sorted_subsequences() {
     for input_rows in [1, 7, 11, 33] {
         for output_rows in [1, 7, 11, 33] {
             let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
@@ -244,9 +244,10 @@ fn interleaved_partitions_keep_source_output_order_and_sort_each_partition_once(
                         assert_eq!(counts.window_peer_comparisons, 0, "{counts:?}");
                         assert_eq!(counts.window_peer_records, 0, "{counts:?}");
                         assert_eq!(counts.order_domain_checks, 1, "{counts:?}");
-                        assert_eq!(counts.order_checks, 5, "{counts:?}");
-                        assert_eq!(counts.ordered_input_sorts, 3, "{counts:?}");
-                        assert_eq!(counts.ordered_input_rows, 33, "{counts:?}");
+                        assert_eq!(counts.order_checks, 2, "{counts:?}");
+                        assert_eq!(counts.ordered_input_sorts, 0, "{counts:?}");
+                        assert_eq!(counts.ordered_input_rows, 0, "{counts:?}");
+                        assert_eq!(counts.window_preserved_subsequence_rows, 33);
                         assert_eq!(counts.take_index_bytes, 0, "{counts:?}");
                         assert_eq!(counts.order_heap_sorts, 1, "{counts:?}");
                     }

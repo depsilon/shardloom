@@ -118,8 +118,11 @@ impl<'a> From<&'a ArrayRef> for IndexInput<'a> {
 /// The whole source extent bounds a position. Output cardinality alone
 /// cannot prove that an address fits. Semantic ordinal fields stay U64.
 pub(in crate::local_primitives) fn index_type(source_len: usize) -> PType {
-    if source_len <= usize::from(u16::MAX) + 1 {
+    let last = source_len.saturating_sub(1);
+    if u16::try_from(last).is_ok() {
         PType::U16
+    } else if u32::try_from(last).is_ok() {
+        PType::U32
     } else {
         PType::U64
     }
@@ -157,7 +160,6 @@ pub(in crate::local_primitives) fn take_indices_in(
     allocator: &vortex::array::memory::HostAllocatorRef,
     mut value: impl FnMut(usize) -> Result<Option<usize>>,
 ) -> Result<ArrayRef> {
-    context.check_cancelled()?;
     index_column(
         index_type(source_len),
         rows,
@@ -165,9 +167,6 @@ pub(in crate::local_primitives) fn take_indices_in(
         context,
         allocator,
         |row| {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
             let coordinate = value(row)?;
             if coordinate.is_some_and(|c| c >= source_len) {
                 return Err(failed("gather index exceeds native input"));
@@ -216,16 +215,26 @@ fn index_column(
             Nullability::NonNullable
         },
     );
-    result_batch::build_column_with_float_policy(
-        &dtype,
-        rows,
-        allocator,
-        context.float_policy(),
-        |row| {
-            Ok(match value(row)? {
-                Some(row) => result_batch::Value::UInt(u64::try_from(row).map_err(vortex_error)?),
-                None => result_batch::Value::Null,
+    // Choose the physical width once. Write directly into the credited
+    // primitive and validity buffers in the original visitation order.
+    context.check_cancelled()?;
+    macro_rules! build {
+        ($t:ty) => {
+            result_batch::build_numeric_column::<$t>(&dtype, rows, allocator, |row| {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                value(row)?
+                    .map(<$t>::try_from)
+                    .transpose()
+                    .map_err(vortex_error)
             })
-        },
-    )
+        };
+    }
+    match ptype {
+        PType::U16 => build!(u16),
+        PType::U32 => build!(u32),
+        PType::U64 => build!(u64),
+        _ => Err(failed("native positions require an unsigned index width")),
+    }
 }

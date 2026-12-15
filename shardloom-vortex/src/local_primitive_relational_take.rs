@@ -34,8 +34,7 @@ impl Take {
         }
         let selection = Self::generated(source_len, rows.len(), context, |row| rows.at(row))?;
         #[cfg(all(test, feature = "vortex-write"))]
-        if matches!(rows, Rows::Compact(_)) && matches!(&selection.positions, Positions::Indices(_))
-        {
+        if matches!(rows, Rows::U16(_)) && matches!(&selection.positions, Positions::Indices(_)) {
             super::super::selection_observation::take(rows.len());
         }
         Ok(selection)

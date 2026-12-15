@@ -479,6 +479,10 @@ the negative cases where the engine must retain work.
     - [x] Check [window order and partition membership](source-aware-execution-review-2026-12-13.md#reusing-exact-partition-membership)
       on the original rows. Keep stable ties, restore source order and
       charge the retained positions through the last consumer.
+    - [x] Carry [verified integer order through stable partitioning](source-aware-execution-review-2026-12-13.md#carrying-order-through-stable-partitioning).
+      Size membership and gather positions from the source extent.
+      Preserve ties, descending order, late inversions, missing values,
+      grant refusal and global ordinals (CG-1, CG-5, CG-20, CG-21).
     - [x] Apply [bounded ordering](source-aware-execution-review-2026-12-13.md#applying-a-limit-after-evaluating-a-projection)
       only after checking the requested expressions. Carry selected
       positions into [typed output](source-aware-execution-review-2026-12-13.md#copying-selected-values-into-owned-records)

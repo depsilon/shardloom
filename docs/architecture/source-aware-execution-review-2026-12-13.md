@@ -1677,6 +1677,27 @@ combine a reverse order with nullable partitions and long ties on Vortex,
 Parquet and Arrow IPC through all five surfaces. These checks concern
 work and correctness. The December 14 timing pass predates this change.
 
+### Carrying order through stable partitioning
+
+When an interleaved window has one integer order key, the
+[shared order owner](../../shardloom-vortex/src/local_primitives/native_relational_order_source.rs)
+can check consecutive values in their original buffers. All values must
+be present. Both ascending and descending checks include the boundaries
+between blocks and batches. Equal keys are safe because the scatter
+retains original row order. A stable subsequence of an ordered source is
+already ordered. The window records the same existing-order decision for
+each such partition without looking up each scattered pair again.
+
+A missing value, inversion or unsupported domain leaves the ordinary
+partition comparisons in place. Validation and the NULL policy still
+precede the scatter. The [window tests](../../shardloom-vortex/src/local_primitives/native_relational_window_order_tests.rs)
+compare every position against an independent stable sort. In the
+13-partition case, only the original input and group heads need the
+general order check. A single inversion brings back all 13 local checks.
+The [public control](../../python/tests/native_optimization_breadth_cases.py)
+combines a four-row moving sum and a 31-row ordered result through five
+interfaces on three formats. These checks measure work and correctness.
+
 ### Keeping window output in source order
 
 A resident window computes in partition order and returns rows in input
@@ -1824,15 +1845,20 @@ Both can keep a valid Boolean buffer and apply nulls or an earlier
 selection during a single credited pass.
 
 The [coordinate builder](../../shardloom-vortex/src/local_primitives/native_relational_indices.rs)
-uses 16-bit physical positions through 65,536 source rows and 64-bit
-positions above that boundary. Logical ordinals, list lengths and offsets
-keep their declared widths. Numeric, text dictionary and nested gathers
+chooses the smallest of three unsigned widths that can address the full
+source. Through 65,536 rows it uses 16 bits. Through 4,294,967,296 rows
+it uses 32 bits. Larger sources keep 64 bits. The [local selection](../../shardloom-vortex/src/local_primitive_relational_selection.rs)
+and stable window partition membership use the same rule before reserving
+memory. A sparse selection cannot shrink the required address range.
+Typed gathers write directly to the final Vortex primitive and validity
+buffers. Logical ordinals, list lengths and offsets keep their declared
+widths. Numeric, text dictionary and nested gathers
 read the same admitted [host positions](../../shardloom-vortex/src/local_primitives/native_payload_rows.rs)
 without expanding them into a second index. Deferred positions still
 require validation before reading source values.
 
 [Native controls](../../shardloom-vortex/src/local_primitives/native_relational_position_tests.rs)
-check byte counts, values and ownership across the width boundary and
+check byte counts, values and ownership across both width boundaries and
 a streamed result split into three deliveries. The [Parquet control](../../shardloom-vortex/src/universal_format_io/demanded/early_filter_tests.rs)
 pairs two batches of selected keys with three different payload boundaries.
 A complete sequence of staged keys needs no identity index. A mask with

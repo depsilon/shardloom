@@ -63,7 +63,7 @@ fn first_occurrence_order_uses_runs_and_only_gathers_gapped_chunks() {
                     #[cfg(debug_assertions)]
                     {
                         let work = work.finish();
-                        let width = if size <= 65536 { 2 } else { 8 };
+                        let width = if size <= 65536 { 2 } else { 4 };
                         assert_eq!(work.take_index_bytes, indices * width);
                         assert_eq!(work.local_selection_capacity_bytes > 0, indices != 0);
                     }
