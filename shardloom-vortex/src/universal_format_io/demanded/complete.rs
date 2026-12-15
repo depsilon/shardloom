@@ -39,7 +39,14 @@ impl LocalColumnarSource {
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Arc<Self>> {
-        let source = generic::admit(path, format, fingerprint, memory, cancellation, None)?;
+        let source = generic::admit(
+            path,
+            format,
+            fingerprint,
+            memory,
+            cancellation,
+            generic::Admission::Preparation,
+        )?;
         generic::preparation_layout(source, memory, cancellation)
     }
 
@@ -117,18 +124,9 @@ impl LocalColumnarSource {
             return Err(failed("max_parallelism must be positive"));
         }
         let (mut source, reader) = self.complete_source(max_rows, memory, cancellation, true)?;
-        if self
-            .other
-            .as_ref()
-            .is_some_and(|source| source.format == "parquet")
-        {
+        if self.format == "parquet" {
             parquet::ingest(source, reader, requested_max_parallelism)
-        } else if self
-            .other
-            .as_ref()
-            .is_some_and(|source| source.format == "arrow-ipc")
-            && source.first_batch_profile.is_none()
-        {
+        } else if self.format == "arrow-ipc" && source.first_batch_profile.is_none() {
             let mut peeked = PeekedOwnedBatchReader::new(Box::new(reader));
             if let Some(profile) = peeked.take_profile() {
                 source.first_batch_profile = Some(profile);
@@ -159,14 +157,13 @@ impl LocalColumnarSource {
         native_ingest: bool,
     ) -> Result<(FlatLocalColumnarStreamSource, CompleteReader)> {
         cancellation.check()?;
-        if !memory.owns(&self.metadata_credit) || self.other.is_none() {
+        if !memory.owns(&self.metadata_credit) || self.physical_parquet {
             return Err(failed(
                 "complete stream requires its own full-source admission and memory owner",
             ));
         }
         self.validate_generation_controlled(cancellation)?;
-        let format = self.other.as_ref().expect("complete source checked");
-        let row_count_hint = format.row_count_hint(cancellation)?;
+        let row_count_hint = self.row_count_hint(cancellation)?;
         if max_rows
             .zip(row_count_hint)
             .is_some_and(|(limit, rows)| rows > limit)
@@ -199,8 +196,8 @@ impl LocalColumnarSource {
             metadata,
             region_selection: None,
         });
-        let owned_parquet = native_ingest && format.format == "parquet";
-        let stream_plan = complete_stream_plan(format, row_count_hint, owned_parquet);
+        let owned_parquet = native_ingest && self.format == "parquet";
+        let stream_plan = complete_stream_plan(self, row_count_hint, owned_parquet);
         let batch_rows = stream_plan.stream_batch_size;
         let reader = CompleteReader {
             prepared,
@@ -233,14 +230,11 @@ impl LocalColumnarSource {
         if let Some(identity) = self.collection.manifest_identity() {
             source.source_identities.push(identity);
         }
-        let discovery = self
-            .other
-            .as_ref()
-            .map_or(0, |source| source.schema_discovery_read_bytes);
+        let discovery = self.schema_discovery_read_bytes;
         let shared_policy = format!(
             "complete_local_dataset_incremental_record_batch_stream_batch_size_{batch_rows};schema_discovery_read_bytes={discovery};no_partial_source_reuse"
         );
-        source.source_stream_policy = if matches!(format.format, "csv" | "tsv" | "json" | "jsonl") {
+        source.source_stream_policy = if matches!(self.format, "csv" | "tsv" | "json" | "jsonl") {
             source.source_stream_unit_hint_kind = "width_bounded_text_record_batches".into();
             // Preserve text-source evidence; the generic constructor's binary
             // adapter annotation does not describe these typed text builders.
@@ -248,19 +242,19 @@ impl LocalColumnarSource {
                 "text_typed_builders_no_source_dictionary".into();
             format!(
                 "incremental_{}_schema_discovery_replay;record_batch_stream_batch_size_8192;single_record_and_credited_batch;{shared_policy}",
-                format.format,
+                self.format,
             )
         } else {
             shared_policy
         };
-        source.first_batch_profile = complete_first_batch_profile(format, schema.as_ref());
+        source.first_batch_profile = complete_first_batch_profile(self, schema.as_ref());
         source.ingest_executor_kind = "sequential_generation_held_local_dataset".into();
         Ok((source, reader))
     }
 }
 
 fn complete_first_batch_profile(
-    format: &generic::Source,
+    format: &LocalColumnarSource,
     schema: &arrow_schema::Schema,
 ) -> Option<crate::universal_format_io::first_batch_profile::FirstBatchProfile> {
     if format.format == "parquet" {
@@ -284,7 +278,7 @@ fn complete_first_batch_profile(
 }
 
 fn complete_stream_plan(
-    source: &generic::Source,
+    source: &LocalColumnarSource,
     row_count_hint: Option<usize>,
     owned_parquet: bool,
 ) -> FlatColumnarStreamSourcePlan {

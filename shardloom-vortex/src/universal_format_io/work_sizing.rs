@@ -73,6 +73,7 @@ pub(super) fn schema_cost(schema: &Schema, base: u64, copies: u64) -> Result<Wor
 
 /// Size only the decoded roots. No cloned schema metadata or projected
 /// field vector is required to visit their types.
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
 pub(super) fn projected_cost(
     schema: &Schema,
     projection: &[usize],

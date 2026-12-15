@@ -1,12 +1,12 @@
 //! One selected-chunk decoder for ordinary demand, filter keys and surviving payload.
 use super::{
-    BatchRowSelection, ColumnarReader, MemoryLease, NativeExecutionContext, ProjectionMask,
-    RecordBatch, Result, SourceGroup, WrappedAlignment, batch_work, chunks,
+    BatchRowSelection, ColumnarReader, NativeExecutionContext, RecordBatch, Result, SourceGroup,
+    WrappedAlignment, batch_work, chunks,
     early_filter::{Stage1Result, StagedKeyStream},
-    failed, generic,
-    selection::{Cursor, GroupSelection},
+    failed,
+    parquet_reader::{PhysicalReader, Rows},
+    selection::Cursor,
 };
-use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use std::borrow::Cow;
 
 /// Logical demand may include virtual fields. Filter plans resolve both sets of
@@ -17,41 +17,8 @@ pub(super) enum Read<'a> {
     Payload(Stage1Result),
 }
 
-enum Rows {
-    Full,
-    Prefix(u64),
-    Sparse(GroupSelection),
-}
-
-impl Rows {
-    fn build(
-        self,
-        group: SourceGroup,
-        mut builder: ParquetRecordBatchReaderBuilder<chunks::SelectedChunks>,
-    ) -> Result<(ParquetRecordBatchReader, u64, Option<Cursor>)> {
-        let mut cursor = None;
-        let expected = match self {
-            Self::Full => group.rows,
-            Self::Prefix(limit) => {
-                let count = limit.min(group.rows);
-                builder = builder.with_limit(usize::try_from(count).map_err(failed)?);
-                count
-            }
-            Self::Sparse(positions) => {
-                let count = positions.count();
-                let (selection, owner) = positions.into_reader(group.first_row, group.rows)?;
-                builder = builder.with_row_selection(selection);
-                cursor = Some(owner);
-                count
-            }
-        };
-        Ok((builder.build().map_err(failed)?, expected, cursor))
-    }
-}
-
 pub(super) struct Decoder {
-    reader: ParquetRecordBatchReader,
-    _credit: MemoryLease,
+    reader: PhysicalReader,
     first_row: u64,
     expected_rows: u64,
     emitted_rows: u64,
@@ -80,14 +47,12 @@ impl Decoder {
         let mut staged = None;
         let projection = match read {
             Read::Demand => {
-                if let Some(limit) = source.prepared.max_rows {
-                    rows = Rows::Prefix(limit.saturating_sub(source.served_rows));
-                }
+                rows = Rows::for_limit(source.prepared.max_rows, source.served_rows);
                 let requested = source.coverage.as_ref().map_or(
                     source.prepared.projection.as_slice(),
                     super::coverage::ReaderCoverage::missing,
                 );
-                if source.prepared.source.other.is_some() {
+                if !source.prepared.source.physical_parquet {
                     let target =
                         source
                             .binding
@@ -96,14 +61,8 @@ impl Decoder {
                         target,
                         file_index: group.file,
                     });
-                    Cow::Owned(generic::schema::local_projection(
-                        file.metadata.schema(),
-                        &source.prepared.source.schema(),
-                        requested,
-                    ))
-                } else {
-                    Cow::Borrowed(requested)
                 }
+                source.prepared.source.projection_for(&file, requested)
             }
             Read::Keys(indices) => Cow::Borrowed(indices),
             Read::Payload(filtered) => {
@@ -117,37 +76,35 @@ impl Decoder {
                 Cow::Owned(filtered.payload_indices)
             }
         };
-        let mask = ProjectionMask::roots(metadata.parquet_schema(), projection.iter().copied());
-        let group_metadata = metadata.metadata().row_group(group.index);
-        // Page and dictionary workspace remains independent of the next
-        // adaptive row target. Selected I/O retains its own buffer leases.
-        let workspace = batch_work::parquet_workspace(group_metadata, &mask)?;
-        let credit = context.memory().reserve(workspace)?;
-        let input = &source
-            .input
-            .as_ref()
-            .filter(|(index, _)| *index == group.file)
-            .ok_or_else(|| failed("selected file reader does not match its group"))?
-            .1;
-        let chunks = chunks::SelectedChunks::read(input, group_metadata, &mask, context.memory())?;
-        source.selected_chunk_bytes_read = source
-            .selected_chunk_bytes_read
-            .checked_add(chunks.total_bytes())
-            .ok_or_else(|| failed("selected chunk bytes overflow"))?;
+        let (reader, expected_rows, sparse_cursor) = rows.open(
+            metadata,
+            group,
+            &projection,
+            batch_work::MAX_ROWS,
+            context.memory(),
+            |physical, mask| {
+                let input = &source
+                    .input
+                    .as_ref()
+                    .filter(|(index, _)| *index == group.file)
+                    .ok_or_else(|| failed("selected file reader does not match its group"))?
+                    .1;
+                let chunks = chunks::SelectedChunks::read(input, physical, mask, context.memory())?;
+                source.selected_chunk_bytes_read = source
+                    .selected_chunk_bytes_read
+                    .checked_add(chunks.total_bytes())
+                    .ok_or_else(|| failed("selected chunk bytes overflow"))?;
+                Ok(chunks)
+            },
+        )?;
         let cost = batch_work::projected_cost(
             metadata.schema(),
             &projection,
             wrapped_alignment.as_ref().map(|a| a.target.schema.as_ref()),
             file.partitions,
         )?;
-        let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(chunks, metadata.clone())
-            .with_projection(mask)
-            .with_row_groups(vec![group.index])
-            .with_batch_size(batch_work::MAX_ROWS);
-        let (reader, expected_rows, sparse_cursor) = rows.build(group, builder)?;
         Ok(Self {
             reader,
-            _credit: credit,
             first_row: group.first_row,
             expected_rows,
             emitted_rows: 0,
@@ -175,10 +132,11 @@ impl Decoder {
         )?;
         if let Some(selected) = selected {
             self.reader
+                .batches
                 .set_batch_size(usize::try_from(selected.units()).map_err(failed)?)
                 .map_err(failed)?;
         }
-        let Some(batch) = self.reader.next() else {
+        let Some(batch) = self.reader.batches.next() else {
             if let Some(keys) = &self.staged {
                 keys.check_complete()?;
             }

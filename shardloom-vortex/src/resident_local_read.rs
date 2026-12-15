@@ -94,6 +94,10 @@ impl OwnedLocalRead {
         })))
     }
 
+    pub(crate) fn identity(&self) -> &Arc<SourceIdentity> {
+        &self.0.identity
+    }
+
     pub(crate) fn len(&self) -> u64 {
         self.0.identity.generation.len
     }
@@ -137,6 +141,19 @@ impl OwnedLocalRead {
         Ok(count)
     }
 
+    /// Positional reads for fixed framing and already admitted payload buffers.
+    pub(crate) fn read_exact_at(&self, bytes: &mut [u8], start: u64) -> Result<()> {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let read = self.read_at(&mut bytes[offset..], start + offset as u64)?;
+            if read == 0 {
+                return Err(resident_error("source range ended before its held length"));
+            }
+            offset += read;
+        }
+        Ok(())
+    }
+
     pub(crate) fn bytes(&self, start: u64, length: usize) -> Result<Bytes> {
         Ok(Bytes::from_owner(OwnedBytes(
             self.allocation(start, length)?,
@@ -162,14 +179,7 @@ impl OwnedLocalRead {
             return Err(resident_error("source range allocation exceeds admission"));
         }
         bytes.resize(length, 0);
-        let mut offset = 0;
-        while offset < length {
-            let read = self.read_at(&mut bytes[offset..], start + offset as u64)?;
-            if read == 0 {
-                return Err(resident_error("source range ended before its held length"));
-            }
-            offset += read;
-        }
+        self.read_exact_at(&mut bytes, start)?;
         Ok(Budgeted::new(bytes, credit))
     }
 }

@@ -663,6 +663,48 @@ The [three-occurrence aggregate](../../shardloom-vortex/src/local_primitive_aggr
 went from three raw opens to one. Its retained control still requires
 zero opens. These observations count work in correctness tests.
 
+### Binding local files once for query and preparation
+
+[File admission](../../shardloom-vortex/src/universal_format_io/demanded/admission.rs)
+holds the ordered membership, generations, provider metadata and optional
+fingerprints together. A Parquet query with physical field ordinals can
+use them directly. A logical schema can instead require name alignment,
+partition values, table visibility or a preparation layout. The same
+inventory supplies both. The format adapter supplies the schema and
+physical decoder. The caller retains control of projections, limits,
+generation validation and the decision to read a complete input.
+
+[Parquet framing](../../shardloom-vortex/src/universal_format_io/demanded/metadata_admission.rs)
+and the [IPC file footer](../../shardloom-vortex/src/universal_format_io/demanded/ipc.rs)
+serve schema inspection and source admission. A corrupt Parquet header
+previously passed preparation. The direct read of a two-row file also
+counted 557 bytes for 549 bytes of header, metadata and trailer. All
+callers now require both file signatures and count the trailer once.
+The extra 16 MiB Parquet footer cap still applies to direct queries
+and explicit schema inspection. Preparation and mapped or table reads
+retain their existing memory limits. Fingerprinting is a separate
+opt-in read.
+
+[Parquet row groups](../../shardloom-vortex/src/universal_format_io/demanded/parquet_reader.rs)
+use the same projection and workspace checks for full groups, a prefix
+or sparse positions. The reader reserves before requesting any selected
+column and returns the workspace when the decoder drops. Preparation
+chooses the logical string representation before binding a dictionary
+view. The original two-row integer and text control kept 36,948 bytes
+for an unchanged reader schema. If the provider requests no change,
+preparation now keeps the schema it already holds. The numeric-only
+control checks owner identity and the retained grant on both sides of
+the large-stream threshold. The [table control test](../../shardloom-vortex/src/universal_format_io/demanded/table/metadata.rs)
+also caught a 17,488-byte footer reservation that survived its records.
+It now returns with the records while the snapshot still checks the file.
+
+The [admission controls](../../shardloom-vortex/src/universal_format_io/demanded/admission_tests.rs)
+exercise damaged inputs, footer limits, credit denial before reads,
+end of input and physical versus mapped fields. The
+[preparation controls](../../shardloom-vortex/src/universal_format_io/demanded/complete_tests.rs)
+check dictionary and string-view columns on a single file and a directory.
+These are work and ownership checks. The frozen comparison predates them.
+
 ### Reading ordered Vortex rows through one provider
 
 The [bound operator](../../shardloom-vortex/src/local_primitive_relational_provider.rs)

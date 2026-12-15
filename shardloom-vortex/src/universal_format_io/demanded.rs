@@ -43,6 +43,7 @@ mod generic;
 mod ipc;
 mod metadata_count;
 mod parquet_decoder;
+mod parquet_reader;
 use parquet_decoder::Decoder;
 mod orc;
 mod ranked;
@@ -52,8 +53,12 @@ use selection::BatchRowSelection;
 mod source;
 mod statistics;
 #[cfg(test)]
+mod table_fixture;
+#[cfg(test)]
 mod table_tests;
+pub(super) use ipc::file_schema as ipc_file_schema;
 pub use source::LocalColumnarSource;
+pub(super) use source::metadata_admission::load as parquet_metadata;
 
 impl LocalColumnarSource {
     pub(crate) fn prepare(
@@ -137,13 +142,11 @@ impl LocalColumnarSource {
         projection: &[usize],
         cancellation: &CancellationToken,
     ) -> Result<Vec<SourceGroup>> {
-        if let Some(source) = &self.other
-            && source.format == "orc"
-        {
+        if self.format == "orc" {
             return orc::prepare_groups(self, max_rows, predicates, cancellation);
         }
         let mut row_groups = Vec::new();
-        let table = self.other.as_ref().filter(|source| source.table.is_some());
+        let table = self.table.as_ref().map(|_| self);
         let filtered = !predicates.is_empty() && predicates.iter().all(Option::is_some);
         let mut source_rows = 0_u64;
         let schema = self.schema();
@@ -320,11 +323,15 @@ impl PreparedColumnarSource {
             active: None,
             rows: 0,
             ended: false,
-            other: (!self.is_parquet()).then(generic::Reader::new),
+            import_reader: (!self.is_parquet()).then(generic::Reader::new),
             binding: generic::schema::Binding::default(),
             sizing: batch_work::Sizing::default(),
             key_sizing: batch_work::Sizing::default(),
-            decisions_recorded: !record_region_selection,
+            pending_selection: if record_region_selection {
+                self.region_selection
+            } else {
+                None
+            },
             coverage: None,
             served_rows: 0,
             decoded_groups: 0,
@@ -375,28 +382,18 @@ impl PreparedColumnarSource {
             return 0;
         }
         let mut max_bytes = 64 * 1024_u64;
-        let logical_schema = self.source.schema();
-        let wrapped = self.source.other.is_some();
-        for group in &self.row_groups {
-            let file = self.source.parquet_file(group.file);
-            let physical_projection = if wrapped {
-                generic::schema::local_projection(
-                    file.metadata.schema(),
-                    &logical_schema,
-                    &self.projection,
-                )
-            } else {
-                self.projection.clone()
-            };
-            let mask = ProjectionMask::roots(
-                file.metadata.parquet_schema(),
-                physical_projection.iter().copied(),
-            );
-            if let Ok(workspace) = batch_work::parquet_workspace(
-                file.metadata.metadata().row_group(group.index),
-                &mask,
-            ) {
-                max_bytes = max_bytes.max(workspace);
+        for groups in self.row_groups.chunk_by(|a, b| a.file == b.file) {
+            let file = self.source.parquet_file(groups[0].file);
+            let projection = self.source.projection_for(&file, &self.projection);
+            let mask =
+                ProjectionMask::roots(file.metadata.parquet_schema(), projection.iter().copied());
+            for group in groups {
+                if let Ok(workspace) = batch_work::parquet_workspace(
+                    file.metadata.metadata().row_group(group.index),
+                    &mask,
+                ) {
+                    max_bytes = max_bytes.max(workspace);
+                }
             }
         }
         max_bytes
@@ -491,12 +488,12 @@ pub(crate) struct ColumnarReader {
     active: Option<Decoder>,
     rows: u64,
     ended: bool,
-    other: Option<generic::Reader>,
+    import_reader: Option<generic::Reader>,
     binding: generic::schema::Binding,
     sizing: batch_work::Sizing,
     // Key widths must not inherit the high-water mark of a wide payload.
     key_sizing: batch_work::Sizing,
-    decisions_recorded: bool,
+    pending_selection: Option<decisions::RegionSelection>,
     coverage: Option<coverage::ReaderCoverage>,
     served_rows: u64,
     decoded_groups: usize,
@@ -553,85 +550,70 @@ impl ColumnarReader {
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<OwnedSourceBatch>> {
-        if self.empty_short_circuit {
+        let next = if self.empty_short_circuit {
             self.prepared
                 .source
                 .validate_generation_controlled(context.cancellation())?;
-            self.ended = true;
-            if let Some(other) = &mut self.other {
-                other.mark_ended();
+            if let Some(reader) = &mut self.import_reader {
+                reader.mark_ended();
             }
-            if !self.decisions_recorded {
-                if let Some(selection) = self.prepared.region_selection {
-                    selection.complete(context)?;
-                }
-                self.decisions_recorded = true;
-            }
-            return Ok(None);
-        }
-        let next =
-            if self.other.is_some() {
-                let Some((owned, first)) = self.next(context)? else {
-                    return Ok(None);
-                };
+            None
+        } else if self.import_reader.is_some() {
+            if let Some((owned, first)) = self.next_import(context)? {
                 let (batch, owner) = owned.into_parts();
-                let source=ResidentMemorySource::from_local_arrow_with_ownership(
-                session,batch,context,
-                crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
-            )?;
+                let source = ResidentMemorySource::from_local_arrow_with_ownership(
+                    session, batch, context,
+                    crate::vortex_ingest::arrow_ownership::ArrowOwnershipPolicy::ControlledOwnedReader,
+                )?;
                 drop(owner);
                 Some(OwnedSourceBatch::contiguous(source, first))
             } else {
-                self.next_parquet_native(session, context)?
-            };
+                None
+            }
+        } else {
+            self.next_parquet_native(session, context)?
+        };
         if let Some(batch) = &next {
             batch
                 .selection
                 .advance(batch.source.row_count(), &mut self.next_position)?;
+        } else {
+            // A cancelled, failed or abandoned read cannot publish its exclusions.
+            // Workers leave the shared selection with the range coordinator.
+            if let Some(selection) = self.pending_selection {
+                selection.complete(context)?;
+                self.pending_selection = None;
+            }
+            self.ended = true;
         }
         Ok(next)
     }
 
-    fn next(
+    fn next_import(
         &mut self,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<(super::owned_batch::OwnedBatch, u64)>> {
-        let next = self.other.as_mut().expect("non-Parquet reader").next(
-            &self.prepared,
-            &self.metrics,
-            context,
-        )?;
-        if next.is_none() && !self.decisions_recorded {
-            if let Some(selection) = self.prepared.region_selection {
-                selection.complete(context)?;
-            }
-            self.decisions_recorded = true;
-        }
-        Ok(next)
+        self.import_reader
+            .as_mut()
+            .ok_or_else(|| failed("source has no import reader"))?
+            .next(&self.prepared, &self.metrics, context)
     }
 
     pub(crate) fn report(&self) -> Result<ColumnarReadReport> {
-        if let Some(other) = &self.other {
-            return other.report(&self.prepared, &self.metrics);
+        if let Some(reader) = &self.import_reader {
+            return reader.report(&self.prepared, &self.metrics);
         }
         if !self.ended || self.active.is_some() || self.input.is_some() || self.coverage.is_some() {
             return Err(failed("source did not reach its declared end"));
         }
-        let logical_schema = self.prepared.source.schema();
-        let wrapped = self.prepared.source.other.is_some();
-        let file_count = self.prepared.source.parquet_file_count();
+        let file_count = self.prepared.source.files.len();
         let mut physical_leaf_columns = 0usize;
         for file_index in 0..file_count {
             let file = self.prepared.source.parquet_file(file_index);
-            let physical_projection = if wrapped {
-                generic::schema::local_projection(
-                    file.metadata.schema(),
-                    &logical_schema,
-                    &self.prepared.projection,
-                )
-            } else {
-                self.prepared.projection.clone()
-            };
+            let physical_projection = self
+                .prepared
+                .source
+                .projection_for(&file, &self.prepared.projection);
             let mask = ProjectionMask::roots(
                 file.metadata.parquet_schema(),
                 physical_projection.iter().copied(),
@@ -646,7 +628,7 @@ impl ColumnarReader {
             table_snapshot: None,
             parquet_selected_chunks: true,
             projected_columns: self.prepared.projection.len(),
-            available_columns: logical_schema.fields().len(),
+            available_columns: self.prepared.source.schema.fields().len(),
             physical_leaf_columns,
             row_groups_total: self.prepared.source.row_groups_total,
             row_groups_read: self.decoded_groups,
@@ -659,10 +641,7 @@ impl ColumnarReader {
             fingerprint_read_bytes: self.prepared.source.fingerprint_read_bytes,
             content_fingerprints: self.prepared.source.content_fingerprints.clone(),
             metadata_read_bytes: self.prepared.source.metadata_read_bytes,
-            schema_discovery_read_bytes: self
-                .prepared
-                .source
-                .physical_schema_discovery_read_bytes(),
+            schema_discovery_read_bytes: self.prepared.source.schema_discovery_read_bytes,
             data_read_bytes: self.metrics.bytes.load(Ordering::Relaxed),
             data_read_requests: self.metrics.requests.load(Ordering::Relaxed),
             key_filter_rows_decoded: self.key_filter_rows_decoded,

@@ -14,6 +14,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[path = "admission_tests.rs"]
+mod admission_tests;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -632,6 +635,27 @@ fn write_mixed_dictionary_parquet(path: &Path, ids: &[i64]) {
 }
 
 #[cfg(feature = "vortex-write")]
+fn check_query_dictionary_types(path: &Path, memory: &LiveMemoryPool, token: &CancellationToken) {
+    use arrow_schema::DataType;
+    let dict_utf8 = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+    let dict_large_utf8 =
+        DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::LargeUtf8));
+    let query = LocalColumnarSource::admit(path, "parquet", memory, token).unwrap();
+    let pre_encoded = query.parquet_file(0).encoded_metadata.unwrap().schema();
+    for (name, expected_type) in [
+        ("dict_text", &dict_utf8),
+        ("large_dict_text", &dict_large_utf8),
+        ("plain_text", &DataType::Utf8),
+        ("large_plain_text", &DataType::LargeUtf8),
+    ] {
+        assert_eq!(
+            pre_encoded.field_with_name(name).unwrap().data_type(),
+            expected_type
+        );
+    }
+}
+
+#[cfg(feature = "vortex-write")]
 #[test]
 fn preparation_layout_rebuilds_encoded_parquet_metadata_for_large_stream_demanded_reads() {
     use arrow_schema::DataType;
@@ -646,27 +670,26 @@ fn preparation_layout_rebuilds_encoded_parquet_metadata_for_large_stream_demande
     write_mixed_dictionary_parquet(&dir_path.join("b.parquet"), &[12, 13, 14]);
 
     let dict_utf8 = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
-    let dict_large_utf8 =
-        DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::LargeUtf8));
     let token = CancellationToken::default();
     for (input_path, expected_rows) in [(single_path, 4_u64), (dir_path, 5_u64)] {
         let session = crate::resident_session::ResidentVortexSession::new(64 << 20, 2).unwrap();
         let memory = session.shared_memory_pool();
-        let admitted =
-            super::generic::admit(&input_path, "parquet", false, &memory, &token, None).unwrap();
-        let pre_encoded = admitted.parquet_file(0).encoded_metadata.unwrap().schema();
-        for (name, expected_type) in [
-            ("dict_text", &dict_utf8),
-            ("large_dict_text", &dict_large_utf8),
-            ("plain_text", &DataType::Utf8),
-            ("large_plain_text", &DataType::LargeUtf8),
-        ] {
-            assert_eq!(
-                pre_encoded.field_with_name(name).unwrap().data_type(),
-                expected_type
-            );
-        }
-
+        let admitted = super::generic::admit(
+            &input_path,
+            "parquet",
+            false,
+            &memory,
+            &token,
+            super::generic::Admission::Preparation,
+        )
+        .unwrap();
+        assert!(
+            admitted
+                .files
+                .iter()
+                .all(|file| file.encoded_parquet.is_none())
+        );
+        check_query_dictionary_types(&input_path, &memory, &token);
         let prepared_layout = super::generic::preparation_layout_with_row_count_hint(
             admitted,
             Some(crate::universal_format_io::PRODUCT_COLUMNAR_LARGE_STREAM_ROW_THRESHOLD),

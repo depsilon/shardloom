@@ -3,8 +3,7 @@
 //!
 //! Projection is applied by IPC/ORC/Avro providers and by text construction.
 //! Parquet consumes shared mapped row-group exclusions; other formats do not.
-//! Provider
-//! transient allocations remain outside the retained-batch accounting boundary.
+//! Provider workspaces and retained batches have independent lifetimes.
 
 use super::{
     ColumnarCursor, ColumnarReadReport, LocalColumnarSource, LocalReadMetrics,
@@ -12,7 +11,7 @@ use super::{
 };
 use crate::source_identity::SourceIdentity;
 use crate::universal_format_io::owned_batch::OwnedBatch;
-use crate::universal_format_io::{local_dataset::LocalDataset, text_stream::TextSource};
+use crate::universal_format_io::text_stream::TextSource;
 use arrow_schema::SchemaRef;
 use shardloom_exec::{
     adaptive_work::{WorkCost, WorkShape},
@@ -21,11 +20,8 @@ use shardloom_exec::{
 };
 use std::{
     io::{Seek, SeekFrom},
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    path::Path,
+    sync::{Arc, atomic::Ordering},
 };
 
 #[path = "generic_decoder.rs"]
@@ -35,21 +31,14 @@ pub(super) mod schema;
 use decoder::Decoder;
 #[path = "table.rs"]
 mod table;
-pub(super) use table::FileMapping;
+pub(super) use table::{FileMapping, Snapshot};
+#[path = "admission.rs"]
+mod admission;
+pub(super) use admission::{Admission, admit};
 
 type TextFactory<'a> =
     dyn Fn(&Path, &LiveMemoryPool, &CancellationToken) -> Result<Arc<TextSource>> + 'a;
-
-pub(super) struct Source {
-    pub(super) format: &'static str,
-    pub(super) schema: SchemaRef,
-    pub(super) files: Vec<File>,
-    pub(super) schema_discovery_read_bytes: u64,
-    pub(super) preparation_dictionary_status: Option<&'static str>,
-    pub(super) table: Option<Arc<table::Snapshot>>,
-}
-
-impl Source {
+impl LocalColumnarSource {
     pub(super) fn has_deletes(&self) -> bool {
         self.table
             .as_ref()
@@ -92,7 +81,6 @@ impl Source {
 }
 
 pub(super) struct File {
-    pub(super) path: PathBuf,
     pub(super) identity: Arc<SourceIdentity>,
     pub(super) text: Option<Arc<TextSource>>,
     pub(super) schema: SchemaRef,
@@ -101,7 +89,7 @@ pub(super) struct File {
     pub(super) encoded_parquet: Option<super::ArrowReaderMetadata>,
     pub(super) orc: Option<Arc<orc_rust::reader::metadata::FileMetadata>>,
     // Drop the physical schema before its retained provider structure credit.
-    avro_schema_credit: Option<Arc<dyn arrow_avro::reader::DecoderMemoryReservation>>,
+    _avro_schema_credit: Option<Arc<dyn arrow_avro::reader::DecoderMemoryReservation>>,
     table: Option<table::FileMapping>,
 }
 
@@ -113,319 +101,8 @@ impl File {
     }
 }
 
-impl LocalColumnarSource {
-    /// Bind a local table snapshot through its format-specific visibility rules.
-    /// Declaration remains inert; this method is called under action admission.
-    /// # Errors
-    /// Rejects unsupported table states, changed inputs and insufficient grants.
-    pub fn admit_table(
-        path: &Path,
-        format: &str,
-        selection: &shardloom_core::input::LocalTableSelection,
-        fingerprint: bool,
-        memory: &LiveMemoryPool,
-        cancellation: &CancellationToken,
-    ) -> Result<Arc<Self>> {
-        let snapshot = table::Snapshot::admit(path, format, selection, memory, cancellation)?;
-        let collection =
-            LocalDataset::selected(&snapshot.root, snapshot.paths(), memory, cancellation)?;
-        admit_collection_with_table(
-            collection,
-            "parquet",
-            fingerprint,
-            memory,
-            cancellation,
-            None,
-            Some(snapshot),
-        )
-    }
-
-    /// Admit text through the existing adapter's schema/coercion provider.
-    /// File generations and directory membership use the same source owner as
-    /// binary formats. The factory must use the supplied pool and cancellation.
-    /// # Errors
-    /// Rejects unsupported formats, incompatible schemas, source changes and
-    /// resource or adapter failures. This does not authorize metadata-only count.
-    pub fn admit_text_with(
-        path: &Path,
-        format: &str,
-        fingerprint: bool,
-        memory: &LiveMemoryPool,
-        cancellation: &CancellationToken,
-        factory: &TextFactory<'_>,
-    ) -> Result<Arc<Self>> {
-        admit(
-            path,
-            format,
-            fingerprint,
-            memory,
-            cancellation,
-            Some(factory),
-        )
-    }
-}
-
-pub(super) fn admit(
-    path: &Path,
-    format: &str,
-    fingerprint: bool,
-    memory: &LiveMemoryPool,
-    cancellation: &CancellationToken,
-    text_factory: Option<&TextFactory<'_>>,
-) -> Result<Arc<LocalColumnarSource>> {
-    cancellation.check()?;
-    let format = match format {
-        "parquet" => "parquet",
-        "arrow-ipc" | "arrow_ipc" | "arrow" | "ipc" | "feather" => "arrow-ipc",
-        "orc" => "orc",
-        "avro" => "avro",
-        "csv" if text_factory.is_some() => "csv",
-        "tsv" if text_factory.is_some() => "tsv",
-        "json" if text_factory.is_some() => "json",
-        "jsonl" | "ndjson" if text_factory.is_some() => "jsonl",
-        _ => return Err(failed("source has no admitted demand reader")),
-    };
-    let collection = LocalDataset::admit(path, format, memory, cancellation)?;
-    admit_collection(
-        collection,
-        format,
-        fingerprint,
-        memory,
-        cancellation,
-        text_factory,
-    )
-}
-
-#[allow(clippy::too_many_lines)]
-pub(super) fn admit_collection(
-    collection: LocalDataset,
-    format: &'static str,
-    fingerprint: bool,
-    memory: &LiveMemoryPool,
-    cancellation: &CancellationToken,
-    text_factory: Option<&TextFactory<'_>>,
-) -> Result<Arc<LocalColumnarSource>> {
-    admit_collection_with_table(
-        collection,
-        format,
-        fingerprint,
-        memory,
-        cancellation,
-        text_factory,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-fn admit_collection_with_table(
-    collection: LocalDataset,
-    format: &'static str,
-    fingerprint: bool,
-    memory: &LiveMemoryPool,
-    cancellation: &CancellationToken,
-    text_factory: Option<&TextFactory<'_>>,
-    table: Option<Arc<table::Snapshot>>,
-) -> Result<Arc<LocalColumnarSource>> {
-    let mut credit = memory.reserve(8192)?;
-    let mut files = Vec::new();
-    let mut schema: Option<SchemaRef> = table.as_ref().map(|table| Arc::clone(&table.schema));
-    let mut metadata_read_bytes = table.as_ref().map_or(0, |table| table.metadata_bytes());
-    let mut schema_discovery_read_bytes = 0_u64;
-    let mut fingerprint_read_bytes = 0_u64;
-    let mut content_fingerprints = Vec::new();
-    let mut row_groups_total = 0_usize;
-    let mut table_rows = 0_u64;
-    for collected in &collection.files {
-        cancellation.check()?;
-        credit.resize(add(
-            credit.bytes(),
-            collected.path.as_os_str().len() as u64 * 8 + 8192,
-        )?)?;
-        let path = collected.path.clone();
-        let identity = Arc::new(SourceIdentity::capture(&path)?);
-        let input = OwnedLocalRead::metadata(Arc::clone(&identity), memory, cancellation)?;
-        let mut file = File {
-            path,
-            identity,
-            text: None,
-            schema: Arc::new(arrow_schema::Schema::empty()),
-            ipc: None,
-            parquet: None,
-            encoded_parquet: None,
-            orc: None,
-            avro_schema_credit: None,
-            table: None,
-        };
-        let discovered = if let Some(factory) = text_factory {
-            let text = factory(&file.path, memory, cancellation)?;
-            if !text.is_owned_by(memory) {
-                return Err(failed("text source belongs to a different memory owner"));
-            }
-            if !text.identity().same_generation(&file.identity) {
-                return Err(failed(
-                    "text adapter returned a different source generation",
-                ));
-            }
-            file.identity.validate()?;
-            schema_discovery_read_bytes = add(schema_discovery_read_bytes, text.discovery_bytes())?;
-            let schema = text.schema();
-            file.text = Some(text);
-            schema
-        } else {
-            // Avro and IPC admit physical input and source-shaped metadata
-            // structures before construction through this pool.
-            let _workspace = (!matches!(format, "avro" | "arrow-ipc"))
-                .then(|| metadata_workspace(&input).and_then(|bytes| memory.reserve(bytes)))
-                .transpose()?;
-            match format {
-                "parquet" => {
-                    use super::source::metadata_admission;
-                    let admission = metadata_admission::Admission::new(memory, cancellation)?;
-                    let metadata = super::ArrowReaderMetadata::load(
-                        &input,
-                        super::super::parquet_metadata_first_reader_options()
-                            .with_metadata_memory_reservation(admission.clone()),
-                    )
-                    .map_err(metadata_admission::source_error)?;
-                    let mut held = admission.finish()?;
-                    credit.absorb(&mut held)?;
-                    row_groups_total = row_groups_total
-                        .checked_add(metadata.metadata().num_row_groups())
-                        .ok_or_else(|| failed("source row group count overflow"))?;
-                    let schema = Arc::clone(metadata.schema());
-                    let encoded_parquet = if table.is_none() {
-                        super::super::demanded_parquet_dictionary_schema_hint(
-                            schema.as_ref(),
-                            metadata.metadata().as_ref(),
-                        )
-                        .map(|hint| -> Result<super::ArrowReaderMetadata> {
-                            let bytes = schema_bytes(&hint, (memory, cancellation).into())?;
-                            let mut hint_credit = memory.reserve(bytes.saturating_mul(2))?;
-                            let encoded = super::ArrowReaderMetadata::try_new(
-                                Arc::clone(metadata.metadata()),
-                                super::super::parquet_reader_options_with_optional_schema_hint(
-                                    Some(&hint),
-                                ),
-                            )
-                            .map_err(super::source::metadata_admission::source_error)?;
-                            credit.absorb(&mut hint_credit)?;
-                            Ok(encoded)
-                        })
-                        .transpose()?
-                    } else {
-                        None
-                    };
-                    file.parquet = Some(metadata);
-                    file.encoded_parquet = encoded_parquet;
-                    schema
-                }
-                "arrow-ipc" => {
-                    let metadata = super::ipc::discover(&input, memory, cancellation)?;
-                    let schema = metadata.schema.schema().clone();
-                    file.ipc = Some(metadata);
-                    schema
-                }
-                "orc" => {
-                    let (metadata, mut held) =
-                        super::orc::admit(input.clone(), memory, cancellation)?;
-                    credit.absorb(&mut held)?;
-                    row_groups_total = row_groups_total
-                        .checked_add(metadata.stripe_metadatas().len())
-                        .ok_or_else(|| failed("source stripe count overflow"))?;
-                    let builder = orc_rust::ArrowReaderBuilder::new_with_metadata(
-                        input.clone(),
-                        Arc::clone(&metadata),
-                    );
-                    let schema = builder.schema();
-                    file.orc = Some(metadata);
-                    schema
-                }
-                "avro" => {
-                    let discovered = decoder::avro_schema(input.clone(), memory, cancellation)?;
-                    file.avro_schema_credit = Some(discovered.credit);
-                    discovered.schema
-                }
-                _ => return Err(failed("missing native source adapter")),
-            }
-        };
-        let bytes = schema_bytes(&discovered, (memory, cancellation).into())?;
-        credit.resize(add(
-            credit.bytes(),
-            bytes
-                // Original Avro/IPC schemas already retain provider credits;
-                // partition/merged copies still need native capacity.
-                .checked_mul(if matches!(format, "avro" | "arrow-ipc") {
-                    2
-                } else {
-                    3
-                })
-                .ok_or_else(|| failed("schema capacity overflow"))?,
-        )?)?;
-        file.schema = Arc::clone(&discovered);
-        if let Some(table) = &table {
-            credit.resize(add(
-                credit.bytes(),
-                bytes
-                    .checked_mul(4)
-                    .ok_or_else(|| failed("table mapping capacity overflow"))?,
-            )?)?;
-            let metadata = file
-                .parquet
-                .as_ref()
-                .ok_or_else(|| failed("table file requires Parquet metadata"))?;
-            let rows = super::metadata_count::file_rows(metadata.metadata(), cancellation)?;
-            file.table = Some(table::FileMapping::admit(
-                table,
-                files.len(),
-                &discovered,
-                rows,
-                table_rows,
-            )?);
-            table_rows = add(table_rows, rows)?;
-        } else {
-            let discovered = schema::with_partitions(&discovered, &collected.partitions)?;
-            schema = Some(schema::merge(
-                schema.as_ref(),
-                &discovered,
-                collection.union_by_name,
-            )?);
-        }
-        metadata_read_bytes = add(
-            metadata_read_bytes,
-            input.metrics().bytes.load(Ordering::Relaxed),
-        )?;
-        if fingerprint {
-            content_fingerprints.push(super::source::content_fingerprint(&input, cancellation)?);
-            fingerprint_read_bytes = add(fingerprint_read_bytes, input.len())?;
-        }
-        file.identity.validate()?;
-        files.try_reserve(1).map_err(failed)?;
-        files.push(file);
-    }
-    let source = Arc::new(LocalColumnarSource {
-        collection,
-        invalidated: AtomicBool::new(false),
-        files: Vec::new(),
-        other: Some(Source {
-            format,
-            schema: schema.ok_or_else(|| failed("source inventory is empty"))?,
-            files,
-            schema_discovery_read_bytes,
-            preparation_dictionary_status: None,
-            table,
-        }),
-        metadata_read_bytes,
-        metadata_credit: credit,
-        row_groups_total,
-        fingerprint_read_bytes,
-        content_fingerprints,
-    });
-    source.validate_generation_controlled(cancellation)?;
-    Ok(source)
-}
-
-/// Reuse the existing single-file preparation layout policy with the retained
-/// metadata. Query admission and collection schema alignment stay unchanged.
+/// Decide on the reader's logical string layout before constructing any
+/// encoded view of it. A file with no hint already owns the correct schema.
 pub(super) fn preparation_layout(
     source: Arc<LocalColumnarSource>,
     memory: &LiveMemoryPool,
@@ -434,146 +111,60 @@ pub(super) fn preparation_layout(
     preparation_layout_with_row_count_hint(source, None, memory, cancellation)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(in crate::universal_format_io::demanded) fn preparation_layout_with_row_count_hint(
     mut source: Arc<LocalColumnarSource>,
     row_count_override: Option<usize>,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<LocalColumnarSource>> {
-    if source
-        .other
-        .as_ref()
-        .is_none_or(|source| source.format != "parquet" || source.table.is_some())
-    {
+    if !source.is_parquet() || source.physical_parquet {
         return Ok(source);
     }
     cancellation.check()?;
-    let single_file = source.collection.is_single_file();
+    let single = source.collection.is_single_file();
     let owned = Arc::get_mut(&mut source)
         .ok_or_else(|| failed("preparation layout requires exclusive source admission"))?;
-    let format = owned.other.as_mut().expect("format checked");
     let rows = match row_count_override {
         Some(rows) => Some(rows),
-        None => format.row_count_hint(cancellation)?,
+        None => owned.row_count_hint(cancellation)?,
     };
-    if single_file {
-        let file = format
-            .files
-            .first_mut()
-            .ok_or_else(|| failed("missing preparation file"))?;
-        // Keep original schema owners live while admitting the replacement schema,
-        // reader field map and retained merged-schema structures.
-        let mut replacement = memory.reserve(
-            schema_bytes(&file.schema, (memory, cancellation).into())?
-                .checked_mul(3)
-                .ok_or_else(|| failed("preparation schema capacity overflow"))?,
-        )?;
-        let parquet_meta = file
-            .parquet
-            .as_ref()
-            .map(|parquet| Arc::clone(parquet.metadata()));
-        let plan = super::super::parquet_dictionary_schema_plan_with_metadata(
-            &file.schema,
-            rows,
-            parquet_meta.as_deref(),
+    let large =
+        rows.is_some_and(|n| n >= super::super::PRODUCT_COLUMNAR_LARGE_STREAM_ROW_THRESHOLD);
+    let mut any_encoded = false;
+    let mut changed = false;
+    for file in &mut owned.files {
+        cancellation.check()?;
+        if single || large {
+            let (status, replaced) =
+                prepare_schema(file, rows, memory, cancellation, &mut owned.metadata_credit)?;
+            owned.preparation_dictionary_status = Some(status);
+            changed |= replaced;
+        }
+        bind_encoded_parquet_metadata(file, memory, cancellation, &mut owned.metadata_credit)?;
+        any_encoded |= file.encoded_parquet.is_some();
+    }
+    if single {
+        owned.schema = Arc::clone(
+            &owned
+                .files
+                .first()
+                .ok_or_else(|| failed("missing preparation file"))?
+                .schema,
         );
-        let old = file
-            .parquet
-            .as_ref()
-            .ok_or_else(|| failed("missing preparation metadata"))?;
-        let metadata = super::ArrowReaderMetadata::try_new(
-            Arc::clone(old.metadata()),
-            super::super::parquet_reader_options_with_optional_schema_hint(
-                plan.schema_hint.as_ref(),
-            ),
-        )
-        .map_err(super::source::metadata_admission::source_error)?;
-        let schema_changed = file.schema.as_ref() != metadata.schema().as_ref();
-        file.schema = Arc::clone(metadata.schema());
-        file.parquet = Some(metadata);
-        if schema_changed || file.encoded_parquet.is_none() {
-            rebuild_encoded_parquet_metadata(
-                file,
-                memory,
-                cancellation,
-                &mut owned.metadata_credit,
-            )?;
-        }
-        format.schema = Arc::clone(&file.schema);
-        format.preparation_dictionary_status = Some(plan.dictionary_preservation_status);
-        owned.metadata_credit.absorb(&mut replacement)?;
-    } else {
-        let large_stream = rows.is_some_and(|count| {
-            count >= super::super::PRODUCT_COLUMNAR_LARGE_STREAM_ROW_THRESHOLD
-        });
-        let union_by_name = owned.collection.union_by_name;
-        let partitions_by_file: Vec<_> = owned
-            .collection
-            .files
-            .iter()
-            .map(|file| file.partitions.clone())
-            .collect();
-        let mut merged_schema: Option<SchemaRef> = None;
-        let mut any_encoded_hint = false;
-        for (file, partitions) in format.files.iter_mut().zip(partitions_by_file.iter()) {
+    } else if changed {
+        let mut merged = None;
+        for (file, collected) in owned.files.iter().zip(&owned.collection.files) {
             cancellation.check()?;
-            let mut schema_changed = false;
-            if large_stream {
-                let mut replacement = memory.reserve(
-                    schema_bytes(&file.schema, (memory, cancellation).into())?
-                        .checked_mul(3)
-                        .ok_or_else(|| failed("preparation schema capacity overflow"))?,
-                )?;
-                let parquet_meta = file
-                    .parquet
-                    .as_ref()
-                    .map(|parquet| Arc::clone(parquet.metadata()));
-                let plan = super::super::parquet_dictionary_schema_plan_with_metadata(
-                    &file.schema,
-                    rows,
-                    parquet_meta.as_deref(),
-                );
-                let old = file
-                    .parquet
-                    .as_ref()
-                    .ok_or_else(|| failed("missing preparation metadata"))?;
-                let metadata = super::ArrowReaderMetadata::try_new(
-                    Arc::clone(old.metadata()),
-                    super::super::parquet_reader_options_with_optional_schema_hint(
-                        plan.schema_hint.as_ref(),
-                    ),
-                )
-                .map_err(super::source::metadata_admission::source_error)?;
-                schema_changed = file.schema.as_ref() != metadata.schema().as_ref();
-                file.schema = Arc::clone(metadata.schema());
-                file.parquet = Some(metadata);
-                owned.metadata_credit.absorb(&mut replacement)?;
-            }
-            if schema_changed || file.encoded_parquet.is_none() {
-                rebuild_encoded_parquet_metadata(
-                    file,
-                    memory,
-                    cancellation,
-                    &mut owned.metadata_credit,
-                )?;
-            }
-            any_encoded_hint |= file.encoded_parquet.is_some();
-            if large_stream {
-                let discovered = schema::with_partitions(&file.schema, partitions)?;
-                merged_schema = Some(schema::merge(
-                    merged_schema.as_ref(),
-                    &discovered,
-                    union_by_name,
-                )?);
-            }
+            let discovered = schema::with_partitions(&file.schema, &collected.partitions)?;
+            merged = Some(schema::merge(
+                merged.as_ref(),
+                &discovered,
+                owned.collection.union_by_name,
+            )?);
         }
-        if let Some(schema) = merged_schema {
-            format.schema = schema;
-        }
-        format.preparation_dictionary_status = Some(if large_stream {
-            "parquet_arrow_reader_uses_utf8_view_for_large_olap_text_zstd_artifact_size_guard"
-        } else if any_encoded_hint {
+        owned.schema = merged.ok_or_else(|| failed("missing preparation file"))?;
+    } else if !large {
+        owned.preparation_dictionary_status = Some(if any_encoded {
             "parquet_arrow_reader_requested_dictionary_preservation_for_string_derived_columns"
         } else {
             "parquet_arrow_reader_preserves_physical_columnar_values_when_provider_surfaces_dictionary"
@@ -583,21 +174,57 @@ pub(in crate::universal_format_io::demanded) fn preparation_layout_with_row_coun
     Ok(source)
 }
 
-fn rebuild_encoded_parquet_metadata(
+fn prepare_schema(
+    file: &mut File,
+    rows: Option<usize>,
+    memory: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+    metadata_credit: &mut MemoryLease,
+) -> Result<(&'static str, bool)> {
+    let old = file
+        .parquet
+        .as_ref()
+        .ok_or_else(|| failed("missing preparation metadata"))?;
+    // Planning itself can allocate a candidate layout. Retain its credit
+    // only if that layout will outlive this call.
+    let mut replacement = memory.reserve(
+        schema_bytes(&file.schema, (memory, cancellation).into())?
+            .checked_mul(3)
+            .ok_or_else(|| failed("preparation schema capacity overflow"))?,
+    )?;
+    let plan = super::super::parquet_dictionary_schema_plan_with_metadata(
+        &file.schema,
+        rows,
+        Some(old.metadata()),
+    );
+    let Some(hint) = &plan.schema_hint else {
+        return Ok((plan.dictionary_preservation_status, false));
+    };
+    let metadata = super::ArrowReaderMetadata::try_new(
+        Arc::clone(old.metadata()),
+        super::super::parquet_reader_options_with_optional_schema_hint(Some(hint)),
+    )
+    .map_err(super::source::metadata_admission::source_error)?;
+    file.schema = Arc::clone(metadata.schema());
+    file.parquet = Some(metadata);
+    metadata_credit.absorb(&mut replacement)?;
+    Ok((plan.dictionary_preservation_status, true))
+}
+
+fn bind_encoded_parquet_metadata(
     file: &mut File,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
     metadata_credit: &mut MemoryLease,
 ) -> Result<()> {
-    let Some(meta) = &file.parquet else {
-        file.encoded_parquet = None;
-        return Ok(());
-    };
+    let meta = file
+        .parquet
+        .as_ref()
+        .ok_or_else(|| failed("missing Parquet metadata"))?;
     let Some(hint) = super::super::demanded_parquet_dictionary_schema_hint(
         meta.schema().as_ref(),
         meta.metadata().as_ref(),
     ) else {
-        file.encoded_parquet = None;
         return Ok(());
     };
     let mut replacement =
@@ -624,19 +251,9 @@ pub(super) fn schema_bytes(
     })
 }
 
-fn metadata_workspace(input: &OwnedLocalRead) -> Result<u64> {
-    input
-        .len()
-        .min(64 << 10)
-        .checked_mul(32)
-        .and_then(|n| n.checked_add(8192))
-        .ok_or_else(|| failed("source metadata workspace overflow"))
-}
-
 pub(super) struct Reader {
     active: Option<Decoder>,
     binding: schema::Binding,
-    workspace: Option<MemoryLease>,
     cost: Option<WorkCost>,
     sizing: super::batch_work::Sizing,
     next_file: usize,
@@ -657,7 +274,6 @@ impl Reader {
         Self {
             active: None,
             binding: schema::Binding::default(),
-            workspace: None,
             cost: None,
             sizing: super::batch_work::Sizing::default(),
             next_file: 0,
@@ -746,11 +362,7 @@ impl Reader {
         open: &mut impl FnMut(Arc<SourceIdentity>) -> Result<OwnedLocalRead>,
         record: &mut impl FnMut(WorkShape),
     ) -> Result<Option<(OwnedBatch, u64)>> {
-        let source = prepared
-            .source
-            .other
-            .as_ref()
-            .ok_or_else(|| failed("generic source owner missing"))?;
+        let source = &prepared.source;
         loop {
             cancellation.check()?;
             if self.next_file == 0 {
@@ -762,7 +374,6 @@ impl Reader {
             }
             if prepared.max_rows.is_some_and(|limit| self.rows >= limit) {
                 self.active.take();
-                self.workspace.take();
                 self.ended = true;
                 prepared
                     .source
@@ -895,7 +506,6 @@ impl Reader {
                     ));
                 }
                 self.active.take();
-                self.workspace.take();
             }
             self.active_region = if matches!(source.format, "parquet" | "orc") {
                 let Some(&region) = prepared
@@ -962,22 +572,24 @@ impl Reader {
                         .active_region
                         .as_mut()
                         .ok_or_else(|| failed("Parquet region owner missing"))?;
-                    let mask = super::ProjectionMask::roots(metadata.parquet_schema(), projection);
-                    self.workspace = Some(memory.reserve(super::batch_work::parquet_workspace(
-                        metadata.metadata().row_group(region.index),
-                        &mask,
-                    )?)?);
+                    // A table's visible prefix is resolved after deletes and
+                    // mapping. Its physical reader must retain the full extent.
+                    let limit = prepared.max_rows.filter(|_| source.table.is_none());
+                    let selection = super::parquet_reader::Rows::for_limit(limit, self.rows);
+                    let (reader, rows, _) = selection.open(
+                        metadata,
+                        *region,
+                        &projection,
+                        self.batch_rows,
+                        memory,
+                        |_, _| Ok(input),
+                    )?;
+                    region.rows = rows;
                     self.row_groups_read = self
                         .row_groups_read
                         .checked_add(1)
                         .ok_or_else(|| failed("read group count overflow"))?;
-                    let mut builder = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::new_with_metadata(input, metadata.clone())
-                        .with_row_groups(vec![region.index]).with_projection(mask).with_batch_size(self.batch_rows);
-                    if let Some(limit) = prepared.max_rows.filter(|_| source.table.is_none()) {
-                        region.rows = region.rows.min(limit.saturating_sub(self.rows));
-                        builder = builder.with_limit(usize::try_from(region.rows).map_err(failed)?);
-                    }
-                    Decoder::Parquet(builder.build().map_err(failed)?)
+                    Decoder::Parquet(reader)
                 }
                 "arrow-ipc" => Decoder::Ipc(super::ipc::Reader::new(
                     input,
@@ -1073,14 +685,10 @@ impl Reader {
         prepared: &PreparedColumnarSource,
         metrics: &Arc<LocalReadMetrics>,
     ) -> Result<ColumnarReadReport> {
-        if !self.ended || self.active.is_some() || self.workspace.is_some() {
+        if !self.ended || self.active.is_some() {
             return Err(failed("source did not reach its declared end"));
         }
-        let source = prepared
-            .source
-            .other
-            .as_ref()
-            .ok_or_else(|| failed("generic source owner missing"))?;
+        let source = &prepared.source;
         let physical_leaf_columns = source.files.iter().try_fold(0, |maximum, file| {
             let projection = if let Some(mapping) = &file.table {
                 mapping.projection(&file.schema, &prepared.projection)?

@@ -10,6 +10,10 @@ use crate::resident_session::columnar_coverage::{Acquisition, Region, Ticket};
 use vortex::array::ArrayRef;
 
 impl super::LocalColumnarSource {
+    fn can_realize_columns(&self) -> bool {
+        self.physical_parquet && self.files.len() == 1 && self.collection.is_single_file()
+    }
+
     /// Realize and validate selected columns through the ordinary native reader.
     /// Complete eligible regions may remain in this session's bounded optional
     /// coverage. Retention can decline or be reclaimed; this writes no artifact
@@ -26,7 +30,7 @@ impl super::LocalColumnarSource {
         columns: &[shardloom_core::ColumnRef],
         cancellation: &shardloom_exec::compute_pool::CancellationToken,
     ) -> Result<super::ColumnarReadReport> {
-        if self.other.is_some() || self.files.len() != 1 || !self.collection.is_single_file() {
+        if !self.can_realize_columns() {
             return Err(failed(
                 "resident column realization requires one local Parquet file",
             ));
@@ -67,10 +71,7 @@ impl ReaderCoverage {
         remaining: u64,
         context: &NativeExecutionContext<'_>,
     ) -> Option<Self> {
-        if !prepared.source.collection.is_single_file()
-            || prepared.source.files.len() != 1
-            || !eligible_fields(prepared)
-        {
+        if !prepared.source.can_realize_columns() || !eligible_fields(prepared) {
             return None;
         }
         let (store, operation) = context.columnar_coverage()?;
@@ -443,13 +444,6 @@ impl ColumnarReader {
             }
             let Some(group) = self.next_selected_group() else {
                 self.input.take();
-                self.ended = true;
-                if !self.decisions_recorded {
-                    if let Some(selection) = self.prepared.region_selection {
-                        selection.complete(context)?;
-                    }
-                    self.decisions_recorded = true;
-                }
                 return Ok(None);
             };
             let file = self.prepared.source.parquet_file(group.file);

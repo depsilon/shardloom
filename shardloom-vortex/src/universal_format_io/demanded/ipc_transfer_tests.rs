@@ -109,7 +109,7 @@ fn native_owned_ipc_transfer_preserves_the_same_address_only_for_a_unique_buffer
             for shared in [false, true] {
                 let mut reader = prepared.open(context)?;
                 // Inspect the exact Arrow buffer at the existing private handoff.
-                let (batch, _) = reader.next(context)?.unwrap();
+                let (batch, _) = reader.next_import(context)?.unwrap();
                 let array = batch
                     .column(0)
                     .as_any()
@@ -151,7 +151,7 @@ fn native_owned_ipc_transfer_preserves_the_same_address_only_for_a_unique_buffer
                 for (index, &bytes) in values.iter().enumerate() {
                     assert_eq!(i64::from_ne_bytes(bytes), i64::try_from(index).unwrap());
                 }
-                assert!(reader.next(context)?.is_none());
+                assert!(reader.next_import(context)?.is_none());
             }
             Ok(())
         })

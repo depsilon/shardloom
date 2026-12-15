@@ -31,11 +31,9 @@ impl PreparedColumnarSource {
                 )?,
                 "parquet",
             )
-        } else if let Some(source) = &self.source.other
-            && source.format == "orc"
-        {
+        } else if self.source.format == "orc" {
             let mut rows = 0_u64;
-            for file in &source.files {
+            for file in &self.source.files {
                 context.check_cancelled()?;
                 let metadata = file
                     .orc
@@ -47,17 +45,15 @@ impl PreparedColumnarSource {
                 rows = add_rows(rows, count)?;
             }
             (rows, "orc")
-        } else if let Some(source) = &self.source.other
-            && source.format == "arrow-ipc"
-            && source.table.is_none()
-        {
-            let Some((rows, headers)) = super::ipc::count_files(&source.files, context)? else {
+        } else if self.source.format == "arrow-ipc" && self.source.table.is_none() {
+            let Some((rows, headers)) = super::ipc::count_files(&self.source.files, context)?
+            else {
                 return Ok(None);
             };
             metadata_read_bytes = metadata_read_bytes
                 .checked_add(headers)
                 .ok_or_else(|| failed("IPC metadata read byte count overflow"))?;
-            (rows, source.format)
+            (rows, self.source.format)
         } else {
             return Ok(None);
         };

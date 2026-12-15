@@ -8,9 +8,7 @@ use shardloom_core::input::LocalTableSelection;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use std::{fs, io::Write as _, path::Path};
 
-#[path = "table_fixture.rs"]
-mod fixture;
-use fixture::*;
+use super::table_fixture::*;
 #[path = "table_checkpoint_tests.rs"]
 mod checkpoint;
 #[path = "table_hudi_tests.rs"]

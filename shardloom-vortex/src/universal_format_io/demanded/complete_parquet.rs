@@ -62,13 +62,7 @@ pub(super) fn ingest(
         "parquet_row_group_count"
     }
     .into();
-    if reader
-        .prepared
-        .source
-        .other
-        .as_ref()
-        .is_some_and(|source| source.files.len() == 1)
-    {
+    if reader.prepared.source.files.len() == 1 {
         let metadata = reader
             .prepared
             .source
@@ -204,12 +198,7 @@ fn task_shape(
     parallelism: usize,
     batch_row_ceiling: usize,
 ) -> Result<(usize, usize)> {
-    let source = reader
-        .prepared
-        .source
-        .other
-        .as_ref()
-        .ok_or_else(|| failed("complete Parquet source owner missing"))?;
+    let source = &reader.prepared.source;
     let mut workspace = 0_u64;
     let mut batch_cost = WorkCost {
         fixed_bytes: 0,
