@@ -915,8 +915,8 @@ can borrow integers, booleans, nulls and short text or binary values
 from views or offsets. A dictionary position stays local to its
 immutable input batch. Different positions can name the same value.
 A cache miss still builds the selector's exact key and checks the index.
-Only the resulting entry can serve a repeat. Each hit updates the last
-ordinal and count and applies the requested payload or mask policy.
+Only the resulting entry can serve a repeat. The policy determines
+whether that repeat changes a surviving position or mask.
 
 The prepared files store both a grouping number and a text dictionary
 position in Vortex bit-packed blocks. For resident, unpatched integer
@@ -968,6 +968,59 @@ codes. A [public control](../../python/tests/test_native_shared_provider_binding
 puts a unique key just before a final update to an earlier key. All
 five interfaces must select the same source rows on Vortex, Parquet
 and Arrow IPC. The December 14 timing pass predates these changes.
+
+### Keeping only the state the duplicate policy needs
+
+A request for distinct rows or the first row per key needs an exact
+identity and its first delivery. The [index](../../shardloom-vortex/src/local_primitive_unary_memory.rs)
+owns each key's bytes under a shared reservation. It grows without copying
+the strings or losing the old table's charge. A repeat cannot change a
+first result, so the [selector](../../shardloom-vortex/src/local_primitive_unary_select.rs)
+allocates no occurrence history for those requests.
+
+The last row per key needs a surviving position. Keeping only singletons
+requires invalidating that position once, on the second occurrence.
+A future-dependent mask carries a key index per requested row. Its
+position is the index in the accepted input, including across batches.
+The selector can count a mask or last-row report without keeping those
+positions. It still validates each input key. A limited last-row result
+uses the same [bounded selection](../../shardloom-vortex/src/local_primitives/native_order.rs)
+as an ordered query. Sorting starts only after every key is settled.
+
+- The [stored pair request](../../shardloom-vortex/src/local_primitive_relational_unary_packed_tests.rs)
+  kept the same 60 pairs in order from 8,192 rows. It previously allocated
+  60 history entries and rewrote them 8,132 times. Both counts are zero
+  now. Exact keys, dictionary checks and cross-batch equality remain.
+- In the [worker check](../../shardloom-vortex/src/local_primitives/parallel_distinct_rows.rs),
+  the last of 16,385 rows contributes a fifth key. First keeps no history.
+  Last records five survivors and updates 16,380 positions. Singleton
+  selection needs only four invalidations. Serial and worker results agree.
+- The [mask pressure check](../../shardloom-vortex/src/local_primitive_relational_batch_unary_pressure_tests.rs)
+  delivers 262,145 mask entries at an 8 MiB grant. The former pair of
+  indices per row exceeded that grant. A tighter grant still refuses the
+  overlap between the old buffer and its replacement, then releases it.
+- The [limited selection check](../../shardloom-vortex/src/local_primitive_unary_tests.rs)
+  has 8,192 groups, five singletons and a reversed late sequence of
+  repeats. A limit of three previously retained 8,192 final ordering
+  positions. It now keeps three. This does not eliminate the exact key
+  state or the need to examine late winners.
+
+The same controls check the [direct unary operation](../../shardloom-vortex/src/local_primitive_prepared_unary.rs)
+through report, streaming, native and JSON delivery. A single binding
+of the projection and hidden predicate supplies every call. Each scan
+records four rows after filtering five inputs and produces two distinct
+rows. A tail request records just the three delivered rows out of 20,007.
+A pruned scan records an exclusion with no provider invocation. The
+reader detaches before the terminal owner drains I/O and transfers scan
+evidence. A nested writer keeps the original operation's ownership.
+
+An execution owns its input generation even when no data needs reading.
+A [filtered count](../../shardloom-vortex/src/local_primitive_prepared_count.rs)
+and a [cancellable aggregate](../../shardloom-vortex/src/local_primitive_prepared_aggregate.rs)
+previously checked out one unused file view around the real scan.
+They now check out only the scan view. A footer exclusion takes none.
+These controls measure work and memory, without changing the December
+14 timing evidence.
 
 ### Using bounded integer pairs
 

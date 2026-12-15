@@ -408,14 +408,16 @@ impl PreparedVortexCountWhere {
         cancellation: &CancellationToken,
     ) -> Result<ExecutedVortexCountWhere> {
         cancellation.check()?;
-        let mut execution =
-            self.source
-                .with_native_execution_controlled(cancellation, |_, context| {
-                    let mut execution = self.execute_in_context(context)?;
-                    execution.file_scan_metadata =
-                        context.finish_file_certificate(&mut execution.native_io_certificate)?;
-                    Ok(execution)
-                })?;
+        let mut execution = self.session.with_sources_execution(
+            std::slice::from_ref(&self.source),
+            cancellation,
+            |context| {
+                let mut execution = self.execute_in_context(context)?;
+                execution.file_scan_metadata =
+                    context.finish_file_certificate(&mut execution.native_io_certificate)?;
+                Ok(execution)
+            },
+        )?;
         let provider_workers = execution.runtime.provider_background_workers;
         execution.runtime = self.session.snapshot();
         execution.runtime.provider_background_workers = provider_workers;

@@ -38,10 +38,11 @@ impl PreparedVortexUnary {
             .transpose()
             .map_err(super::vortex_error)?;
         if self.bound.pivot.is_some() {
-            return self
-                .source
-                .with_native_execution_controlled(cancellation, |file, context| {
-                    let completed = self.complete_pivot(file, context)?;
+            return self.session.with_sources_execution(
+                std::slice::from_ref(&self.source),
+                cancellation,
+                |context| {
+                    let completed = self.complete_pivot(context)?;
                     let plan = super::super::native_sink::NativeSinkPlan::produced(
                         self.session.clone(),
                         super::DType::struct_(
@@ -92,7 +93,8 @@ impl PreparedVortexUnary {
                         return Err(failed("pivot result producer did not complete"));
                     }
                     Ok(self.writer_report(report, completed.execution.report))
-                });
+                },
+            );
         }
         let upper_rows = self.upper_output_rows()?;
         let plan = super::super::native_sink::NativeSinkPlan::produced(
@@ -107,17 +109,12 @@ impl PreparedVortexUnary {
             |context: &NativeExecutionContext<'_>,
              batch_rows,
              consume: &mut dyn FnMut(vortex::array::ArrayRef) -> Result<bool>| {
-                executed = Some(self.source.with_admitted_native_execution(
-                    context,
-                    |file, context| {
-                        self.consume_in_context(file, context, batch_rows, &mut |array| {
-                            if !consume(array)? {
-                                return Err(failed("result consumer stopped before completion"));
-                            }
-                            Ok(())
-                        })
-                    },
-                )?);
+                executed = Some(self.consume_in_context(context, batch_rows, &mut |array| {
+                    if !consume(array)? {
+                        return Err(failed("result consumer stopped before completion"));
+                    }
+                    Ok(())
+                })?);
                 Ok(())
             };
         let report = super::super::completed_result::write_stream(

@@ -27,6 +27,41 @@ pub(super) struct LocalVortexScanPlan {
     pub(super) embedded_derived_column_rewrites: Vec<String>,
 }
 
+/// The immutable expressions submitted to Vortex. Consumers can inspect
+/// these same bindings without rebuilding or re-optimizing a logical plan.
+#[cfg(unix)]
+pub(super) struct BoundScanExpressions {
+    pub(super) projection: Option<vortex::expr::BoundExpression>,
+    pub(super) filter: Option<vortex::expr::BoundExpression>,
+}
+
+#[cfg(unix)]
+impl BoundScanExpressions {
+    pub(super) fn bind(
+        file: &vortex::file::VortexFile,
+        plan: &LocalVortexScanPlan,
+    ) -> Result<Self> {
+        let bind = |expr| super::bind_vortex_scan_expr(file, expr);
+        Ok(Self {
+            projection: plan.projection.as_ref().map(bind).transpose()?,
+            filter: plan.filter.as_ref().map(bind).transpose()?,
+        })
+    }
+
+    pub(super) fn apply(
+        &self,
+        mut scan: vortex::layout::scan::scan_builder::ScanBuilder<vortex::array::ArrayRef>,
+    ) -> vortex::layout::scan::scan_builder::ScanBuilder<vortex::array::ArrayRef> {
+        if let Some(filter) = &self.filter {
+            scan = scan.with_filter(filter.clone());
+        }
+        if let Some(projection) = &self.projection {
+            scan = scan.with_projection(projection.clone());
+        }
+        scan
+    }
+}
+
 impl LocalVortexScanPlan {
     pub(super) fn passthrough() -> Self {
         Self {

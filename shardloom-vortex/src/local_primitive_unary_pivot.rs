@@ -6,9 +6,9 @@ use super::super::{
 };
 use super::values::{OwnedScalar, borrowed, common_value};
 use super::{
-    BATCH_ROWS, BoundUnary, CancellationToken, DType, ExecutedVortexUnary, MemoryLease,
-    NativeBatch, NativeExecutionContext, Nullability, PreparedVortexUnary, ReservedVec, Result,
-    StatValue, UnaryOutput, Value, VortexQueryPrimitiveRequest, failed, vortex_error,
+    BATCH_ROWS, BoundUnary, DType, ExecutedVortexUnary, MemoryLease, NativeBatch,
+    NativeExecutionContext, Nullability, PreparedVortexUnary, ReservedVec, Result, StatValue,
+    UnaryOutput, Value, VortexQueryPrimitiveRequest, failed, vortex_error,
 };
 use shardloom_core::ScalarValue;
 use vortex::array::{
@@ -433,27 +433,9 @@ pub(in crate::local_primitives) struct ResidentCompletedPivot {
 }
 
 impl PreparedVortexUnary {
-    pub(super) fn execute_pivot(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> Result<ExecutedVortexUnary> {
-        cancellation.check()?;
-        let mut execution = self
-            .source
-            .with_native_execution_controlled(cancellation, |file, context| {
-                Ok(self.complete_pivot(file, context)?.execution)
-            })?;
-        execution.runtime = self.snapshot();
-        Ok(execution)
-    }
-
-    pub(super) fn complete_pivot(
-        &self,
-        file: &vortex::file::VortexFile,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Completed> {
+    pub(super) fn complete_pivot(&self, context: &NativeExecutionContext<'_>) -> Result<Completed> {
         let mut discarded = UnaryOutput::discard(&self.bound.output_columns);
-        let (state, evidence) = self.scan_state(file, context, &mut discarded)?;
+        let (state, evidence) = self.scan_state(context, &mut discarded)?;
         let super::select::State::Pivot(state) = state else {
             return Err(failed("pivot completed with a different state family"));
         };

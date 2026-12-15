@@ -195,6 +195,9 @@ fn unary_nested_pivot_core_values_names_and_repeated_execution_match_frozen_orac
                 let prepared = prepare(&request(&fixture, aggregate));
                 for _ in 0..2 {
                     let result = prepared.execute_owned().unwrap();
+                    let scan = projected_input(&result.execution);
+                    assert!(scan.source_rows > 0);
+                    assert_eq!(scan.delivered_rows, scan.source_rows);
                     assert_core(&result.result, case, aggregate);
                     let fields = result.result.dtype().as_struct_fields_opt().unwrap();
                     assert_eq!(fields.field("entity"), source.field("entity"));

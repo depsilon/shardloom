@@ -355,7 +355,15 @@ fn prepared_scalar_reexecutes_complete_values_and_retains_only_source_and_loweri
         assert_eq!(prepared.snapshot().completed_executions, 0);
         let mut retained_first_report = None;
         for execution in 1..=4 {
-            let result = prepared.execute().unwrap();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let result = if execution % 2 == 0 {
+                prepared.execute_cancellable(&shardloom_exec::compute_pool::CancellationToken::default()).unwrap()
+            } else {
+                prepared.execute().unwrap()
+            };
+            #[cfg(debug_assertions)]
+            assert_eq!(observed.finish().file_view_checkouts, 1, "call {execution}");
             certified(&result, execution);
             // Checked file: value=1..=5 and metric=10,20,30,40,50.
             assert_eq!(

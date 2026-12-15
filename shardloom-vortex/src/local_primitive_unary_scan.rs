@@ -185,23 +185,14 @@ impl PreparedVortexUnary {
         state: &mut select::State,
         splits: &mut ReservedVec<VortexReaderBackedSplitEvidence>,
         evidence: &mut EvidenceOwners,
-    ) -> Result<usize> {
-        let mut scan = file
+    ) -> Result<(usize, u64)> {
+        let scan = file
             .scan()
             .map_err(vortex_error)?
             .with_ordered(true)
             .with_split_by(SplitBy::RowCount(8192))
             .with_concurrency(1);
-        if let Some(filter) = &self.plan.filter {
-            scan = scan.with_filter(crate::local_primitives::bind_vortex_scan_expr(
-                file, filter,
-            )?);
-        }
-        if let Some(projection) = &self.plan.projection {
-            scan = scan.with_projection(crate::local_primitives::bind_vortex_scan_expr(
-                file, projection,
-            )?);
-        }
+        let mut scan = self.expressions.apply(scan);
         if self.bound.request.kind == Kind::TailRows {
             let limit = self
                 .bound
@@ -217,6 +208,7 @@ impl PreparedVortexUnary {
             .as_ref()
             .ok_or_else(|| failed("source URI is absent"))?;
         let mut max_chunk_rows = 0;
+        let mut delivered = 0u64;
         self.read_ordered(scan, context, |chunk| {
             let rows = chunk.input.batch.source_rows;
             evidence.reserve_chunk(context, self.bound.columns.len(), uri.as_str().len())?;
@@ -233,8 +225,11 @@ impl PreparedVortexUnary {
                     chunk.nbuffers,
                 )?);
             max_chunk_rows = max_chunk_rows.max(rows);
+            delivered = delivered
+                .checked_add(rows as u64)
+                .ok_or_else(|| failed("scan row count overflow"))?;
             state.consume(&self.bound, chunk.input, context, output)
         })?;
-        Ok(max_chunk_rows)
+        Ok((max_chunk_rows, delivered))
     }
 }
