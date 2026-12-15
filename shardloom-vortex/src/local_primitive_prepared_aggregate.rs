@@ -140,6 +140,14 @@ enum PreparedAggregateSource {
 }
 
 impl PreparedAggregateSource {
+    fn files(&self) -> &[PreparedVortexSource] {
+        match self {
+            Self::File(source) => std::slice::from_ref(source),
+            #[cfg(feature = "vortex-write")]
+            Self::Owned(_) => &[],
+        }
+    }
+
     // Keep one fallible contract when the owned-source variant is feature-disabled.
     #[cfg_attr(not(feature = "vortex-write"), allow(clippy::unnecessary_wraps))]
     fn file(&self) -> Result<&PreparedVortexSource> {
@@ -198,7 +206,7 @@ impl UnretainedVortexAggregate {
     /// # Errors
     /// Returns ordinary native execution, source-generation or certificate errors.
     pub fn execute(self) -> Result<ExecutedVortexAggregate> {
-        let mut executed = self.0.execute_native()?;
+        let mut executed = self.0.execute_native(&CancellationToken::default())?;
         executed.native_io_certificate.source_pushdown_report.proof_basis.push_str(
             ";aggregate_preparation_disposition=unretained_source;aggregate_lowering_reused=false;aggregate_state_reused=false;no_query_answer_cache=true;independent_oracle_not_run",
         );
@@ -212,15 +220,7 @@ impl UnretainedVortexAggregate {
         self,
         cancellation: &CancellationToken,
     ) -> Result<ExecutedVortexAggregate> {
-        let cancellation = self.0.operation_cancellation(cancellation)?;
-        let mut executed = self
-            .0
-            .session
-            .with_owned_execution(&cancellation, |context| {
-                self.0
-                    .execute_in_context(context)?
-                    .finish_file_evidence(context)
-            })?;
+        let mut executed = self.0.execute_native(cancellation)?;
         executed.native_io_certificate.source_pushdown_report.proof_basis.push_str(
             ";aggregate_preparation_disposition=unretained_source;aggregate_lowering_reused=false;aggregate_state_reused=false;no_query_answer_cache=true;independent_oracle_not_run",
         );
@@ -851,12 +851,14 @@ impl PreparedVortexAggregate {
         mut consume: impl FnMut(vortex::array::ArrayRef, &NativeExecutionContext<'_>) -> Result<()>,
     ) -> Result<ExecutedVortexAggregate> {
         let cancellation = self.operation_cancellation(cancellation)?;
-        let mut executed = self
-            .session
-            .with_owned_execution(&cancellation, |context| {
-                self.consume_native_in_context(context, 2048, &mut |array| consume(array, context))?
+        let mut executed =
+            self.session
+                .with_sources_execution(self.source.files(), &cancellation, |context| {
+                    self.consume_native_in_context(context, 2048, &mut |array| {
+                        consume(array, context)
+                    })?
                     .finish_file_evidence(context)
-            })?;
+                })?;
         executed.runtime = self.snapshot();
         self.annotate_prepared_execution(&mut executed)?;
         Ok(executed)
@@ -1133,9 +1135,7 @@ impl PreparedVortexAggregate {
     /// # Errors
     /// Rejects source changes, pressure, provider failures or uncertified results.
     pub fn execute(&self) -> Result<ExecutedVortexAggregate> {
-        let mut executed = self.execute_native()?;
-        self.annotate_prepared_execution(&mut executed)?;
-        Ok(executed)
+        self.execute_cancellable(&CancellationToken::default())
     }
 
     /// Execute with cooperative operation cancellation. Ordinary aggregate scans
@@ -1151,30 +1151,7 @@ impl PreparedVortexAggregate {
         &self,
         cancellation: &shardloom_exec::compute_pool::CancellationToken,
     ) -> Result<ExecutedVortexAggregate> {
-        // Admission must observe the spill owner even while the enclosing call
-        // waits for a lane. Neither cancellation source may cancel the other.
-        let cancellation = self.operation_cancellation(cancellation)?;
-        let mut executed = match &self.source {
-            PreparedAggregateSource::File(source) => {
-                source.with_native_execution_controlled(&cancellation, |_, context| {
-                    self.execute_in_context(context)?
-                        .finish_file_evidence(context)
-                })
-            }
-            #[cfg(feature = "vortex-write")]
-            PreparedAggregateSource::Owned(_) => {
-                self.session.with_owned_execution(&cancellation, |context| {
-                    self.execute_in_context(context)?
-                        .finish_file_evidence(context)
-                })
-            }
-        }?;
-        let restored_providers = executed.runtime.provider_background_workers;
-        executed.runtime = self.session.snapshot();
-        executed.runtime.provider_background_workers = executed
-            .runtime
-            .provider_background_workers
-            .max(restored_providers);
+        let mut executed = self.execute_native(cancellation)?;
         self.annotate_prepared_execution(&mut executed)?;
         Ok(executed)
     }
@@ -1200,14 +1177,16 @@ impl PreparedVortexAggregate {
         Ok(())
     }
 
-    fn execute_native(&self) -> Result<ExecutedVortexAggregate> {
-        let cancellation = self.operation_cancellation(&CancellationToken::default())?;
-        let mut executed = self
-            .session
-            .with_owned_execution(&cancellation, |context| {
-                self.execute_in_context(context)?
-                    .finish_file_evidence(context)
-            })?;
+    fn execute_native(&self, cancellation: &CancellationToken) -> Result<ExecutedVortexAggregate> {
+        // Observe both tokens while waiting for admission. Neither owner can
+        // cancel the other. Only the scan needs a physical file view.
+        let cancellation = self.operation_cancellation(cancellation)?;
+        let mut executed =
+            self.session
+                .with_sources_execution(self.source.files(), &cancellation, |context| {
+                    self.execute_in_context(context)?
+                        .finish_file_evidence(context)
+                })?;
         let providers = executed.runtime.provider_background_workers;
         executed.runtime = self.session.snapshot();
         executed.runtime.provider_background_workers =
@@ -1242,12 +1221,13 @@ impl PreparedVortexAggregate {
             &self.session,
         )?;
         let cancellation = self.operation_cancellation(&CancellationToken::default())?;
-        let execution = self
-            .session
-            .with_owned_execution(&cancellation, |context| {
-                let scan = self.read_with_output_in_context(Some(&mut output), Some(context))?;
-                self.certify(&scan)?.finish_file_evidence(context)
-            })?;
+        let execution =
+            self.session
+                .with_sources_execution(self.source.files(), &cancellation, |context| {
+                    let scan =
+                        self.read_with_output_in_context(Some(&mut output), Some(context))?;
+                    self.certify(&scan)?.finish_file_evidence(context)
+                })?;
         let (array, ownership) = output.into_array()?;
         let result = self.session.own_completed_array(array, ownership)?;
         Ok(ExecutedOwnedVortexAggregate {

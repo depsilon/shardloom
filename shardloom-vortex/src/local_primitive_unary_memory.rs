@@ -1,6 +1,6 @@
 //! Capacity and payload owners for the native unary state machines.
 
-use super::{Result, ShardLoomError, vortex_error};
+use super::{Result, ShardLoomError, values::ExactKey, vortex_error};
 use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 
 pub(super) use super::super::native_capacity::ReservedVec;
@@ -19,10 +19,12 @@ fn bytes<T>(capacity: usize) -> Result<u64> {
 }
 
 /// The table owns no payload copies during growth. Its capacity credit covers
-/// both tables until rehash completes; key bytes live with the corresponding entry.
+/// both tables until rehash completes. The strings drop before their pooled
+/// credit, independent of any selection history a policy might need.
 pub(super) struct KeyIndex {
-    pub(super) values: rustc_hash::FxHashMap<String, usize>,
+    values: rustc_hash::FxHashMap<String, usize>,
     lease: MemoryLease,
+    payload: MemoryLease,
 }
 
 impl KeyIndex {
@@ -30,10 +32,32 @@ impl KeyIndex {
         Ok(Self {
             values: rustc_hash::FxHashMap::default(),
             lease: memory.reserve(0)?,
+            payload: memory.reserve(0)?,
         })
     }
 
-    pub(super) fn reserve_one(&mut self) -> Result<()> {
+    pub(super) fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        key: ExactKey<'_>,
+        memory: &LiveMemoryPool,
+    ) -> Result<(usize, bool)> {
+        if let Some(&index) = self.values.get(key.value()) {
+            return Ok((index, false));
+        }
+        let key = key.into_owned(memory)?;
+        self.reserve_one()?;
+        let index = self.values.len();
+        let (key, mut credit) = key.into_parts();
+        self.payload.absorb(&mut credit)?;
+        self.values.insert(key, index);
+        Ok((index, true))
+    }
+
+    fn reserve_one(&mut self) -> Result<()> {
         if self.values.len() < self.values.capacity() {
             return Ok(());
         }

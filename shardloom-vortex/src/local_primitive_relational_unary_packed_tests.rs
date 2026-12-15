@@ -246,6 +246,10 @@ fn unary_key_reuse_ordered_projection_on_stored_number_and_dictionary_pairs() {
     let batches = counts.key_cache_batches;
     assert!(batches > 0);
     assert_eq!(
+        (counts.unary_history_entries, counts.unary_history_updates),
+        (0, 0)
+    );
+    assert_eq!(
         (
             counts.key_cache_slots,
             counts.key_cache_hits,

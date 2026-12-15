@@ -214,6 +214,90 @@ mod expression_tests;
 #[path = "local_primitive_unary_melt_tests.rs"]
 mod melt_tests;
 
+fn projected_input(
+    execution: &ExecutedVortexUnary,
+) -> &shardloom_core::native_file_scan::NativeFileScanContract {
+    use shardloom_core::native_file_scan::NativeFileScanRoute;
+    let evidence = &execution.native_io_certificate.file_scans;
+    assert!(execution.native_io_certificate.is_certified());
+    assert_eq!(evidence.sources.len(), 1);
+    assert_eq!(evidence.contracts.len(), 1);
+    let scan = &evidence.contracts[0];
+    assert_eq!(scan.source, 0);
+    assert_eq!(scan.route, NativeFileScanRoute::Projection);
+    assert_eq!(scan.invocations, 1);
+    scan
+}
+
+#[test]
+fn unary_projection_records_only_work_delivered_by_each_operation() {
+    let fixture = Fixture::new(
+        &[Some(3), None, Some(3), None, Some(1)],
+        &[9, 8, 7, 6, 5],
+        2,
+    );
+    let request = VortexQueryPrimitiveRequest::distinct_rows(
+        fixture.uri(),
+        projection(&[KEY]),
+        Some(shardloom_core::PredicateExpr::Compare {
+            column: ColumnRef::new(VALUE).unwrap(),
+            op: shardloom_core::ComparisonOp::Gt,
+            value: StatValue::UInt64(5),
+        }),
+    );
+    let token = CancellationToken::default();
+    #[cfg(debug_assertions)]
+    let seen = runtime::native_relational_observation::Session::start();
+    let prepared = prepare(&request);
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let mut rows = 0;
+    {
+        let discard = prepared.execute().unwrap();
+        let streamed = prepared
+            .for_each_batch(&token, |array, _| {
+                rows += array.len();
+                Ok(())
+            })
+            .unwrap();
+        let owned = prepared.execute_native_result(&token).unwrap();
+        let text = prepared.collect_jsonl(&token).unwrap();
+        assert_eq!(rows, 2);
+        assert_eq!(
+            json_rows(&owned.result),
+            serde_json::json!([
+                {"account_key":3},{"account_key":null}
+            ])
+            .as_array()
+            .unwrap()
+            .clone()
+        );
+        for execution in [&discard, &streamed, &owned.execution, &text.execution] {
+            let scan = projected_input(execution);
+            assert_eq!((scan.source_rows, scan.delivered_rows), (5, 4));
+            assert_eq!(scan.whole_file_pruning_checks, 1);
+            assert_eq!(scan.whole_file_exclusions, 0);
+            assert_eq!(scan.provider_scan_invocations, Some(1));
+            assert_eq!(scan.projected_columns, Some(vec![KEY.into()]));
+            assert_eq!(scan.output_columns, Some(vec![KEY.into()]));
+            assert_eq!(scan.pushed_predicate_columns, Some(vec![VALUE.into()]));
+            assert_eq!(scan.residual_predicate_columns, Some(vec![]));
+            assert!(execution.runtime.memory.reserved_bytes >= baseline);
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let work = seen.finish();
+        assert_eq!(work.file_expression_bindings, 2);
+        assert_eq!(work.file_view_checkouts, 4);
+    }
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+    assert_eq!(prepared.snapshot().prepared_source_opens, 1);
+    assert_eq!(prepared.snapshot().completed_executions, 4);
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn unary_optional_admission_transfers_the_projection_once() {
@@ -489,6 +573,87 @@ fn unary_rolling_reserves_state_before_allocating_and_limits_centered_output() {
 }
 
 #[test]
+fn future_duplicate_results_keep_only_requested_positions_and_report_exact_counts() {
+    use VortexDuplicateKeepPolicy::{AllDuplicates, Last};
+    const GROUPS: u64 = 8192;
+    const REPEATED: u64 = GROUPS - 5;
+    let keys = (0..GROUPS)
+        .chain((0..REPEATED).rev())
+        .map(Some)
+        .collect::<Vec<_>>();
+    let fixture = Fixture::new(&keys, &(0..GROUPS + REPEATED).collect::<Vec<_>>(), 1024);
+    for keep in [Last, AllDuplicates] {
+        for limit in [3, 11] {
+            let mut request = VortexQueryPrimitiveRequest::drop_duplicate_rows(
+                fixture.uri(),
+                projection(&[KEY, VALUE]),
+                projection(&[KEY]),
+            )
+            .with_source_order_limit(limit);
+            request.duplicate_keep = keep;
+            let prepared = prepare(&request);
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let expected = if keep == Last { limit } else { limit.min(5) };
+            #[cfg(debug_assertions)]
+            let work = runtime::native_relational_observation::Session::start();
+            let result = prepared.execute_owned().unwrap();
+            assert_eq!(result.execution.report.rows_selected, Some(expected as u64));
+            assert_eq!(
+                json_rows(&result.result)
+                    .iter()
+                    .map(|row| row[VALUE].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                (REPEATED..).take(expected).collect::<Vec<_>>()
+            );
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().unary_retained_ordinals, expected as u64);
+            drop(result);
+            #[cfg(debug_assertions)]
+            let work = runtime::native_relational_observation::Session::start();
+            let report = prepared.execute().unwrap();
+            assert_eq!(report.report.rows_selected, Some(expected as u64));
+            #[cfg(debug_assertions)]
+            {
+                let work = work.finish();
+                assert_eq!(work.unary_retained_ordinals, 0);
+                assert_eq!(
+                    work.unary_history_entries,
+                    if keep == Last { 0 } else { GROUPS }
+                );
+            }
+            drop(report);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+
+            let mut mask =
+                VortexQueryPrimitiveRequest::duplicate_mask_rows(fixture.uri(), projection(&[KEY]))
+                    .with_source_order_limit(limit);
+            mask.duplicate_keep = keep;
+            let prepared = prepare(&mask);
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            #[cfg(debug_assertions)]
+            let work = runtime::native_relational_observation::Session::start();
+            let report = prepared.execute().unwrap();
+            assert_eq!(report.report.rows_selected, Some(limit as u64));
+            assert_eq!(report.report.state_budget.observed_state_items, GROUPS);
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().unary_history_entries, 0);
+            drop(report);
+            assert_eq!(
+                values(&prepared, "duplicated"),
+                vec![serde_json::Value::Bool(true); limit]
+            );
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
+}
+
+#[test]
 fn unary_exact_duplicate_policies_keep_null_identity_source_order_and_uint64() {
     let fixture = Fixture::new(
         &[Some(1), None, None, Some(2), None],
@@ -608,6 +773,8 @@ fn unary_tail_uses_range_and_collects_only_the_suffix() {
             .unwrap()
             .clone()
     );
+    let scan = projected_input(&result.execution);
+    assert_eq!((scan.source_rows, scan.delivered_rows), (20_007, 3));
     assert_eq!(result.execution.report.rows_scanned, 20_007);
     assert!(result.execution.report.max_chunk_rows <= 3);
 }
@@ -910,9 +1077,24 @@ fn unary_reports_distinguish_retained_state_suffix_streaming_and_empty_provider_
             projection(&[KEY]),
             Some(predicate),
         );
-        let result = prepare(&request).execute_owned().unwrap();
+        let prepared = prepare(&request);
+        #[cfg(debug_assertions)]
+        let observation = runtime::native_relational_observation::Session::start();
+        let result = prepared.execute_owned().unwrap();
         assert!(result.execution.native_io_certificate.is_certified());
         assert_eq!(result.result.row_count(), 0);
+        let scan = projected_input(&result.execution);
+        let pruned = result
+            .execution
+            .report
+            .embedded_layout
+            .metadata_pruned_entire_input;
+        assert_eq!(scan.delivered_rows, 0);
+        assert_eq!(scan.whole_file_pruning_checks, 1);
+        assert_eq!(scan.provider_scan_invocations, Some(u64::from(!pruned)));
+        assert_eq!(scan.whole_file_exclusions, u64::from(pruned));
+        #[cfg(debug_assertions)]
+        assert_eq!(observation.finish().file_view_checkouts, u64::from(!pruned));
         let report = result.execution.report;
         if !report.embedded_layout.metadata_pruned_entire_input && report.arrays_read_count == 0 {
             if constant_false {

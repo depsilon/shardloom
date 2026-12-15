@@ -83,7 +83,7 @@ pub struct ExecutedVortexUnary {
     pub report: VortexLocalPrimitiveExecutionReport,
     pub native_io_certificate: shardloom_core::NativeIoCertificate,
     pub runtime: ResidentSessionSnapshot,
-    _evidence: EvidenceOwners,
+    evidence: EvidenceOwners,
 }
 
 /// Complete native result; retained buffers keep their original memory credits.
@@ -107,6 +107,7 @@ pub struct PreparedVortexUnary {
     source: PreparedVortexSource,
     session: ResidentVortexSession,
     plan: LocalVortexScanPlan,
+    expressions: super::scan_plan::BoundScanExpressions,
     bound: BoundUnary,
 }
 
@@ -497,6 +498,8 @@ fn bind_unary(
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<PreparedVortexUnary> {
     let bound = BoundUnary::bind(request, source.dtype(), &mut plan, scope, metadata)?;
+    let expressions = super::scan_plan::BoundScanExpressions::bind(source.file(), &plan)?;
+    plan.projection = None;
     let session = source.retained_session();
     Ok(PreparedVortexUnary {
         policy,
@@ -504,6 +507,7 @@ fn bind_unary(
         source,
         session,
         plan,
+        expressions,
         bound,
     })
 }
@@ -866,12 +870,13 @@ impl PreparedVortexUnary {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<ExecutedVortexUnary> {
-        cancellation.check()?;
-        if self.bound.pivot.is_some() {
-            return self.execute_pivot(cancellation);
-        }
-        let mut output = UnaryOutput::discard(&self.bound.output_columns);
-        self.execute_output(cancellation, &mut output)
+        self.execute_certified(cancellation, |context| {
+            if self.bound.pivot.is_some() {
+                return Ok(self.complete_pivot(context)?.execution);
+            }
+            let mut output = UnaryOutput::discard(&self.bound.output_columns);
+            self.run(context, &mut output)
+        })
     }
 
     /// Deliver complete typed batches, including one typed batch for empty output.
@@ -883,32 +888,25 @@ impl PreparedVortexUnary {
         cancellation: &CancellationToken,
         mut consume: impl FnMut(ArrayRef, &NativeExecutionContext<'_>) -> Result<()>,
     ) -> Result<ExecutedVortexUnary> {
-        let mut executed =
-            self.source
-                .with_native_execution_controlled(cancellation, |file, context| {
-                    if self.bound.pivot.is_some() {
-                        let completed = self.complete_pivot(file, context)?;
-                        completed.result.emit(
-                            &self.bound,
-                            context,
-                            BATCH_ROWS,
-                            #[cfg(all(feature = "vortex-write", unix))]
-                            None,
-                            &mut |array| consume(array, context),
-                        )?;
-                        return Ok(completed.execution);
-                    }
-                    self.consume_in_context(file, context, BATCH_ROWS, &mut |array| {
-                        consume(array, context)
-                    })
-                })?;
-        executed.runtime = self.snapshot();
-        Ok(executed)
+        self.execute_certified(cancellation, |context| {
+            if self.bound.pivot.is_some() {
+                let completed = self.complete_pivot(context)?;
+                completed.result.emit(
+                    &self.bound,
+                    context,
+                    BATCH_ROWS,
+                    #[cfg(all(feature = "vortex-write", unix))]
+                    None,
+                    &mut |array| consume(array, context),
+                )?;
+                return Ok(completed.execution);
+            }
+            self.consume_in_context(context, BATCH_ROWS, &mut |array| consume(array, context))
+        })
     }
 
     fn consume_in_context(
         &self,
-        file: &vortex::file::VortexFile,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -926,19 +924,31 @@ impl PreparedVortexUnary {
             rows: 0,
             payload: Some(rows),
         };
-        self.run(file, context, &mut output)
+        self.run(context, &mut output)
     }
 
-    fn execute_output(
+    fn execute_certified(
         &self,
         cancellation: &CancellationToken,
-        output: &mut UnaryOutput<'_, '_>,
+        execute: impl FnOnce(&NativeExecutionContext<'_>) -> Result<ExecutedVortexUnary>,
     ) -> Result<ExecutedVortexUnary> {
-        let mut executed = self
-            .source
-            .with_native_execution_controlled(cancellation, |file, context| {
-                self.run(file, context, output)
-            })?;
+        cancellation.check()?;
+        let mut executed = self.session.with_sources_execution(
+            std::slice::from_ref(&self.source),
+            cancellation,
+            |context| {
+                context.enable_fsst_matcher_reuse();
+                // The file view can own a live reader until it detaches.
+                // Finish the certificate only after releasing that view.
+                let mut execution = execute(context)?;
+                if let Some(mut metadata) =
+                    context.finish_file_certificate(&mut execution.native_io_certificate)?
+                {
+                    execution.evidence.base.absorb(&mut metadata)?;
+                }
+                Ok(execution)
+            },
+        )?;
         executed.runtime = self.snapshot();
         Ok(executed)
     }
@@ -1019,11 +1029,10 @@ impl PreparedVortexUnary {
 
     fn run(
         &self,
-        file: &vortex::file::VortexFile,
         context: &NativeExecutionContext<'_>,
         output: &mut UnaryOutput<'_, '_>,
     ) -> Result<ExecutedVortexUnary> {
-        let (state, evidence) = self.scan_state(file, context, output)?;
+        let (state, evidence) = self.scan_state(context, output)?;
         let usage = state.usage();
         let pre_limit = state.finish(&self.bound, context, output)?;
         output.finish(context)?;
@@ -1039,16 +1048,23 @@ impl PreparedVortexUnary {
 
     fn scan_state(
         &self,
-        file: &vortex::file::VortexFile,
         context: &NativeExecutionContext<'_>,
         output: &mut UnaryOutput<'_, '_>,
     ) -> Result<(select::State, ScanEvidence)> {
+        let observation = super::native_file_scan_evidence::Observation::bound(
+            &self.source,
+            self.expressions.projection.as_ref(),
+            self.expressions.filter.as_ref(),
+            shardloom_core::native_file_scan::NativeFileScanRoute::Projection,
+            context,
+        )?;
+        let file = self.source.file();
         let filter = self.plan.filter.as_ref();
         let mut embedded = super::VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
             file,
             self.bound.request.kind,
             filter.is_some(),
-            self.plan.projection.is_some(),
+            self.expressions.projection.is_some(),
         );
         let pruned = filter
             .map(|filter| {
@@ -1071,18 +1087,29 @@ impl PreparedVortexUnary {
             Some(if pruned { 0 } else { file.row_count() }),
             true,
         )?;
-        let max_chunk_rows = if pruned {
-            0
+        let (max_chunk_rows, delivered) = if pruned {
+            (0, 0)
         } else {
-            self.consume_scan(
-                file,
-                context,
-                output,
-                &mut state,
-                &mut splits,
-                &mut evidence,
-            )?
+            self.source
+                .with_admitted_native_execution(context, |view, context| {
+                    self.consume_scan(
+                        view,
+                        context,
+                        output,
+                        &mut state,
+                        &mut splits,
+                        &mut evidence,
+                    )
+                })?
         };
+        observation.complete(
+            &self.source,
+            context,
+            delivered,
+            u64::from(!pruned),
+            u64::from(filter.is_some()),
+            u64::from(pruned),
+        )?;
         Ok((
             state,
             ScanEvidence {
@@ -1145,7 +1172,7 @@ impl PreparedVortexUnary {
                 columns.to_vec()
             },
             filter_pushdown_applied: self.plan.filter.is_some(),
-            projection_pushdown_applied: self.plan.projection.is_some(),
+            projection_pushdown_applied: self.expressions.projection.is_some(),
             residual_predicate_materialization: super::ResidualPredicateMaterialization::from_flags(
                 self.bound.predicate.is_some(),
                 self.bound.predicate.is_some() && max_chunk_rows > 0,
@@ -1164,7 +1191,7 @@ impl PreparedVortexUnary {
             report,
             native_io_certificate,
             runtime: self.snapshot(),
-            _evidence: evidence,
+            evidence,
         })
     }
 }
@@ -1179,13 +1206,13 @@ struct ScanEvidence {
 
 struct EvidenceOwners {
     payload: ReservedVec<MemoryLease>,
-    _base: MemoryLease,
+    base: MemoryLease,
 }
 impl EvidenceOwners {
     fn new(context: &NativeExecutionContext<'_>, columns: usize) -> Result<Self> {
         Ok(Self {
             payload: ReservedVec::new(context.memory())?,
-            _base: context.memory().reserve(65_536 + columns as u64 * 4096)?,
+            base: context.memory().reserve(65_536 + columns as u64 * 4096)?,
         })
     }
     fn reserve_chunk(
@@ -1217,6 +1244,13 @@ impl<'schema> UnaryOutput<'schema, '_> {
             payload: None,
         }
     }
+    fn account_rows(&mut self, rows: usize) -> Result<()> {
+        self.rows = self
+            .rows
+            .checked_add(rows)
+            .ok_or_else(|| failed("result row count overflow"))?;
+        Ok(())
+    }
     fn emit<'a>(
         &mut self,
         rows: usize,
@@ -1228,11 +1262,7 @@ impl<'schema> UnaryOutput<'schema, '_> {
         if let Some(payload) = &mut self.payload {
             payload.push_values(self.columns, rows, value)?;
         }
-        self.rows = self
-            .rows
-            .checked_add(rows)
-            .ok_or_else(|| failed("result row count overflow"))?;
-        Ok(())
+        self.account_rows(rows)
     }
     fn emit_native(
         &mut self,
@@ -1250,11 +1280,7 @@ impl<'schema> UnaryOutput<'schema, '_> {
             }
             payload.push_native(array, context)?;
         }
-        self.rows = self
-            .rows
-            .checked_add(rows)
-            .ok_or_else(|| failed("result row count overflow"))?;
-        Ok(())
+        self.account_rows(rows)
     }
     fn emit_selected(
         &mut self,

@@ -73,6 +73,12 @@ fn unary_key_reuse_exact_pairs_keep_first_rows_and_observe_each_repeat() {
             retained_case(&rows, 1024, name, req.clone(), &expected, false);
             let counts = observation.finish();
             assert_eq!(counts.key_inline_cache_batches, 2, "{name}/{keep:?}");
+            let history = (counts.unary_history_entries, counts.unary_history_updates);
+            if keep == Keep::First {
+                assert_eq!(history, (0, 0), "{name}/{keep:?}");
+            } else {
+                assert!(history.0 > 0 && history.1 > 0, "{name}/{keep:?}");
+            }
             assert!(
                 counts.key_inline_cache_hits > 1700,
                 "{name}/{keep:?} {counts:?}"
@@ -81,7 +87,16 @@ fn unary_key_reuse_exact_pairs_keep_first_rows_and_observe_each_repeat() {
             // answer when the producer yields much smaller batches.
             let observation = Session::start();
             retained_case(&rows, 137, name, req, &expected, false);
-            assert_eq!(observation.finish().key_inline_cache_hits, 0);
+            let uncached = observation.finish();
+            assert_eq!(uncached.key_inline_cache_hits, 0);
+            assert_eq!(
+                (
+                    uncached.unary_history_entries,
+                    uncached.unary_history_updates
+                ),
+                history,
+                "{name}/{keep:?}",
+            );
         }
     }
 }

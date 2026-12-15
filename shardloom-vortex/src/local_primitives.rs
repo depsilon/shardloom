@@ -965,6 +965,8 @@ fn bind_vortex_scan_expr(
     file: &vortex::file::VortexFile,
     expr: &vortex::expr::Expression,
 ) -> Result<vortex::expr::BoundExpression> {
+    #[cfg(all(test, debug_assertions, unix))]
+    native_relational_observation::record(|counts| counts.file_expression_bindings += 1);
     expr.bind(file.dtype())
         .and_then(|expr| expr.optimize_recursive())
         .map_err(vortex_error)

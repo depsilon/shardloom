@@ -511,6 +511,14 @@ late errors, memory grants, cancellation and honest declines at every step.
       Check repeated inputs, independent handles, logical ties, field
       alignment, credit, final generation validation and native readback
       (CG-1, CG-2, CG-3 payload checks, CG-5, CG-20, CG-21).
+    - [x] Bound [duplicate selection and scan ownership](source-aware-execution-review-2026-12-13.md#keeping-only-the-state-the-duplicate-policy-needs)
+      by the policy and consumer. Check ordered late winners, exact masks,
+      counts, charged state, cancellation and metadata-only file operations
+      (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Keep a [bounded ordering prefix after file projections](source-aware-execution-review-2026-12-13.md#keeping-a-bounded-prefix-after-computing-file-values)
+      with the existing expression order. Verify late failures, hidden keys,
+      reusable position storage, exact offsets and cancellation across the
+      native operator and public consumers (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

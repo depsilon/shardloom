@@ -321,15 +321,21 @@ fn streaming_unary_membership_spills_at_the_original_grant() {
 #[test]
 fn streaming_future_duplicate_masks_charge_population_identities_separately_from_keys() {
     const COUNT: usize = 262_145;
+    // One word per accepted row. The old (ordinal, group) pairs needed
+    // 8 MiB for the replacement alone on a 64-bit host.
+    const REPLACEMENT: u64 = (524_288 * std::mem::size_of::<usize>()) as u64;
     const SMALL: u64 = 8 << 20;
     for keep in [Keep::First, Keep::Last, Keep::AllDuplicates] {
         let mut req = request(Kind::DuplicateMaskRows, &["n"]);
         req.duplicate_keep = keep;
-        for grant in [SMALL, 32 << 20] {
+        for grant in [REPLACEMENT, SMALL, 32 << 20] {
             if keep == Keep::First && grant != SMALL {
                 continue;
             }
             for spill in [false, true] {
+                if grant == REPLACEMENT && spill {
+                    continue;
+                }
                 let (_fixture, directory) = workspace();
                 let mut prepared = prepare_unary(&unary(scan(), req.clone()), grant).unwrap();
                 if spill {
@@ -353,14 +359,16 @@ fn streaming_future_duplicate_masks_charge_population_identities_separately_from
                         }
                         Ok(())
                     });
-                if grant == SMALL && keep != Keep::First && !spill {
+                if grant == REPLACEMENT {
                     let error = result
                         .err()
-                        .expect("future mask population capacity exceeds small grant");
+                        .expect("the live buffer and its replacement must overlap");
                     // Three narrow keys are fixed after row three. The denied request is the
-                    // 524,288-entry replacement for the (ordinal,key-index) identity vector.
+                    // 524,288-entry replacement for the group index vector.
                     assert!(
-                        error.to_string().contains("requested=8388608"),
+                        error
+                            .to_string()
+                            .contains(&format!("requested={REPLACEMENT}")),
                         "{keep:?}: {error}"
                     );
                     assert!(!input.ended && input.position == COUNT);

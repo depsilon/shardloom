@@ -609,6 +609,20 @@ mod tests {
                     .unwrap();
                 let counts = keys.finish();
                 let jobs = work.finish();
+                let expected_history = match req.duplicate_keep {
+                    VortexDuplicateKeepPolicy::First => (0, 0),
+                    VortexDuplicateKeepPolicy::Last => (5, 16_380),
+                    // Four groups repeat. Seeing the second occurrence is
+                    // enough to exclude each of them permanently.
+                    VortexDuplicateKeepPolicy::AllDuplicates => (5, 4),
+                };
+                assert_eq!(
+                    (counts.unary_history_entries, counts.unary_history_updates),
+                    expected_history,
+                    "{lanes} lanes, {:?}/{:?}",
+                    req.kind,
+                    req.duplicate_keep,
+                );
                 if lanes == 1 || shardloom_exec::compute_pool::bounded_cpu_parallelism(lanes) < 2 {
                     assert!(jobs.is_empty());
                 } else {

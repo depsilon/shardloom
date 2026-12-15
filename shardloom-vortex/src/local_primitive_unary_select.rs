@@ -4,9 +4,8 @@ use super::{
     BATCH_ROWS, BoundUnary, NativeBatch, NativeExecutionContext, ReservedVec, Result, UnaryOutput,
     Value, VortexDuplicateKeepPolicy as Keep, VortexQueryPrimitiveKind as Kind, failed,
     memory::KeyIndex,
-    values::{ExactKey, KeyBuffer, OwnedRow, UnaryInput},
+    values::{KeyBuffer, OwnedRow, UnaryInput},
 };
-use shardloom_exec::live_memory::{LiveMemoryPool, MemoryLease};
 
 /// A pending entry identifies one touched key in the current batch.
 /// The link uses the space otherwise needed for its retained payload.
@@ -22,66 +21,6 @@ impl Payload {
             Self::Owned(value) => Some(value),
             Self::Empty | Self::Pending(_) => None,
         }
-    }
-}
-
-struct Entry {
-    last: usize,
-    count: usize,
-    row: Payload,
-    _key: MemoryLease,
-}
-
-struct Keys {
-    // Drop key strings before their payload credits in the entries.
-    index: KeyIndex,
-    entries: ReservedVec<Entry>,
-}
-
-impl Keys {
-    fn new(memory: &LiveMemoryPool) -> Result<Self> {
-        Ok(Self {
-            index: KeyIndex::new(memory)?,
-            entries: ReservedVec::new(memory)?,
-        })
-    }
-
-    fn repeat(&mut self, index: usize, ordinal: usize) -> Result<(usize, bool)> {
-        let entry = self
-            .entries
-            .values
-            .get_mut(index)
-            .ok_or_else(|| failed("unary key identity exceeds its group domain"))?;
-        entry.last = ordinal;
-        entry.count = entry
-            .count
-            .checked_add(1)
-            .ok_or_else(|| failed("key count overflow"))?;
-        Ok((index, false))
-    }
-
-    fn observe(
-        &mut self,
-        key: ExactKey<'_>,
-        ordinal: usize,
-        memory: &LiveMemoryPool,
-    ) -> Result<(usize, bool)> {
-        if let Some(&index) = self.index.values.get(key.value()) {
-            return self.repeat(index, ordinal);
-        }
-        let key = key.into_owned(memory)?;
-        self.index.reserve_one()?;
-        self.entries.reserve_one()?;
-        let index = self.entries.values.len();
-        let (key, lease) = key.into_parts();
-        self.index.values.insert(key, index);
-        self.entries.values.push(Entry {
-            last: ordinal,
-            count: 1,
-            row: Payload::Empty,
-            _key: lease,
-        });
-        Ok((index, true))
     }
 }
 
@@ -102,17 +41,14 @@ impl State {
             Self::Select(state) => super::report::StateUsage {
                 items: state
                     .keys
-                    .entries
-                    .values
                     .len()
                     .saturating_add(state.identities.values.len()),
                 all_input_retained: state.ordinal > 0
                     && state
-                        .keys
-                        .entries
+                        .payloads
                         .values
                         .iter()
-                        .filter(|entry| entry.row.retained().is_some())
+                        .filter(|row| row.retained().is_some())
                         .count()
                         == state.ordinal,
             },
@@ -159,7 +95,9 @@ impl State {
             return super::pivot::Pivot::new(plan, context).map(Self::Pivot);
         }
         Ok(Self::Select(Selector {
-            keys: Keys::new(context.memory())?,
+            keys: KeyIndex::new(context.memory())?,
+            history: ReservedVec::new(context.memory())?,
+            payloads: ReservedVec::new(context.memory())?,
             ordinal: 0,
             visited: 0,
             source_rows: rows
@@ -293,14 +231,102 @@ struct SelectionBuffers<'a> {
 }
 
 pub(super) struct Selector {
-    keys: Keys,
+    keys: KeyIndex,
+    // Only future-dependent policies need ordinals. Masks and discard
+    // consumers never allocate retained row slots.
+    history: ReservedVec<Option<usize>>,
+    payloads: ReservedVec<Payload>,
     ordinal: usize,
     visited: usize,
     source_rows: Option<usize>,
-    identities: ReservedVec<(usize, usize)>,
+    identities: ReservedVec<usize>,
+}
+
+/// Last has one live ordinal for every group. Singleton survivors are
+/// already in source order. A report needs only the pre-limit count.
+fn survivor_positions(
+    history: &[Option<usize>],
+    groups: usize,
+    keep: Keep,
+    requested: usize,
+    context: &NativeExecutionContext<'_>,
+) -> Result<(ReservedVec<usize>, usize)> {
+    use crate::local_primitives::native_order;
+    let mut retained = ReservedVec::new(context.memory())?;
+    let mut count = 0;
+    if keep == Keep::Last {
+        count = groups;
+        if requested != 0 {
+            if history.len() != groups {
+                return Err(failed("incomplete last-occurrence history"));
+            }
+            let bounded = native_order::bounded_prefix(requested, groups);
+            let slots = if bounded { requested } else { groups };
+            retained.reserve(slots)?;
+            retained.values.extend(0..slots);
+            if bounded {
+                native_order::select(
+                    &mut retained.values,
+                    slots..groups,
+                    context.cancellation(),
+                    native_order::Finish::Sort,
+                    |left, right| Ok(history[left].cmp(&history[right])),
+                )?;
+            } else {
+                retained
+                    .values
+                    .sort_unstable_by_key(|&index| history[index]);
+            }
+        }
+    } else {
+        for (index, survivor) in history.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if survivor.is_some() {
+                if count < requested {
+                    retained.push(index)?;
+                }
+                count += 1;
+            }
+        }
+    }
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|counts| {
+        counts.unary_retained_ordinals += retained.values.len() as u64;
+    });
+    retained.values.truncate(requested);
+    context.check_cancelled()?;
+    Ok((retained, count))
 }
 
 impl Selector {
+    // A survivor has one ordinal. AllDuplicates removes the survivor on
+    // the first repetition and never needs to count later occurrences.
+    fn update_history(&mut self, index: usize, first: bool, keep: Keep) -> Result<()> {
+        if first {
+            self.history.push(Some(self.ordinal))?;
+            #[cfg(all(test, debug_assertions))]
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.unary_history_entries += 1;
+            });
+        } else {
+            let survivor = self
+                .history
+                .values
+                .get_mut(index)
+                .ok_or_else(|| failed("unary key identity exceeds its group domain"))?;
+            if survivor.is_some() {
+                *survivor = (keep == Keep::Last).then_some(self.ordinal);
+                #[cfg(all(test, debug_assertions))]
+                crate::local_primitives::native_relational_observation::record(|counts| {
+                    counts.unary_history_updates += 1;
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn record_observed_row(
         &mut self,
         plan: &BoundUnary,
@@ -313,62 +339,57 @@ impl Selector {
         let kind = plan.request.kind;
         let keep = plan.request.duplicate_keep;
         let limit = plan.request.source_order_limit.unwrap_or(usize::MAX);
-        let mut complete = false;
-        match kind {
-            Kind::DistinctRows => {
-                if first {
-                    buffers.selected.push(row)?;
-                }
-                if buffers
+        if kind == Kind::DistinctRows || (kind == Kind::DropDuplicateRows && keep == Keep::First) {
+            // A future occurrence cannot change this row or its position.
+            if first
+                && buffers
                     .output_rows
                     .saturating_add(buffers.selected.values.len())
-                    >= limit
-                {
-                    complete = true;
-                }
+                    < limit
+            {
+                buffers.selected.push(row)?;
             }
-            Kind::DropDuplicateRows => match keep {
-                Keep::First => {
-                    if first
-                        && buffers
-                            .output_rows
-                            .saturating_add(buffers.selected.values.len())
-                            < limit
-                    {
-                        buffers.selected.push(row)?;
-                    }
-                    // Later rows cannot change the first selected occurrence.
-                    complete = buffers
-                        .output_rows
-                        .saturating_add(buffers.selected.values.len())
-                        >= limit;
+            return Ok(buffers
+                .output_rows
+                .saturating_add(buffers.selected.values.len())
+                >= limit);
+        }
+        if kind == Kind::DuplicateMaskRows && keep == Keep::First {
+            buffers.mask.push(!first)?;
+            return Ok(buffers
+                .output_rows
+                .saturating_add(buffers.mask.values.len())
+                >= limit);
+        }
+
+        // Reports still observe every key. A mask has one row per input,
+        // and Last returns one row per group. Only singleton counts can
+        // change when we see a key again.
+        if buffers.has_payload || (kind == Kind::DropDuplicateRows && keep == Keep::AllDuplicates) {
+            self.update_history(index, first, keep)?;
+        }
+        match kind {
+            Kind::DropDuplicateRows if buffers.has_payload => {
+                if first {
+                    self.payloads.push(Payload::Empty)?;
                 }
-                Keep::Last | Keep::AllDuplicates => {
-                    let payload = &mut self.keys.entries.values[index].row;
-                    if buffers.has_payload && !matches!(payload, Payload::Pending(_)) {
-                        *payload = if keep == Keep::AllDuplicates && !first {
-                            Payload::Empty
-                        } else if buffers.defer_payload {
+                let payload = &mut self.payloads.values[index];
+                if !matches!(payload, Payload::Pending(_)) {
+                    if keep == Keep::Last || first {
+                        *payload = if buffers.defer_payload {
                             Payload::Pending(buffers.pending.replace(index))
                         } else {
                             Payload::Owned(batch.row(&plan.output_indices, row, context)?)
                         };
+                    } else if matches!(payload, Payload::Owned(_)) {
+                        *payload = Payload::Empty;
                     }
                 }
-            },
-            Kind::DuplicateMaskRows if keep == Keep::First => {
-                buffers.mask.push(!first)?;
-                if buffers
-                    .output_rows
-                    .saturating_add(buffers.mask.values.len())
-                    >= limit
-                {
-                    complete = true;
-                }
             }
+            Kind::DropDuplicateRows => {}
             Kind::DuplicateMaskRows => {
-                if self.identities.values.len() < limit {
-                    self.identities.push((self.ordinal, index))?;
+                if buffers.has_payload && self.identities.values.len() < limit {
+                    self.identities.push(index)?;
                 }
             }
             _ => return Err(failed("row selector kind is not admitted")),
@@ -377,7 +398,7 @@ impl Selector {
             .ordinal
             .checked_add(1)
             .ok_or_else(|| failed("row ordinal overflow"))?;
-        Ok(complete)
+        Ok(false)
     }
 
     fn consume(
@@ -435,10 +456,13 @@ impl Selector {
                 let observed = if let Some(hit) = probe
                     && let Some(index) = hit.group()
                 {
-                    self.keys.repeat(index, self.ordinal)?
+                    if index >= self.keys.len() {
+                        return Err(failed("unary key identity exceeds its group domain"));
+                    }
+                    (index, false)
                 } else {
                     let key = batch.key(plan.key_indices(), row, &mut key_buffer)?;
-                    let exact = self.keys.observe(key, self.ordinal, context.memory())?;
+                    let exact = self.keys.observe(key, context.memory())?;
                     if let (Some(cache), Some(probe)) = (&mut cache, probe) {
                         cache.insert(probe, exact.0);
                     }
@@ -451,23 +475,22 @@ impl Selector {
             Ok(false)
         })?;
         // Drain before releasing the source. A repeated key updates only
-        // its last ordinal and count and cannot add another link.
+        // the survivor and cannot add another link.
         while let Some(index) = buffers.pending {
             context.check_cancelled()?;
-            let entry = &mut self.keys.entries.values[index];
-            let Payload::Pending(next) = entry.row else {
+            let payload = &mut self.payloads.values[index];
+            let Payload::Pending(next) = *payload else {
                 return Err(failed("pending unary payload lost its source position"));
             };
             buffers.pending = next;
-            entry.row = if plan.request.duplicate_keep == Keep::AllDuplicates && entry.count > 1 {
-                Payload::Empty
-            } else {
-                let row = entry
-                    .last
+            *payload = if let Some(ordinal) = self.history.values[index] {
+                let row = ordinal
                     .checked_sub(start)
                     .filter(|&row| row < rows)
                     .ok_or_else(|| failed("pending unary payload exceeds its source batch"))?;
                 Payload::Owned(input.batch.row(&plan.output_indices, row, context)?)
+            } else {
+                Payload::Empty
             };
         }
         if kind == Kind::DuplicateMaskRows {
@@ -494,50 +517,48 @@ impl Selector {
     ) -> Result<usize> {
         let keep = plan.request.duplicate_keep;
         let limit = plan.request.source_order_limit.unwrap_or(usize::MAX);
+        let groups = self.keys.len();
+        drop(self.keys);
         match plan.request.kind {
-            Kind::DistinctRows => Ok(self.keys.entries.values.len()),
+            Kind::DistinctRows => Ok(groups),
             Kind::TailRows => self
                 .source_rows
                 .ok_or_else(|| failed("file tail source count is absent")),
             Kind::DuplicateMaskRows => {
-                for batch in self.identities.values.chunks(BATCH_ROWS) {
+                if keep != Keep::First && output.payload.is_none() {
+                    output.account_rows(self.ordinal.min(limit))?;
+                }
+                // Identities are a contiguous prefix of accepted rows.
+                for (chunk, batch) in self.identities.values.chunks(BATCH_ROWS).enumerate() {
                     context.check_cancelled()?;
                     output.emit(batch.len(), |row, _| {
-                        let (ordinal, index) = batch[row];
-                        let entry = &self.keys.entries.values[index];
+                        let survivor = self.history.values[batch[row]];
                         Ok(Value::Bool(if keep == Keep::Last {
-                            entry.last != ordinal
+                            survivor != Some(chunk * BATCH_ROWS + row)
                         } else {
-                            entry.count > 1
+                            survivor.is_none()
                         }))
                     })?;
                 }
                 Ok(self.visited)
             }
-            Kind::DropDuplicateRows if keep == Keep::First => Ok(self.keys.entries.values.len()),
+            Kind::DropDuplicateRows if keep == Keep::First => Ok(groups),
             Kind::DropDuplicateRows => {
-                let mut retained = ReservedVec::new(context.memory())?;
-                for (index, entry) in self.keys.entries.values.iter().enumerate() {
-                    if keep != Keep::AllDuplicates || entry.count == 1 {
-                        retained.push(index)?;
-                    }
+                let requested = if output.payload.is_some() { limit } else { 0 };
+                let (retained, pre_limit) =
+                    survivor_positions(&self.history.values, groups, keep, requested, context)?;
+                drop(self.history);
+                if output.payload.is_none() {
+                    output.account_rows(pre_limit.min(limit))?;
                 }
-                // Surviving singletons are already in first-occurrence order.
-                if keep == Keep::Last {
-                    retained
-                        .values
-                        .sort_unstable_by_key(|&index| self.keys.entries.values[index].last);
-                }
-                let pre_limit = retained.values.len();
-                for batch in retained.values[..pre_limit.min(limit)].chunks(BATCH_ROWS) {
+                for batch in retained.values.chunks(BATCH_ROWS) {
                     context.check_cancelled()?;
                     output.emit_retained(
                         &plan.fields,
                         batch.len(),
                         context,
                         |row| {
-                            self.keys.entries.values[batch[row]]
-                                .row
+                            self.payloads.values[batch[row]]
                                 .retained()
                                 .ok_or_else(|| failed("selected retained row is absent"))
                         },

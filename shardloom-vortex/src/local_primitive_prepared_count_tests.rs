@@ -381,7 +381,18 @@ fn prepared_count_reexecutes_complete_predicate_with_one_open_and_real_certifica
         assert_eq!(session.snapshot().prepared_source_opens, 1);
         assert_eq!(session.snapshot().completed_executions, 0);
         for execution in 1..=4 {
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
             let result = prepared.execute().unwrap();
+            #[cfg(debug_assertions)]
+            {
+                let work = observed.finish();
+                assert_eq!(
+                    work.file_view_checkouts,
+                    u64::from(threshold != 99),
+                    "{threshold}"
+                );
+            }
             // Checked fixture values are exactly 1..=5, independent of native filtering.
             let expected = (1..=5_u64).filter(|&value| value > threshold).count() as u64;
             assert_eq!(result.count, expected);

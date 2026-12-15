@@ -79,16 +79,20 @@ pub(super) fn read_prepared_controlled(
     configure: impl FnOnce(&vortex::array::dtype::DType) -> Result<LocalVortexScanPlan>,
 ) -> Result<(LocalVortexScan, usize)> {
     cancellation.check()?;
-    source.with_native_execution_controlled(cancellation, |_, context| {
-        read_prepared_in_context(
-            source_uri,
-            source,
-            primitive_kind,
-            policy,
-            context,
-            configure,
-        )
-    })
+    source.retained_session().with_sources_execution(
+        std::slice::from_ref(source),
+        cancellation,
+        |context| {
+            read_prepared_in_context(
+                source_uri,
+                source,
+                primitive_kind,
+                policy,
+                context,
+                configure,
+            )
+        },
+    )
 }
 
 /// Reuse the complete operation's grant for the same scan, pruning and evidence.
@@ -122,48 +126,54 @@ pub(super) fn read_prepared_in_context(
     let plan = configure(source.dtype())?;
     let preparation_micros = preparation_started.elapsed().as_micros();
     cancellation.check()?;
-    source.with_admitted_native_execution(context, |file, context| {
-        let route = match primitive_kind {
-            VortexQueryPrimitiveKind::CountWhere => {
-                shardloom_core::native_file_scan::NativeFileScanRoute::CountWhere
-            }
-            _ => shardloom_core::native_file_scan::NativeFileScanRoute::Projection,
-        };
-        let observation =
-            super::native_file_scan_evidence::Observation::plan(source, &plan, route, context)?;
-        let started = Instant::now();
-        let metadata_pruned = consult_metadata_pruning(file, &plan, cancellation)?;
-        let preparation_micros = preparation_micros.saturating_add(started.elapsed().as_micros());
-        // This scan owns no other compute pool. Restore drivers only when
-        // metadata cannot answer it, within the same source and call grant.
-        let result = source.retained_session().with_owned_execution_drivers(
-            context,
-            metadata_pruned != Some(true),
-            || {
-                execute_after_pruning(
-                    source_uri,
-                    primitive_kind,
-                    policy,
-                    file,
-                    context.runtime(),
-                    context.native_session(),
-                    plan,
-                    preparation_micros,
-                    cancellation,
-                    metadata_pruned,
-                )
-            },
-        )?;
-        observation.complete(
-            source,
-            context,
-            result.0.pre_limit_result_row_count as u64,
-            u64::from(metadata_pruned != Some(true)),
-            u64::from(metadata_pruned.is_some()),
-            u64::from(metadata_pruned == Some(true)),
-        )?;
-        Ok(result)
-    })
+    let route = match primitive_kind {
+        VortexQueryPrimitiveKind::CountWhere => {
+            shardloom_core::native_file_scan::NativeFileScanRoute::CountWhere
+        }
+        _ => shardloom_core::native_file_scan::NativeFileScanRoute::Projection,
+    };
+    let observation =
+        super::native_file_scan_evidence::Observation::plan(source, &plan, route, context)?;
+    let started = Instant::now();
+    let metadata_pruned = consult_metadata_pruning(source.file(), &plan, cancellation)?;
+    let preparation_micros = preparation_micros.saturating_add(started.elapsed().as_micros());
+    // This scan owns no other compute pool. Restore drivers only when
+    // metadata cannot answer it, within the same source and call grant.
+    let session = source.retained_session();
+    let execute = |file: &vortex::file::VortexFile| {
+        session.with_owned_execution_drivers(context, metadata_pruned != Some(true), || {
+            execute_after_pruning(
+                source_uri,
+                primitive_kind,
+                policy,
+                file,
+                context.runtime(),
+                context.native_session(),
+                plan,
+                preparation_micros,
+                cancellation,
+                metadata_pruned,
+            )
+        })
+    };
+    let result = if metadata_pruned == Some(true) {
+        // A footer exclusion still belongs to this generation. No
+        // operation reader or layout slot is needed for the empty result.
+        session.with_admitted_sources_execution(std::slice::from_ref(source), context, |_| {
+            execute(source.file())
+        })?
+    } else {
+        source.with_admitted_native_execution(context, |file, _| execute(file))?
+    };
+    observation.complete(
+        source,
+        context,
+        result.0.pre_limit_result_row_count as u64,
+        u64::from(metadata_pruned != Some(true)),
+        u64::from(metadata_pruned.is_some()),
+        u64::from(metadata_pruned == Some(true)),
+    )?;
+    Ok(result)
 }
 
 #[allow(clippy::too_many_arguments)]

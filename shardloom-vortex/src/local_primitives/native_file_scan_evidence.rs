@@ -1,6 +1,6 @@
 //! Join executed native scan contracts to the current operation's reader owner.
 
-use super::{LocalVortexScanPlan, bind_vortex_scan_expr, vortex_error};
+use super::{LocalVortexScanPlan, scan_plan::BoundScanExpressions, vortex_error};
 use crate::resident_session::{NativeExecutionContext, PreparedVortexSource};
 use shardloom_core::{
     Result,
@@ -66,16 +66,7 @@ impl Observation {
         for expression in [&plan.projection, &plan.filter].into_iter().flatten() {
             reserve_expression(expression, &mut metadata, context)?;
         }
-        let projection = plan
-            .projection
-            .as_ref()
-            .map(|expr| bind_vortex_scan_expr(file, expr))
-            .transpose()?;
-        let filter = plan
-            .filter
-            .as_ref()
-            .map(|expr| bind_vortex_scan_expr(file, expr))
-            .transpose()?;
+        let BoundScanExpressions { projection, filter } = BoundScanExpressions::bind(file, plan)?;
         let mut result = Self::from_bound(
             file.dtype(),
             file.row_count(),
