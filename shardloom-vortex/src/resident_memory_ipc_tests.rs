@@ -226,7 +226,7 @@ fn ipc_truncations_unknown_registry_and_denial_leave_no_receiving_credit() {
 }
 
 fn fixture_root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/independent-vortex-0.85")
+    crate::test_vortex_fixture("independent-vortex-0.85")
 }
 
 fn expected_field(cohort: &str, name: &str, row: usize) -> Scalar {

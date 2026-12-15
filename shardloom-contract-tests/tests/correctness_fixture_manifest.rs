@@ -1,4 +1,4 @@
-use std::path::Path;
+use shardloom_contract_tests::workspace_root;
 
 use shardloom_core::{
     BaselineEngine, CorrectnessFixture, CorrectnessValidationPlan, EdgeCase, ExpectedOutcome,
@@ -22,10 +22,7 @@ fn foundation_plan_declares_checked_in_vortex_golden_fixture() {
         fixture.source_ref.as_deref(),
         Some("shardloom-vortex/tests/fixtures/metadata_footer_u64_20000.vortex")
     );
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root");
-    let fixture_path = workspace_root.join(fixture.source_ref.as_ref().expect("source ref"));
+    let fixture_path = workspace_root().join(fixture.source_ref.as_ref().expect("source ref"));
     assert!(fixture_path.is_file(), "{fixture_path:?}");
     assert_eq!(
         fixture.expected,
@@ -48,10 +45,7 @@ fn foundation_plan_declares_local_encoded_count_reference_output() {
         fixture.source_ref.as_deref(),
         Some("shardloom-vortex/tests/fixtures/metadata_footer_u64_20000.vortex")
     );
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root");
-    let fixture_path = workspace_root.join(fixture.source_ref.as_ref().expect("source ref"));
+    let fixture_path = workspace_root().join(fixture.source_ref.as_ref().expect("source ref"));
     assert!(fixture_path.is_file(), "{fixture_path:?}");
     assert_eq!(
         fixture.expected,
@@ -111,10 +105,7 @@ fn foundation_plan_declares_broader_local_primitive_reference_outputs() {
             fixture.source_ref.as_deref(),
             Some("shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
         );
-        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root");
-        let fixture_path = workspace_root.join(fixture.source_ref.as_ref().expect("source ref"));
+        let fixture_path = workspace_root().join(fixture.source_ref.as_ref().expect("source ref"));
         assert!(fixture_path.is_file(), "{fixture_path:?}");
         assert_eq!(fixture.expected, expected);
         assert!(fixture.expected.requires_execution());
@@ -270,10 +261,7 @@ fn foundation_plan_declares_edge_case_reference_outputs() {
             fixture.source_ref.as_deref(),
             Some("docs/fixtures/correctness/source-backed-edge-fixtures.json")
         );
-        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root");
-        let fixture_path = workspace_root.join(fixture.source_ref.as_ref().expect("source ref"));
+        let fixture_path = workspace_root().join(fixture.source_ref.as_ref().expect("source ref"));
         assert!(fixture_path.is_file(), "{fixture_path:?}");
         assert_eq!(fixture.expected, expected);
         assert!(fixture.expected.requires_execution());

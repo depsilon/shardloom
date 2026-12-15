@@ -4953,7 +4953,7 @@ mod tests {
 
     #[test]
     fn checked_in_openapi_contract_matches_report() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = std::env::current_dir().expect("Cargo package directory");
         let contract_path = manifest_dir.join("..").join(OPENAPI_CONTRACT_PATH);
         let contract = fs::read_to_string(&contract_path)
             .unwrap_or_else(|err| panic!("failed to read {contract_path:?}: {err}"));

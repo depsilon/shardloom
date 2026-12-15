@@ -1833,6 +1833,23 @@ The vector payload and math checks do not certify an index service.
   CLI suite and the reduced writer checks left their private roots empty.
   [Local storage policy](local-development-storage.md) covers stale test
   executables independently of fixture cleanup.
+- The CLI and native primitive reader share one
+  [fixture resolver](../../shardloom-vortex/src/local_primitive_fixtures.rs).
+  A missing relative input used to resolve against the checkout where
+  the binary was built. A local copy with the same suffix could then
+  inherit the original fixture's correctness evidence. The
+  [process test](../../shardloom-cli/tests/typed_envelope_contract_snapshots.rs)
+  now checks a missing input and a real copy from a separate directory.
+  Only the copy executes. It carries native I/O evidence and no fixture
+  certificate. A declared fixture in the active checkout retains its
+  checked expectation.
+- Cargo and the [native test runner](../../scripts/ci_native_tests.py)
+  run tests from the consuming package directory. Rust fixtures, the
+  OpenAPI contract and workspace metadata use that directory. The build
+  path remains diagnostic in the [artifact record](../../scripts/ci_build_artifact.py).
+  The revision, lockfile digest, platform, target architecture, toolchain,
+  compiler settings, executable bytes and complete inventory still have
+  to match.
 - The [cyclic existence observation](../../scripts/native_cyclic_existence_probe.py),
   [computed file readback](../../scripts/run_native_result_stream_uat.py) and
   [finite input pressure check](../../scripts/run_native_streaming_input_pressure.py)

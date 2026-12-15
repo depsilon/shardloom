@@ -2,6 +2,8 @@
 
 #![cfg(feature = "vortex-local-primitives")]
 
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
 #[path = "support/test_dir.rs"]
 mod test_dir;
 use shardloom_core::{DatasetUri, ExecutionResourceOrigin, ExecutionResources};
@@ -17,8 +19,7 @@ use std::{path::PathBuf, process::Command};
 use test_dir::TestDir;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
+    crate::fixture_path::vortex("local_primitive_struct_five.vortex")
 }
 
 fn resources(bytes: u64) -> ExecutionResources {

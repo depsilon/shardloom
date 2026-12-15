@@ -35,8 +35,7 @@ impl Fixture {
     }
 
     fn original() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex")
+        crate::test_vortex_fixture("local_primitive_struct_five.vortex")
     }
 
     fn path(&self) -> PathBuf {

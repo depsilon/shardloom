@@ -1901,10 +1901,7 @@ mod tests {
         use vortex::io::session::RuntimeSessionExt as _;
         use vortex::session::VortexSession;
 
-        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("metadata_footer_u64_20000.vortex");
+        let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
         let target_uri = DatasetUri::new(fixture_path.to_string_lossy().to_string()).expect("uri");
         let fixture =
             crate::VortexEncodedReadFixtureRef::new(fixture_path.to_string_lossy().to_string())

@@ -1,5 +1,7 @@
 #![cfg(all(feature = "vortex-local-primitives", unix))]
 
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
 #[path = "support/test_dir.rs"]
 mod test_dir;
 use test_dir::TestDir;
@@ -142,8 +144,7 @@ impl Drop for Worker {
 }
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../shardloom-vortex/tests/fixtures/local_primitive_struct_five.vortex")
+    crate::fixture_path::vortex("local_primitive_struct_five.vortex")
 }
 
 fn field<'a>(result: &'a Value, name: &str) -> &'a str {

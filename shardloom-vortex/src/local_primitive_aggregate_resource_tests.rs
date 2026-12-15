@@ -4,8 +4,7 @@ use super::*;
 use crate::VortexAggregateOrderExpr;
 
 fn fixture() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex")
+    crate::test_vortex_fixture("local_primitive_struct_five.vortex")
 }
 
 fn request(aggregate: VortexSimpleAggregateRequest) -> VortexQueryPrimitiveRequest {
@@ -332,8 +331,7 @@ fn partitioned_aggregate_rechecks_new_schemas_before_pruning_or_metadata_complet
 #[test]
 fn ordinary_aggregate_restored_driver_count_matches_typed_and_json_evidence() {
     // Non-struct primitive roots decline parallel workers and restore provider lanes.
-    let primitive_fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/metadata_footer_u64_20000.vortex");
+    let primitive_fixture = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
     let request = VortexQueryPrimitiveRequest::simple_aggregate(
         DatasetUri::new(primitive_fixture.display().to_string()).unwrap(),
         VortexSimpleAggregateRequest::grouped(

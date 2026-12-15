@@ -15,6 +15,16 @@
 // for all other lints, and do not add broader lint exceptions.
 #![allow(clippy::similar_names)]
 
+/// Cargo and the native test runner set the active package directory.
+/// The compiled test binary can be reused across worktrees.
+#[cfg(test)]
+fn test_vortex_fixture(name: &str) -> std::path::PathBuf {
+    std::env::current_dir()
+        .expect("Cargo package directory")
+        .join("tests/fixtures")
+        .join(name)
+}
+
 /// Current optional upstream `vortex` provider version recorded in `ShardLoom`
 /// native-provider evidence. This is the Vortex crate line, not the
 /// `shardloom-vortex` crate version.

@@ -158,6 +158,23 @@ class ProcessAndEvidenceTests(unittest.TestCase):
         with patch.object(native, "verify_plan", return_value=(self.manifest, self.suite)):
             return native.aggregate(self.bundle, self.results, root=self.root)
 
+    def test_discovery_and_execution_use_the_consuming_package(self) -> None:
+        package = self.root / "shardloom-vortex"
+        (package / "test-input").write_text("consumer")
+        body = (
+            "import os, pathlib, sys\n"
+            "cwd = pathlib.Path.cwd()\n"
+            "assert cwd == pathlib.Path(os.environ['CARGO_MANIFEST_DIR']).resolve()\n"
+            "assert cwd / 'Cargo.toml' == pathlib.Path(os.environ['CARGO_MANIFEST_PATH']).resolve()\n"
+            "assert pathlib.Path('test-input').read_text() == 'consumer'\n"
+            f"print('one: test' if '--list' in sys.argv else {self.log!r})\n"
+        )
+        with patch.dict(os.environ, CARGO_MANIFEST_DIR="builder", CARGO_MANIFEST_PATH="stale"):
+            self.executable(body)
+            self.assertEqual(native.discover(self.binary, root=self.root), ["one"])
+            self.run_case(body)
+        self.assertEqual(self.check_aggregate()["passed"], 1)
+
     def test_runs_real_child_process_and_rechecks_log_before_coverage_credit(self) -> None:
         receipt = self.run_case(f"print({self.log!r})\n")
         self.assertTrue(receipt["children_drained"])

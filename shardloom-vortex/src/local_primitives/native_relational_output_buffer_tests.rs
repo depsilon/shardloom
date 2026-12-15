@@ -372,8 +372,7 @@ fn assert_mid_flush_decline_forwards_remaining_rows() {
 fn assert_compaction_reclaims_optional_memory() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let fixture = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     let prepared = session.prepare_file(&fixture).unwrap();
     let projection = prepared.prepare_projection(&["value"], 5, 65_536).unwrap();
     drop(projection.execute().unwrap());

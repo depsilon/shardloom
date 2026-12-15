@@ -5,7 +5,7 @@ use crate::{
 };
 use shardloom_core::{ColumnRef, ComparisonOp, DatasetUri, PredicateExpr, StatValue};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -26,8 +26,7 @@ impl Fixture {
     }
 
     fn original() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex")
+        crate::test_vortex_fixture("local_primitive_struct_five.vortex")
     }
 
     fn path(&self) -> PathBuf {
@@ -599,8 +598,7 @@ fn supplied_narrower_session_remains_the_aggregate_cpu_ceiling() {
 
 #[test]
 fn unsupported_two_key_worker_shape_restores_provider_lanes_on_the_same_source() {
-    let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/metadata_footer_u64_20000.vortex");
+    let fixture_path = crate::test_vortex_fixture("metadata_footer_u64_20000.vortex");
     let request = VortexQueryPrimitiveRequest::simple_aggregate(
         DatasetUri::new(fixture_path.display().to_string()).unwrap(),
         VortexSimpleAggregateRequest::grouped(

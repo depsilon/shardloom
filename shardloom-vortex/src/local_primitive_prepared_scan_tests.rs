@@ -20,8 +20,7 @@ impl Fixture {
             NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&directory).unwrap();
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let source = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
         std::fs::copy(source, directory.join("source.vortex")).unwrap();
         Self(directory)
     }

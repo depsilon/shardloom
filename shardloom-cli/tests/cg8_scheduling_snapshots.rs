@@ -1,4 +1,7 @@
-use std::{path::PathBuf, process::Command};
+#[path = "support/fixture_path.rs"]
+mod fixture_path;
+
+use std::process::Command;
 
 fn run_command(args: &[String]) -> (bool, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_shardloom"))
@@ -16,12 +19,7 @@ fn field(key: &str, value: &str) -> String {
 }
 
 fn fixture_path() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("shardloom-vortex")
-        .join("tests")
-        .join("fixtures")
-        .join("metadata_footer_u64_20000.vortex")
+    crate::fixture_path::vortex("metadata_footer_u64_20000.vortex")
         .display()
         .to_string()
 }

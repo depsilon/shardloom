@@ -2,7 +2,7 @@ use super::*;
 use shardloom_core::{ColumnRef, ComparisonOp, DatasetUri, PredicateExpr, StatValue};
 use shardloom_exec::compute_pool::CancellationToken;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -20,8 +20,7 @@ impl Fixture {
         Self(path)
     }
     fn original() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/local_primitive_struct_five.vortex")
+        crate::test_vortex_fixture("local_primitive_struct_five.vortex")
     }
     fn path(&self) -> PathBuf {
         self.0.join("source.vortex")

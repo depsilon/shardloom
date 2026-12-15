@@ -95,20 +95,20 @@ def verify_bundle(directory: Path, product: str, *, root: Path = ROOT,
             or manifest.get("requested_features") != PRODUCTS[product][3]
             or manifest.get("abi") != ("cp310-abi3" if "extension" in product else None)):
         raise ValueError("CI artifact product/configuration mismatch")
+    if product == "native-tests" and not require_toolchain:
+        raise ValueError("native test binaries require the matching toolchain")
     current = identity(root) if require_toolchain else {
         "revision": command_output(["git", "rev-parse", "HEAD"], root),
         "cargo_lock_sha256": sha(root / "Cargo.lock"),
         "os": platform.system(), "architecture": platform.machine(),
     }
-    # Test fixtures include compile-time CARGO_MANIFEST_DIR references. Require
-    # the same checkout location on build and execution runners, not path repair.
+    # The build path is provenance. Native tests open fixtures from the
+    # consuming package directory after verifying the build's identity.
     keys = ["revision", "cargo_lock_sha256", "os", "architecture"]
     if require_toolchain:
         keys += ["rustc", "cargo"]
-    if product == "native-tests":
-        keys += ["workspace_root"]
     if any(manifest["identity"].get(key) != current.get(key) for key in keys):
-        raise ValueError("CI artifact revision, platform, toolchain or workspace mismatch")
+        raise ValueError("CI artifact revision, platform, lockfile or toolchain mismatch")
     verify_compiler_configuration(product, manifest["build"]["compiler_features"],
                                   manifest["build"]["compiler_profile"])
     expected = manifest.get("files", {})

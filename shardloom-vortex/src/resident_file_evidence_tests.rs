@@ -30,8 +30,7 @@ impl Fixture {
     fn native() -> Self {
         let fixture = Self::new();
         std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/local_primitive_struct_five.vortex"),
+            crate::test_vortex_fixture("local_primitive_struct_five.vortex"),
             &fixture.0,
         )
         .unwrap();

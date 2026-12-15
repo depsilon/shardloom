@@ -3,8 +3,7 @@
 use super::*;
 
 fn request(value: i64) -> VortexQueryPrimitiveRequest {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/local_primitive_struct_five.vortex");
+    let path = crate::test_vortex_fixture("local_primitive_struct_five.vortex");
     VortexQueryPrimitiveRequest::sort_rows(
         DatasetUri::new(path.display().to_string()).unwrap(),
         ProjectionRequest::columns(vec![ColumnRef::new("metric").unwrap()]),

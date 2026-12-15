@@ -49,10 +49,9 @@ fn source_segment_cache_empty_call_drop_revokes_pending_copy_admission() {
 
 fn source() -> Arc<SourceIdentity> {
     Arc::new(
-        SourceIdentity::capture(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/local_primitive_struct_five.vortex"),
-        )
+        SourceIdentity::capture(&crate::test_vortex_fixture(
+            "local_primitive_struct_five.vortex",
+        ))
         .unwrap(),
     )
 }
