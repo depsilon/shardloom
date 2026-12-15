@@ -277,7 +277,7 @@ fn prepared_projected_prefix_keeps_hidden_text_order_and_validates_late_arithmet
                         assert!(
                             proof.split_whitespace().any(|fact| fact
                                 == format!("streaming_ordering_prefix_rows_validated={ROWS}")),
-                            "{proof}"
+                            "missing the exact validated row count for the streaming prefix"
                         );
                         #[cfg(debug_assertions)]
                         {
