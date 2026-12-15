@@ -538,6 +538,16 @@ late errors, memory grants, cancellation and honest declines at every step.
       physical and mapped fields, layout ownership, selected rows, empty
       inputs and release of table controls under the same memory grant
       (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Keep [temporal ordering after a projection](source-aware-execution-review-2026-12-13.md#bounded-ordering-with-temporal-keys)
+      bounded across admitted domains. Check stored dictionary output,
+      hidden keys, offsets, ties, nulls, mixed domains, late value errors
+      and constrained memory (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Carry the [checked source positions](source-aware-execution-review-2026-12-13.md#keeping-selected-coordinates-through-the-output-copy)
+      through payload validation and copying. Reuse the original bounds
+      and identity check across join matches, expressions, window gathers
+      and selected Parquet keys. Cover raw positions, validity, late errors,
+      changed lengths and independent output ownership (CG-1, CG-2, CG-5,
+      CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

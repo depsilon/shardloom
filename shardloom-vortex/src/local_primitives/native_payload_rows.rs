@@ -4,6 +4,7 @@ use super::{
     ArrayRef, DType, HostAllocatorRef, NativeExecutionContext, NativeNumericOwner, PType,
     ReservedVec, Result, check, failed, vortex_error,
 };
+use crate::local_primitives::native_relational_batch::{IndexInput, TakeIndices};
 use vortex::array::{
     IntoArray as _, VortexSessionExecute as _,
     arrays::{Bool, Chunked, Primitive, chunked::ChunkedArrayExt},
@@ -39,11 +40,22 @@ pub(in crate::local_primitives) fn primitive_leaf(mut array: &ArrayRef) -> Optio
 /// Only a directly readable unsigned coordinate leaf can be dispatched to
 /// the typed gather. Keep deferred, encoded and signed inputs on their
 /// original evaluation boundary.
-pub(in crate::local_primitives) fn index_leaf(array: &ArrayRef) -> Option<&ArrayRef> {
+fn index_leaf(array: &ArrayRef) -> Option<&ArrayRef> {
     if matches!(array.dtype(), DType::Primitive(PType::U16 | PType::U64, _)) {
         primitive_leaf(array)
     } else {
         None
+    }
+}
+
+impl IndexInput<'_> {
+    /// A raw gather must have readable host storage before typed dispatch.
+    /// The checked generator has already bound its host primitive and mask.
+    pub(in crate::local_primitives) fn host_leaf(self) -> Option<Self> {
+        match self {
+            Self::Raw(Some(array)) => index_leaf(array).map(|leaf| Self::Raw(Some(leaf))),
+            _ => Some(self),
+        }
     }
 }
 
@@ -57,21 +69,23 @@ fn position(owner: &NativeNumericOwner, row: usize) -> u64 {
 
 /// Own any selection scratch for the duration of the visit. Check every
 /// coordinate before the first source value can be observed.
-pub(in crate::local_primitives) enum Positions {
+pub(in crate::local_primitives) enum Positions<'a> {
     All(usize),
     Native(NativeNumericOwner),
+    Borrowed(&'a NativeNumericOwner),
     Expanded(ReservedVec<Option<usize>>),
 }
 
-impl Positions {
+impl<'a> Positions<'a> {
     pub(in crate::local_primitives) fn gather(
-        indices: Option<&ArrayRef>,
+        indices: IndexInput<'a>,
         source_len: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         match indices {
-            None => Ok(Self::All(source_len)),
-            Some(array) => Self::host(
+            IndexInput::Checked(indices) => Self::checked(indices, source_len, true, context),
+            IndexInput::Raw(None) => Ok(Self::All(source_len)),
+            IndexInput::Raw(Some(array)) => Self::host(
                 array,
                 source_len,
                 true,
@@ -82,14 +96,18 @@ impl Positions {
     }
 
     pub(super) fn payload(
-        indices: Option<&ArrayRef>,
+        indices: impl Into<IndexInput<'a>>,
         source_len: usize,
         nullable: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         const BOUNDS: &str = "payload index exceeds native input";
-        let Some(indices) = indices else {
-            return Ok(Self::All(source_len));
+        let indices = match indices.into() {
+            IndexInput::Checked(indices) => {
+                return Self::checked(indices, source_len, nullable, context);
+            }
+            IndexInput::Raw(None) => return Ok(Self::All(source_len)),
+            IndexInput::Raw(Some(indices)) => indices,
         };
         if let Some(array) = index_leaf(indices) {
             return Self::host(array, source_len, nullable, BOUNDS, context);
@@ -117,6 +135,28 @@ impl Positions {
             });
         }
         Ok(Self::Expanded(rows))
+    }
+
+    fn checked(
+        indices: &'a TakeIndices,
+        source_len: usize,
+        nullable: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        context.check_cancelled()?;
+        let (owner, identity) = indices.checked(source_len)?;
+        if !owner.all_valid() {
+            check_null(nullable)?;
+        }
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.bound_index_rows_reused += owner.len() as u64;
+        });
+        Ok(if identity {
+            Self::All(source_len)
+        } else {
+            Self::Borrowed(owner)
+        })
     }
 
     fn host(
@@ -147,6 +187,10 @@ impl Positions {
                 identity = false;
             }
         }
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.raw_index_rows_validated += owner.len() as u64;
+        });
         Ok(if identity {
             Self::All(source_len)
         } else {
@@ -158,6 +202,7 @@ impl Positions {
         match self {
             Self::All(n) => Rows::All(*n),
             Self::Native(owner) => Rows::Native(owner),
+            Self::Borrowed(owner) => Rows::Native(owner),
             Self::Expanded(rows) => Rows::Indexed(&rows.values),
         }
     }

@@ -142,6 +142,19 @@ pub(crate) fn temporal_dtype(dtype: &DType) -> Option<TemporalDType> {
     TemporalDType::new(kind).ok()
 }
 
+/// After binding the extension, unit, timezone and exact physical type,
+/// every signed day, timestamp or duration fits its declared domain. A
+/// Date64 must still be day-aligned and a time must lie within one day.
+#[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
+pub(crate) fn accepts_all_storage_values(dtype: &DType) -> bool {
+    temporal_dtype(dtype).is_some_and(|typed| {
+        matches!(
+            typed.kind(),
+            TemporalKind::Date32 | TemporalKind::Timestamp { .. } | TemporalKind::Duration(_)
+        )
+    })
+}
+
 pub(crate) fn vortex_dtype(
     dtype: &TemporalDType,
     nullable: vortex::array::dtype::Nullability,
@@ -411,6 +424,47 @@ mod tests {
             Timestamp::new(TimeUnit::Microseconds, Nullability::NonNullable).erased(),
         );
         assert!(Scalar::try_new(required, None).is_err());
+    }
+
+    #[cfg(feature = "vortex-local-primitives")]
+    #[test]
+    fn only_admitted_temporal_domains_without_tick_constraints_are_infallible() {
+        for nullable in [Nullability::NonNullable, Nullability::Nullable] {
+            for (kind, allowed) in [
+                (TemporalKind::Date32, true),
+                (TemporalKind::Date64, false),
+                (TemporalKind::Time(TemporalUnit::Seconds), false),
+                (TemporalKind::Time(TemporalUnit::Nanoseconds), false),
+                (
+                    TemporalKind::Timestamp {
+                        unit: TemporalUnit::Microseconds,
+                        timezone: None,
+                    },
+                    true,
+                ),
+                (
+                    TemporalKind::Timestamp {
+                        unit: TemporalUnit::Nanoseconds,
+                        timezone: Some("America/Chicago".into()),
+                    },
+                    true,
+                ),
+                (TemporalKind::Duration(TemporalUnit::Milliseconds), true),
+            ] {
+                let logical = TemporalDType::new(kind).unwrap();
+                let dtype = vortex_dtype(&logical, nullable).unwrap();
+                assert_eq!(accepts_all_storage_values(&dtype), allowed);
+            }
+            assert!(!accepts_all_storage_values(&invalid_timestamp_for_test(
+                TimeUnit::Nanoseconds,
+                Some("Not/A/Timezone"),
+                nullable,
+            )));
+            assert!(!accepts_all_storage_values(&DType::Primitive(
+                PType::I64,
+                nullable
+            )));
+        }
     }
 
     #[test]

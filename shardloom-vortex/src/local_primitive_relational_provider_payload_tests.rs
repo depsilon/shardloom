@@ -511,6 +511,13 @@ fn prepared_order_after_computed_projection_uses_offset_and_checks_discarded_exp
                             "{key} {compiled} {counters:?}"
                         );
                         assert_eq!(counters.sort_output_rows_constructed, 36);
+                        assert_eq!(
+                            counters.sort_streaming_prefix_rows_validated, 1031,
+                            "{key} {compiled}"
+                        );
+                        if key == "instant" {
+                            assert!(counters.sort_numeric_prefix_comparisons > 0);
+                        }
                     }
                 }
                 assert_eq!(

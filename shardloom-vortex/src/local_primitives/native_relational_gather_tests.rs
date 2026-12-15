@@ -205,7 +205,17 @@ fn retained_coordinates_resolve_each_adjacent_batch_once_with_missing_rows() {
                 assert_eq!(counts.take_index_bytes, 2 * rows.len() as u64);
             }
             drop(pressure);
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            gather.validate_column("value", &dtype, context)?;
             let output = gather.column("value", &dtype, context)?;
+            #[cfg(debug_assertions)]
+            {
+                let work = work.finish();
+                assert_eq!(work.take_index_bytes, 0);
+                assert_eq!(work.raw_index_rows_validated, 0);
+                assert_eq!(work.bound_index_rows_reused, 2 * rows.len() as u64);
+            }
             let mut execution = context.native_session().create_execution_ctx();
             for (index, expected) in rows.into_iter().enumerate() {
                 let actual = output

@@ -1,10 +1,13 @@
-//! Borrow numeric keys and K row locations after complete ordinary validation.
+//! Borrow numeric and temporal keys and K row locations after complete ordinary validation.
 //! Payload ownership, gathering and the shared stable heap remain unchanged.
 
 use super::{NativeExecutionContext, Ordering, Result, Sort, failed};
 use crate::local_primitives::{
-    aggregate_dense_pages::allocate, native_capacity::bytes,
-    native_numeric_owner::BoundNumericColumn, native_order, native_relational_keys::KeyColumn,
+    aggregate_dense_pages::allocate,
+    native_capacity::bytes,
+    native_numeric_owner::{BoundNumericColumn, NativeNumericOwner},
+    native_order,
+    native_relational_keys::KeyColumn,
     native_relational_order,
 };
 #[derive(Clone, Copy)]
@@ -12,6 +15,19 @@ struct Row {
     ordinal: usize,
     key_base: usize,
     local: usize,
+}
+
+/// `Sort::build` has validated each key, including restricted clock times.
+/// Temporal values are comparable as signed ticks only inside one order
+/// domain. The admission loop checks that domain before borrowing storage.
+fn owner(key: &KeyColumn) -> Option<&NativeNumericOwner> {
+    match key {
+        KeyColumn::Numeric(column)
+        | KeyColumn::Date(column)
+        | KeyColumn::Timestamp(column)
+        | KeyColumn::Temporal { values: column, .. } => Some(column),
+        _ => None,
+    }
 }
 
 /// Return false before changing ordinals if this optional representation is not
@@ -34,10 +50,9 @@ pub(super) fn try_prefix(
     for (_, batch) in sort.table.batches() {
         context.check_cancelled()?;
         for index in 0..width {
-            match (first.key(index)?, batch.key(index)?) {
-                (KeyColumn::Numeric(left), KeyColumn::Numeric(right))
-                    if left.ptype() == right.ptype() => {}
-                _ => return Ok(false),
+            let key = batch.key(index)?;
+            if owner(key).is_none() || !key.same_flat_order_domain(first.key(index)?) {
+                return Ok(false);
             }
         }
     }
@@ -64,10 +79,9 @@ pub(super) fn try_prefix(
     for (_, batch) in sort.table.batches() {
         context.check_cancelled()?;
         for index in 0..width {
-            let KeyColumn::Numeric(owner) = batch.key(index)? else {
-                return Err(failed("bound ordering numeric owner changed"));
-            };
-            keys.0.push(owner.bind_column());
+            let values = owner(batch.key(index)?)
+                .ok_or_else(|| failed("bound ordering numeric owner changed"))?;
+            keys.0.push(values.bind_column());
         }
     }
     let mut candidates = sort

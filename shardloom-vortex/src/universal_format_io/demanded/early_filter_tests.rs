@@ -42,6 +42,56 @@ fn payload(session: &ResidentVortexSession, values: &[i64]) -> Result<ResidentMe
 }
 
 #[test]
+fn staged_sparse_keys_share_one_checked_mapping_across_columns() {
+    use super::super::retain_keys;
+    use vortex::{
+        array::{
+            IntoArray as _,
+            arrays::{PrimitiveArray, StructArray},
+        },
+        mask::Mask,
+    };
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let input = StructArray::from_fields(&[
+                ("key", PrimitiveArray::from_iter(0..9_i64).into_array()),
+                (
+                    "other",
+                    PrimitiveArray::from_iter(100..109_i64).into_array(),
+                ),
+            ])
+            .unwrap()
+            .into_array();
+            let expected = [0_usize, 2, 5, 8];
+            let mask = Mask::from_indices(input.len(), expected);
+            let work = native_relational_observation::Session::start();
+            let output = retain_keys(&input, &mask, &[1, 0], context)?;
+            let work = work.finish();
+            let mut execution = context.native_session().create_execution_ctx();
+            for (column, start) in output.values.iter().zip([100_i64, 0]) {
+                assert_eq!(column.len(), expected.len());
+                for (slot, row) in expected.into_iter().enumerate() {
+                    let actual = column.execute_scalar(slot, &mut execution).unwrap();
+                    assert_eq!(
+                        actual.as_primitive().as_::<i64>(),
+                        Some(start + i64::try_from(row).unwrap())
+                    );
+                }
+            }
+            assert_eq!(output.values.len(), 2);
+            assert_eq!(work.take_index_bytes, 8);
+            assert_eq!(work.raw_index_rows_validated, 0);
+            assert_eq!(work.bound_index_rows_reused, 8);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn staged_keys_join_slices_without_an_identity_take_or_copy() {
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();

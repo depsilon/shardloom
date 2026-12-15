@@ -2,7 +2,7 @@
 //! borrows its segments. A permutation or a nullable mapping owns indices.
 
 use super::{
-    ReservedVec, Segment, Table, consecutive_start, failed, float16_promotion,
+    IndexInput, ReservedVec, Segment, Table, consecutive_start, failed, float16_promotion,
     logical_field_from_native_array, native_payload, result_batch, select_column,
     take_column_with_policy, vortex_error,
 };
@@ -129,8 +129,9 @@ impl Gather<'_> {
         self.take.len()
     }
 
+    #[cfg(test)]
     fn indices(&self) -> Option<&ArrayRef> {
-        self.take.indices()
+        self.take.indices().map(super::TakeIndices::array)
     }
 
     fn no_source(&self) -> bool {
@@ -146,12 +147,8 @@ impl Gather<'_> {
         if self.no_source() {
             return self.column(name, dtype, context).map(drop);
         }
-        native_payload::validate_selection(
-            &self.source_column(name, context)?,
-            self.indices(),
-            dtype,
-            context,
-        )
+        let (array, indices) = self.source_column(name, context)?;
+        native_payload::validate_selection(&array, indices, dtype, context)
     }
 
     pub(in crate::local_primitives) fn column(
@@ -187,13 +184,13 @@ impl Gather<'_> {
                 |_| Ok(result_batch::Value::Null),
             );
         }
-        let array = self.source_column(name, context)?;
-        if self.indices().is_none()
+        let (array, indices) = self.source_column(name, context)?;
+        if self.take.indices().is_none()
             && let Some((column, _)) = native_payload::whole_integer(&array, dtype, context, None)
         {
             return Ok(column);
         }
-        take_column_with_policy(&array, self.indices(), dtype, policy, context)
+        take_column_with_policy(&array, indices, dtype, policy, context)
     }
 
     /// Validate the complete selected field before copying its retained prefix.
@@ -207,9 +204,9 @@ impl Gather<'_> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         context.check_cancelled()?;
-        let array = self.source_column(name, context)?;
+        let (array, indices) = self.source_column(name, context)?;
         if native_payload::is_nested(dtype) || matches!(dtype, DType::Decimal(..)) {
-            native_payload::validate_selection(&array, self.indices(), dtype, context)?;
+            native_payload::validate_selection(&array, indices, dtype, context)?;
             // Vortex has no canonical empty for Variant, including nested
             // variants. Validate the full field before constructing its empty.
             if retained == 0 {
@@ -224,7 +221,12 @@ impl Gather<'_> {
             } else {
                 dtype
             };
-            let selected = select_column(&array, self.indices(), selected_dtype, &mut execution)?;
+            let selected = select_column(
+                &array,
+                indices.array(array.len())?,
+                selected_dtype,
+                &mut execution,
+            )?;
             let numeric = if selected_dtype == dtype {
                 native_payload::selected_numeric(&selected, dtype, &mut execution)?
             } else {
@@ -256,8 +258,9 @@ impl Gather<'_> {
             // prefix copying acquires its independently retained ownership.
         }
         let retained_indices = self
+            .take
             .indices()
-            .map(|indices| indices.slice(0..retained).map_err(vortex_error))
+            .map(|indices| indices.prefix(retained, context))
             .transpose()?;
         let array = if retained_indices.is_none() {
             array.slice(0..retained).map_err(vortex_error)?
@@ -266,14 +269,18 @@ impl Gather<'_> {
         };
         take_column_with_policy(
             &array,
-            retained_indices.as_ref(),
+            IndexInput::optional(retained_indices.as_ref()),
             dtype,
             native_payload::CopyPolicy::ValidateValues,
             context,
         )
     }
 
-    fn source_column(&self, name: &str, context: &NativeExecutionContext<'_>) -> Result<ArrayRef> {
+    fn source_column(
+        &self,
+        name: &str,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(ArrayRef, IndexInput<'_>)> {
         context.check_cancelled()?;
         let source = match &self.sources {
             Sources::Span([segment]) => {
@@ -286,7 +293,7 @@ impl Gather<'_> {
                 context,
             )?,
         };
-        self.take.parts(&source, context).map(|(array, _)| array)
+        self.take.parts(&source, context)
     }
 }
 

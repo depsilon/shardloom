@@ -4,7 +4,7 @@ use super::{
     NativeNumericOwner,
     native_capacity::ReservedVec,
     native_list,
-    native_relational_batch::failed,
+    native_relational_batch::{IndexInput, failed},
     result_batch::{self, Value},
     vortex_error,
 };
@@ -43,7 +43,7 @@ pub(super) use leaf::{copy_selected, selected_numeric};
 
 #[path = "native_payload_rows.rs"]
 mod rows;
-pub(super) use rows::{Positions, Rows, index_leaf, primitive_leaf};
+pub(super) use rows::{Positions, Rows, primitive_leaf};
 
 #[path = "native_payload_storage.rs"]
 mod storage;
@@ -201,7 +201,7 @@ pub(super) fn detach_with_unobserved_fields(
     let metadata = crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
     take_admitted::<true>(
         array,
-        None,
+        None.into(),
         array.dtype(),
         CopyState {
             policy: CopyPolicy::ValidateValues,
@@ -227,7 +227,7 @@ pub(super) fn detach_with_scalar_count(
 
 pub(super) fn take_record_with_scalar_count<'a>(
     array: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
@@ -251,7 +251,7 @@ pub(super) fn take_record_with_scalar_count<'a>(
 
 pub(super) fn take<'a>(
     source: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
@@ -273,7 +273,7 @@ pub(super) fn take_range(
 
 pub(super) fn take_with_policy<'a>(
     source: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
@@ -294,7 +294,7 @@ pub(super) fn take_with_policy<'a>(
 /// Gather a whole row record whose top-level width uses shared admission.
 pub(super) fn take_record<'a>(
     source: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
@@ -303,7 +303,7 @@ pub(super) fn take_record<'a>(
 
 pub(super) fn take_record_with_policy<'a>(
     source: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     policy: CopyPolicy,
     context: &NativeExecutionContext<'_>,
@@ -323,7 +323,7 @@ pub(super) fn take_record_with_policy<'a>(
 /// retaining no values. The source and selection keep their native owners.
 pub(super) fn validate_selection<'a>(
     source: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
@@ -341,7 +341,7 @@ pub(super) fn validate_selection<'a>(
 
 fn take_admitted<const RETAIN: bool>(
     source: &ArrayRef,
-    indices: Option<&ArrayRef>,
+    indices: IndexInput<'_>,
     dtype: &DType,
     copy: CopyState<'_>,
     context: &NativeExecutionContext<'_>,
@@ -458,7 +458,12 @@ pub(super) fn retained_column(
             ));
         }
     };
-    take(&array, indices.as_ref(), dtype, context)
+    take(
+        &array,
+        IndexInput::optional(indices.as_ref()),
+        dtype,
+        context,
+    )
 }
 
 fn check(row: usize, context: &NativeExecutionContext<'_>) -> Result<()> {

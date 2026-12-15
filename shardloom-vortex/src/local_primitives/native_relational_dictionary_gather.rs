@@ -4,8 +4,8 @@ use crate::{
     local_primitives::{
         AggregateDistinctValue, NativeNumericOwner,
         native_capacity::ReservedVec,
-        native_payload::{Positions, index_leaf, primitive_leaf},
-        native_relational_batch::failed,
+        native_payload::{Positions, primitive_leaf},
+        native_relational_batch::{IndexInput, failed},
         result_batch, vortex_error,
     },
     resident_session::NativeExecutionContext,
@@ -50,12 +50,13 @@ fn record(
 
 pub(super) fn try_copy<'a>(
     array: &ArrayRef,
-    indices: impl Into<Option<&'a ArrayRef>>,
+    indices: impl Into<IndexInput<'a>>,
     dtype: &DType,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<ArrayRef>> {
     let indices = indices.into();
-    let count = indices.map_or(array.len(), ArrayRef::len);
+    let array_indices = indices.array(array.len())?;
+    let count = array_indices.map_or(array.len(), ArrayRef::len);
     if !matches!(dtype, DType::Utf8(_)) || count == 0 {
         return Ok(None);
     }
@@ -68,18 +69,13 @@ pub(super) fn try_copy<'a>(
     };
     if array.dtype().as_nonnullable() != dtype.as_nonnullable()
         || (!dtype.is_nullable()
-            && (array.dtype().is_nullable() || indices.is_some_and(|i| i.dtype().is_nullable())))
+            && (array.dtype().is_nullable()
+                || array_indices.is_some_and(|i| i.dtype().is_nullable())))
     {
         return decline(NativeIoDecisionReason::RequiredValueEvaluation);
     }
-    let indices = match indices {
-        Some(array) => {
-            let Some(leaf) = index_leaf(array) else {
-                return decline(NativeIoDecisionReason::RequiredValueEvaluation);
-            };
-            Some(leaf)
-        }
-        None => None,
+    let Some(indices) = indices.host_leaf() else {
+        return decline(NativeIoDecisionReason::RequiredValueEvaluation);
     };
     let domain = dictionary.values();
     let sparse = crate::local_primitives::dictionary_handoff::sparse_domain(domain.len(), count);
@@ -112,7 +108,8 @@ pub(super) fn try_copy<'a>(
         |slot| Ok(Some(referenced.values[slot])),
     )?;
     let mut execution = context.native_session().create_execution_ctx();
-    let domain_values = super::select_column(domain, Some(&domain_indices), dtype, &mut execution)?;
+    let domain_values =
+        super::select_column(domain, Some(domain_indices.array()), dtype, &mut execution)?;
     let values = result_batch::VariableValues::try_new(&domain_values, &mut execution)?
         .ok_or_else(|| failed("dictionary gather requires selected native text values"))?;
     let allocator =
@@ -213,7 +210,11 @@ impl Mapping {
         }
     }
 
-    fn bind(&mut self, selected: &Selection, context: &NativeExecutionContext<'_>) -> Result<bool> {
+    fn bind(
+        &mut self,
+        selected: &Selection<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
         if let Some(keys) = &mut self.keys {
             selected.visit(context, |code| keys.push(code))?;
             let non_null = keys.values.len();
@@ -244,16 +245,16 @@ impl Mapping {
     }
 }
 
-struct Selection {
-    indices: Positions,
+struct Selection<'a> {
+    indices: Positions<'a>,
     codes: NativeNumericOwner,
     domain: usize,
 }
 
-impl Selection {
+impl<'a> Selection<'a> {
     fn new(
         source_codes: &ArrayRef,
-        indices: Option<&ArrayRef>,
+        indices: IndexInput<'a>,
         domain: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {

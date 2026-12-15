@@ -474,6 +474,7 @@ fn prepared_prefix_input(input: &Node, spec: &native_relational_sort::Spec) -> b
     );
     let infallible = spec.fields.iter().all(|(_, dtype)| {
         super::super::native_relational_probe_filter::is_infallible_key_dtype(dtype)
+            || crate::native_temporal::accepts_all_storage_values(dtype)
     });
     if !(direct || infallible && source_path::is_file_transform(input)) {
         return false;

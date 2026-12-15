@@ -5,7 +5,7 @@ use crate::local_primitives::{logical_field_from_native_array, native_relational
 use vortex::array::{
     arrays::{ExtensionArray, Primitive, VarBinViewArray},
     dtype::Nullability,
-    extension::datetime::{TimeUnit, Timestamp},
+    extension::datetime::{Date, TimeUnit, Timestamp},
 };
 
 fn record(keys: ArrayRef, payload: ArrayRef) -> ArrayRef {
@@ -46,10 +46,25 @@ fn sorted_inputs(count: usize) -> (Vec<ArrayRef>, Vec<u64>) {
         numeric.clone(),
     )
     .into_array();
+    let date = ExtensionArray::new(
+        Date::new(TimeUnit::Days, Nullability::Nullable).erased(),
+        PrimitiveArray::from_option_iter(keys.iter().map(|v| v.map(|k| i32::try_from(k).unwrap())))
+            .into_array(),
+    )
+    .into_array();
+    let duration = ExtensionArray::new(
+        crate::native_temporal::Duration::new(
+            shardloom_core::temporal::TemporalUnit::Microseconds,
+            Nullability::Nullable,
+        )
+        .erased(),
+        numeric.clone(),
+    )
+    .into_array();
     let text = VarBinViewArray::from_iter_nullable_str(keys.iter().map(|v| v.map(|k| labels[k])))
         .into_array();
     (
-        vec![numeric, temporal, text],
+        vec![numeric, temporal, date, duration, text],
         expected.into_iter().map(|i| i as u64).collect(),
     )
 }

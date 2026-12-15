@@ -5,7 +5,9 @@ use super::{
     Value, cast, failed, keys, parent_validity, take_indices, vortex_error,
 };
 use crate::local_primitives::{
-    native_local_selection::LocalSelection, native_payload, native_relational_batch::take_column,
+    native_local_selection::LocalSelection,
+    native_payload,
+    native_relational_batch::{IndexInput, take_column},
 };
 
 impl Expression {
@@ -106,7 +108,12 @@ impl Expression {
         let values = ChunkedArray::try_new(arrays, self.dtype.clone())
             .map_err(vortex_error)?
             .into_array();
-        take_column(&values, restore.as_ref(), &self.dtype, context)
+        take_column(
+            &values,
+            IndexInput::optional(restore.as_ref()),
+            &self.dtype,
+            context,
+        )
     }
 
     pub(super) fn coalesce(

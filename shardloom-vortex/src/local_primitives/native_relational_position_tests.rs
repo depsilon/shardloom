@@ -3,6 +3,7 @@
 use super::*;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_exec::compute_pool::CancellationToken;
+use vortex::array::dtype::Nullability;
 
 fn batch(rows: usize, context: &NativeExecutionContext<'_>) -> Result<Batch> {
     Batch::new(
@@ -67,6 +68,39 @@ fn bound_gather_stream_intervals_do_not_allocate_identity_indices() {
 }
 
 #[test]
+fn checked_coordinate_prefix_has_its_own_mask_and_original_extent() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            for len in [4_usize, 65536, 65537] {
+                let indices = take_indices(len, 4, true, context, |row| {
+                    Ok([Some(len - 1), Some(0), None, Some(len - 1)][row])
+                })?;
+                assert!(indices.prefix(5, context).is_err());
+                let head = indices.prefix(2, context)?;
+                assert!(head.checked(len + 1).is_err());
+                assert!(head.checked(len)?.0.all_valid());
+                assert!(!indices.checked(len)?.0.all_valid());
+                assert_eq!(indices.prefix(0, context)?.array().len(), 0);
+                let input = PrimitiveArray::from_iter(0..u64::try_from(len).unwrap()).into_array();
+                drop(indices);
+                let output = take_column(&input, &head, input.dtype(), context)?;
+                assert_eq!(output.len(), 2);
+                for (slot, expected) in [len - 1, 0].into_iter().enumerate() {
+                    let value = output.execute_scalar(slot, &mut execution).unwrap();
+                    assert_eq!(value.as_primitive().as_::<usize>(), Some(expected));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn bound_gather_detaches_consecutive_rows_and_sizes_gaps_by_source_extent() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -105,7 +139,13 @@ fn bound_gather_detaches_consecutive_rows_and_sizes_gaps_by_source_extent() {
                     {
                         let width = if len <= 65536 { 2 } else { 8 };
                         let expected = if gather { rows.len() as u64 * width } else { 0 };
-                        assert_eq!(work.finish().take_index_bytes, expected, "{len} {rows:?}");
+                        let work = work.finish();
+                        assert_eq!(work.take_index_bytes, expected, "{len} {rows:?}");
+                        assert_eq!(work.raw_index_rows_validated, 0);
+                        assert_eq!(
+                            work.bound_index_rows_reused,
+                            if gather { rows.len() as u64 } else { 0 }
+                        );
                     }
                     #[cfg(not(debug_assertions))]
                     let _ = gather;

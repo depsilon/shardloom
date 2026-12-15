@@ -721,6 +721,30 @@ end of input and physical versus mapped fields. The
 check dictionary and string-view columns on a single file and a directory.
 These are work and ownership checks. The frozen comparison predates them.
 
+### Bounded ordering with temporal keys
+
+A computed projection can return the byte length of a string and sort by
+a timestamp that disappears from the result. In the saved request the
+dictionary transformation ran, yet the timestamp kept the comparison
+on the full population. The same issue occurred on a fresh stored
+fixture with a secondary key, ties, nulls and an offset.
+
+[Temporal admission](../../shardloom-vortex/src/native_temporal.rs) now
+serves both join demand and [ordering after a projection](../../shardloom-vortex/src/local_primitive_relational_transform.rs).
+Every physical value is legal for a properly bound day, timestamp or
+duration. Millisecond dates and times of day still require value checks.
+The [bounded comparator](../../shardloom-vortex/src/local_primitives/native_relational_sort_numeric.rs)
+borrows the validated storage only within a common logical domain.
+Different units, zones or widths keep the ordinary comparison rules.
+Predicates and expressions still run before the limit.
+
+The [stored test](../../shardloom-vortex/src/local_primitive_relational_provider_temporal_order_tests.rs)
+checks all 8,192 rows, transforms dictionary entries and constructs 36
+ordered rows for a 31-row result after an offset of five. A separate
+[control](../../shardloom-vortex/src/local_primitives/native_relational_sort_numeric_tests.rs)
+rejects invalid ticks beyond the requested range. These are correctness
+and work checks. The frozen comparison predates this change.
+
 ### Reading ordered Vortex rows through one provider
 
 The [bound operator](../../shardloom-vortex/src/local_primitive_relational_provider.rs)
@@ -1403,7 +1427,7 @@ source reader also serves the [expression evaluator](../../shardloom-vortex/src/
 Both can keep a valid Boolean buffer and apply nulls or an earlier
 selection during a single credited pass.
 
-The [coordinate builder](../../shardloom-vortex/src/local_primitives/native_relational_batch.rs)
+The [coordinate builder](../../shardloom-vortex/src/local_primitives/native_relational_indices.rs)
 uses 16-bit physical positions through 65,536 source rows and 64-bit
 positions above that boundary. Logical ordinals, list lengths and offsets
 keep their declared widths. Numeric, text dictionary and nested gathers
@@ -1417,6 +1441,29 @@ a streamed result split into three deliveries. The [Parquet control](../../shard
 pairs two batches of selected keys with three different payload boundaries.
 A complete sequence of staged keys needs no identity index. A mask with
 gaps still needs exact survivor coordinates.
+
+The builder also keeps its bounds check and the validity mask with the
+immutable positions. It records identity while generating the values.
+Having as many positions as input rows is insufficient. A copy still
+checks its source length, output nullability and every required value.
+Provider positions supplied without that proof retain ordered validation.
+The [payload controls](../../shardloom-vortex/src/local_primitives/native_payload_validation_tests.rs)
+exercise both contracts, including a changed extent on which the same
+individual positions would still fit.
+
+In the [match control](../../shardloom-vortex/src/local_primitives/native_relational_matches.rs),
+five hidden fields use one selection of ten rows. They include a dictionary,
+a decimal, a list and a struct. Previously the fields repeated 50 position
+checks. They now borrow the same ten positions. The list's elements keep
+their own coordinates. A selected invalid float still fails. An invalid
+source index still fails before the gather observes a payload.
+
+The same check used to repeat 16,386 times when validating and copying
+[8,193 nullable positions](../../shardloom-vortex/src/local_primitives/native_relational_gather_tests.rs).
+The sparse Parquet control repeated eight checks for two columns and four
+survivors. Both now reuse the checked positions while preserving the
+expected values. These counts describe correctness fixtures collected
+after the December 15 comparison.
 
 ### Copying selected values into owned records
 
