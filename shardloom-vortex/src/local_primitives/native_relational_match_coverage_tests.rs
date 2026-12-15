@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A hidden build field still owes each newly matched value in its original order.
+use super::*;
+use crate::{
+    local_primitives::native_relational_observation::Session,
+    resident_session::ResidentVortexSession,
+};
+use shardloom_exec::compute_pool::CancellationToken;
+use vortex::array::{
+    ArrayParts,
+    arrays::{VarBin, VarBinArray},
+    dtype::Nullability,
+};
+use vortex::encodings::fsst::{fsst_compress, fsst_train_compressor};
+
+fn record(label: ArrayRef) -> ArrayRef {
+    let rows = label.len();
+    StructArray::new(["label"].into(), vec![label], rows, Validity::NonNullable).into_array()
+}
+
+fn source(batches: &[ArrayRef], context: &NativeExecutionContext<'_>) -> Result<Source> {
+    let fields = [("label".into(), DType::Utf8(Nullability::NonNullable))];
+    let source = Source::try_new(&fields, &batches.iter(), context, |_| false)?.unwrap();
+    assert!(source.column(0)?.selected().is_some());
+    Ok(source)
+}
+
+fn validate(
+    build: &Source,
+    positions: &[usize],
+    use_build: bool,
+    keep: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<u64> {
+    let origin = Origin {
+        source: usize::from(use_build),
+        column: 0,
+    };
+    let key = [origin];
+    let frame = Frame::extend(None, positions, positions, context)?;
+    let mut input = Input::new(
+        build,
+        std::slice::from_ref(build),
+        &frame,
+        if keep { &key } else { &[] },
+        context,
+    )?;
+    let work = Session::start();
+    let outcome = input.validate(&key, &[], context);
+    let observed = work.finish();
+    outcome?;
+    if keep {
+        assert_eq!(input.flat_column(origin)?.0.len(), positions.len());
+        for i in 0..positions.len() {
+            assert!(input.hash(i, true)?.is_some());
+        }
+    }
+    Ok(observed.payload_validation_view_gather_rows)
+}
+
+fn encoded(context: &NativeExecutionContext<'_>) -> ArrayRef {
+    let labels = (0..129)
+        .map(|i| format!("dimension label {i:06}"))
+        .collect::<Vec<_>>();
+    let values =
+        VarBinArray::from(labels.iter().map(String::as_str).collect::<Vec<_>>()).into_array();
+    let mut exec = context.native_session().create_execution_ctx();
+    let compressor = fsst_train_compressor(&values, &mut exec).unwrap();
+    fsst_compress(&values, &compressor, &mut exec)
+        .unwrap()
+        .into_array()
+}
+
+#[test]
+fn checked_build_text_reuses_only_covered_suffixes_and_keeps_lookup_coordinates() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let values = encoded(ctx);
+            let inputs = [record(values.clone()), record(values)];
+            let build = source(&inputs, ctx)?;
+            let baseline = memory.snapshot();
+            let first = [64, 63, 128, 129, 257, 0, 64];
+            assert_eq!(validate(&build, &first, true, false, ctx)?, 7);
+            let repeated = [257, 128, 129, 63, 64, 0, 257];
+            assert_eq!(validate(&build, &repeated, true, false, ctx)?, 0);
+            // Keep the prefix ending with the last unseen position. A covered
+            // prefix cannot change a later failure's offset in the gather.
+            assert_eq!(validate(&build, &[128, 256, 63, 257], true, false, ctx)?, 2);
+            assert_eq!(validate(&build, &[256, 256, 64], true, false, ctx)?, 0);
+            // Output keys and a fresh source with identical input retain their
+            // original obligations. The fact owner cannot borrow a build proof.
+            validate(&build, &repeated, true, true, ctx)?;
+            assert_eq!(validate(&build, &first, false, false, ctx)?, 7);
+            assert_eq!(
+                validate(&source(&inputs, ctx)?, &first, true, false, ctx)?,
+                7
+            );
+            let bad = validate(&build, &[258, 257, 63], true, false, ctx).unwrap_err();
+            assert!(bad.to_string().contains("gather index exceeds"), "{bad}");
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                baseline.denied_reservations
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn sparse_build_without_bitmap_credit_validates_every_gather() {
+    use vortex::array::arrays::ConstantArray;
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            // A small frame in a large build must not spend the required grant
+            // on an optional bitmap, or materialize an unrelated constant run.
+            let values = [
+                record(encoded(ctx)),
+                record(ConstantArray::new("other", 1 << 23).into_array()),
+            ];
+            let build = source(&values, ctx)?;
+            let before = memory.snapshot();
+            for _ in 0..2 {
+                assert_eq!(validate(&build, &[127, 0, 1, 127], true, false, ctx)?, 4);
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn failed_text_selection_publishes_no_new_rows_and_preserves_the_error_position() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            // A separate encoded segment makes this a deferred native column.
+            let binary = VarBinArray::from(vec![&b"good"[..], &b"\xff"[..], &b"later"[..]]);
+            let slots = binary.slots().iter().cloned().collect();
+            let text = VarBinArray::try_from_parts(ArrayParts::new(
+                VarBin,
+                DType::Utf8(Nullability::NonNullable),
+                3,
+                binary.into_data(),
+                slots,
+            ))
+            .unwrap()
+            .into_array();
+            let input = [record(encoded(ctx)), record(text)];
+            let build = source(&input, ctx)?;
+            // The VarBin provider validates an entire byte heap when a
+            // selected position first reaches that segment. Keep the first
+            // proof on a different physical leaf of the same source.
+            let valid = [127, 128, 1];
+            assert_eq!(validate(&build, &valid, true, false, ctx)?, 3);
+            let bad = [127, 126, 130, 1, 128];
+            let ordinary = validate(&build, &bad, false, false, ctx).unwrap_err();
+            let observed = validate(&build, &bad, true, false, ctx).unwrap_err();
+            assert_eq!(observed.to_string(), ordinary.to_string());
+            assert!(
+                observed.to_string().to_lowercase().contains("utf"),
+                "{observed}"
+            );
+            assert_eq!(validate(&build, &[126, 1, 128], true, false, ctx)?, 1);
+            assert_eq!(validate(&build, &valid, true, false, ctx)?, 0);
+            assert!(validate(&build, &bad, true, false, ctx).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

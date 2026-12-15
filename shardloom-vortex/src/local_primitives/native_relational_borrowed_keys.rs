@@ -339,7 +339,7 @@ fn compact_identity(
     }
     let alignment = Alignment::none();
     let size = allocation_capacity(array.len(), alignment).map_err(vortex_error)?;
-    if !super::cache::has_headroom(context.memory(), size) {
+    if !crate::local_primitives::native_capacity::has_headroom(context.memory(), size) {
         return Ok(None);
     }
     let Some(selected) = <BitPacked as SliceReduce>::slice(bits, range).map_err(vortex_error)?

@@ -391,7 +391,7 @@ impl RowIndex {
     }
 
     pub(super) fn has_adaptive_headroom(&self, bytes: u64) -> bool {
-        adaptive::has_headroom(&self.memory, bytes)
+        super::native_capacity::has_headroom(&self.memory, bytes)
     }
 }
 

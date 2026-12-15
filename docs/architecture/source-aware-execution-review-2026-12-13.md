@@ -395,6 +395,31 @@ previously required 11,009 binary searches for matched keys. It now
 requires zero while preserving all match coordinates and group values.
 These are work counts from correctness checks. They carry no timing claim.
 
+### Reusing validation for a hidden build field
+
+A unique inner join can select the same dimension row in many match
+batches. When a deferred text field is needed only for validation, the
+[bound column](../../shardloom-vortex/src/local_primitives/native_relational_match_source.rs)
+can keep one bit for each build row. The bit applies to that field in
+that execution and is set only after successful selected-value validation.
+It never supplies a key, measure, probe value or output buffer.
+
+Every batch still checks its full source extent and coordinates. Only
+a suffix of previously validated rows can be removed. A newly matched
+row keeps every earlier position, so a malformed value retains its
+original place in the validator's input. A dropped column releases its
+[charged bitmap](../../shardloom-vortex/src/local_primitives/native_relational_join_matched_rows.rs).
+A 500,000-row build needs 62,504 bytes per admitted field. Without
+headroom the same validator checks every gather.
+
+The [prepared join control](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
+checks 8,192 matches and accounts for all 16,384 logical cells. At least
+6,144 repeated text positions avoid a physical gather on each of two
+independent executions. The [selection checks](../../shardloom-vortex/src/local_primitives/native_relational_match_coverage_tests.rs)
+cover reordered positions, chunk boundaries, a later UTF-8 failure and
+a sparse build under pressure. These are correctness checks. The saved
+December 15 comparison predates this change.
+
 ### Applying field demand to Arrow IPC files
 
 The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)

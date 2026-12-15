@@ -1,6 +1,8 @@
 //! Native-view validation after the caller proves dtype and coordinates.
 
-use super::super::{CHECK_INTERVAL, native_list, resident_validity};
+use super::super::{
+    CHECK_INTERVAL, bounded_view_bytes as bounded_bytes, native_list, resident_validity,
+};
 use super::{NativeExecutionContext, Result, Rows, check, result_batch, vortex_error};
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
@@ -12,13 +14,6 @@ use vortex::array::{
     dtype::DType,
     validity::Validity,
 };
-
-/// Each Vortex view length fits a u32. Prove both limits used by the
-/// ordinary variable-width accumulator, including repeated coordinates.
-fn bounded_bytes(rows: usize) -> bool {
-    rows.checked_mul(u32::MAX as usize)
-        .is_some_and(|bytes| u64::try_from(bytes).is_ok())
-}
 
 /// A host mask can be consulted at one checked ordinal without executing
 /// the provider for any other value. Leave contradictory masks to the

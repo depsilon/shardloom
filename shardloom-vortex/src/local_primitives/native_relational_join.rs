@@ -55,7 +55,7 @@ mod condition;
 mod integer;
 #[path = "native_relational_join_matched_rows.rs"]
 mod matched_rows;
-use matched_rows::MatchedRows;
+pub(super) use matched_rows::MatchedRows;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
 #[cfg(feature = "vortex-write")]

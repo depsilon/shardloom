@@ -29,6 +29,13 @@ use vortex::array::{
     arrays::{ExtensionArray, FixedSizeListArray, ListArray, PrimitiveArray, StructArray},
 };
 
+/// Each Vortex view length fits a u32. Prove both limits used by the
+/// ordinary variable-width accumulator, including repeated coordinates.
+pub(super) fn bounded_view_bytes(rows: usize) -> bool {
+    rows.checked_mul(u32::MAX as usize)
+        .is_some_and(|bytes| u64::try_from(bytes).is_ok())
+}
+
 #[path = "native_payload_coordinates.rs"]
 mod coordinates;
 use coordinates::Coordinates;

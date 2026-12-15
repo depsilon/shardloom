@@ -182,6 +182,7 @@ pub(crate) struct Counts {
     pub(crate) join_output_cells: u64,
     pub(crate) join_payload_validation_only_cells: u64,
     pub(crate) join_validated_storage_cells: u64,
+    pub(crate) join_reused_text_rows: u64,
     pub(crate) join_validated_source_ordinals: u64,
     pub(crate) join_selection_bindings: u64,
     pub(crate) window_frame_row_borrows: u64,

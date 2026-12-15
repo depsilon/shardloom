@@ -58,7 +58,11 @@ impl TakeIndices {
         Ok((&self.owner, self.identity))
     }
 
-    pub(super) fn prefix(&self, rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
+    pub(in crate::local_primitives) fn prefix(
+        &self,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
         context.check_cancelled()?;
         if rows > self.owner.len() {
             return Err(failed("retained positions exceed the checked selection"));
