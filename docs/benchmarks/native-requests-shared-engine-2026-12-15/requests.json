@@ -1,0 +1,91 @@
+{
+  "checks": {
+    "cli_ignored": 3,
+    "cli_tests": 1692,
+    "competitive_claim": false,
+    "component_heads": {
+      "build-text-coverage": "fa6b4cf9f9e2cf23fa232437cee2fdc463cbcdfa",
+      "compact-native-index": "baf124c4d50fb4a37ec86a829c7550fdc161910d",
+      "exact-rank-frequencies": "b7d453d483f45a577fbb077237edbd67fc40adcf",
+      "indexed-ipc-demand": "d7bb54df266d392034b4a1e1da756fe580f78f10",
+      "ipc-license-digests": "2b57c0356835f8f9a0f9148ab821b8d061115f47",
+      "native-match-domains": "f89efa04cdb5194be7ea3a3d76c6762c0b70e605",
+      "ordered-partition-domains": "7040f3aff19350723e443c3e2df73e85d974ff62",
+      "ranked-ipc-demand": "e3d6ad6e9f82786976b672963ddcf2f00fa059e8",
+      "reviewed-ipc-integration": "6d0820e17b5cce219d617a5fbc95ca4817a03b40",
+      "shared-count-merge": "b11de4c1d93cb23b1ef5e6c92ec5fdf354863f5d"
+    },
+    "installed_tests": 618,
+    "main_base": "6c52d0a85ae3ecf96a89987eef8ec450337eb4c1",
+    "mode": "local_integration",
+    "native_ignored": 42,
+    "native_inventory": 5045,
+    "public_tests": 473,
+    "unmodified_reference_checks": 153,
+    "workspace_tests": 3427
+  },
+  "comparison_sha256": "d29b77febe8fe40df645ceb0d6400dfd0856b30336354183ac11856c0dfe456a",
+  "current": {
+    "receipt_manifest_sha256": "012e75daeff33e8ecf040d7ab06eb4bcf8f25c7cac6eb9d95077a529e4e86c04",
+    "revision": "b11de4c1d93cb23b1ef5e6c92ec5fdf354863f5d",
+    "runtime_sha256": {
+      "binary": "b015cb122ec20dcb0ef4f6353d0181e364bcc4bb86dc74c91ee9cb10c2407eff",
+      "library": "ba1e6f90d32f3053dc855dc5a6505eaf34f3195982ca3999a3c9abd2bd68fff3"
+    },
+    "seal_sha256": "38af34db0394cdfa048c555425b4d3f8733afb882f9eba9a1e30507161648fd9"
+  },
+  "environment": {
+    "cpu": [
+      "Mac17,3",
+      "10",
+      "17179869184",
+      "Apple M5"
+    ],
+    "packages": {
+      "polars": "2.1.0",
+      "polars-runtime-32": "2.1.0",
+      "pyarrow": "25.0.1"
+    },
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "profile": "cargo build --offline --locked --release -p shardloom-cli -p shardloom-python --features shardloom-cli/release-user-surfaces,shardloom-python/python-native",
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+    "sqlite": "3.54.1"
+  },
+  "limits": {
+    "expected_max_rows": 10000,
+    "external_rss_limit_bytes": 2684354560,
+    "native_memory_gb": 2,
+    "no_fallback": true,
+    "polars_internal_memory_limit": null,
+    "retries": 0,
+    "threads": 2,
+    "timeout_seconds": 120
+  },
+  "observations_sha256": "708dc10ccbebcd4f08c3e7ec04fcbdfe29e5faac941f1bb6da9b2a79143a3208",
+  "prior_observations_sha256": "292ebf9e79a728e224a2cc9692c1c67931420d72d1be392aead877de2c378221",
+  "prior_requests_sha256": "d9829179901a7212a70bbc3e27992e73bfc4adcf1f49e6394f3dc52e70e63e10",
+  "prior_revision": "6c52d0a85ae3ecf96a89987eef8ec450337eb4c1",
+  "procedure": {
+    "cache": "Uncontrolled filesystem cache. Preflight hashes read all files outside query intervals. The earlier alternating engine order cannot be repeated when reusing Polars.",
+    "clocks": {
+      "both": "collect_call_seconds",
+      "native": "engine_execution_seconds",
+      "polars_engine": null
+    },
+    "competitive_claim": false,
+    "populations": {
+      "interface_controls": 12,
+      "matched": 318,
+      "prepared": 159
+    },
+    "result_rules": "Validate exact inputs, full typed reference, complete consumption, runtime, grants and no fallback. Withhold incomplete totals and never substitute an engine clock.",
+    "selection": "All native entries of the original schedule in original relative order, keeping original slot numbers. No Polars calls."
+  },
+  "protocol_sha256": "a94d464ff9aadc349d22d4ec4d11825fc3917dd71261e1c1bf0887c333c54e23",
+  "receipt_audit_sha256": "96461ef608584e97872d72de89477a70fa8b134fae85875279aecf2ed54e8fac",
+  "schema": "native_requests_integrated.v2",
+  "tree": "bab261669cdbc25dc4fcc84569ecaca15f6307c9",
+  "validation_sha256": "46495f735aaedace6c67ab5d5f6257eaf15e664bb74e8d09433ccfd6dd153c48",
+  "work_sha256": "f303e3d54777ca8b759054b3bf22cc11000c94ffeaae10218daa048d7ceeba90"
+}

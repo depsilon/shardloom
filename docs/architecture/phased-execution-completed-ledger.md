@@ -17,6 +17,13 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Shared execution comparison, December 15**
+  — All 489 requests passed on [local integration `b11de4c1d`](../benchmarks/native-requests-shared-engine-2026-12-15/README.md).
+  Advance both engine references to 24.474887 s for 318 same-file
+  requests and 22.940651 s for 159 prepared requests. Both ranked IPC
+  requests matched Parquet on winner counts and payload groups. Keep
+  the saved public comparison and the 12 interface controls separate.
+
 - [x] **Shared operator comparison, December 15**
   — The [verified local build](../benchmarks/native-requests-operators-2026-12-15/README.md)
   passed all 489 requests. Both star orders recovered the second filter
