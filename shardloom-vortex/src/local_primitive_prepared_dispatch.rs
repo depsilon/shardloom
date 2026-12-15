@@ -380,9 +380,16 @@ pub fn execute_sort_controlled(
     source: &PreparedVortexSource,
     cancellation: &CancellationToken,
 ) -> Result<super::VortexLocalPrimitiveExecutionReport> {
-    cancellation.check()?;
-    execute_sort_with_sink(request, policy, source, None, cancellation)
-        .map(|execution| execution.report)
+    let action = SortAction::bind(request, policy, source, cancellation)?;
+    let report = action.run(None, |report, _, context| {
+        context.take_native_file_scan_evidence()?;
+        Ok(report)
+    })?;
+    action.cancellation.check()?;
+    if !report.has_errors() {
+        action.complete()?;
+    }
+    Ok(report)
 }
 
 /// Complete sort output through the shared bounded JSON sink. The same native
@@ -441,40 +448,9 @@ pub fn for_each_sort_batch(
         &crate::resident_session::NativeExecutionContext<'_>,
     ) -> Result<()>,
 ) -> Result<ExecutedVortexSort> {
-    cancellation.check()?;
-    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
-    let SortOperation {
-        report,
-        provider_background_workers,
-        file_scans,
-        file_scan_metadata,
-        fsst_matcher_work,
-    } = execute_sort_with_consumer(request, policy, &source, Some(&mut consume), cancellation)?;
-    cancellation.check()?;
-    let mut native_io_certificate = super::local_primitive_native_io_certificate(request, &report)?;
-    native_io_certificate.file_scans = file_scans;
-    NativeExecutionContext::append_fsst_matcher_work(
-        &mut native_io_certificate.source_pushdown_report.proof_basis,
-        fsst_matcher_work,
-    );
-    if report.has_errors() || !native_io_certificate.is_certified() {
-        return Err(failed(
-            "sort execution did not produce a certified native report",
-        ));
-    }
-    source.validate_generation()?;
-    cancellation.check()?;
-    session.record_completed_execution();
-    let mut runtime = session.snapshot();
-    runtime.provider_background_workers = runtime
-        .provider_background_workers
-        .max(provider_background_workers);
-    Ok(ExecutedVortexSort {
-        report,
-        native_io_certificate,
-        runtime,
-        _file_scan_metadata: file_scan_metadata,
-    })
+    let action = SortAction::bind(request, policy, source, cancellation)?;
+    let delivery = action.deliver(&mut consume)?;
+    action.complete_native(delivery)
 }
 
 /// Retain every native sort batch under the source's existing shared allocation.
@@ -489,24 +465,16 @@ pub fn execute_sort_native_result(
     source: &PreparedVortexSource,
     cancellation: &CancellationToken,
 ) -> Result<ExecutedOwnedVortexSort> {
-    cancellation.check()?;
-    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
-    let mut arrays = super::native_capacity::ReservedVec::new(session.memory())?;
-    let mut execution =
-        for_each_sort_batch(request, policy, &source, cancellation, |array, context| {
-            context.check_cancelled()?;
-            arrays.push(array)
-        })?;
-    cancellation.check()?;
+    let action = SortAction::bind(request, policy, source, cancellation)?;
+    let mut arrays = super::native_capacity::ReservedVec::new(action.session.memory())?;
+    let delivery = action.deliver(&mut |array, context| {
+        context.check_cancelled()?;
+        arrays.push(array)
+    })?;
+    action.cancellation.check()?;
     let (arrays, ownership) = arrays.into_parts();
-    let result = session.own_completed_arrays(arrays, ownership)?;
-    cancellation.check()?;
-    let provider_background_workers = execution.runtime.provider_background_workers;
-    execution.runtime = session.snapshot();
-    execution.runtime.provider_background_workers = execution
-        .runtime
-        .provider_background_workers
-        .max(provider_background_workers);
+    let result = action.session.own_completed_arrays(arrays, ownership)?;
+    let execution = action.complete_native(delivery)?;
     Ok(ExecutedOwnedVortexSort { execution, result })
 }
 
@@ -533,31 +501,18 @@ pub fn collect_sort_controlled(
     cancellation: &CancellationToken,
 ) -> Result<CollectedVortexSort> {
     let started = std::time::Instant::now();
-    cancellation.check()?;
-    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
-    cancellation.check()?;
-    let mut sink = super::collect::JsonRows::new(session.memory(), 8 * 1024 * 1024, true)?;
-    cancellation.check()?;
-    let SortOperation {
+    let action = SortAction::bind(request, policy, source, cancellation)?;
+    let mut sink = super::collect::JsonRows::new(action.session.memory(), 8 * 1024 * 1024, true)?;
+    let SortDelivery {
         report,
-        file_scans,
-        file_scan_metadata,
-        fsst_matcher_work,
+        certificate: mut native_io_certificate,
+        metadata: file_scan_metadata,
         ..
-    } = execute_sort_with_sink(request, policy, &source, Some(&mut sink), cancellation)?;
-    cancellation.check()?;
-    let mut native_io_certificate = super::local_primitive_native_io_certificate(request, &report)?;
-    native_io_certificate.file_scans = file_scans;
-    NativeExecutionContext::append_fsst_matcher_work(
-        &mut native_io_certificate.source_pushdown_report.proof_basis,
-        fsst_matcher_work,
-    );
-    cancellation.check()?;
+    } = action.deliver(&mut |array, context| sink.append_native(&array, context))?;
+    action.cancellation.check()?;
     let (result_jsonl, result_schema_json, mut timing) =
         sink.finish_with_timing(&mut native_io_certificate, started)?;
-    cancellation.check()?;
-    source.validate_generation()?;
-    cancellation.check()?;
+    action.complete()?;
     timing.execution = started
         .elapsed()
         .saturating_sub(timing.result_serialization);
@@ -571,82 +526,123 @@ pub fn collect_sort_controlled(
     })
 }
 
-fn execute_sort_with_sink(
-    request: &VortexQueryPrimitiveRequest,
+type SortConsumer<'a> =
+    dyn FnMut(vortex::array::ArrayRef, &NativeExecutionContext<'_>) -> Result<()> + 'a;
+
+struct SortDelivery {
+    report: super::VortexLocalPrimitiveExecutionReport,
+    certificate: shardloom_core::NativeIoCertificate,
+    metadata: Option<shardloom_exec::live_memory::MemoryLease>,
+    drivers: usize,
+}
+
+// Only the terminal action admits the request name. Keep that exact binding
+// through collection and the final generation check, including symlink aliases.
+struct SortAction<'a> {
+    request: &'a VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    source: &PreparedVortexSource,
-    mut sink: Option<&mut super::collect::JsonRows>,
-    parent_cancellation: &CancellationToken,
-) -> Result<SortOperation> {
-    if let Some(sink) = sink.as_mut() {
-        execute_sort_with_consumer(
+    session: ResidentVortexSession,
+    source: PreparedVortexSource,
+    cancellation: CancellationToken,
+}
+
+impl<'a> SortAction<'a> {
+    fn bind(
+        request: &'a VortexQueryPrimitiveRequest,
+        policy: VortexLocalPrimitiveExecutionPolicy,
+        source: &PreparedVortexSource,
+        parent: &CancellationToken,
+    ) -> Result<Self> {
+        parent.check()?;
+        if request.kind != super::VortexQueryPrimitiveKind::SortRows {
+            return Err(failed("requires a sort request"));
+        }
+        let (session, source) = bind_source(source.clone(), request, Some(policy))?;
+        let sort = super::required_sort_rows(request)?;
+        let cancellation = sort.spill.as_ref().map_or_else(
+            || parent.clone(),
+            |spill| {
+                CancellationToken::from_shared_flag_with_parent(
+                    std::sync::Arc::clone(&spill.cancellation),
+                    parent,
+                )
+            },
+        );
+        cancellation.check()?;
+        Ok(Self {
             request,
             policy,
+            session,
             source,
-            Some(&mut |array, context| sink.append_native(&array, context)),
-            parent_cancellation,
-        )
-    } else {
-        execute_sort_with_consumer(request, policy, source, None, parent_cancellation)
-    }
-}
-
-type SortConsumer<'a> = dyn FnMut(
-        vortex::array::ArrayRef,
-        &crate::resident_session::NativeExecutionContext<'_>,
-    ) -> Result<()>
-    + 'a;
-
-struct SortOperation {
-    report: super::VortexLocalPrimitiveExecutionReport,
-    provider_background_workers: usize,
-    file_scans: shardloom_core::native_file_scan::NativeFileScanEvidence,
-    file_scan_metadata: Option<shardloom_exec::live_memory::MemoryLease>,
-    fsst_matcher_work: Option<vortex::encodings::fsst::matcher_reuse::MatcherReuseSnapshot>,
-}
-
-fn execute_sort_with_consumer(
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    source: &PreparedVortexSource,
-    consumer: Option<&mut SortConsumer<'_>>,
-    parent_cancellation: &CancellationToken,
-) -> Result<SortOperation> {
-    parent_cancellation.check()?;
-    if request.kind != super::VortexQueryPrimitiveKind::SortRows {
-        return Err(failed("requires a sort request"));
-    }
-    let (session, source) = bind_source(source.clone(), request, Some(policy))?;
-    let sort = super::required_sort_rows(request)?;
-    let cancellation = sort.spill.as_ref().map_or_else(
-        || parent_cancellation.clone(),
-        |spill| {
-            shardloom_exec::compute_pool::CancellationToken::from_shared_flag_with_parent(
-                std::sync::Arc::clone(&spill.cancellation),
-                parent_cancellation,
-            )
-        },
-    );
-    cancellation.check()?;
-    let execution = session.with_native_execution_context(&cancellation, |context| {
-        // These consumers return the terminal native I/O certificate. The
-        // legacy report-only sort retains its uncached provider behavior.
-        if consumer.is_some() {
-            context.enable_fsst_matcher_reuse();
-        }
-        let (report, provider_background_workers) =
-            execute_sort_in_context(request, policy, &source, consumer, context)?;
-        let (file_scans, file_scan_metadata) = context.take_native_file_scan_evidence()?;
-        Ok(SortOperation {
-            report,
-            provider_background_workers,
-            file_scans,
-            file_scan_metadata,
-            fsst_matcher_work: context.fsst_matcher_work(),
+            cancellation,
         })
-    })?;
-    cancellation.check()?;
-    Ok(execution)
+    }
+
+    fn run<T>(
+        &self,
+        consumer: Option<&mut SortConsumer<'_>>,
+        finish: impl FnOnce(
+            super::VortexLocalPrimitiveExecutionReport,
+            usize,
+            &NativeExecutionContext<'_>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        self.session
+            .with_native_execution_context(&self.cancellation, |context| {
+                // Report-only calls have no terminal certificate to own reuse.
+                if consumer.is_some() {
+                    context.enable_fsst_matcher_reuse();
+                }
+                let (report, drivers) = execute_sort_in_context(
+                    self.request,
+                    self.policy,
+                    &self.source,
+                    consumer,
+                    context,
+                )?;
+                finish(report, drivers, context)
+            })
+    }
+
+    fn deliver(&self, consumer: &mut SortConsumer<'_>) -> Result<SortDelivery> {
+        self.run(Some(consumer), |report, drivers, context| {
+            let mut certificate =
+                super::local_primitive_native_io_certificate(self.request, &report)?;
+            let metadata = context.finish_file_certificate(&mut certificate)?;
+            if report.has_errors() || !certificate.is_certified() {
+                return Err(failed(
+                    "sort execution did not produce a certified native report",
+                ));
+            }
+            Ok(SortDelivery {
+                report,
+                certificate,
+                metadata,
+                drivers,
+            })
+        })
+    }
+
+    fn complete(&self) -> Result<()> {
+        self.cancellation.check()?;
+        self.source.validate_generation()?;
+        self.cancellation.check()?;
+        self.session.record_completed_execution();
+        Ok(())
+    }
+
+    fn complete_native(&self, delivery: SortDelivery) -> Result<ExecutedVortexSort> {
+        self.complete()?;
+        let mut runtime = self.session.snapshot();
+        runtime.provider_background_workers =
+            runtime.provider_background_workers.max(delivery.drivers);
+        Ok(ExecutedVortexSort {
+            report: delivery.report,
+            native_io_certificate: delivery.certificate,
+            runtime,
+            _file_scan_metadata: delivery.metadata,
+        })
+    }
 }
 
 pub(crate) fn execute_sort_in_context(
@@ -668,8 +664,7 @@ pub(crate) fn execute_sort_in_context(
         .source_uri
         .as_ref()
         .ok_or_else(|| failed("sort source is absent"))?;
-    let path = super::local_vortex_path(uri, request.kind)?
-        .ok_or_else(|| failed("sort source is not local"))?;
+    let path = source.held_file_path()?;
     // The sort owns no separate compute pool. Drive provider tasks within
     // this grant; existing persistent drivers are counted, not duplicated.
     let (mut scan, drivers) =
@@ -704,10 +699,11 @@ pub(crate) fn execute_sort_in_context(
                 None
             };
             super::sort_input::read(
-                &[super::sort_payload::Source {
+                &[super::partition_file::Source {
                     uri,
-                    path: &path,
-                    file,
+                    path,
+                    file: std::borrow::Cow::Borrowed(file),
+                    payload_partition: None,
                 }],
                 request,
                 policy,

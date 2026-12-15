@@ -2,18 +2,20 @@
 //! participates in the order proof before the first candidate can be dropped.
 
 use super::{
-    DatasetUri, LocalVortexPartitionSource, LocalVortexRowsScan, LocalVortexScanPlan, Result,
-    SHARDLOOM_SOURCE_ROW_ID_COLUMN, ShardLoomError, SortRowsLateMaterializationPolicy,
-    VortexLocalPrimitiveExecutionPolicy, VortexQueryPrimitiveRequest, VortexSortRowsRequest,
-    completed_result::CompletedRows, parallel_sort_topk::Keys, projected_column_names,
-    required_sort_rows, scan_plan, sort_payload::Source,
+    DatasetUri, LocalVortexRowsScan, LocalVortexScanPlan, Result, SHARDLOOM_SOURCE_ROW_ID_COLUMN,
+    ShardLoomError, SortRowsLateMaterializationPolicy, VortexLocalPrimitiveExecutionPolicy,
+    VortexQueryPrimitiveRequest, VortexSortRowsRequest,
+    completed_result::CompletedRows,
+    parallel_sort_topk::Keys,
+    partition_file::{Input, Source},
+    projected_column_names, required_sort_rows, scan_plan,
     sort_retention_flush_threshold_for_envelope, sort_row_candidate_value_column_indices,
     sort_row_column_index, sort_row_order_column_indices, sort_row_output_column_indices,
     sort_rows_late_materialization_policy, sort_scan, sort_spill, vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
 use std::{borrow::Cow, path::Path, sync::Arc};
-use vortex::{array::dtype::DType, io::runtime::BlockingRuntime};
+use vortex::array::dtype::DType;
 
 pub(super) fn failed(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
@@ -59,29 +61,17 @@ pub(super) fn single(
     policy: VortexLocalPrimitiveExecutionPolicy,
     context: Option<&NativeExecutionContext<'_>>,
 ) -> Result<LocalVortexRowsScan> {
-    read_paths(std::iter::once((uri, path)), request, policy, context, None)
-}
-
-pub(super) fn partitioned(
-    sources: &[LocalVortexPartitionSource],
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    context: Option<&NativeExecutionContext<'_>>,
-    output: Option<&mut CompletedRows<'_>>,
-) -> Result<LocalVortexRowsScan> {
-    read_paths(
-        sources
-            .iter()
-            .map(|source| (&source.uri, source.path.as_path())),
+    partitioned(
+        std::iter::once(Input::Path(uri, path)),
         request,
         policy,
         context,
-        output,
+        None,
     )
 }
 
-fn read_paths<'a>(
-    paths: impl ExactSizeIterator<Item = (&'a DatasetUri, &'a Path)>,
+pub(super) fn partitioned<'a>(
+    paths: impl ExactSizeIterator<Item = Input<'a>>,
     request: &VortexQueryPrimitiveRequest,
     policy: VortexLocalPrimitiveExecutionPolicy,
     context: Option<&NativeExecutionContext<'_>>,
@@ -94,25 +84,21 @@ fn read_paths<'a>(
                 .saturating_mul(512)
                 .saturating_add(4096),
         )?;
-        let opened = paths
-            .map(|(uri, path)| {
+        let sources = paths
+            .map(|input| {
                 context.check_cancelled()?;
-                let file = context
-                    .runtime()
-                    .block_on(context.open_local_file(path))
-                    .map_err(vortex_error)?;
-                Ok((uri, path, file))
+                input
+                    .open(context.native_session(), context.runtime(), Some(context))
+                    .map_err(vortex_error)
             })
             .collect::<Result<Vec<_>>>()?;
-        let sources = opened
-            .iter()
-            .map(|(uri, path, file)| Source { uri, path, file })
-            .collect::<Vec<_>>();
         let first = sources
             .first()
             .ok_or_else(|| failed("missing source partition"))?;
-        let outputs =
-            projected_column_names(first.file.dtype(), &request.projection, request.kind)?;
+        let outputs = match &output {
+            Some(output) => output.column_names(),
+            None => projected_column_names(first.file.dtype(), &request.projection, request.kind)?,
+        };
         read(
             &sources,
             request,
@@ -186,6 +172,18 @@ impl Plan<'_> {
             ));
         }
         Ok(Cow::Owned(plan))
+    }
+}
+
+pub(super) fn worker_limit(
+    requested: usize,
+    context: &NativeExecutionContext<'_>,
+    lanes: usize,
+) -> usize {
+    if context.provider_background_workers() != 0 {
+        1
+    } else {
+        shardloom_exec::compute_pool::bounded_cpu_parallelism(requested).min(lanes)
     }
 }
 
@@ -268,13 +266,10 @@ pub(super) fn read(
         uniform,
         spill: spill.is_some(),
     });
-    let workers = if spill.is_some() || context.provider_background_workers() != 0 {
+    let workers = if spill.is_some() {
         1
     } else {
-        shardloom_exec::compute_pool::bounded_cpu_parallelism(
-            policy.resource_envelope.max_parallelism,
-        )
-        .min(lanes)
+        worker_limit(policy.resource_envelope.max_parallelism, context, lanes)
     };
     let plan = Plan {
         request,

@@ -69,6 +69,9 @@ fn column_origin<'a>(mut plan: View<'a>, mut name: &'a str) -> Option<&'a str> {
                 source: ScanSource::File(_),
                 ..
             } => return Some(name),
+            // Partition admission validates the same direct field on every
+            // branch. This pass only resolves the physical column name.
+            Step::UnionAll { left, .. } => left,
             Step::Filter { input, .. } => input,
             Step::Project { input, expressions } => {
                 let (_, expression) = plan

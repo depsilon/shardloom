@@ -175,7 +175,8 @@ pub(super) fn retained(request: &Request, output: &[String], names: &[String]) -
     // their original binding reservations, and are not copied by compilation.
     size.add(std::mem::size_of::<super::super::native_pipeline::FileKernel>())?;
     size.add(std::mem::size_of::<super::super::NodeKind>())?;
-    size.add(std::mem::size_of_val(request))?;
+    // Include the boxed file declaration and the request it owns.
+    size.add(std::mem::size_of::<super::FileOperation>())?;
     if let Some(uri) = &request.source_uri {
         size.name(uri.as_str())?;
     }

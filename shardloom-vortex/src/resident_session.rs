@@ -531,6 +531,79 @@ impl ResidentVortexSession {
         Ok(())
     }
 
+    /// Borrow the file views for an already admitted partitioned operation.
+    /// Repeated declarations of one owner keep their logical positions while
+    /// sharing its view. Distinct preparations (even of one path) stay separate.
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn with_partition_file_views<T>(
+        &self,
+        sources: &[PreparedVortexSource],
+        context: &NativeExecutionContext<'_>,
+        execute: impl FnOnce(&[PartitionFileView<'_>]) -> Result<T>,
+    ) -> Result<T> {
+        self.validate_execution_context(context)?;
+        context.check_general_execution()?;
+        // Cover the temporary index, lease handles and ordered references.
+        // Each checkout separately owns its runtime layout and segment credit.
+        let _metadata = context.memory().reserve(
+            (sources.len() as u64)
+                .saturating_mul(512)
+                .saturating_add(4096),
+        )?;
+        let mut slots = std::collections::HashMap::with_capacity(sources.len());
+        let mut leases = Vec::with_capacity(sources.len());
+        let mut positions = Vec::with_capacity(sources.len());
+        for source in sources {
+            context.check_cancelled()?;
+            if !source.same_session_owner(self) {
+                return Err(resident_error("source belongs to a different session"));
+            }
+            let key = Arc::as_ptr(&source.0);
+            let (slot, first) = match slots.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    context.register_native_file_scan_source(source)?;
+                    let position = (leases.len(), positions.len());
+                    leases.push(context.checkout_file_view(
+                        &source.0.layout_slots,
+                        &source.0.file,
+                        source.0.identity.as_ref(),
+                    )?);
+                    entry.insert(position);
+                    position
+                }
+            };
+            positions.push((source.held_file_path()?, slot, first));
+        }
+        let result = {
+            let views = positions
+                .into_iter()
+                .map(|(path, slot, first)| PartitionFileView {
+                    path,
+                    file: leases[slot].file(),
+                    first,
+                })
+                .collect::<Vec<_>>();
+            execute(&views)
+        };
+        for lease in &mut leases {
+            lease.detach_operation();
+        }
+        let validation = self.validate_sources(sources, context);
+        if validation.is_ok() {
+            for lease in &mut leases {
+                if result.is_ok() {
+                    lease.mark_completed();
+                } else {
+                    lease.preserve_if_previously_completed_and_healthy();
+                }
+            }
+        }
+        let value = result?;
+        validation?;
+        Ok(value)
+    }
+
     /// Reject a borrowed grant from another session before construction or I/O.
     #[cfg(unix)]
     pub(crate) fn validate_execution_context(
@@ -994,6 +1067,16 @@ pub struct PreparedVortexSource(
     #[cfg(all(feature = "vortex-local-primitives", unix))] Option<Arc<SourceAlias>>,
 );
 
+/// A logical partition and the first position held by this exact owner.
+/// Separate admissions of one path never establish shared row identity.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[derive(Clone, Copy)]
+pub(crate) struct PartitionFileView<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) file: &'a VortexFile,
+    pub(crate) first: usize,
+}
+
 // Keep alias validation local to the declaration. A changed alias invalidates
 // that binding and its clones, without invalidating a different name that
 // still refers to the original generation or opening a second reader.
@@ -1137,6 +1220,8 @@ impl PreparedVortexSource {
         context: Option<&NativeExecutionContext<'_>>,
         cancellation: &CancellationToken,
     ) -> Result<Self> {
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record_file_path_binding();
         let owner = self.retained_session();
         let _admission = if let Some(context) = context {
             owner.validate_execution_context(context)?;
@@ -1161,6 +1246,13 @@ impl PreparedVortexSource {
             _metadata: metadata,
         }));
         Ok(self)
+    }
+
+    /// Physical identity for tracked reads. A request alias is validated
+    /// separately and must never be substituted for the checked-out owner.
+    #[cfg(all(feature = "vortex-local-primitives", unix))]
+    pub(crate) fn held_file_path(&self) -> Result<&Path> {
+        Ok(self.file_identity()?.path())
     }
 
     fn file_identity(&self) -> Result<&SourceIdentity> {
@@ -2456,7 +2548,9 @@ fn resident_error(message: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!("{message}; no fallback execution was attempted"))
 }
 
-fn native_error(error: impl std::fmt::Display) -> ShardLoomError {
+// Both ordered projections and bounded relational reads expose the same
+// source error, independent of the operation admitted for this file.
+pub(crate) fn native_error(error: impl std::fmt::Display) -> ShardLoomError {
     resident_error(&error.to_string())
 }
 

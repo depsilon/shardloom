@@ -4,6 +4,9 @@ use super::*;
 mod completed_result_tests;
 #[path = "local_primitive_aggregate_owned_count_tests.rs"]
 mod count_tests;
+#[cfg(unix)]
+#[path = "local_primitive_partitioned_native_tests.rs"]
+mod partitioned_native_tests;
 #[path = "local_primitive_result_stream_tests.rs"]
 mod result_stream_tests;
 #[path = "local_primitive_aggregate_owned_utf8_tests.rs"]

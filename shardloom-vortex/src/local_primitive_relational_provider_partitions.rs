@@ -1,11 +1,10 @@
-//! Admit a complete UNION ALL of direct native scans only when the bound
-//! calculation needs nothing beyond the exact held footers. Each occurrence
-//! participates, including multiple references to the same physical file.
+//! Direct UNION ALL scans can supply one ordered file sequence. Every branch
+//! must preserve the same field semantics. A scalar aggregate with exact
+//! statistics can finish before acquiring any scan views.
 
 use super::{
-    ArrayRef, DType, Kind, LiveMemoryPool, NativeExecutionContext, NativeIoCertificate, Node,
-    PreparedVortexSource, Report, Request, Result, VortexLocalPrimitiveExecutionPolicy, emit_count,
-    failed, native,
+    ArrayRef, DType, Kind, NativeExecutionContext, NativeIoCertificate, Node, PreparedVortexSource,
+    Report, Request, Result, VortexLocalPrimitiveExecutionPolicy, emit_count, failed, native,
 };
 use native::{
     VortexLocalPrimitiveEmbeddedLayoutReport as Layout,
@@ -16,7 +15,10 @@ use shardloom_core::{NativeIoRepresentationTransition, RepresentationState};
 
 pub(super) enum Files {
     One(PreparedVortexSource),
-    Many(ReservedVec<PreparedVortexSource>),
+    Many {
+        sources: ReservedVec<PreparedVortexSource>,
+        scan: Option<native::partitioned_native::BoundInputs>,
+    },
 }
 
 pub(super) fn admit(
@@ -24,38 +26,88 @@ pub(super) fn admit(
     request: &Request,
     dtype: &DType,
     sources: &[PreparedVortexSource],
-    memory: &LiveMemoryPool,
+    scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<Option<Files>> {
-    if request.kind != Kind::CountAll {
-        if !native::footer_aggregate::admitted_shape(request) {
-            return Ok(None);
+    let mut exact = match request.kind {
+        Kind::CountAll => true,
+        Kind::SimpleAggregate if native::footer_aggregate::admitted_shape(request) => {
+            let rewrite = native::rewrite_simple_aggregate_for_embedded_derived_columns(
+                dtype,
+                native::required_simple_aggregate(request)?,
+                None,
+            )?;
+            if !rewrite.rewritten_columns.is_empty() {
+                return Ok(None);
+            }
+            true
         }
-        let rewrite = native::rewrite_simple_aggregate_for_embedded_derived_columns(
-            dtype,
-            native::required_simple_aggregate(request)?,
-            None,
-        )?;
-        if !rewrite.rewritten_columns.is_empty() {
-            return Ok(None);
+        Kind::SortRows
+            if request.source_order_limit.is_some_and(|limit| limit > 0)
+                && native::required_sort_rows(request)?.spill.is_none() =>
+        {
+            false
         }
-    }
-    let mut files = ReservedVec::new(memory)?;
-    if !gather(root, &root.fields, dtype, request, sources, &mut files)? {
+        _ => return Ok(None),
+    };
+    let mut files = ReservedVec::new(scope.memory())?;
+    let mut uris = ReservedVec::new(scope.memory())?;
+    if !gather(
+        root,
+        &root.fields,
+        dtype,
+        sources,
+        &mut files,
+        &mut uris,
+        scope,
+    )? {
         return Ok(None);
     }
-    Ok(Some(Files::Many(files)))
+    if request.kind == Kind::SimpleAggregate {
+        for source in &files.values {
+            scope.check_cancelled()?;
+            if !super::source_facts::aggregate_inputs_are_safe(source.file(), request) {
+                return Ok(None);
+            }
+            if exact {
+                exact = native::footer_aggregate::supports_file(source.file(), request)?;
+            }
+        }
+    }
+    let scan = if exact {
+        None
+    } else {
+        if !files
+            .values
+            .iter()
+            .all(PreparedVortexSource::has_file_generation)
+        {
+            return Ok(None);
+        }
+        let Some(inputs) =
+            native::partitioned_native::BoundInputs::try_bind(request, &uris.values, dtype, scope)?
+        else {
+            return Ok(None);
+        };
+        Some(inputs)
+    };
+    Ok(Some(Files::Many {
+        sources: files,
+        scan,
+    }))
 }
 
 // The binder bounds set nesting. A projected alias, coercion, residual or
 // other computation inside either branch requires its ordinary typed node.
-fn gather(
-    node: &Node,
+fn gather<'a>(
+    node: &'a Node,
     fields: &[(String, DType)],
     dtype: &DType,
-    request: &Request,
     sources: &[PreparedVortexSource],
     files: &mut ReservedVec<PreparedVortexSource>,
+    uris: &mut ReservedVec<&'a shardloom_core::DatasetUri>,
+    scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<bool> {
+    scope.check_cancelled()?;
     if node.fields != fields {
         return Ok(false);
     }
@@ -65,15 +117,17 @@ fn gather(
             right,
             kind: SetKind::UnionAll,
             ..
-        } => Ok(gather(left, fields, dtype, request, sources, files)?
-            && gather(right, fields, dtype, request, sources, files)?),
+        } => Ok(gather(left, fields, dtype, sources, files, uris, scope)?
+            && gather(right, fields, dtype, sources, files, uris, scope)?),
         NodeKind::Scan {
             source: ScanSource::File(index),
+            source_uri,
             predicate: None,
             residual: None,
             plan,
             ..
         } if plan.filter.is_none()
+            && plan.source_order_offset == 0
             && plan.source_order_limit.is_none()
             && plan.residual_predicate.is_none()
             && plan.embedded_derived_column_rewrites.is_empty() =>
@@ -81,14 +135,11 @@ fn gather(
             let source = sources
                 .get(*index)
                 .ok_or_else(|| failed("native partition source is not admitted"))?;
-            if source.dtype() != dtype
-                || !alignment_is_infallible(source, fields)
-                || (request.kind != Kind::CountAll
-                    && !native::footer_aggregate::supports_file(source.file(), request)?)
-            {
+            if source.dtype() != dtype || !alignment_is_infallible(source, fields) {
                 return Ok(false);
             }
             files.push(source.clone())?;
+            uris.push(source_uri)?;
             Ok(true)
         }
         _ => Ok(false),
@@ -99,6 +150,11 @@ fn gather(
 // consumes it. Even COUNT(*) cannot remove a failure in a hidden field.
 fn alignment_is_infallible(source: &PreparedVortexSource, fields: &[(String, DType)]) -> bool {
     fields.iter().all(|(name, dtype)| {
+        // A key can be compared as bytes even when the aligned payload
+        // would reject invalid UTF-8. A file type cannot prove text validity.
+        if matches!(dtype, DType::Utf8(_)) {
+            return false;
+        }
         matches!(dtype, DType::Null)
             || native::native_relational_probe_filter::is_infallible_key_dtype(dtype)
             || super::finite_payload(source.file(), name, dtype)
@@ -106,6 +162,10 @@ fn alignment_is_infallible(source: &PreparedVortexSource, fields: &[(String, DTy
 }
 
 impl Files {
+    pub(super) fn scans_files(&self) -> bool {
+        matches!(self, Self::Many { scan: Some(_), .. })
+    }
+
     pub(super) fn consume(
         &self,
         request: &Request,
@@ -115,8 +175,21 @@ impl Files {
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<(Report, NativeIoCertificate)> {
         let sources = match self {
+            Self::One(source) if request.kind == Kind::SortRows => {
+                // A single admission lends its own provider drivers to the
+                // same sort loop. Do not also grant a partition worker pool.
+                let (report, _) = native::prepared_dispatch::execute_sort_in_context(
+                    request,
+                    policy,
+                    source,
+                    Some(&mut |array, _| consume(array)),
+                    context,
+                )?;
+                let certificate = native::local_primitive_native_io_certificate(request, &report)?;
+                return Ok((report, certificate));
+            }
             Self::One(source) => std::slice::from_ref(source),
-            Self::Many(files) => &files.values[..],
+            Self::Many { sources, .. } => &sources.values[..],
         };
         for source in sources {
             context.check_cancelled()?;
@@ -124,6 +197,14 @@ impl Files {
                 .retained_session()
                 .validate_execution_context(context)?;
             source.validate_generation()?;
+        }
+        if let Self::Many {
+            scan: Some(inputs), ..
+        } = self
+        {
+            let executed =
+                inputs.consume(request, policy, sources, context, batch_rows, consume)?;
+            return Ok((executed.report, executed.native_io_certificate));
         }
         let count = request.kind == Kind::CountAll;
         let report = if count {
@@ -207,39 +288,6 @@ fn consume_aggregate(
         .first()
         .ok_or_else(|| failed("aggregate partitions are absent"))?
         .dtype();
-    let (policy, physical) =
-        policy.with_physical_policy_for_request_and_dtype(request, Some(dtype));
-    let lowering = native::aggregate_lowering::AggregateLowering::new(
-        request,
-        dtype,
-        policy.resource_envelope(),
-    )?;
-    let plan = &lowering.plan;
-    let mut states =
-        native::SimpleAggregateStates::new(&lowering.aggregate, &plan.projected_columns)?;
-    let completion = native::footer_aggregate::complete_partitioned(
-        sources.iter().map(PreparedVortexSource::file),
-        request,
-        &mut states,
-    )?
-    .ok_or_else(|| failed("admitted partition statistics are no longer exact"))?;
-    let mut layout = Layout::partitioned();
-    for source in sources {
-        context.check_cancelled()?;
-        layout.merge_partition(&Layout::from_file(
-            source.file(),
-            request.kind,
-            false,
-            false,
-        ))?;
-        native::native_file_scan_evidence::Observation::plan(
-            source,
-            plan,
-            shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
-            context,
-        )?
-        .complete(source, context, 0, 0, 0, 0)?;
-    }
     let mut output = native::aggregate_owned::AggregateOutput::streaming(
         request,
         dtype,
@@ -248,24 +296,13 @@ fn consume_aggregate(
         context.cancellation().clone(),
         consume,
     )?;
-    let work = native::PartitionedAggregateWork {
-        input_rows: usize::try_from(layout.footer_row_count).map_err(native::vortex_error)?,
-        metadata_completion: Some(completion),
-        scalar_states: Some(states),
-        ..Default::default()
-    };
-    let scan = native::finish_partitioned_aggregate(
+    let scan = native::aggregate_partitions::read_held(
+        sources,
+        native::aggregate_partitions::Demand::ExactFooter,
         request,
-        request
-            .source_uri
-            .as_ref()
-            .ok_or_else(|| failed("aggregate URI is absent"))?,
-        &lowering,
         policy,
-        physical,
-        layout,
-        work,
-        Some(&mut output),
+        context,
+        &mut output,
     )?;
     native::simple_aggregate_report(request, &scan)
 }

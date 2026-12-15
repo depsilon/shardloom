@@ -104,6 +104,105 @@ fn shared_provider_partitioned_footers_preserve_repeated_inputs_and_aliases() {
 }
 
 #[test]
+fn shared_provider_partitioned_sort_uses_one_bound_prefix_across_repeated_inputs() {
+    use shardloom_core::native_file_scan::NativeFileScanRoute as Route;
+    let left = fixture();
+    let scans = union(left.scan(), union(left.scan(), left.scan()));
+    let plan = range(sort(scans, "entity"), 7, 2);
+    assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SortRows);
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    #[cfg(debug_assertions)]
+    let seen = crate::local_primitives::native_relational_observation::Session::start();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    #[cfg(debug_assertions)]
+    {
+        let counts = seen.finish();
+        assert_eq!(
+            (counts.local_file_opens, counts.file_view_checkouts),
+            (0, 1)
+        );
+    }
+    let ids: Vec<_> = json_rows(&result)
+        .iter()
+        .map(|row| row["amount"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, [8, 11, 8, 11, 9, 9, 9]);
+    let proof = &result.execution.native_io_certificate;
+    assert!(proof.is_certified());
+    let totals = |route| {
+        proof
+            .file_scans
+            .contracts
+            .iter()
+            .filter(|scan| scan.route == route)
+            .fold((0_u64, 0_u64), |(calls, rows), scan| {
+                (calls + scan.invocations, rows + scan.delivered_rows)
+            })
+    };
+    assert_eq!(totals(Route::Sort), (3, 15));
+    assert_eq!(totals(Route::SortPayload), (1, 3));
+}
+
+#[test]
+fn shared_provider_partitioned_sort_preserves_both_files_and_hidden_filter_order() {
+    let left = fixture();
+    let right = Fixture::new(keyed(&[Some(1), None, Some(2)], &[21, 22, 23]), 1);
+    let input = union(left.scan(), right.scan());
+    let filtered = filter(input, "amount", ComparisonOp::Gt, ScalarValue::UInt64(8));
+    let ordered = range(sort(filtered, "entity"), 4, 1);
+    let plan = project(ordered, vec![("kept", column("amount"))]);
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let actual = json_rows(&result);
+    let expected = [22, 9, 21, 10].map(|id| serde_json::json!({"kept":id}));
+    assert_eq!(actual, expected);
+    assert_eq!(result.execution.runtime.prepared_source_opens, 2);
+    assert!(prepared.root_has_file_kernel());
+    let report = result.execution.primitive_execution.as_ref().unwrap();
+    assert_eq!(report.primitive_kind, VortexQueryPrimitiveKind::SortRows);
+    assert!(report.filter_pushdown_applied);
+    assert!(!report.fallback_execution_allowed);
+    drop(result);
+    right.replace();
+    assert!(
+        prepared
+            .collect_jsonl(&CancellationToken::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn shared_provider_partitioned_sort_keeps_branch_work_in_the_typed_plan() {
+    let left = fixture();
+    for branch in [
+        range(left.scan(), 2, 1),
+        filter(
+            left.scan(),
+            "entity",
+            ComparisonOp::Eq,
+            ScalarValue::UInt64(2),
+        ),
+    ] {
+        let plan = range(sort(union(left.scan(), branch), "amount"), 7, 0);
+        let mut prepared = prepare_relational(&plan, policy()).unwrap();
+        assert!(!prepared.root_has_file_kernel());
+        let actual = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&actual).len(), 7);
+        prepared.remove_file_kernels_for_reference().unwrap();
+        let expected = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&actual), json_rows(&expected));
+    }
+}
+
+#[test]
 fn shared_provider_partitioned_aggregate_without_complete_proof_reads_values() {
     let fixture = fixture();
     let plan = aggregate(
@@ -115,7 +214,7 @@ fn shared_provider_partitioned_aggregate_without_complete_proof_reads_values() {
         ],
     );
     let prepared = prepare_relational(&plan, policy()).unwrap();
-    assert!(!prepared.root_has_file_kernel());
+    assert_provider_matches_general(&plan, VortexQueryPrimitiveKind::SimpleAggregate);
     let result = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();

@@ -648,6 +648,77 @@ same text view used to measure its scratch.
 These are work counts on controlled inputs. They do not establish
 a timing change for the December 14 population.
 
+### Keeping the admitted files through the last consumer
+
+A prepared partition names a logical input and holds the file generation
+that supplied its schema. The [session](../../shardloom-vortex/src/resident_session.rs)
+checks each requested name, including symlinks, before delivery and again
+after the last consumer and I/O drain. One operation borrows one file view
+per distinct prepared owner. Two names can share an owner. Two independent
+preparations of the same file still have separate views.
+
+The [aggregate](../../shardloom-vortex/src/local_primitives/aggregate_partitions.rs)
+can finish before any checkout when every footer proves the answer.
+Otherwise the same bound declaration scans all occurrences. A path input
+keeps any files it opened while checking statistics. A held input uses its
+resident view. [Ordered reads](../../shardloom-vortex/src/local_primitives/sort_input.rs)
+carry every logical occurrence through comparison, ties and offset.
+Only the [payload reader](../../shardloom-vortex/src/local_primitives/sort_payload.rs)
+can combine equal winning positions of one owner within a delivery batch.
+
+An ordinary [relational declaration](../../shardloom-vortex/src/local_primitive_relational_provider_partitions.rs)
+over direct `UNION ALL` scans can use the same file operations. The binder
+checks every branch, field and alignment before the provider can take
+over. The admitted forms include exact counts, supported scalar reductions
+and bounded ordering. A branch-local range, predicate, computed field,
+coercion, fallible alignment or partitioned sort spill prevents this
+substitution. A filter above the union can still participate in the
+shared ordering when its semantics are proved.
+
+The [partitioned controls](../../shardloom-vortex/src/local_primitive_partitioned_native_tests.rs)
+and [provider comparisons](../../shardloom-vortex/src/local_primitive_relational_provider_normalization_tests.rs)
+check the following work.
+
+- Counting three occurrences of five rows used to reopen the path three
+  times. Now the exact count of 15 takes zero views. A predicate leaves
+  nine rows and takes one view. Both requests repeat with no new opens.
+- Two prepared sort inputs previously reopened twice and rebound the
+  result fields twice per call. Each call now borrows both files and uses
+  the fields bound at preparation.
+- Three occurrences of one handle contribute 15 rows to the order. After
+  the offset, seven winners previously needed three payload scans and
+  seven delivered positions. One gather now reads three physical positions,
+  then restores all seven output rows. A control with two independent
+  preparations needs two gathers.
+- A consumer failure, cancellation, denied binding or changed alias
+  cannot register a successful result. Aggregate and sort writers persist
+  actual Vortex values. A fresh reader reopens each output and checks
+  every row. Placeholder paths supply no payload proof.
+
+A [public check](../../python/tests/test_native_shared_provider_binding.py)
+reads a directory containing two Vortex files. SQL, DataFrame, typed,
+workflow and CLI requests return the same schema and six ordered rows
+after skipping the first winner. Every certificate records two ordering
+scans delivering eight keys and six payload rows. All five surfaces
+reject a non-finite value in an unselected row when alignment requires
+checking that value.
+
+The [terminal consumer](../../shardloom-vortex/src/resident_execution_context.rs)
+attaches scan observations and keeps their memory reservation with the
+result. A nested operation leaves the evidence in that same context.
+Direct multi-file collection used to lose the observations. The
+[prepared sort controls](../../shardloom-vortex/src/local_primitive_sort_scan_tests.rs)
+also count bindings through report, streaming, owned and JSON delivery.
+Previously these actions bound the requested path once, twice, three
+times and twice respectively. Each now binds once, checks out one view
+and validates its generation after delivery.
+
+The returned Rust partition execution now owns a private reservation for
+scan evidence in both read-only and writer builds. Use the operation methods
+to obtain it. External struct literals and exhaustive patterns on the
+former read-only result need updating. The public result fields, file
+formats and certificate schema are unchanged.
+
 ### Carrying key selections into the Parquet payload
 
 [One selected-chunk reader](../../shardloom-vortex/src/universal_format_io/demanded/parquet_decoder.rs)

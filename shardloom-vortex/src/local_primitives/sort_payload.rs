@@ -6,15 +6,16 @@ use super::{
     LocalVortexScanPlan, Result, ShardLoomError, SortRowCandidate, bind_vortex_scan_expr,
     completed_result::CompletedRows,
     logical_field_from_native_array,
+    partition_file::Source,
     result_batch::{self, Rows},
     scan_plan, vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_exec::live_memory::MemoryLease;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use vortex::{
-    array::ArrayRef, buffer::Buffer, file::VortexFile, io::runtime::BlockingRuntime,
-    layout::scan::split_by::SplitBy, scan::strict_sorted_buffer::StrictSortedBuffer,
+    array::ArrayRef, buffer::Buffer, io::runtime::BlockingRuntime, layout::scan::split_by::SplitBy,
+    scan::strict_sorted_buffer::StrictSortedBuffer,
 };
 
 #[cfg(unix)]
@@ -24,12 +25,6 @@ fn failed(reason: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!(
         "local Vortex sort output: {reason}; no fallback execution was attempted"
     ))
-}
-
-pub(super) struct Source<'a> {
-    pub(super) uri: &'a super::DatasetUri,
-    pub(super) path: &'a Path,
-    pub(super) file: &'a VortexFile,
 }
 
 #[derive(Default)]
@@ -173,7 +168,7 @@ impl<'a, 'session> Reader<'a, 'session> {
             .sources
             .get(partition)
             .ok_or_else(|| failed("unknown source partition"))?;
-        let file = source.file;
+        let file = source.file.as_ref();
         let bytes = (self.columns.len() as u64)
             .saturating_mul(512)
             .saturating_add(4096);
@@ -229,7 +224,16 @@ impl<'a, 'session> Reader<'a, 'session> {
         };
         let mut ordered = positions
             .enumerate()
-            .map(|(output, (partition, row))| (partition, row, output))
+            .map(|(output, (partition, row))| {
+                // Rank with logical ordinals first. Only the payload gather
+                // can share a read across repeated occurrences of an owner.
+                let owner = self
+                    .sources
+                    .get(partition)
+                    .and_then(|source| source.payload_partition)
+                    .unwrap_or(partition);
+                (owner, row, output)
+            })
             .collect::<Vec<_>>();
         ordered.sort_unstable();
         let mut remaining = ordered.as_slice();
@@ -268,7 +272,7 @@ impl<'a, 'session> Reader<'a, 'session> {
         #[cfg(unix)]
         let file = reader.file.select(self.columns, &ordinals, self.context)?;
         #[cfg(not(unix))]
-        let file = source.file;
+        let file = source.file.as_ref();
         #[cfg(unix)]
         let observation = super::native_file_scan_evidence::Observation::file_plan(
             file,
@@ -395,7 +399,7 @@ pub(super) fn deliver(
 /// Keep the actual provider arrays alive across the test's context boundary.
 #[cfg(all(test, unix))]
 pub(crate) fn inspect_selected_sort_rows(
-    path: &Path,
+    path: &std::path::Path,
     columns: &[String],
     ordinals: &[usize],
     context: &NativeExecutionContext<'_>,
@@ -410,7 +414,8 @@ pub(crate) fn inspect_selected_sort_rows(
     let sources = [Source {
         uri: &uri,
         path,
-        file: &file,
+        file: std::borrow::Cow::Owned(file),
+        payload_partition: None,
     }];
     let mut reader = Reader::new(&sources, columns, context)?;
     let batch = reader.read(ordinals.iter().map(|&row| (0, row)), context.runtime(), 1)?;

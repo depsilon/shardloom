@@ -29,6 +29,9 @@ mod aggregate_chunk;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitive_aggregate_lowering.rs"]
 mod aggregate_lowering;
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "local_primitives/aggregate_partitions.rs"]
+mod aggregate_partitions;
 #[cfg(all(test, feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_aggregate_resource_tests.rs"]
 mod aggregate_resource_tests;
@@ -152,6 +155,9 @@ mod native_numeric_owner;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_payload.rs"]
 pub(crate) mod native_payload;
+#[cfg(feature = "vortex-local-primitives")]
+#[path = "local_primitives/partition_file.rs"]
+mod partition_file;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitive_regional_aggregate.rs"]
 mod regional_aggregate;
@@ -12240,8 +12246,8 @@ fn execute_vortex_local_partitioned_primitive_enabled(
             )?)
         }
         VortexQueryPrimitiveKind::SimpleAggregate => {
-            let aggregate = read_local_vortex_simple_aggregate_partitioned_scan(
-                &sources, request, raw_policy, context, None,
+            let aggregate = aggregate_partitions::read(
+                sources.iter().map(partition_file::Input::from), request, raw_policy, context, None,
             )?;
             preserve_aggregate_physical_policy = aggregate.physical_policy.is_some();
             Ok(partitioned_report(
@@ -12250,7 +12256,7 @@ fn execute_vortex_local_partitioned_primitive_enabled(
             )?)
         }
         VortexQueryPrimitiveKind::SortRows => {
-            let rows = sort_input::partitioned(&sources, request, policy, context, None)?;
+            let rows = sort_input::partitioned(sources.iter().map(partition_file::Input::from), request, policy, context, None)?;
             Ok(partitioned_report(
                 sort_rows_report(request, &rows)?,
                 source_uris.len(),
@@ -19880,359 +19886,6 @@ fn numeric_utf8_topk_heavy_hitter_route_enabled(
         aggregate.order_by.as_slice(),
         [order] if order.descending && order.column == count_alias
     )
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_lines)]
-fn read_local_vortex_simple_aggregate_partitioned_scan(
-    sources: &[LocalVortexPartitionSource],
-    request: &VortexQueryPrimitiveRequest,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    context: Option<&crate::resident_session::NativeExecutionContext<'_>>,
-    output: Option<&mut aggregate_owned::AggregateOutput<'_>>,
-) -> Result<LocalVortexAggregateScan> {
-    use vortex::io::runtime::BlockingRuntime as _;
-
-    required_simple_aggregate(request)?;
-    check_local_vortex_context(context)?;
-    let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
-    let first_file = runtime
-        .block_on(open_local_vortex_file(&session, &sources[0].path, context))
-        .map_err(|error| {
-            ShardLoomError::InvalidOperation(format!(
-                "failed to open first partitioned local Vortex target for {}: {error}",
-                request.kind.as_str()
-            ))
-        })?;
-    let (policy, physical_policy) =
-        policy.with_physical_policy_for_request_and_dtype(request, Some(first_file.dtype()));
-    let first_schema = first_file.dtype().clone();
-    let lowering = aggregate_lowering::AggregateLowering::new(
-        request,
-        &first_schema,
-        policy.resource_envelope(),
-    )?;
-    let aggregate = &lowering.aggregate;
-    let declared_plan = &lowering.plan;
-    let declared_columns = &declared_plan.projected_columns;
-    let aggregate_has_grouping =
-        !aggregate.group_by.is_empty() || !aggregate.group_expressions.is_empty();
-    let mut scalar_states = if aggregate_has_grouping {
-        None
-    } else {
-        Some(SimpleAggregateStates::new(aggregate, declared_columns)?)
-    };
-    let mut scalar_numeric_accessor_work = NativeNumericAccessorWork::default();
-    let mut scalar_execution_ctx = native_numeric_execution_ctx(&session);
-    let mut grouped_states = if aggregate_has_grouping {
-        Some(GroupedAggregateStates::new_with_resource_envelope(
-            aggregate,
-            request.source_order_limit,
-            declared_columns,
-            false,
-            false,
-            policy.resource_envelope(),
-            Some(&session),
-        )?)
-    } else {
-        None
-    };
-    let mut source_row_count = 0_u64;
-    let mut pre_limit_result_row_count = 0_usize;
-    let mut arrays_read_count = 0_usize;
-    let mut reader_splits = Vec::new();
-    let mut max_chunk_rows = 0_usize;
-    let mut filter_pushdown_applied = false;
-    let mut projection_pushdown_applied = false;
-    let mut embedded_layout = VortexLocalPrimitiveEmbeddedLayoutReport::partitioned();
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut preopened_files = vec![first_file];
-    #[allow(unused_mut)]
-    let mut metadata_completion: Option<footer_aggregate::Completion> = None;
-    #[cfg(unix)]
-    if request.predicate.is_none()
-        && !aggregate_has_grouping
-        && declared_plan.embedded_derived_column_rewrites.is_empty()
-        && footer_aggregate::admitted_shape(request)
-        && let Some(states) = scalar_states.as_mut()
-    {
-        for source in &sources[1..] {
-            check_local_vortex_context(context)?;
-            let file = runtime
-                .block_on(open_local_vortex_file(&session, &source.path, context))
-                .map_err(|error| {
-                    ShardLoomError::InvalidOperation(format!(
-                        "failed to open partitioned local Vortex target for {}: {error}",
-                        request.kind.as_str()
-                    ))
-                })?;
-            // Metadata completion cannot bypass field validation in a later file.
-            let _ = lowering.partition_plan(&first_schema, file.dtype(), request.kind)?;
-            preopened_files.push(file);
-        }
-        metadata_completion =
-            footer_aggregate::complete_partitioned(preopened_files.iter(), request, states)?;
-        if metadata_completion.is_some() {
-            for (source, file) in sources.iter().zip(&preopened_files) {
-                source_row_count = source_row_count
-                    .checked_add(file.row_count())
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "partitioned local Vortex aggregate source row count overflowed u64; no fallback execution was attempted"
-                                .to_string(),
-                        )
-                    })?;
-                let partition_layout = VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
-                    file,
-                    request.kind,
-                    false,
-                    false,
-                );
-                embedded_layout.merge_partition(&partition_layout)?;
-                if let Some(context) = context {
-                    let observation = native_file_scan_evidence::Observation::file_plan(
-                        file,
-                        declared_plan,
-                        shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
-                        context,
-                    )?;
-                    observation.complete_path(&source.path, context, 0, 0, 0, 0)?;
-                }
-            }
-            pre_limit_result_row_count = usize::try_from(source_row_count).map_err(vortex_error)?;
-        }
-    }
-    if metadata_completion.is_none() {
-        let mut preopened_files = preopened_files.into_iter();
-        for source in sources {
-            check_local_vortex_context(context)?;
-            let file = match preopened_files.next() {
-                Some(file) => file,
-                None => runtime
-                    .block_on(open_local_vortex_file(&session, &source.path, context))
-                    .map_err(|error| {
-                        ShardLoomError::InvalidOperation(format!(
-                            "failed to open partitioned local Vortex target for {}: {error}",
-                            request.kind.as_str()
-                        ))
-                    })?,
-            };
-            source_row_count = source_row_count
-                    .checked_add(file.row_count())
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "partitioned local Vortex aggregate source row count overflowed u64; no fallback execution was attempted"
-                                .to_string(),
-                        )
-                    })?;
-            let plan = lowering.partition_plan(&first_schema, file.dtype(), request.kind)?;
-            let input = aggregate_scan_source::AggregateScanSource::File(&file);
-            filter_pushdown_applied |= plan.filter.is_some();
-            projection_pushdown_applied |= plan.projection.is_some();
-            let partition_layout = input.plan_layout(request.kind, &plan)?;
-            #[cfg(unix)]
-            let scan_observation = context
-                .map(|context| {
-                    native_file_scan_evidence::Observation::file_plan(
-                        &file,
-                        &plan,
-                        shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
-                        context,
-                    )
-                })
-                .transpose()?;
-            #[cfg(unix)]
-            let previous_delivered = pre_limit_result_row_count;
-            embedded_layout.merge_partition(&partition_layout)?;
-            if partition_layout.metadata_pruned_entire_input {
-                #[cfg(unix)]
-                if let (Some(observation), Some(context)) = (scan_observation, context) {
-                    observation.complete_path(&source.path, context, 0, 0, 1, 1)?;
-                }
-                continue;
-            }
-            let scan = input.configure_scan(
-                input.scan(&session).map_err(vortex_error)?,
-                &plan,
-                None,
-                policy.scan_concurrency_per_worker(),
-            )?;
-            for chunk in scan.into_array_iter(&runtime).map_err(vortex_error)? {
-                check_local_vortex_context(context)?;
-                let chunk = chunk.map_err(vortex_error)?;
-                let rows = chunk.len();
-                let split = VortexReaderBackedSplitEvidence::local_scan_chunk(
-                    source.uri.clone(),
-                    arrays_read_count,
-                    rows,
-                    chunk.dtype().to_string(),
-                    chunk.encoding_id().to_string(),
-                    chunk.nchildren(),
-                    chunk.nbuffers(),
-                )?;
-                reader_splits.push(split);
-                aggregate_chunk::consume(
-                    &chunk,
-                    declared_columns,
-                    None,
-                    scalar_states.as_mut(),
-                    grouped_states.as_mut(),
-                    &mut scalar_numeric_accessor_work,
-                    &mut scalar_execution_ctx,
-                    None,
-                    context,
-                )?;
-                pre_limit_result_row_count = pre_limit_result_row_count
-                    .checked_add(rows)
-                    .ok_or_else(|| {
-                        ShardLoomError::InvalidOperation(
-                            "partitioned local Vortex aggregate input row count overflowed usize"
-                                .to_string(),
-                        )
-                    })?;
-                max_chunk_rows = max_chunk_rows.max(rows);
-                arrays_read_count += 1;
-            }
-            #[cfg(unix)]
-            if let (Some(observation), Some(context)) = (scan_observation, context) {
-                observation.complete_path(
-                    &source.path,
-                    context,
-                    (pre_limit_result_row_count - previous_delivered) as u64,
-                    1,
-                    u64::from(partition_layout.metadata_first_pruning_consulted),
-                    0,
-                )?;
-            }
-        }
-    }
-    debug_assert_eq!(source_row_count, embedded_layout.footer_row_count);
-    finish_partitioned_aggregate(
-        request,
-        &sources[0].uri,
-        &lowering,
-        policy,
-        physical_policy,
-        embedded_layout,
-        PartitionedAggregateWork {
-            input_rows: pre_limit_result_row_count,
-            reader_splits,
-            arrays_read_count,
-            max_chunk_rows,
-            filter_pushdown_applied,
-            projection_pushdown_applied,
-            grouped_states,
-            scalar_states,
-            scalar_numeric_accessor_work,
-            metadata_completion,
-        },
-        output,
-    )
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[derive(Default)]
-struct PartitionedAggregateWork<'a> {
-    grouped_states: Option<GroupedAggregateStates<'a>>,
-    scalar_states: Option<SimpleAggregateStates>,
-    scalar_numeric_accessor_work: NativeNumericAccessorWork,
-    metadata_completion: Option<footer_aggregate::Completion>,
-    input_rows: usize,
-    reader_splits: Vec<VortexReaderBackedSplitEvidence>,
-    arrays_read_count: usize,
-    max_chunk_rows: usize,
-    filter_pushdown_applied: bool,
-    projection_pushdown_applied: bool,
-}
-
-#[cfg(feature = "vortex-local-primitives")]
-#[allow(clippy::too_many_arguments)]
-fn finish_partitioned_aggregate(
-    request: &VortexQueryPrimitiveRequest,
-    source_uri: &DatasetUri,
-    lowering: &aggregate_lowering::AggregateLowering,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
-    embedded_layout: VortexLocalPrimitiveEmbeddedLayoutReport,
-    scan: PartitionedAggregateWork<'_>,
-    output: Option<&mut aggregate_owned::AggregateOutput<'_>>,
-) -> Result<LocalVortexAggregateScan> {
-    let aggregate = &lowering.aggregate;
-    let PartitionedAggregateWork {
-        reader_splits,
-        grouped_states,
-        scalar_states,
-        scalar_numeric_accessor_work,
-        metadata_completion,
-        ..
-    } = scan;
-    let source_row_count = embedded_layout.footer_row_count;
-    let pre_limit_result_row_count = scan.input_rows;
-    let result_limit = request.source_order_limit;
-    let numeric_accessor_work = grouped_states
-        .as_ref()
-        .map_or(&scalar_numeric_accessor_work, |states| {
-            &states.native_numeric_accessor_work
-        })
-        .clone();
-    let (result_row_count, mut result_summary, state_budget) = finish_aggregate_states(
-        aggregate,
-        result_limit,
-        pre_limit_result_row_count,
-        grouped_states,
-        scalar_states,
-        output,
-    )?;
-    if let Some(completion) = &metadata_completion {
-        completion.annotate(&mut result_summary)?;
-    }
-    numeric_accessor_work.annotate(&mut result_summary)?;
-    annotate_embedded_derived_column_rewrite_summary(
-        &mut result_summary,
-        &lowering.plan.embedded_derived_column_rewrites,
-    )?;
-    annotate_simple_aggregate_layout_correlation_summary(&mut result_summary, &embedded_layout)?;
-    let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-    // Native operators consume the original provider arrays. Preserve reader/source
-    // certificates without retaining a second, unused set of executable values.
-    let reader_generated_prepared_batch_report =
-        plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-    let mut result = LocalVortexAggregateScan {
-        metadata_completed: metadata_completion.is_some(),
-        auxiliary_metadata_arrays: 0,
-        scan_columns: None,
-        physical_policy: Some(physical_policy),
-        scan: LocalVortexScan {
-            source_row_count,
-            result_row_count,
-            pre_limit_result_row_count,
-            arrays_read_count: scan.arrays_read_count,
-            reader_splits,
-            reader_generated_prepared_batch_report,
-            control_plane_micros: 0,
-            evidence_collection_micros: 0,
-            max_chunk_rows: scan.max_chunk_rows,
-            resource_envelope: policy.resource_envelope(),
-            max_parallelism_requested: policy.max_parallelism,
-            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-            projected_columns: aggregate.output_columns(),
-            filter_pushdown_applied: scan.filter_pushdown_applied,
-            projection_pushdown_applied: scan.projection_pushdown_applied,
-            residual_predicate_materialization: ResidualPredicateMaterialization::None,
-            source_order_limit: result_limit,
-            embedded_layout,
-            embedded_derived_column_rewrites: lowering
-                .plan
-                .embedded_derived_column_rewrites
-                .clone(),
-        },
-        result_summary,
-        state_budget,
-        restored_provider_background_workers: 0,
-    };
-    lowering.annotate_scan(&mut result);
-    Ok(result)
 }
 
 #[cfg(feature = "vortex-local-primitives")]

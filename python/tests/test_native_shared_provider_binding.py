@@ -2766,6 +2766,47 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 self.assertEqual(table.to_pylist(), [{"key": 1, "total": 2}, {"key": 2, "total": 2}])
                 self.assertEqual(table.schema, tables[0].schema)
 
+    def test_partitioned_vortex_prefix_uses_held_files_on_every_surface(self):
+        import shardloom as sl
+
+        native, pa = self.native, self.pa
+        with tempfile.TemporaryDirectory() as directory, sl.context(
+                transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            parts = Path(directory) / "ordered-parts.vortex"
+            parts.mkdir()
+            for name, ids, ranks in (
+                ("a", [0, 1, 2, 3], [2, None, 1, 2]),
+                ("b", [4, 5, 6, 7], [1, 0, None, 2]),
+            ):
+                source = self.session.from_arrow(pa.table({"id": ids, "ranking": ranks}))
+                self.session.plan(
+                    native.Relation.scan("memory://rows"), sources=[("memory://rows", source)]
+                ).write(parts / f"{name}.vortex", "write_vortex")
+
+            def check(get):
+                scans = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
+                ordering = [row for row in scans if row["route"] == "sort"]
+                self.assertEqual(len({row["source"] for row in ordering}), 2, scans)
+                self.assertEqual(sum(row["provider_scan_invocations"] for row in ordering), 2)
+                self.assertEqual(sum(row["delivered_rows"] for row in ordering), 8)
+                payload = [row for row in scans if row["route"] == "sort_payload"]
+                self.assertEqual({row["source"] for row in payload}, {row["source"] for row in ordering})
+                self.assertEqual(sum(row["delivered_rows"] for row in payload), 6)
+                self.assertFalse(any(row["route"] == "relational_scan" for row in scans), scans)
+
+            tables = self.all_surfaces(
+                ctx.read_vortex(parts).sort("ranking", nulls="last").limit(6, offset=1),
+                native.Relation.scan(str(parts)).sort([("ranking", False, "last")]).limit(6, offset=1),
+                f"SELECT * FROM '{parts}' ORDER BY ranking NULLS LAST LIMIT 6 OFFSET 1",
+                report_check=check,
+            )
+            expected = [{"id": key, "ranking": rank} for key, rank in (
+                (2, 1), (4, 1), (0, 2), (3, 2), (7, 2), (1, None),
+            )]
+            for table in tables:
+                self.assertEqual(table.to_pylist(), expected)
+                self.assertEqual(table.schema, tables[0].schema)
+
     def test_strict_float_footer_and_alignment_match_all_surfaces(self):
         import shardloom as sl
         native, pa = self.native, self.pa
@@ -2780,6 +2821,14 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                 source = writer.from_arrow(table)
                 writer.plan(native.Relation.scan("memory://rows"), sources=[("memory://rows", source)]).write(
                     parts / f"{name}.vortex", "write_vortex")
+
+            # A non-winning, non-key value can still fail while aligning
+            # UNION ALL inputs. A bounded order must not hide that error.
+            self.refuse_all_surfaces(
+                ctx.read_vortex(parts).sort("id", nulls="last").limit(1),
+                native.Relation.scan(str(parts)).sort([("id", False, "last")]).limit(1),
+                f"SELECT * FROM '{parts}' ORDER BY id NULLS LAST LIMIT 1",
+                "finite", compare_first=True)
 
             one = parts / "b.vortex"
             # A direct column count observes validity only. The minimum

@@ -958,6 +958,14 @@ mod tests {
             let counts = observation.finish();
             assert_eq!(counts.sort_output_rows_constructed, 5);
             assert_eq!(counts.sort_payload_rows_validated, 5);
+            assert_eq!(
+                (
+                    counts.local_file_opens,
+                    counts.file_view_checkouts,
+                    counts.projection_name_bindings
+                ),
+                (0, 2, 0)
+            );
         }
         let expected_keys = summary_values(summary)
             .as_array()
@@ -1032,6 +1040,8 @@ mod tests {
             ext_session.prepare_file(left.path()).unwrap(),
             ext_session.prepare_file(right.path()).unwrap(),
         ];
+        #[cfg(debug_assertions)]
+        let binding = super::super::native_relational_observation::Session::start();
         let op = PartitionedNativeOperation::new(
             &req,
             ext_policy,
@@ -1040,7 +1050,11 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        assert_streamed_sort_keys(&op, s1.result_summary.as_deref());
+        #[cfg(debug_assertions)]
+        assert_eq!(binding.finish().projection_name_bindings, 1);
+        for _ in 0..2 {
+            assert_streamed_sort_keys(&op, s1.result_summary.as_deref());
+        }
         drop(op);
         drop(prepared_sources);
         assert_eq!(

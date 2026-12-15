@@ -2,7 +2,7 @@
 //! Collection, streaming and writers share selection, ordering and finalization.
 
 use super::{
-    LocalVortexPartitionSource, Result, ShardLoomError, VortexLocalPrimitiveExecutionPolicy,
+    Result, ShardLoomError, VortexLocalPrimitiveExecutionPolicy,
     VortexLocalPrimitiveExecutionReport, VortexQueryPrimitiveKind as Kind,
     VortexQueryPrimitiveRequest, completed_result,
 };
@@ -19,6 +19,7 @@ pub struct ExecutedVortexPartitioned {
     pub report: VortexLocalPrimitiveExecutionReport,
     pub native_io_certificate: NativeIoCertificate,
     pub runtime: ResidentSessionSnapshot,
+    file_scan_metadata: Option<MemoryLease>,
     #[cfg(feature = "vortex-write")]
     sort_pre_limit_rows: Option<u64>,
 }
@@ -33,11 +34,10 @@ pub struct ExecutedOwnedVortexPartitioned {
 /// This handle owns only temporary control metadata, never query state or rows.
 pub struct PartitionedNativeOperation<'a> {
     request: &'a VortexQueryPrimitiveRequest,
-    sources: Vec<PreparedVortexSource>,
-    paths: Vec<LocalVortexPartitionSource>,
+    bindings: Vec<PreparedVortexSource>,
+    inputs: BoundInputs,
     session: ResidentVortexSession,
     policy: VortexLocalPrimitiveExecutionPolicy,
-    _metadata: MemoryLease,
 }
 
 impl<'a> PartitionedNativeOperation<'a> {
@@ -63,7 +63,7 @@ impl<'a> PartitionedNativeOperation<'a> {
             super::prepared_dispatch::bind_source(first.clone(), request, Some(policy))?;
         let metadata = session.reserve_input_scratch(metadata_bytes(
             request,
-            uris,
+            uris.iter(),
             first.dtype(),
             (session.memory(), cancellation).into(),
         )?)?;
@@ -89,27 +89,44 @@ impl<'a> PartitionedNativeOperation<'a> {
             _ => return Err(failed("requires an aggregate or sort declaration")),
         }
         let paths = super::partitioned_local_vortex_source_paths(uris, request.kind)?;
-        let mut bound = Vec::with_capacity(paths.len());
-        for (path, source) in paths.iter().zip(sources) {
+        // A different logical name for the first partition must remain
+        // validated as well as the URI on the request. The trailing binding
+        // participates in generation and sink checks only, never in the scan.
+        let extra_name = request.source_uri.as_ref() != uris.first();
+        let mut bound = Vec::with_capacity(paths.len() + usize::from(extra_name));
+        let mut names = Vec::with_capacity(paths.len());
+        for (index, (path, source)) in paths.into_iter().zip(sources).enumerate() {
             cancellation.check()?;
             if !source.same_session_owner(&session) {
                 return Err(failed("partition belongs to a different session"));
             }
-            let absolute = std::path::absolute(&path.path).map_err(super::vortex_error)?;
-            bound.push(source.clone().bind_file_path(&absolute, None)?);
             if source.dtype() != first.dtype() {
                 return Err(failed(
                     "native result partitions require matching source schemas",
                 ));
             }
+            if index == 0 && !extra_name {
+                bound.push(first.clone());
+            } else {
+                let absolute = std::path::absolute(&path.path).map_err(super::vortex_error)?;
+                bound.push(source.clone().bind_loaded_path(&absolute, cancellation)?);
+            }
+            names.push(path.uri);
+        }
+        let inputs = BoundInputs {
+            fields: BoundInputs::fields(request, first.dtype())?,
+            uris: names,
+            _metadata: metadata,
+        };
+        if extra_name {
+            bound.push(first);
         }
         Ok(Self {
             request,
-            sources: bound,
-            paths,
+            bindings: bound,
+            inputs,
             session,
             policy,
-            _metadata: metadata,
         })
     }
 
@@ -124,10 +141,15 @@ impl<'a> PartitionedNativeOperation<'a> {
     ) -> Result<ExecutedVortexPartitioned> {
         let mut execution =
             self.session
-                .with_sources_execution(&self.sources, cancellation, |context| {
-                    self.consume(context, super::result_batch::VISITOR_ROWS, &mut |array| {
-                        consume(array, context)
-                    })
+                .with_sources_execution(&self.bindings, cancellation, |context| {
+                    context.enable_fsst_matcher_reuse();
+                    let mut execution =
+                        self.consume(context, super::result_batch::VISITOR_ROWS, &mut |array| {
+                            consume(array, context)
+                        })?;
+                    execution.file_scan_metadata =
+                        context.finish_file_certificate(&mut execution.native_io_certificate)?;
+                    Ok(execution)
                 })?;
         cancellation.check()?;
         execution.runtime = self.session.snapshot();
@@ -154,18 +176,8 @@ impl<'a> PartitionedNativeOperation<'a> {
         Ok(ExecutedOwnedVortexPartitioned { execution, result })
     }
 
-    fn fields(&self) -> Result<Vec<(String, DType)>> {
-        let dtype = self.sources[0].dtype();
-        if self.request.kind == Kind::SimpleAggregate {
-            return completed_result::aggregate_stream_fields(self.request, dtype);
-        }
-        super::projected_column_names(dtype, &self.request.projection, self.request.kind)?
-            .into_iter()
-            .map(|name| {
-                let dtype = completed_result::source_field(dtype, &name)?;
-                Ok((name, dtype))
-            })
-            .collect()
+    fn sources(&self) -> &[PreparedVortexSource] {
+        &self.bindings[..self.inputs.uris.len()]
     }
 
     fn consume(
@@ -174,63 +186,14 @@ impl<'a> PartitionedNativeOperation<'a> {
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<ExecutedVortexPartitioned> {
-        context.check_cancelled()?;
-        let (policy, physical) = self.policy.with_physical_policy_for_request(self.request);
-        let (report, sort_pre_limit_rows) = if self.request.kind == Kind::SimpleAggregate {
-            let mut output = super::aggregate_owned::AggregateOutput::streaming(
-                self.request,
-                self.sources[0].dtype(),
-                context.memory(),
-                batch_rows,
-                context.cancellation().clone(),
-                consume,
-            )?;
-            let scan = super::read_local_vortex_simple_aggregate_partitioned_scan(
-                &self.paths,
-                self.request,
-                policy,
-                Some(context),
-                Some(&mut output),
-            )?;
-            (super::simple_aggregate_report(self.request, &scan)?, None)
-        } else {
-            let mut output = completed_result::CompletedRows::streaming_native(
-                self.fields()?,
-                context.memory(),
-                batch_rows,
-                context.cancellation().clone(),
-                context.float_policy(),
-                consume,
-            )?;
-            let scan = super::sort_input::partitioned(
-                &self.paths,
-                self.request,
-                policy,
-                Some(context),
-                Some(&mut output),
-            )?;
-            let rows = super::usize_to_u64(scan.scan.pre_limit_result_row_count)?;
-            (super::sort_rows_report(self.request, &scan)?, Some(rows))
-        };
-        context.check_cancelled()?;
-        let report =
-            super::partitioned_report(report, self.sources.len())?.with_physical_policy(physical);
-        let native_io_certificate =
-            super::local_primitive_native_io_certificate(self.request, &report)?;
-        if report.has_errors() || !native_io_certificate.is_certified() {
-            return Err(failed(
-                "execution did not produce a certified native report",
-            ));
-        }
-        #[cfg(not(feature = "vortex-write"))]
-        let _ = sort_pre_limit_rows;
-        Ok(ExecutedVortexPartitioned {
-            report,
-            native_io_certificate,
-            runtime: self.session.snapshot(),
-            #[cfg(feature = "vortex-write")]
-            sort_pre_limit_rows,
-        })
+        self.inputs.consume(
+            self.request,
+            self.policy,
+            self.sources(),
+            context,
+            batch_rows,
+            consume,
+        )
     }
 
     /// Publish through the ordinary native writer with the same bounded producer.
@@ -247,7 +210,7 @@ impl<'a> PartitionedNativeOperation<'a> {
         cancellation: &CancellationToken,
     ) -> Result<super::VortexLocalPrimitiveRowExportReport> {
         cancellation.check()?;
-        let rows = self.sources.iter().try_fold(0_u64, |rows, source| {
+        let rows = self.sources().iter().try_fold(0_u64, |rows, source| {
             rows.checked_add(source.file().row_count())
                 .ok_or_else(|| failed("source row count overflow"))
         })?;
@@ -265,30 +228,26 @@ impl<'a> PartitionedNativeOperation<'a> {
         let plan = super::native_sink::NativeSinkPlan::produced_sources(
             self.session.clone(),
             DType::struct_(
-                self.fields()?,
+                self.inputs.fields.clone(),
                 vortex::array::dtype::Nullability::NonNullable,
             ),
             upper_rows,
             None,
-            self.sources.clone(),
+            self.bindings.clone(),
         )?;
         let mut executed = None;
         let mut producer =
             |context: &NativeExecutionContext<'_>,
              batch_rows,
              consume: &mut dyn FnMut(ArrayRef) -> Result<bool>| {
-                executed = Some(self.session.with_admitted_sources_execution(
-                    &self.sources,
-                    context,
-                    |context| {
-                        self.consume(context, batch_rows, &mut |array| {
-                            if !consume(array)? {
-                                return Err(failed("result consumer stopped before completion"));
-                            }
-                            Ok(())
-                        })
-                    },
-                )?);
+                // Every sink invokes its producer within the same source
+                // admission, covering the last batch through publication.
+                executed = Some(self.consume(context, batch_rows, &mut |array| {
+                    if !consume(array)? {
+                        return Err(failed("result consumer stopped before completion"));
+                    }
+                    Ok(())
+                })?);
                 Ok(())
             };
         let mut report = completed_result::write_stream(
@@ -331,9 +290,134 @@ impl<'a> PartitionedNativeOperation<'a> {
     }
 }
 
-fn metadata_bytes(
+/// Shared file demand for prepared declarations and complete relational
+/// operators. The caller already owns the checked sources and execution grant.
+pub(super) struct BoundInputs {
+    uris: Vec<DatasetUri>,
+    fields: Vec<(String, DType)>,
+    _metadata: MemoryLease,
+}
+
+impl BoundInputs {
+    pub(super) fn try_bind(
+        request: &VortexQueryPrimitiveRequest,
+        uris: &[&DatasetUri],
+        dtype: &DType,
+        scope: crate::native_payload_schema::Scope<'_>,
+    ) -> Result<Option<Self>> {
+        scope.check_cancelled()?;
+        let bytes = metadata_bytes(request, uris.iter().copied(), dtype, scope)?;
+        let Some(metadata) = scope.memory().try_reserve(bytes)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            uris: uris.iter().copied().cloned().collect(),
+            fields: Self::fields(request, dtype)?,
+            _metadata: metadata,
+        }))
+    }
+
+    fn fields(
+        request: &VortexQueryPrimitiveRequest,
+        dtype: &DType,
+    ) -> Result<Vec<(String, DType)>> {
+        if request.kind == Kind::SimpleAggregate {
+            return completed_result::aggregate_stream_fields(request, dtype);
+        }
+        super::projected_column_names(dtype, &request.projection, request.kind)?
+            .into_iter()
+            .map(|name| {
+                let dtype = completed_result::source_field(dtype, &name)?;
+                Ok((name, dtype))
+            })
+            .collect()
+    }
+
+    pub(super) fn consume(
+        &self,
+        request: &VortexQueryPrimitiveRequest,
+        policy: VortexLocalPrimitiveExecutionPolicy,
+        sources: &[PreparedVortexSource],
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<ExecutedVortexPartitioned> {
+        context.check_cancelled()?;
+        if sources.is_empty() || sources.len() != self.uris.len() {
+            return Err(failed("source declarations and retained owners differ"));
+        }
+        let session = sources[0].retained_session();
+        let (policy, physical) = policy.with_physical_policy_for_request(request);
+        let (report, sort_pre_limit_rows) = if request.kind == Kind::SimpleAggregate {
+            let mut output = super::aggregate_owned::AggregateOutput::General(
+                completed_result::CompletedRows::streaming(
+                    self.fields.clone(),
+                    context.memory(),
+                    batch_rows,
+                    context.cancellation().clone(),
+                    consume,
+                )?,
+            );
+            let scan = super::aggregate_partitions::read_held(
+                sources,
+                super::aggregate_partitions::Demand::Partitions(&self.uris),
+                request,
+                policy,
+                context,
+                &mut output,
+            )?;
+            (super::simple_aggregate_report(request, &scan)?, None)
+        } else {
+            let mut output = completed_result::CompletedRows::streaming_native(
+                self.fields.clone(),
+                context.memory(),
+                batch_rows,
+                context.cancellation().clone(),
+                context.float_policy(),
+                consume,
+            )?;
+            let scan = session.with_partition_file_views(sources, context, |views| {
+                let inputs = self
+                    .uris
+                    .iter()
+                    .zip(views)
+                    .map(|(uri, &view)| super::partition_file::Input::Held(uri, view));
+                super::sort_input::partitioned(
+                    inputs,
+                    request,
+                    policy,
+                    Some(context),
+                    Some(&mut output),
+                )
+            })?;
+            let rows = super::usize_to_u64(scan.scan.pre_limit_result_row_count)?;
+            (super::sort_rows_report(request, &scan)?, Some(rows))
+        };
+        context.check_cancelled()?;
+        let report =
+            super::partitioned_report(report, self.uris.len())?.with_physical_policy(physical);
+        let native_io_certificate = super::local_primitive_native_io_certificate(request, &report)?;
+        if report.has_errors() || !native_io_certificate.is_certified() {
+            return Err(failed(
+                "execution did not produce a certified native report",
+            ));
+        }
+        #[cfg(not(feature = "vortex-write"))]
+        let _ = sort_pre_limit_rows;
+        Ok(ExecutedVortexPartitioned {
+            report,
+            native_io_certificate,
+            runtime: session.snapshot(),
+            file_scan_metadata: None,
+            #[cfg(feature = "vortex-write")]
+            sort_pre_limit_rows,
+        })
+    }
+}
+
+fn metadata_bytes<'a>(
     request: &VortexQueryPrimitiveRequest,
-    uris: &[DatasetUri],
+    uris: impl Iterator<Item = &'a DatasetUri>,
     dtype: &DType,
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<u64> {

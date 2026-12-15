@@ -592,13 +592,15 @@ pub(super) fn read_file_range(
     scan_rows: usize,
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<u64> {
+    use crate::resident_session::native_error;
+
     // Execution supplies one bounded range at a time. Retain only the two
     // file endpoints instead of expanding a full-file split vector at the
     // output batch size (which may be a single row).
     let _split_metadata = context.memory().reserve(4096 + 2 * 16)?;
     let mut scan = file
         .scan()
-        .map_err(vortex_error)?
+        .map_err(native_error)?
         .with_ordered(true)
         .with_concurrency(1)
         .with_natural_splits([0, file.row_count()].into());
@@ -613,7 +615,7 @@ pub(super) fn read_file_range(
     // sized speculative reads. Bind once and execute bounded row ranges.
     // Honor downstream batch demand before reading a wide source, rather
     // than allocating an 8192-row range and only then splitting the output.
-    let scan = scan.prepare().map_err(vortex_error)?;
+    let scan = scan.prepare().map_err(native_error)?;
     let mut sizing = Rows::from_fields(Owner::Scan, fields, scan_rows, 2, context)?;
     let mut start = range.start;
     let mut delivered = 0_u64;
@@ -621,14 +623,14 @@ pub(super) fn read_file_range(
         context.check_cancelled()?;
         let selected = sizing.select(range.end - start, context)?;
         let end = start + selected.rows as u64;
-        let mut tasks = scan.execute(Some(start..end)).map_err(vortex_error)?;
+        let mut tasks = scan.execute(Some(start..end)).map_err(native_error)?;
         if tasks.len() != 1 {
             return Err(failed("native scan range changed its admitted task count"));
         }
         let task = tasks
             .pop()
             .ok_or_else(|| failed("native scan task is absent"))?;
-        if let Some(array) = context.runtime().block_on(task).map_err(vortex_error)? {
+        if let Some(array) = context.runtime().block_on(task).map_err(native_error)? {
             delivered = delivered
                 .checked_add(array.len() as u64)
                 .ok_or_else(|| failed("native scan delivered row count overflow"))?;

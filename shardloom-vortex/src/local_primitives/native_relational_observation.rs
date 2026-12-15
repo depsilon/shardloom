@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 #[derive(Default, Debug, serde::Serialize)]
 pub(crate) struct Counts {
+    pub(crate) file_path_bindings: u64,
     pub(crate) source_bloom_builds: u64,
     pub(crate) source_probe_remaps: u64,
     pub(crate) source_probe_assessments: u64,
@@ -36,6 +37,8 @@ pub(crate) struct Counts {
     pub(crate) aggregate_accessor_batches: u64,
     pub(crate) row_export_scan_plans: u64,
     pub(crate) projection_name_bindings: u64,
+    pub(crate) local_file_opens: u64,
+    pub(crate) file_view_checkouts: u64,
     pub(crate) scan_field_name_lists: u64,
     pub(crate) file_projection_expressions: u64,
     pub(crate) unary_key_writes: u64,
@@ -248,6 +251,18 @@ impl Drop for Session {
         ACTIVE.with_borrow_mut(|active| *active = None);
         WINDOW_CANCEL.with_borrow_mut(|cancel| *cancel = None);
     }
+}
+
+pub(crate) fn record_local_file_open() {
+    record(|counts| counts.local_file_opens += 1);
+}
+
+pub(crate) fn record_file_path_binding() {
+    record(|counts| counts.file_path_bindings += 1);
+}
+
+pub(crate) fn record_file_view_checkout() {
+    record(|counts| counts.file_view_checkouts += 1);
 }
 
 pub(crate) fn record_sort_prefetch() {

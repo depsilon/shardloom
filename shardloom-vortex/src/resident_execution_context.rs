@@ -198,14 +198,18 @@ impl NativeExecutionContext<'_> {
         self.matcher_reuse.get()?.as_ref()?.snapshot()
     }
 
-    /// The terminal caller observes this only after all provider work has joined.
-    /// These counts cover reuse admission, not every uncached DFA construction.
+    /// Only the outermost consumer may detach the operation's observations.
+    /// Keep the scan credit with the returned certificate after all I/O drains.
     #[cfg(all(feature = "vortex-local-primitives", unix))]
-    pub(crate) fn append_fsst_matcher_certificate(
+    pub(crate) fn finish_file_certificate(
         &self,
         certificate: &mut shardloom_core::NativeIoCertificate,
-    ) {
+    ) -> Result<Option<MemoryLease>> {
+        let (file_scans, metadata) = self.take_native_file_scan_evidence()?;
+        certificate.file_scans = file_scans;
+        self.append_encoded_compare_certificate(certificate);
         self.append_fsst_matcher_proof(&mut certificate.source_pushdown_report.proof_basis);
+        Ok(metadata)
     }
 
     #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -228,7 +232,7 @@ impl NativeExecutionContext<'_> {
 
     /// Called by the terminal owner after execution and scoped I/O have drained.
     #[cfg(all(feature = "vortex-local-primitives", unix))]
-    pub(crate) fn append_encoded_compare_certificate(
+    fn append_encoded_compare_certificate(
         &self,
         certificate: &mut shardloom_core::NativeIoCertificate,
     ) {
@@ -788,6 +792,8 @@ impl NativeExecutionContext<'_> {
         &self,
         path: &std::path::Path,
     ) -> vortex::error::VortexResult<VortexFile> {
+        #[cfg(all(test, debug_assertions, feature = "vortex-local-primitives", unix))]
+        crate::local_primitives::native_relational_observation::record_local_file_open();
         let identity = self
             .capture_opened_source(path)
             .map_err(|error| vortex_err!("{error}"))?;
@@ -945,6 +951,8 @@ impl NativeExecutionContext<'_> {
         let retain_enabled = self.owner.source_segments.is_enabled();
         #[cfg(not(unix))]
         let retain_enabled = true;
+        #[cfg(all(test, debug_assertions, feature = "vortex-local-primitives", unix))]
+        crate::local_primitives::native_relational_observation::record_file_view_checkout();
         let operation_source = self.build_operation_segment_source(file, identity)?;
         let slot = slots.checkout(
             file,
