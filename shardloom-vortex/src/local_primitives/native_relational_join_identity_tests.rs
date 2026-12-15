@@ -415,7 +415,7 @@ fn composite_probe_filter_only_publishes_completed_keys_and_survives_worker_hand
 }
 
 #[test]
-fn sealed_join_probe_filter_reuses_hashes_under_pressure_for_ordinary_and_membership_builds() {
+fn shared_join_probe_filter_reuses_hashes_under_pressure_for_ordinary_and_membership_builds() {
     use crate::local_primitives::native_relational_probe_filter::apply_bloom_mask;
     use std::sync::Arc;
 
@@ -471,7 +471,7 @@ fn sealed_join_probe_filter_reuses_hashes_under_pressure_for_ordinary_and_member
 }
 
 #[test]
-fn sealed_join_probe_filter_keeps_optional_small_build_admission() {
+fn shared_join_probe_filter_keeps_optional_small_build_admission() {
     let binding = signed_spec(Kind::Inner);
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
     let memory = session.memory().clone();

@@ -213,6 +213,26 @@ impl KeyColumn {
         Ok(Some(column))
     }
 
+    /// No selected value can fail observation after proving row bounds.
+    /// A code, raw offset, float or nested child still needs its ordered
+    /// check. A logical UTF-8 declaration alone is insufficient.
+    pub(in crate::local_primitives) fn validated_storage(&self) -> bool {
+        match self {
+            Self::Null(_) => true,
+            Self::Boolean { values, valid } => values.len() == valid.len(),
+            Self::Numeric(values) => values.is_integer(),
+            Self::Variable(column) if column.codes.is_none() => {
+                column.values.views().is_some_and(|values| {
+                    values.len() == column.rows
+                        && column.valid.len() == column.rows
+                        && values.as_ref().is_host()
+                        && (column.binary || values.has_validated_utf8())
+                })
+            }
+            _ => false,
+        }
+    }
+
     /// Only observed, first-occurrence group payloads are copied. Variable
     /// values borrow their original domain during the existing output builder.
     pub(in crate::local_primitives) fn borrowed_value(&self, row: usize) -> Result<Value<'_>> {

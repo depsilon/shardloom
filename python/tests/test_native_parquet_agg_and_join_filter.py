@@ -285,7 +285,7 @@ class NativeParquetAggAndJoinFilterTests(NativeSourceCase):
                 self.assertEqual(lf_ja.to_arrow().to_pylist(), ref_multi_ja)
                 self.assertFalse(lf_ja.fallback_attempted)
 
-                # Parallel .vortex join materialization path exercises SealedJoin workers.
+                # Parallel Vortex probes share the completed join build.
                 sql_vtx_join = (
                     f"SELECT f.k AS k, f.val_i64 AS val_i64, d.region AS region "
                     f"FROM '{vortex_fact}' AS f INNER JOIN '{dim_pq}' AS d ON f.k = d.k "

@@ -199,6 +199,50 @@ The [public checks](../../python/tests/native_join_selection_cases.py)
 compare results, schema and source field demand through five interfaces
 on Vortex, Arrow IPC and Parquet.
 
+### Keeping exact matches through grouping
+
+A unique inner join can feed the ordinary aggregate directly. The
+[match frame](../../shardloom-vortex/src/local_primitives/native_relational_match_frame.rs)
+borrows probe and build positions for the life of the callback. If the
+next join selects a consecutive part of the frame, each original source
+still supplies a slice. A gap, duplicate or reversal requires credited
+positions for the affected earlier sources. The new build positions
+stay borrowed. An empty match still observes cancellation.
+
+The [match consumer](../../shardloom-vortex/src/local_primitives/native_relational_matches.rs)
+keeps fields in validation order. It can prove the same position bounds
+once for adjacent fields of the same source and extent. Integer storage,
+Boolean masks and checked text views can use that proof. Raw offsets,
+dictionary references, nested children and strict floats still require
+their selected values to pass. The coverage count in the join certificate
+includes every field whose obligation was discharged.
+
+A grouping key can already be in match order or still refer to a source
+segment. The [key view](../../shardloom-vortex/src/local_primitives/native_relational_key_view.rs)
+resolves the ordinal once for that access. This lets the same batch
+cache serve one or two keys from either side, including dictionaries
+whose codebooks differ across chunks. Initial sampling determines
+whether to allocate. Only exact comparison can publish a group. A long
+value or a collision still reaches the ordinary index. The cache ends
+with the match batch.
+
+The [prepared join checks](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
+compare all counts, sums, averages and extrema over 6,828 matches. The
+previous implementation performed 6,828 exact group lookups. The new
+test requires more than two thirds of those requests to reuse an exact
+group and keeps the long values on ordinary lookup. It covers one
+dimension chunk and a dimension split across chunks.
+
+A held file can also omit unobserved Date32, timestamp and duration
+fields after confirming the original name, declared type, metadata and
+storage. Every tick in the admitted native width is valid. The
+[temporal tests](../../shardloom-vortex/src/local_primitive_relational_source_demand_join_temporal_tests.rs)
+keep requested aliases, Date64 whole days and time-of-day range checks
+on the matched rows. The [public control](../../python/tests/test_native_join_aggregate_binding.py)
+executes a 4,097-row request through all five interfaces on Parquet,
+Arrow IPC and Vortex, checking the file projection and complete typed
+answer. Work counts have a separate scope from the December 14 timings.
+
 ### Applying field demand to Arrow IPC files
 
 The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)

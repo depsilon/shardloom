@@ -1,6 +1,6 @@
 //! Bounded per-batch reuse of identities proved by the ordinary exact index.
 
-use super::{KeyColumn, NativeNumericOwner, VariableColumn, failed};
+use super::{KeyColumn, KeyView, NativeNumericOwner, VariableColumn, failed};
 use crate::local_primitives::native_capacity::{ReservedVec, bytes};
 use shardloom_core::Result;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
@@ -103,6 +103,20 @@ impl<'a> KeyLookupCache<'a> {
         }
         let keys = std::iter::once(key).chain(keys);
         Ok(inline::Cache::new(keys, memory, cancellation)?.map(Self::Inline))
+    }
+
+    /// The join has checked each referenced value in match order. Do not
+    /// inspect an entire borrowed source to establish a directory range.
+    pub(in crate::local_primitives) fn for_validated_matches(
+        first: KeyView<'a>,
+        second: Option<KeyView<'a>>,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        if let (KeyView::Direct(key), None) = (first, second) {
+            return Self::for_columns([key], memory, cancellation);
+        }
+        Ok(inline::Cache::from_views(first, second, memory, cancellation)?.map(Self::Inline))
     }
 
     pub(in crate::local_primitives) fn probe(&self, row: usize) -> Result<Option<Probe>> {

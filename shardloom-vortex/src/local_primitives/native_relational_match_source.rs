@@ -6,6 +6,7 @@ use super::{
     KeyColumn, NativeExecutionContext, ReservedVec, Result, failed,
     logical_field_from_native_array, vortex_error,
 };
+use crate::local_primitives::native_relational_keys::{KeySegment, KeyView};
 use crate::native_array_storage::VortexEncodedChunkDescriptor;
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
@@ -15,13 +16,8 @@ use vortex::array::{
 };
 use vortex::encodings::decimal_byte_parts::DecimalByteParts;
 
-struct Segment {
-    start: usize,
-    values: KeyColumn,
-}
-
 enum Access {
-    Borrowed(ReservedVec<Segment>),
+    Borrowed(ReservedVec<KeySegment>),
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
@@ -30,38 +26,24 @@ enum Access {
 
 pub(in crate::local_primitives) struct Column {
     access: Access,
-    rows: usize,
+    pub(super) validated_rows: Option<usize>,
 }
 
 impl Column {
-    pub(super) fn key(&self, row: usize) -> Result<(&KeyColumn, usize)> {
-        if row >= self.rows {
-            return Err(failed("match source ordinal exceeds its native column"));
-        }
+    pub(super) fn matched<'a>(&'a self, positions: &'a [usize]) -> Result<KeyView<'a>> {
         let Access::Borrowed(segments) = &self.access else {
             return Err(failed("match source requires a selected value owner"));
         };
-        let segment = segments
-            .values
-            .partition_point(|segment| segment.start <= row)
-            - 1;
-        let segment = &segments.values[segment];
-        Ok((&segment.values, row - segment.start))
+        Ok(KeyView::Matched {
+            segments: &segments.values,
+            positions,
+        })
     }
 
     pub(super) fn selected(&self) -> Option<&ArrayRef> {
         match &self.access {
             Access::Borrowed(_) => None,
             Access::Selected { array, .. } => Some(array),
-        }
-    }
-
-    pub(super) fn single(&self) -> Option<&KeyColumn> {
-        match &self.access {
-            Access::Borrowed(segments) if segments.values.len() == 1 => {
-                Some(&segments.values[0].values)
-            }
-            _ => None,
         }
     }
 }
@@ -106,7 +88,7 @@ impl Source {
                 }
                 if let Some(borrowed) = &mut segments {
                     if let Some(values) = KeyColumn::try_borrow(&column, context)? {
-                        borrowed.values.push(Segment {
+                        borrowed.values.push(KeySegment {
                             start: rows,
                             values,
                         });
@@ -143,7 +125,23 @@ impl Source {
                     _metadata: lease,
                 }
             };
-            columns.values.push(Column { access, rows });
+            // This source and its segment boundaries stay immutable through
+            // every flush. Bind the extent proof once, including empty segments.
+            let validated_rows = match &access {
+                Access::Borrowed(parts)
+                    if parts
+                        .values
+                        .iter()
+                        .all(|part| part.values.validated_storage()) =>
+                {
+                    Some(rows)
+                }
+                _ => None,
+            };
+            columns.values.push(Column {
+                access,
+                validated_rows,
+            });
         }
         Ok(Some(Self { columns }))
     }

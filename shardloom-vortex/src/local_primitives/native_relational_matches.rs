@@ -7,7 +7,7 @@ use super::{
     native_local_selection::Take,
     native_payload,
     native_relational_batch::{Batch, failed},
-    native_relational_keys::{KeyColumn, KeyLookupCache},
+    native_relational_keys::{KeyColumn, KeyLookupCache, KeyView},
     native_relational_order::Rows as Positions,
     native_relational_rows::Rows,
     result_batch, vortex_error,
@@ -34,61 +34,9 @@ pub(super) struct Origin {
     pub(super) column: usize,
 }
 
-/// Maps every admitted origin to its original source ordinal. A frame is no
-/// larger than one ordinary join flush, and its vector capacities own credits.
-pub(super) struct Frame {
-    pub(super) rows: ReservedVec<ReservedVec<usize>>,
-}
-
-impl Frame {
-    pub(super) fn extend(
-        parent: Option<&Self>,
-        parents: &[usize],
-        right: &[usize],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Self> {
-        if parents.len() != right.len() {
-            return Err(failed("match coordinate lengths differ"));
-        }
-        let prior = parent.map_or(1, |parent| parent.rows.values.len());
-        let mut rows = ReservedVec::new(context.memory())?;
-        rows.reserve(prior + 1)?;
-        for source in 0..prior {
-            let mut selected = ReservedVec::new(context.memory())?;
-            selected.reserve(parents.len())?;
-            for (position, &row) in parents.iter().enumerate() {
-                if position.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                selected.values.push(match parent {
-                    None => row,
-                    Some(parent) => *parent.rows.values[source]
-                        .values
-                        .get(row)
-                        .ok_or_else(|| failed("parent match coordinate is absent"))?,
-                });
-            }
-            rows.values.push(selected);
-        }
-        let mut selected = ReservedVec::new(context.memory())?;
-        selected.reserve(right.len())?;
-        selected.values.extend_from_slice(right);
-        rows.values.push(selected);
-        Ok(Self { rows })
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.rows.values[0].values.len()
-    }
-
-    pub(super) fn source_rows(&self, source: usize) -> Result<&[usize]> {
-        self.rows
-            .values
-            .get(source)
-            .map(|rows| rows.values.as_slice())
-            .ok_or_else(|| failed("match source coordinates are absent"))
-    }
-}
+#[path = "native_relational_match_frame.rs"]
+mod frame;
+pub(super) use frame::Frame;
 
 /// One checked source interval or gather per flush, shared by all deferred
 /// columns. Equal cardinality alone cannot establish identity.
@@ -99,7 +47,7 @@ impl Selections {
         &mut self,
         source: usize,
         source_len: usize,
-        frame: &Frame,
+        frame: &Frame<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<&Take> {
         if let Some(i) = self.0.values.iter().position(|(index, _)| *index == source) {
@@ -138,7 +86,7 @@ impl ProbeRows for Input<'_> {
 pub(super) struct Input<'a> {
     fact: &'a Source,
     dimensions: &'a [Source],
-    frame: &'a Frame,
+    frame: &'a Frame<'a>,
     keys: &'a [Origin],
     // Only required deferred fields survive the validation loop. The owners
     // use match order, so numeric state never applies the source mapping twice.
@@ -149,7 +97,7 @@ impl<'a> Input<'a> {
     pub(super) fn new(
         fact: &'a Source,
         dimensions: &'a [Source],
-        frame: &'a Frame,
+        frame: &'a Frame<'a>,
         keys: &'a [Origin],
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
@@ -181,28 +129,27 @@ impl<'a> Input<'a> {
             .ok_or_else(|| failed("matched value did not cross its validation barrier"))
     }
 
-    fn key(&self, origin: Origin, row: usize) -> Result<(&KeyColumn, usize)> {
+    fn view(&self, origin: Origin) -> Result<KeyView<'_>> {
         let column = self.column(origin)?;
         if column.selected().is_some() {
-            return Ok((self.resolved(origin)?, row));
+            return Ok(KeyView::Direct(self.resolved(origin)?));
         }
-        let ordinal = *self
-            .frame
-            .source_rows(origin.source)?
-            .get(row)
-            .ok_or_else(|| failed("match row exceeds its selection"))?;
-        column.key(ordinal)
+        column.matched(self.frame.source_rows(origin.source)?)
+    }
+
+    fn key(&self, origin: Origin, row: usize) -> Result<(&KeyColumn, usize)> {
+        self.view(origin)?.at(row)
     }
 
     pub(super) fn flat_column(&self, origin: Origin) -> Result<(&KeyColumn, Option<&[usize]>)> {
-        let column = self.column(origin)?;
-        if column.selected().is_some() {
-            return Ok((self.resolved(origin)?, None));
+        match self.view(origin)? {
+            KeyView::Direct(key) => Ok((key, None)),
+            KeyView::Matched {
+                segments: [single],
+                positions,
+            } => Ok((&single.values, Some(positions))),
+            KeyView::Matched { .. } => Err(failed("matched column requires one native owner")),
         }
-        let values = column
-            .single()
-            .ok_or_else(|| failed("matched column requires one native owner"))?;
-        Ok((values, Some(self.frame.source_rows(origin.source)?)))
     }
 
     pub(super) fn validate(
@@ -212,11 +159,35 @@ impl<'a> Input<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let mut selections = Selections(ReservedVec::new(context.memory())?);
+        let mut checked = None;
         // Column-major, then selected-row order, including discarded fields.
         for &origin in columns {
             context.check_cancelled()?;
-            let selected = if let Some(array) = self.column(origin)?.selected() {
+            let column = self.column(origin)?;
+            if let Some(rows) = column.validated_rows {
+                // The same frame lends the same ordinals to every column
+                // from this source. A complete native take also proves them.
+                if checked != Some((origin.source, rows)) {
+                    let positions = self.frame.source_rows(origin.source)?;
+                    for chunk in positions.chunks(1024) {
+                        context.check_cancelled()?;
+                        if chunk.iter().any(|&row| row >= rows) {
+                            return Err(failed("match source ordinal exceeds its native column"));
+                        }
+                    }
+                    checked = Some((origin.source, rows));
+                    #[cfg(all(test, debug_assertions))]
+                    super::native_relational_observation::record(|counts| {
+                        counts.join_validated_source_ordinals += positions.len() as u64;
+                    });
+                }
+                #[cfg(all(test, debug_assertions))]
+                record_storage_proof(self.frame.len());
+                continue;
+            }
+            if let Some(array) = column.selected() {
                 let batch = selections.bind(origin.source, array.len(), self.frame, context)?;
+                checked = Some((origin.source, array.len()));
                 let (array, indices) = batch.parts(array, context)?;
                 if !self.keys.contains(&origin) && !measures.contains(&Some(origin)) {
                     native_payload::validate_selection(&array, indices, array.dtype(), context)?;
@@ -226,19 +197,23 @@ impl<'a> Input<'a> {
                     let values = selected_values(&array, indices, context)?;
                     self.selected.push((origin, values))?;
                 }
-                Some(self.resolved(origin)?)
-            } else {
-                None
-            };
-            let column = self.column(origin)?;
-            for (position, &ordinal) in self.frame.source_rows(origin.source)?.iter().enumerate() {
+            }
+            let view = self.view(origin)?;
+            if let KeyView::Direct(values) = view {
+                if values.len() != self.frame.len() {
+                    return Err(failed("native match selection changed type or cardinality"));
+                }
+                if values.validated_storage() {
+                    #[cfg(all(test, debug_assertions))]
+                    record_storage_proof(self.frame.len());
+                    continue;
+                }
+            }
+            for position in 0..self.frame.len() {
                 if position.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let (values, row) = match selected {
-                    Some(values) => (values, position),
-                    None => column.key(ordinal)?,
-                };
+                let (values, row) = view.at(position)?;
                 if let KeyColumn::Numeric(values) = values {
                     if let Some(value) = values.numeric_value(row)? {
                         result_batch::validate_numeric_output(value, context.float_policy())?;
@@ -250,6 +225,13 @@ impl<'a> Input<'a> {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+fn record_storage_proof(rows: usize) {
+    super::native_relational_observation::record(|counts| {
+        counts.join_validated_storage_cells += rows as u64;
+    });
 }
 
 fn selected_values(
@@ -338,8 +320,23 @@ impl Rows for Input<'_> {
         Ok(true)
     }
 
-    fn key_cache(&self, _: &NativeExecutionContext<'_>) -> Result<Option<KeyLookupCache<'_>>> {
-        Ok(None)
+    fn key_cache(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<KeyLookupCache<'_>>> {
+        // Only the validated match domain reaches aggregation. Each key may
+        // already be selected, or address a different borrowed source.
+        let (first, second) = match self.keys {
+            [first] => (self.view(*first)?, None),
+            [first, second] => (self.view(*first)?, Some(self.view(*second)?)),
+            _ => return Ok(None),
+        };
+        KeyLookupCache::for_validated_matches(
+            first,
+            second,
+            context.memory(),
+            context.cancellation(),
+        )
     }
 
     fn gather(
@@ -388,6 +385,69 @@ mod tests {
     use super::*;
     use crate::resident_session::ResidentVortexSession;
     use shardloom_exec::compute_pool::CancellationToken;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn checked_match_storage_reuses_the_extent_and_keeps_late_errors() {
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                use vortex::array::arrays::PrimitiveArray;
+                let count = 4097_usize;
+                let batch = StructArray::from_fields(&[
+                    ("i", PrimitiveArray::from_iter(0..4097_i64).into_array()),
+                    (
+                        "n",
+                        PrimitiveArray::from_option_iter(
+                            (0..4097_i32).map(|x| (x % 2 == 0).then_some(x)),
+                        )
+                        .into_array(),
+                    ),
+                    (
+                        "f",
+                        PrimitiveArray::from_iter(
+                            (0..count).map(|row| if row == 13 { f64::NAN } else { 2.0 }),
+                        )
+                        .into_array(),
+                    ),
+                ])
+                .unwrap()
+                .into_array();
+                let schema = batch.dtype().as_struct_fields_opt().unwrap();
+                let fields =
+                    ["i", "n", "f"].map(|name| (name.to_owned(), schema.field(name).unwrap()));
+                let source =
+                    Source::try_new(&fields, &std::iter::once(&batch), context, |_| false)?
+                        .unwrap();
+                let origins = [0, 1, 2].map(|column| Origin { source: 0, column });
+                let execute = |positions: &[usize]| -> Result<()> {
+                    let frame = Frame::extend(None, positions, positions, context)?;
+                    let mut rows = Input::new(&source, &[], &frame, &origins[..2], context)?;
+                    rows.validate(&origins, &[], context)
+                };
+                let mut positions = (0..count)
+                    .rev()
+                    .filter(|&row| row != 13)
+                    .collect::<Vec<_>>();
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                execute(&positions)?;
+                let work = work.finish();
+                assert_eq!(work.join_validated_storage_cells, 8192);
+                assert_eq!(work.join_validated_source_ordinals, 4096);
+                positions.push(13);
+                let error = execute(&positions).unwrap_err();
+                assert!(
+                    error.to_string().contains("finite declared dtype"),
+                    "{error}"
+                );
+                positions.push(count);
+                let error = execute(&positions).unwrap_err();
+                assert!(error.to_string().contains("ordinal exceeds"), "{error}");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
 
     #[test]
     fn selected_dictionary_keeps_unmatched_text_out_of_validation_and_hashes_matches() {
@@ -463,36 +523,5 @@ mod tests {
             })
             .unwrap();
         assert_eq!(session.memory().snapshot().reserved_bytes, 0);
-    }
-
-    #[test]
-    fn direct_join_aggregate_match_frame_refunds_on_denial_and_cancel() {
-        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
-        let memory = session.memory().clone();
-        let token = CancellationToken::default();
-        let error = session
-            .with_native_execution_context(&token, |context| {
-                let parent = Frame::extend(None, &[3, 7], &[4, 2], context)?;
-                let initial = memory.snapshot().reserved_bytes;
-                let pressure = memory.reserve(memory.snapshot().limit_bytes - initial - 1)?;
-                assert!(Frame::extend(Some(&parent), &[1, 0], &[9, 8], context).is_err());
-                assert_eq!(memory.snapshot().reserved_bytes, initial + pressure.bytes());
-                drop(pressure);
-                let child = Frame::extend(Some(&parent), &[1, 0], &[9, 8], context)?;
-                assert_eq!(child.source_rows(0)?, &[7, 3]);
-                assert_eq!(child.source_rows(1)?, &[2, 4]);
-                assert_eq!(child.source_rows(2)?, &[9, 8]);
-                drop(child);
-                assert_eq!(memory.snapshot().reserved_bytes, initial);
-                token.cancel();
-                assert!(Frame::extend(Some(&parent), &[1, 0], &[9, 8], context).is_err());
-                assert_eq!(memory.snapshot().reserved_bytes, initial);
-                assert_eq!(parent.source_rows(0)?, &[3, 7]);
-                Ok(())
-            })
-            .unwrap_err();
-        assert!(error.to_string().contains("execution cancelled"), "{error}");
-        drop(session);
-        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }

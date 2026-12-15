@@ -62,7 +62,7 @@ def declaration(reverse):
     return case("direct_join_aggregate_" + str(reverse).lower(), "multiway_joins", relation)
 
 
-def write_sources(native, root, extension):
+def write_sources(native, root, extension, schemas=SCHEMAS, tables=TABLES, batch_rows=2):
     import pyarrow as pa
     import pyarrow.parquet as parquet
     from shardloom._result_schema import _arrow_type
@@ -70,16 +70,16 @@ def write_sources(native, root, extension):
     result = {}
     session = native.Session(native.ExecutionResources(64 << 20, 1))
     try:
-        for name, rows in TABLES.items():
+        for name, rows in tables.items():
             schema = pa.schema([pa.field(field, _arrow_type(dtype, pa), dtype.nullable)
-                                for field, dtype in SCHEMAS[name]])
+                                for field, dtype in schemas[name]])
             table = pa.Table.from_pylist(rows, schema=schema)
             path = root / f"{name}.{extension}"
             if extension == "parquet":
-                parquet.write_table(table, path, row_group_size=2, use_dictionary=True)
+                parquet.write_table(table, path, row_group_size=batch_rows, use_dictionary=True)
             elif extension == "arrow":
                 with pa.OSFile(str(path), "wb") as stream, pa.ipc.new_file(stream, schema) as writer:
-                    writer.write_table(table, max_chunksize=2)
+                    writer.write_table(table, max_chunksize=batch_rows)
             else:
                 source = session.from_arrow(table)
                 session.plan(native.Relation.scan("memory://fixture"),
@@ -96,15 +96,31 @@ class NativeJoinAggregateTests(unittest.TestCase):
     def setUpClass(cls):
         cls.native = _load_native()
 
-    def test_both_join_orders_and_pure_aliases_converge_on_shared_execution(self):
         from shardloom import ShardLoomClient
 
         cli = ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
                              transport="subprocess", use_persistent_worker=False)
         try:
-            binary = cli.binary_command()[0]
+            cls.binary = cli.binary_command()[0]
         finally:
             cli.close()
+
+    def checked_request(self, item, sources, surface, expected):
+        kwargs = dict(native=self.native, binary=self.binary,
+                      memory_bytes=128 << 20, parallelism=2)
+        if surface == "cli_sql":
+            actual, report = execute(item.relation, sources, surface, **kwargs)
+        else:
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("external execution")):
+                actual, report = execute(item.relation, sources, surface, **kwargs)
+        compare(TypedResult(item.relation.schema, expected), actual, item.contract)
+        self.assertTrue(report["complete_consumption"])
+        fields = report["fields"]
+        self.assertEqual(fields["fallback_attempted"], "false")
+        self.assertEqual(fields["external_engine_invoked"], "false")
+        return fields
+
+    def test_both_join_orders_and_pure_aliases_converge_on_shared_execution(self):
         expected = [
             {"left_group": "shared long label", "right_group": "", "total": 5.0},
             {"left_group": "other long label", "right_group": "é\0東京", "total": 4.0},
@@ -120,18 +136,7 @@ class NativeJoinAggregateTests(unittest.TestCase):
                     observed = []
                     for surface in SURFACES:
                         with self.subTest(format=extension, reverse=reverse, surface=surface):
-                            kwargs = dict(native=self.native, binary=binary,
-                                          memory_bytes=128 << 20, parallelism=2)
-                            if surface == "cli_sql":
-                                actual, report = execute(item.relation, sources, surface, **kwargs)
-                            else:
-                                with patch.object(subprocess, "Popen", side_effect=AssertionError("external execution")):
-                                    actual, report = execute(item.relation, sources, surface, **kwargs)
-                            compare(TypedResult(item.relation.schema, expected), actual, item.contract)
-                            self.assertTrue(report["complete_consumption"])
-                            fields = report["fields"]
-                            self.assertEqual(fields["fallback_attempted"], "false")
-                            self.assertEqual(fields["external_engine_invoked"], "false")
+                            fields = self.checked_request(item, sources, surface, expected)
                             work = json.loads(fields["local_primitive_native_io_join_work_json"])["direct_aggregate"]
                             self.assertEqual(work["strategy"], "exact_unique_inner_matches_in_original_update_order")
                             self.assertEqual(work["chains_considered"], 1)
@@ -148,6 +153,60 @@ class NativeJoinAggregateTests(unittest.TestCase):
                             observed.append(work)
                     self.assertEqual(len(observed), len(SURFACES))
                     self.assertTrue(all(work == observed[0] for work in observed))
+
+    def test_grouped_matches_validate_only_required_fields_across_all_surfaces(self):
+        schemas = {
+            "fact": (("entity", I64), ("bucket", ResultType("int64", True)),
+                     ("amount", I64), ("day_col", ResultType("date32", True))),
+            "dim": (("entity", I64), ("label", ResultType("utf8", True)),
+                    ("time_col", ResultType("timestamp_micros", True))),
+        }
+        labels = {4: "a long dimension label", 0: None, 3: "", 2: "東", 1: "東"}
+        tables = {
+            "dim": [dict(entity=key, label=label, time_col=key * 1000 if key else None)
+                    for key, label in labels.items()],
+            "fact": [dict(entity=(row * 17) % 6, bucket=(None, 42, -11)[row // 6 % 3],
+                          amount=row % 13 - 5, day_col=row if row % 3 else None)
+                     for row in range(4097)],
+        }
+        totals = {}
+        matches = 0
+        for row in tables["fact"]:
+            if row["entity"] in labels:
+                key = row["bucket"], labels[row["entity"]]
+                totals[key] = totals.get(key, 0) + row["amount"]
+                matches += 1
+        expected = [dict(bucket=bucket, label=label, total=float(total))
+                    for (bucket, label), total in totals.items()]
+        fact = Relation("scan", schemas["fact"], args=("fact",))
+        dim = Relation("scan", schemas["dim"], args=("dim",))
+        joined = fact.join(dim, (("entity", "entity"),), (
+            ("left", "bucket", "bucket"), ("right", "label", "label"),
+            ("left", "amount", "amount"), ("left", "day_col", "unused_day"),
+            ("right", "time_col", "unused_time"),
+        ))
+        relation = joined.aggregate(("bucket", "label"), (
+            Measure("sum", joined.col("amount"), "total", ResultType("float64", True)),
+        ))
+        item = case("grouped_match_sources", "multiway_joins", relation)
+        with tempfile.TemporaryDirectory(prefix="shardloom-grouped-matches-") as directory:
+            for extension in ("parquet", "arrow", "vortex"):
+                root = Path(directory) / extension
+                root.mkdir()
+                sources = write_sources(self.native, root, extension, schemas, tables, 1024)
+                for surface in SURFACES:
+                    with self.subTest(format=extension, surface=surface):
+                        fields = self.checked_request(item, sources, surface, expected)
+                        work = json.loads(fields["local_primitive_native_io_join_work_json"])["direct_aggregate"]
+                        self.assertEqual(work["aggregate_rows"], matches)
+                        self.assertEqual(work["validated_cells"], 3 * matches)
+                        self.assertEqual(work["source_batches_declined"], 0)
+                        if extension == "vortex":
+                            scans = json.loads(fields["local_primitive_native_io_file_scans_json"])["contracts"]
+                            self.assertCountEqual(
+                                [sorted(scan["projected_columns"]) for scan in scans],
+                                [["amount", "bucket", "entity"], ["entity", "label"]],
+                            )
 
 
 if __name__ == "__main__":

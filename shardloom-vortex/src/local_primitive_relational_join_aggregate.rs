@@ -341,7 +341,7 @@ impl<'a> Plan<'a> {
         index: usize,
         joins: &mut [Join<'_>],
         keys: &impl ProbeRows,
-        parent: Option<&Frame>,
+        parent: Option<&Frame<'_>>,
         fact: &Source,
         dimensions: &[Source],
         aggregate: &mut Aggregate<'_>,
