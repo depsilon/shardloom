@@ -56,20 +56,13 @@ pub(super) fn retained_source_admitted(
     plan: &LocalVortexScanPlan,
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<bool> {
-    let all;
-    let columns = if plan.projected_columns.is_empty() {
-        all = super::super::local_field_names(dtype, request.kind)?;
-        &all
-    } else {
-        &plan.projected_columns
-    };
-    if columns.is_empty() || columns.len() > 128 {
+    if plan.projected_columns.is_empty() {
         return Ok(false);
     }
-    if let Some(predicate) = &request.predicate {
-        predicate_types(predicate, dtype)?;
-    }
-    for name in columns {
+    for (index, name) in plan.projected_columns.iter().enumerate() {
+        if index.is_multiple_of(1024) {
+            scope.check_cancelled()?;
+        }
         if name.is_empty() || name.len() > 256 {
             return Ok(false);
         }
@@ -155,10 +148,7 @@ fn bind_field_selector(
     Ok(())
 }
 
-fn validate_input(request: &VortexQueryPrimitiveRequest, dtype: &DType) -> Result<()> {
-    if let Some(predicate) = &request.predicate {
-        predicate_types(predicate, dtype)?;
-    }
+fn validate_weight(request: &VortexQueryPrimitiveRequest, dtype: &DType) -> Result<()> {
     if let Some(name) = &request.sample_weight_column
         && !matches!(source_field(dtype, name.as_str())?, DType::Primitive(..))
     {
@@ -175,14 +165,10 @@ pub(super) fn bind(
     plan: &mut LocalVortexScanPlan,
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<Binding> {
-    validate_input(request, dtype)?;
+    validate_weight(request, dtype)?;
     // Admission borrowed the input names. Move them into the only owner
     // that needs them for execution, leaving the physical expressions intact.
-    let columns = if plan.projected_columns.is_empty() {
-        super::super::local_field_names(dtype, request.kind)?
-    } else {
-        std::mem::take(&mut plan.projected_columns)
-    };
+    let columns = std::mem::take(&mut plan.projected_columns);
     let selected = match request.kind {
         Kind::DropDuplicateRows | Kind::SampleRows => plan.take_declared_outputs()?,
         _ => plan
@@ -195,24 +181,30 @@ pub(super) fn bind(
     let keys = (request.kind == Kind::DropDuplicateRows)
         .then(|| plan.take_duplicate_keys())
         .transpose()?;
+    // All roles use the first ordinal of each spelling, even for a repeated
+    // output prefix. Build this index once under the schema reservation.
+    let mut indices = rustc_hash::FxHashMap::default();
+    indices.reserve(columns.len());
+    for (index, name) in columns.iter().enumerate() {
+        indices.entry(name.as_str()).or_insert(index);
+    }
     let position = |name: &str| {
-        columns
-            .iter()
-            .position(|column| column == name)
+        indices
+            .get(name)
+            .copied()
             .ok_or_else(|| failed("required column is absent from native projection"))
     };
-    let output_indices = selected
-        .iter()
-        .map(|name| position(name))
-        .collect::<Result<Vec<_>>>()?;
+    let positions = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| position(name))
+            .collect::<Result<Vec<_>>>()
+    };
+    let output_indices = positions(&selected)?;
     let dedup_indices = keys
         .as_ref()
         .filter(|keys| **keys != selected)
-        .map(|keys| {
-            keys.iter()
-                .map(|name| position(name))
-                .collect::<Result<Vec<_>>>()
-        })
+        .map(|keys| positions(keys))
         .transpose()?;
     validate_duplicate_keys(
         request.kind,

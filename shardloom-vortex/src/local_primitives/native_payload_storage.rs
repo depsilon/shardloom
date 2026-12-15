@@ -430,9 +430,7 @@ fn decimal_value(
             if index.is_null() {
                 return Ok(None);
             }
-            row = index
-                .as_primitive()
-                .as_::<usize>()
+            row = crate::local_primitives::native_payload::scalar_position(&index)
                 .ok_or_else(|| failed("private decimal dictionary index is invalid"))?;
             source = array.values().clone();
         } else if let Some(array) = source.as_opt::<Masked>() {

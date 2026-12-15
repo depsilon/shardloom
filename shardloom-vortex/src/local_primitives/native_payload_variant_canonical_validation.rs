@@ -116,9 +116,7 @@ fn encoded_core(
             if code.is_null() {
                 return Ok(None);
             }
-            row = code
-                .as_primitive()
-                .as_::<usize>()
+            row = crate::local_primitives::native_payload::scalar_position(&code)
                 .ok_or_else(|| failed("invalid Variant dictionary index"))?;
             array = dictionary.values().clone();
         } else if let Some(slice) = array.as_opt::<Slice>() {

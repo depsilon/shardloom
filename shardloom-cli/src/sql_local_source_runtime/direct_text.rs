@@ -12,14 +12,14 @@ use arrow_schema::{DataType, Field, Schema};
 use shardloom_core::{LogicalDType, Result, ScalarValue};
 use shardloom_exec::{
     compute_pool::CancellationToken,
-    live_memory::{LiveMemoryPool, MemoryLease},
+    live_memory::{Budgeted, LiveMemoryPool, MemoryLease},
 };
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use shardloom_vortex::universal_format_io::demanded::LocalColumnarSource;
 use shardloom_vortex::universal_format_io::text_stream::{
-    TextFraming, TextSource, TextTypePolicy, read_header, resolve_record_fields,
+    TextFieldCoercion, TextFraming, TextRecordAdapter, TextSource, TextTypePolicy, read_header,
 };
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 #[cfg(test)]
 #[path = "text_projection_tests.rs"]
@@ -30,7 +30,60 @@ const CONTEXT: &str = "native demanded text source";
 struct Hints {
     values: Vec<(String, LogicalDType)>,
     temporal: Vec<Option<BoundTextTemporalColumn>>,
+    positions: HashMap<String, usize>,
     _metadata: MemoryLease,
+}
+
+impl Hints {
+    fn parsed(hints: &[(String, LogicalDType)], memory: &LiveMemoryPool) -> Result<Arc<Self>> {
+        let bytes = hints.iter().try_fold(4096_u64, |sum, (name, _)| {
+            sum.checked_add(name.len() as u64 * 32 + 4096)
+                .ok_or_else(|| unsupported_sql_error("text hint metadata overflow"))
+        })?;
+        let metadata = memory.reserve(bytes)?;
+        Self::bind(hints.to_vec(), metadata)
+    }
+
+    fn bind(values: Vec<(String, LogicalDType)>, mut metadata: MemoryLease) -> Result<Arc<Self>> {
+        // This index is shared by all files. A delimited file binds its own
+        // physical header once. JSON keys can appear in any order on each row.
+        let bytes = values.iter().try_fold(metadata.bytes(), |sum, (name, _)| {
+            sum.checked_add(name.len() as u64 + 128)
+                .ok_or_else(|| unsupported_sql_error("text hint metadata overflow"))
+        })?;
+        metadata.resize(bytes)?;
+        let mut positions = HashMap::new();
+        positions
+            .try_reserve(values.len())
+            .map_err(|_| unsupported_sql_error("text hint capacity overflow"))?;
+        let mut temporal = Vec::with_capacity(values.len());
+        for (index, (name, dtype)) in values.iter().enumerate() {
+            positions.entry(name.clone()).or_insert(index);
+            temporal.push(BoundTextTemporalColumn::bind(dtype, metadata.pool())?);
+        }
+        Ok(Arc::new(Self {
+            values,
+            temporal,
+            positions,
+            _metadata: metadata,
+        }))
+    }
+
+    fn coerce_json(&self, name: &str, value: ScalarValue) -> Result<ScalarValue> {
+        if matches!(value, ScalarValue::Null) {
+            return Ok(value);
+        }
+        let Some(&index) = self.positions.get(name) else {
+            return Ok(value);
+        };
+        coerce_schema_declared_json_scalar(
+            value,
+            &self.values[index].1,
+            name,
+            CONTEXT,
+            self.temporal[index].as_ref().map(|bound| &bound.codec),
+        )
+    }
 }
 
 #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -48,15 +101,7 @@ pub(crate) fn admit(
         .map(parse_vortex_ingest_schema_hints)
         .transpose()?
         .unwrap_or_default();
-    let temporal = values
-        .iter()
-        .map(|(_, dtype)| BoundTextTemporalColumn::bind(dtype, memory))
-        .collect::<Result<Vec<_>>>()?;
-    let hints = Arc::new(Hints {
-        values,
-        temporal,
-        _metadata: metadata,
-    });
+    let hints = Hints::bind(values, metadata)?;
     LocalColumnarSource::admit_text_with(
         path,
         format,
@@ -76,20 +121,7 @@ pub(super) fn prepare_single(
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<TextSource>> {
-    let bytes = hints.iter().try_fold(4096_u64, |sum, (name, _)| {
-        sum.checked_add(name.len() as u64 * 32 + 4096)
-            .ok_or_else(|| unsupported_sql_error("text hint metadata overflow"))
-    })?;
-    let metadata = memory.reserve(bytes)?;
-    let temporal = hints
-        .iter()
-        .map(|(_, dtype)| BoundTextTemporalColumn::bind(dtype, memory))
-        .collect::<Result<Vec<_>>>()?;
-    let hints = Arc::new(Hints {
-        values: hints.to_vec(),
-        temporal,
-        _metadata: metadata,
-    });
+    let hints = Hints::parsed(hints, memory)?;
     prepare(path, format, &hints, max_rows, memory, cancellation)
 }
 
@@ -104,20 +136,7 @@ pub(super) fn admit_parsed(
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<LocalColumnarSource>> {
-    let bytes = hints.iter().try_fold(4096_u64, |sum, (name, _)| {
-        sum.checked_add(name.len() as u64 * 32 + 4096)
-            .ok_or_else(|| unsupported_sql_error("text hint metadata overflow"))
-    })?;
-    let metadata = memory.reserve(bytes)?;
-    let temporal = hints
-        .iter()
-        .map(|(_, dtype)| BoundTextTemporalColumn::bind(dtype, memory))
-        .collect::<Result<Vec<_>>>()?;
-    let hints = Arc::new(Hints {
-        values: hints.to_vec(),
-        temporal,
-        _metadata: metadata,
-    });
+    let hints = Hints::parsed(hints, memory)?;
     LocalColumnarSource::admit_text_with(
         path,
         format,
@@ -186,39 +205,50 @@ fn prepare(
         merge: merge_types,
         coerce: coerce_inferred,
     });
-    let decoder = Arc::new(RecordDecoder {
+    let decoder = Arc::new(RecordDecoder::bind(
         delimiter,
         header,
-        hints: Arc::clone(hints),
-    });
+        Arc::clone(hints),
+        memory,
+    )?);
     let discovery = Arc::clone(&decoder);
     let discovery_token = cancellation.clone();
-    let mut source = TextSource::admit_adapted(
+    let replay = Arc::clone(&decoder);
+    let coerce_field = if delimiter.is_none() && !hints.values.is_empty() {
+        let hints = Arc::clone(hints);
+        Some(Arc::new(move |name: &str, value| hints.coerce_json(name, value)) as TextFieldCoercion)
+    } else {
+        None
+    };
+    let adapter = TextRecordAdapter {
+        discover: Arc::new(move |record| {
+            discovery.decode_record(record, None, |_| true, &discovery_token)
+        }),
+        replay: Some(Arc::new(move |record, row| {
+            replay.decode_record(
+                record,
+                Some(delimited::Projection {
+                    schema: row.source_schema,
+                    indices: row.indices,
+                    order: row.source_order,
+                }),
+                |key| row.requests(key),
+                row.cancellation,
+            )
+        })),
+        coerce_field,
+    };
+    let mut source = TextSource::admit_records(
         path,
         framing,
         delimiter.is_some(),
-        Arc::new(move |record| discovery.decode_record(record, None, |_| true, &discovery_token)),
+        adapter,
         declared,
         max_rows,
         &decoder.header,
         policy,
         memory,
         cancellation,
-    )?;
-    TextSource::set_replay_decoder(
-        &mut source,
-        Arc::new(move |record, replay| {
-            decoder.decode_record(
-                record,
-                Some(delimited::Projection {
-                    schema: replay.source_schema,
-                    indices: replay.indices,
-                    order: replay.source_order,
-                }),
-                |key| replay.requests(key),
-                replay.cancellation,
-            )
-        }),
     )?;
     TextSource::add_header_read_bytes(&mut source, header_bytes)?;
     Ok(source)
@@ -230,9 +260,37 @@ struct RecordDecoder {
     delimiter: Option<char>,
     header: Vec<String>,
     hints: Arc<Hints>,
+    delimited_hints: Option<Budgeted<Vec<Option<usize>>>>,
 }
 
 impl RecordDecoder {
+    fn bind(
+        delimiter: Option<char>,
+        header: Vec<String>,
+        hints: Arc<Hints>,
+        memory: &LiveMemoryPool,
+    ) -> Result<Self> {
+        let delimited_hints = if delimiter.is_some() && !hints.values.is_empty() {
+            let bytes = (header.len() as u64)
+                .checked_mul(std::mem::size_of::<Option<usize>>() as u64)
+                .ok_or_else(|| unsupported_sql_error("text header capacity overflow"))?;
+            let credit = memory.reserve(bytes)?;
+            let slots = header
+                .iter()
+                .map(|name| hints.positions.get(name).copied())
+                .collect();
+            Some(Budgeted::new(slots, credit))
+        } else {
+            None
+        };
+        Ok(Self {
+            delimiter,
+            header,
+            hints,
+            delimited_hints,
+        })
+    }
+
     fn decode_record(
         &self,
         record: &str,
@@ -251,63 +309,31 @@ impl RecordDecoder {
                     let name = &self.header[index];
                     let dtype = projection
                         .and_then(|p| p.schema.fields().get(index).map(|f| f.data_type()));
-                    Ok((name.clone(), self.delimited_value(name, raw, dtype)?))
+                    Ok((name.clone(), self.delimited_value(index, raw, dtype)?))
                 },
             );
         }
         if !self.hints.values.is_empty() && record.trim() == "{}" {
             return Ok(Vec::new());
         }
-        let fields = json_record::parse(
+        json_record::parse(
             record.trim_start_matches('\u{feff}'),
             requested,
             Some(cancellation),
-        )?;
-        if self.hints.values.is_empty() {
-            // The text reader already resolves names before observing a row.
-            return Ok(fields);
-        }
-        // A superseded value must never reach the declared scalar codec.
-        resolve_record_fields(fields)
-            .into_iter()
-            .map(|(name, value)| {
-                if matches!(value, ScalarValue::Null) {
-                    return Ok((name, value));
-                }
-                let value = if let Some(index) = self
-                    .hints
-                    .values
-                    .iter()
-                    .position(|(column, _)| column == &name)
-                {
-                    coerce_schema_declared_json_scalar(
-                        value,
-                        &self.hints.values[index].1,
-                        &name,
-                        CONTEXT,
-                        self.hints.temporal[index]
-                            .as_ref()
-                            .map(|bound| &bound.codec),
-                    )?
-                } else {
-                    value
-                };
-                Ok((name, value))
-            })
-            .collect()
+        )
     }
 
     fn delimited_value(
         &self,
-        name: &str,
+        source: usize,
         raw: &str,
         dtype: Option<&DataType>,
     ) -> Result<ScalarValue> {
+        let name = &self.header[source];
         if let Some(index) = self
-            .hints
-            .values
-            .iter()
-            .position(|(column, _)| column == name)
+            .delimited_hints
+            .as_ref()
+            .and_then(|slots| slots.value()[source])
         {
             parse_schema_declared_text_scalar(
                 raw,

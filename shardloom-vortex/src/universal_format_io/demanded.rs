@@ -89,29 +89,42 @@ impl LocalColumnarSource {
                 .checked_mul(4096)
                 .ok_or_else(|| failed("demand metadata overflow"))?,
         )?;
+        let all = matches!(demand.projection, ProjectionRequest::All);
         let mut wanted = BTreeSet::new();
-        match &demand.projection {
-            ProjectionRequest::All => {
-                wanted.extend(fields.iter().map(|field| field.name().as_str()));
-            }
-            ProjectionRequest::Columns(columns) => {
-                wanted.extend(columns.iter().map(shardloom_core::ColumnRef::as_str));
-            }
+        if let ProjectionRequest::Columns(columns) = &demand.projection {
+            wanted.extend(columns.iter().map(shardloom_core::ColumnRef::as_str));
         }
         for predicate in demand.predicates.iter().flatten() {
             predicate_columns(predicate, &mut wanted);
         }
-        if wanted
-            .iter()
-            .any(|name| !fields.iter().any(|field| field.name() == name))
-        {
+
+        // Bind output and hidden keys in a single source-order traversal.
+        // Wildcards still validate every predicate. Repeated references and
+        // repeated physical names cannot hide an unknown request.
+        let mut matched = BTreeSet::new();
+        let mut projection = Vec::new();
+        projection
+            .try_reserve_exact(if all {
+                fields.len()
+            } else {
+                wanted.len().min(fields.len())
+            })
+            .map_err(failed)?;
+        for (index, field) in fields.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+            let name = field.name().as_str();
+            if wanted.contains(name) {
+                matched.insert(name);
+            } else if !all {
+                continue;
+            }
+            projection.push(index);
+        }
+        if matched.len() != wanted.len() {
             return Err(failed("demand references an unknown source column"));
         }
-        let projection: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, field)| wanted.contains(field.name().as_str()).then_some(i))
-            .collect();
         if projection.is_empty() {
             return Err(failed("native input requires a row-bearing source column"));
         }

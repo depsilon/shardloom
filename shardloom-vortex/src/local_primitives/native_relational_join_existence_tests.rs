@@ -53,9 +53,10 @@ fn check_case(left: &ArrayRef, right: &[ArrayRef], expected_semi: &[u64], unique
                         assert_eq!(join.index.unique_rows(), 0);
                         let membership = join.membership.as_ref().unwrap();
                         assert_eq!(membership.rows(), unique);
-                        let rows = (0..unique).map(Some).collect::<Vec<_>>();
-                        let gathered = membership.gather(&rows, context)?;
-                        if unique > 0 {
+                        if unique == 0 {
+                            assert!(membership.source_range(0..0).is_err());
+                        } else {
+                            let gathered = membership.source_range(0..unique)?;
                             assert!(
                                 gathered
                                     .column(

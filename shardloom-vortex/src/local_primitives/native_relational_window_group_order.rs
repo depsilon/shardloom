@@ -38,12 +38,26 @@ pub(super) fn order(
         || {
             if group.order.iter().any(|key| key.nulls.is_none()) {
                 for (start, batch) in window.table.batches() {
+                    context.check_cancelled()?;
+                    if group
+                        .order
+                        .iter()
+                        .all(|key| key.nulls.is_some() || batch.key_always_present(key.key))
+                    {
+                        continue;
+                    }
                     for row in 0..batch.array.len() {
                         let ordinal = start + row;
                         if ordinal.is_multiple_of(1024) {
                             context.check_cancelled()?;
                         }
                         for key in &group.order {
+                            #[cfg(all(test, debug_assertions))]
+                            if key.nulls.is_none() {
+                                super::super::native_relational_observation::record(|counts| {
+                                    counts.window_null_checks += 1;
+                                });
+                            }
                             if key.nulls.is_none() && batch.key_is_null(row, key.key)? {
                                 return Err(failed(
                                     "window ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",

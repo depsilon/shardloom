@@ -59,7 +59,10 @@ fn verify_batches(arrays: &[ArrayRef], expect_cache: bool) {
                 #[cfg(debug_assertions)]
                 let observation = super::super::native_relational_observation::Session::start();
                 let actual = set.intern_batch(record(source.clone()), context, 7)?;
-                assert_eq!(actual.values, expected);
+                assert_eq!(
+                    actual.values, expected,
+                    "expected key cache use = {expect_cache}"
+                );
                 assert_eq!(set.rows(), first.len());
                 #[cfg(debug_assertions)]
                 {
@@ -77,9 +80,8 @@ fn verify_batches(arrays: &[ArrayRef], expect_cache: bool) {
                 total += actual.values.len();
             }
             assert_eq!(total, arrays.iter().map(ArrayRef::len).sum::<usize>());
-            let rows = (0..first.len()).map(Some).collect::<Vec<_>>();
             let output = set
-                .gather(&rows, context)?
+                .source_range(0..first.len())?
                 .column("key", &fields[0].1, context)?;
             drop(set);
             let mut execution = context.native_session().create_execution_ctx();
@@ -678,6 +680,7 @@ fn row_set_epoch_domain_map_reuses_pointer_and_byte_equal_domains_across_batches
             let mut set = super::RowSet::new(&fields, &names, context.memory())?;
             let mut first = Vec::new();
             let mut execution = context.native_session().create_execution_ctx();
+            #[cfg(debug_assertions)]
             let expected_counts = [(0_u64, 5_u64), (5, 0), (5, 0), (1, 3)];
             for (batch_idx, source) in batches.iter().enumerate() {
                 let reference = super::super::native_relational_keys::KeyColumn::values(
@@ -715,9 +718,8 @@ fn row_set_epoch_domain_map_reuses_pointer_and_byte_equal_domains_across_batches
                     );
                 }
             }
-            let rows = (0..first.len()).map(Some).collect::<Vec<_>>();
             let output = set
-                .gather(&rows, context)?
+                .source_range(0..first.len())?
                 .column("key", &fields[0].1, context)?;
             drop(set);
             let output = super::super::native_relational_keys::KeyColumn::values(

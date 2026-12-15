@@ -465,6 +465,37 @@ hidden predicates, a changed projection and malformed late rows through all
 five entry points. The work avoided is field construction during replay.
 Framing, full discovery and the bytes required by each codec remain charged.
 
+### Binding text names once for discovery and replay
+
+The [text adapter](../../shardloom-cli/src/sql_local_source_runtime/direct_text.rs)
+binds the declared codecs once per source. A CSV or TSV header maps
+physical columns to those codecs once per file. Different files can
+declare the same names in different orders. A JSON object may change
+order on every row. Its keys use the same named declarations.
+
+The [shared reader](../../shardloom-vortex/src/universal_format_io/text_stream.rs)
+checks the complete record before applying a declared JSON conversion.
+[Duplicate resolution](../../shardloom-vortex/src/universal_format_io/text_stream/record.rs)
+preserves the first position of a name and the last value. Only that
+value can reach the codec, sample profile and inferred type. A malformed
+record still fails. A row of distinct known names needs no temporary name
+table or permutation.
+
+[Discovery](../../shardloom-vortex/src/universal_format_io/text_stream/discovery.rs)
+retains the name index with the held source. Each reader owns its output
+slots and current row positions under a separate reservation. Projecting
+a different set of fields does not rebuild the source index. The adapter
+entry points for an ordinary decoder and a projected decoder continue
+to use this same reader.
+
+[Resolution tests](../../shardloom-vortex/src/universal_format_io/text_stream/tests.rs)
+compare 4,096 interleavings with a separate implementation, including
+mixed known and newly encountered names. Two readers alternate between
+different projections of 257 fields. [Adapter tests](../../shardloom-cli/src/sql_local_source_runtime/text_projection_tests.rs)
+cover escaped JSON keys, missing values, malformed discarded syntax,
+reordered headers, hint pressure and release. These are correctness
+checks following the December 15 comparison.
+
 ### Carrying a private allocation into native intake
 
 The [controlled reader contract](native-shared-performance-2026-10-29.md#candidate-3-controlled-reader-buffer-transfer-at-shared-intake)
@@ -791,6 +822,61 @@ The [three-occurrence aggregate](../../shardloom-vortex/src/local_primitive_aggr
 went from three raw opens to one. Its retained control still requires
 zero opens. These observations count work in correctness tests.
 
+### Reusing wide Parquet projections within the session grant
+
+The [source planner](../../shardloom-vortex/src/universal_format_io/demanded.rs)
+resolves visible fields and predicate dependencies in physical order.
+It checks unknown names even for a wildcard. The caller still controls
+output order. A [completed record](../../shardloom-vortex/src/resident_columnar_coverage.rs)
+can hold more than 128 fields when its grant allows it. The limits
+in [RFC 0045](../rfcs/0045-partial-native-source-coverage.md) still apply
+to record and fragment counts and retained bytes, including metadata.
+Only completed operations on the same held generation and region supply
+reusable fields.
+
+The store checks identity once per candidate and releases its lock before
+looking up requested fields in the ordered ordinals. The first hit counts
+all fields supplied by that record. The [reader](../../shardloom-vortex/src/universal_format_io/demanded/coverage.rs)
+therefore visits each record's fragment metadata once per composition.
+It can decline reuse before opening a decoder when the known delivery
+costs exceed the available grant. For an entirely fresh read, publication
+needs separate delivery metadata. If that optional reservation fails, the
+reader returns the original intake and drops the ticket. A mixed delivery
+must still pay for all of its actual fields and wrappers.
+
+The [Rust checks](../../shardloom-vortex/src/universal_format_io/demanded/coverage_tests.rs)
+start with 64 fields, extend through 128 and 257 and check source values
+and release under a 64 MiB grant. A separate case leaves 6 MiB free for
+a first read and again for a later read with completed coverage. The
+[public test](../../python/tests/test_native_columnar_coverage_binding.py)
+starts with 64 nonadjacent columns over three rows. A reversed 257-column
+request must reuse 192 field values. The next wildcard must reuse all 771
+and remain readable after closing the session and removing the file.
+
+### Sharing one binding for wide unary operations
+
+A file with 129 selected fields could run an explicitly prepared tail.
+Optional preparation declined the same file, and a tail composed after
+a relation refused its declared fields. A hidden duplicate key could
+cause the same split with only 128 visible fields.
+
+The [unary binder](../../shardloom-vortex/src/local_primitive_prepared_unary.rs)
+reserves the input schema before expanding names or hidden fields.
+File and relation inputs resolve the same declared roles in the
+[scan plan](../../shardloom-vortex/src/local_primitives/scan_plan.rs).
+The [schema binding](../../shardloom-vortex/src/local_primitive_unary_schema.rs)
+indexes each input spelling once. Repeated and reordered keys use the
+first ordinal. Hidden inputs never change the declared output, which
+still requires distinct field names.
+
+The [admission checks](../../shardloom-vortex/src/local_primitive_unary_admission_tests.rs)
+cover wildcard and explicit requests, two uses of one retained file,
+immediate delivery and compositions with one, three and five rows per
+batch. They compare every selected value, check that denied credit
+prevents plan expansion and retry after release. An unsupported nested
+type or overlong name still prevents optional reuse. Cancellation and
+invalid weights remain errors.
+
 ### Binding local files once for query and preparation
 
 [File admission](../../shardloom-vortex/src/universal_format_io/demanded/admission.rs)
@@ -832,6 +918,34 @@ end of input and physical versus mapped fields. The
 [preparation controls](../../shardloom-vortex/src/universal_format_io/demanded/complete_tests.rs)
 check dictionary and string-view columns on a single file and a directory.
 These are work and ownership checks. The frozen comparison predates them.
+
+### Checking bound keys before ordered operations
+
+Sorting, windows, ordered collections, selectors and as-of joins now
+consult [one check](../../shardloom-vortex/src/local_primitives/native_relational_key_checks.rs)
+on the batch they actually hold. Storage and presence answer different
+questions. A signed integer can use any bit pattern but still have a null
+row. An all-present floating column can still contain a disallowed value.
+A date in milliseconds must still land at midnight. A dictionary value
+cannot establish that every code addresses a valid position.
+
+The [key owner](../../shardloom-vortex/src/local_primitives/native_relational_keys.rs)
+checks the physical domain and length. A matching validity mask can
+satisfy an implicit non-null requirement for one batch. An unproved
+domain keeps ordered validation. Each row owes its value checks before
+its null policy. A selector observes only participating rows. Windows
+validate the ordering prefix before considering each group's policy.
+These checks do not discharge any hidden payload obligations.
+
+The [window control](../../shardloom-vortex/src/local_primitives/native_relational_window_order_tests.rs)
+previously visited 16,386 key cells and separately checked 8,193 null
+positions. The admitted masks and types remove both traversals. A later
+batch of the same nullable type still fails on its second row. The
+[sort control](../../shardloom-vortex/src/local_primitives/native_relational_sort_prefix_proof_tests.rs)
+also removes 16,386 key visits for the integer pair. Its float control
+still visits all six cells. [Domain tests](../../shardloom-vortex/src/local_primitives/native_relational_order_domain_tests.rs)
+exercise restricted dates, selected rows and failure order. The numbers
+describe executed test work.
 
 ### Bounded ordering with temporal keys
 
@@ -1506,6 +1620,31 @@ flat result. They check the 256-position width boundary, cancellation,
 pressure and the lifetime of producer credit. These checks record
 work and answers after the December 15 timing pass.
 
+### Emitting complete group ranges
+
+The [grouped result builder](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_output.rs)
+receives a dense interval of completed group ordinals. First occurrence
+determines each ordinal. The [retained table](../../shardloom-vortex/src/local_primitives/native_relational_gather.rs)
+locates the two endpoints directly, even when a batch crosses segments
+of different lengths. An arbitrary position list still has to establish
+that it is consecutive before it can use this operation.
+
+A non-null UInt64 `COUNT` or `COUNT(DISTINCT)` binds its state slot once
+per output column. Aliases read their canonical slot. The same result
+allocator accepts [paged counts](../../shardloom-vortex/src/local_primitives/aggregate_dense_pages.rs),
+interleaved counts and ordinary aggregate state. It checks cancellation
+between blocks of at most 1,024 rows. A delivered column has its own
+credit and remains readable after the caller releases the group state.
+
+The [complete-value checks](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_compact_tests.rs)
+observed 65,536 redundant position checks and 65,536 scalar count
+conversions for 65,536 groups. With two counts over 8,193 groups, the
+respective counts were 8,193 and 16,386. Both checks now require zero
+for each operation and the full number of typed result values. Separate
+controls cover nullable input, filters, changing dictionaries, repeated
+groups, a short final page and [merged distinct aliases](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_distinct_merge_tests.rs).
+These observations cover output work only.
+
 ### Reusing exact partition membership
 
 A [window](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)
@@ -1721,6 +1860,61 @@ The sparse Parquet control repeated eight checks for two columns and four
 survivors. Both now reuse the checked positions while preserving the
 expected values. These counts describe correctness fixtures collected
 after the December 15 comparison.
+
+### Validating a discarded selection without gathering it
+
+A join can owe validation for a column no later operator reads. The
+[shared payload owner](../../shardloom-vortex/src/local_primitives/native_payload.rs)
+checks the source extent, declared type, nullability and every coordinate
+before it consults the
+[view validator](../../shardloom-vortex/src/local_primitives/native_payload_validation_typed.rs).
+For resident Boolean and binary values or text with an immutable UTF-8
+proof, no selected value can fail a domain check. The maximum length of
+a Vortex view bounds the byte total even for repeated positions.
+Cancellation remains observable at the same block boundaries.
+
+For text without a proof, the validator visits valid selected ordinals
+in order. A failed check leaves the existing gather responsible for the
+diagnostic in selected row coordinates. Missing positions, deferred masks,
+unproved byte bounds and other physical types retain ordinary validation.
+Retained output still gets its own buffers.
+
+The [join test](../../shardloom-vortex/src/local_primitives/native_relational_join_payload_tests.rs)
+checks five ordered matches with duplicate keys. Three discarded fields
+on each side used to gather 30 values. The same 30 obligations now use
+the original views with zero gathered values. The
+[selection test](../../shardloom-vortex/src/local_primitives/native_payload_validation_typed_tests.rs)
+covers 2,053 repeated positions, gaps, a changed source length, detached
+copies and invalid text. These are work counts from correctness tests.
+
+### Checking selected records and lists in place
+
+A join can owe validation of a field that does not reach its result.
+[Selection admission](../../shardloom-vortex/src/local_primitives/native_payload.rs)
+checks the declared types, original extent and ordered positions before
+considering the physical children. When every position is present,
+immediate records and list views can use the known domains of their
+children. Those domains include host integers, Booleans, binary views
+and validated UTF-8 views. Each selected non-null list must still have a
+valid interval. Floating point values, unvalidated text, missing positions,
+deeper children and deferred storage keep their ordered checks. Retained
+output still owns its selected values.
+
+[Native lists](../../shardloom-vortex/src/local_primitives/native_list.rs)
+share one checked extent for streaming and indexed consumers. A null list
+hides both coordinates. Offsets and sizes may use different integer widths.
+Streaming reads a resident coordinate directly and evaluates an encoded
+coordinate at the requested row. An invalid signed position produces an
+error before child access, including positions supplied to payload gathering.
+
+[Coordinate tests](../../shardloom-vortex/src/local_primitives/native_list_tests.rs)
+exercise all eight widths, nonzero slices, overlapping intervals and the
+empty suffix. [Selection tests](../../shardloom-vortex/src/local_primitives/native_payload_nested_selection_tests.rs)
+compare validation with retained copies for repeated positions, masked
+values and failures. The admitted examples each check 2,053 positions
+without gathering discarded children. Another checks 65,537 list parents
+with 64 KiB left after reserving the input and selection. These checks
+establish work and ownership, with no timing claim.
 
 ### Copying selected values into owned records
 

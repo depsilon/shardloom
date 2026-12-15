@@ -182,7 +182,12 @@ impl StagedKeyStream {
             context,
             &names,
             rows,
-            metadata_bytes,
+            context
+                .memory()
+                .reserve(ResidentMemorySource::composition_bytes(
+                    &names,
+                    metadata_bytes,
+                )?)?,
             Some(payload_source),
             |metadata| {
                 let payload = payload_source

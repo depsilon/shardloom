@@ -187,7 +187,7 @@ fn read(
 #[test]
 fn wide_coverage_charges_each_fragment_schema_once_across_misses_and_hits() {
     let fixture = Fixture::new(3, 3);
-    let names = (0..128).map(|i| format!("x{i}")).collect::<Vec<_>>();
+    let names = (0..257).map(|i| format!("x{i}")).collect::<Vec<_>>();
     let batch = RecordBatch::try_from_iter(names.iter().enumerate().map(|(index, name)| {
         let n = i64::try_from(index).unwrap();
         (
@@ -199,9 +199,10 @@ fn wide_coverage_charges_each_fragment_schema_once_across_misses_and_hits() {
     fixture.write_batch(&batch, 3);
     let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
     let fields = names.iter().map(String::as_str).collect::<Vec<_>>();
-    // Two separate retained entries own the mixed read. A subsequent hit
-    // must still reserve independent delivery wrappers for all 128 fields.
-    for (width, hits) in [(64, 0), (128, 64), (128, 128)] {
+    // Preserve the original 64/128 checks. The final partial request adds
+    // another 129 columns in a single completed record. All three records
+    // must supply their original fields to the last read.
+    for (width, hits) in [(64, 0), (128, 64), (128, 128), (257, 128), (257, 257)] {
         let names = &fields[..width];
         let report = session
             .with_native_execution_context(&CancellationToken::default(), |ctx| {
@@ -237,8 +238,191 @@ fn wide_coverage_charges_each_fragment_schema_once_across_misses_and_hits() {
             })
             .unwrap();
         assert_eq!(report.native_coverage_field_rows, hits * 3);
-        assert_eq!(report.rows_decoded, if hits == 128 { 0 } else { 3 });
+        assert!(report.native_coverage_retained_bytes <= (64 << 20) / 16);
+        if hits == width as u64 {
+            assert_eq!(
+                (
+                    report.rows_decoded,
+                    report.row_groups_read,
+                    report.data_read_bytes
+                ),
+                (0, 0, 0)
+            );
+        } else {
+            assert_eq!(report.rows_decoded, 3);
+            assert!(report.data_read_bytes > 0);
+        }
     }
+}
+
+#[test]
+fn optional_coverage_cannot_deny_a_wide_cold_or_warm_delivery() {
+    let fixture = Fixture::new(3, 3);
+    let batch = RecordBatch::try_from_iter((0..257).map(|index| {
+        (
+            format!("x{index}"),
+            Arc::new(Int64Array::from(vec![index, 0, -index])) as arrow_array::ArrayRef,
+        )
+    }))
+    .unwrap();
+    fixture.write_batch(&batch, 3);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    for (pressure, expected_decoded) in [(true, 3), (false, 3), (false, 0), (true, 3), (false, 0)] {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let source = LocalColumnarSource::admit(
+                    &fixture.path(),
+                    "parquet",
+                    ctx.memory(),
+                    ctx.cancellation(),
+                )?;
+                let prepared =
+                    source.prepare(&SourceDemand::default(), &session, ctx.cancellation())?;
+                let mut reader = prepared.open(ctx)?;
+                // Leave space for one ordinary intake, but not a second wide set
+                // of wrappers for optional retention and independent delivery.
+                let snapshot = pool.snapshot();
+                let _held = pressure
+                    .then(|| {
+                        pool.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - (6 << 20))
+                    })
+                    .transpose()?;
+                let (native, first) = reader.next_native_located(&session, ctx)?.unwrap();
+                assert_eq!((first, native.row_count()), (0, 3));
+                let witness = native.batch_release_witness()?;
+                let mut execution = ctx.native_session().create_execution_ctx();
+                for index in [0, 128, 256] {
+                    let field = crate::local_primitives::logical_field_from_native_array(
+                        native.batch_array(ctx)?,
+                        &format!("x{index}"),
+                    )?;
+                    let value = field.execute_scalar(2, &mut execution).map_err(failed)?;
+                    assert_eq!(value.as_primitive().as_::<i64>(), Some(-index));
+                }
+                drop(native);
+                assert_eq!(witness.strong_count(), 0);
+                assert!(reader.next_native_located(&session, ctx)?.is_none());
+                source.validate_generation_controlled(ctx.cancellation())?;
+                let report = reader.report()?;
+                assert_eq!(report.rows_decoded, expected_decoded);
+                assert_eq!(
+                    report.native_coverage_field_rows,
+                    (3 - expected_decoded) * 257
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn coverage_matches_requested_positions_and_refuses_uncredited_metadata() {
+    use crate::resident_session::columnar_coverage::Region;
+    let fixture = Fixture::new(17, 17);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    assert_eq!(read(&session, &fixture, &["c", "a"], None).rows_decoded, 17);
+    assert_eq!(read(&session, &fixture, &["b"], None).rows_decoded, 17);
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let source = LocalColumnarSource::admit(
+                &fixture.path(),
+                "parquet",
+                ctx.memory(),
+                ctx.cancellation(),
+            )?;
+            let identity = &source.files[0].identity;
+            let (store, operation) = ctx.columnar_coverage().unwrap();
+            let region = Region {
+                index: 0,
+                first_row: 0,
+                rows: 17,
+            };
+            let baseline = pool.snapshot().reserved_bytes;
+            // Only physical-order, unique columns can be published. Acquisitions
+            // may repeat positions and mix hits and misses in caller order.
+            for fields in [[2, 0], [2, 2]] {
+                assert!(store.begin(identity, region, &fields, operation).is_none());
+            }
+            let lookup = || store.acquire(identity, region, &[2, 3, 1, 0, 2, 3], operation);
+            let acquired = lookup().unwrap();
+            assert_eq!(acquired.missing, [3, 3]);
+            let positions: Vec<_> = acquired
+                .hits
+                .iter()
+                .map(|hit| hit.as_ref().map(|hit| (hit.field, hit.charged_fields)))
+                .collect();
+            assert_eq!(
+                positions,
+                [
+                    Some((1, 3)),
+                    None,
+                    Some((0, 1)),
+                    Some((0, 0)),
+                    Some((1, 0)),
+                    None
+                ]
+            );
+            drop(acquired);
+            assert_eq!(pool.snapshot().reserved_bytes, baseline);
+            let pressure = pool.reserve(pool.snapshot().limit_bytes - baseline - 32 * 1024)?;
+            assert!(lookup().is_none());
+            assert!(store.begin(identity, region, &[3], operation).is_none());
+            drop(pressure);
+            assert_eq!(lookup().unwrap().missing, [3, 3]);
+            assert_eq!(pool.snapshot().reserved_bytes, baseline);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn source_projection_keeps_physical_order_and_validates_hidden_predicates() {
+    use shardloom_core::{ComparisonOp, StatValue};
+    let fixture = Fixture::new(17, 17);
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let pool = session.shared_memory_pool();
+    let source = LocalColumnarSource::admit(&fixture.path(), "parquet", &pool, &token).unwrap();
+    let baseline = pool.snapshot().reserved_bytes;
+    let predicate = |name| PredicateExpr::Compare {
+        column: ColumnRef::new(name).unwrap(),
+        op: ComparisonOp::Eq,
+        value: StatValue::Int64(3),
+    };
+    let mut request = demand(&["text", "b", "b"], None);
+    request.predicates = vec![Some(PredicateExpr::And(vec![
+        predicate("b"),
+        predicate("a"),
+    ]))];
+    let prepare = |request: &SourceDemand| source.prepare(request, &session, &token);
+    assert_eq!(prepare(&request).unwrap().projection, [0, 1, 3]);
+    request.projection = ProjectionRequest::All;
+    assert_eq!(prepare(&request).unwrap().projection, [0, 1, 2, 3]);
+    request.predicates = vec![Some(PredicateExpr::And(vec![
+        predicate("a"),
+        predicate("unknown"),
+    ]))];
+    for invalid in [request, demand(&["b", "unknown"], None)] {
+        let error = prepare(&invalid).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("demand references an unknown source column")
+        );
+    }
+    let error = prepare(&demand(&[], None)).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("requires a row-bearing source column")
+    );
+    assert_eq!(pool.snapshot().reserved_bytes, baseline);
 }
 
 #[test]

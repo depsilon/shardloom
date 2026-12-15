@@ -83,13 +83,43 @@ impl ReaderCoverage {
         };
         let acquired = store.acquire(identity, region, &prepared.projection, operation)?;
         let expected_rows = group.rows.min(remaining);
-        Some(Self {
+        let coverage = Self {
             acquired,
             ticket: None,
             region,
             expected_rows,
             emitted_rows: 0,
-        })
+        };
+        if coverage.hit_fields() > 0 {
+            // A narrow request can intersect a wide retained record. Decline
+            // reuse before opening a decoder when even the known wrappers
+            // would exhaust the current grant. New intake and actual delivery
+            // retain their own mandatory reservations.
+            let schema = prepared.source.schema();
+            let names = |fields: &[usize]| {
+                crate::native_payload_schema::names_bytes(fields.len(), |i| {
+                    schema.field(fields[i]).name().as_str()
+                })
+                .ok()
+            };
+            let missed = coverage.missing();
+            let intake = if missed.is_empty() { 0 } else { names(missed)? };
+            let extra = coverage
+                .composition_metadata(
+                    region.first_row,
+                    region.first_row.checked_add(expected_rows)?,
+                    Some(intake),
+                )
+                .ok()?;
+            let needed = names(&prepared.projection)?
+                .checked_add(extra)?
+                .checked_add(intake)?;
+            let grant = context.memory().snapshot();
+            if needed > grant.limit_bytes.saturating_sub(grant.reserved_bytes) {
+                return None;
+            }
+        }
+        Some(coverage)
     }
 
     // A sparse pass may consume keys, but it must never reserve a complete
@@ -127,23 +157,36 @@ impl ReaderCoverage {
         first_row: u64,
         rows: usize,
         newly_read: Option<&ResidentMemorySource>,
-    ) -> Result<ResidentMemorySource> {
+    ) -> Result<Option<ResidentMemorySource>> {
         let end = first_row
             .checked_add(rows as u64)
             .ok_or_else(|| failed("coverage row extent overflow"))?;
-        let metadata_bytes = self.composition_metadata(first_row, end, newly_read)?;
+        let metadata_bytes = self.composition_metadata(
+            first_row,
+            end,
+            newly_read.map(ResidentMemorySource::columnar_metadata_bytes),
+        )?;
         let schema = prepared.source.schema();
         let names = prepared
             .projection
             .iter()
             .map(|&index| schema.field(index).name().as_str())
             .collect::<Vec<_>>();
+        let bytes = ResidentMemorySource::composition_bytes(&names, metadata_bytes)?;
+        let credit = if self.hit_fields() == 0 {
+            let Some(credit) = context.memory().try_reserve(bytes)? else {
+                return Ok(None);
+            };
+            credit
+        } else {
+            context.memory().reserve(bytes)?
+        };
         ResidentMemorySource::from_columnar_coverage(
             session,
             context,
             &names,
             rows,
-            metadata_bytes,
+            credit,
             newly_read,
             |metadata| {
                 let mut columns = Vec::with_capacity(names.len());
@@ -172,13 +215,14 @@ impl ReaderCoverage {
                 Ok(columns)
             },
         )
+        .map(Some)
     }
 
     fn composition_metadata(
         &self,
         first_row: u64,
         end: u64,
-        newly_read: Option<&ResidentMemorySource>,
+        new_metadata: Option<u64>,
     ) -> Result<u64> {
         // Schema credit already includes every column and any variadic
         // handles. Reserve it once per input batch, while each delivered
@@ -193,23 +237,23 @@ impl ReaderCoverage {
             Ok(())
         };
         if !self.acquired.missing.is_empty() {
-            let batch = newly_read.ok_or_else(|| failed("missing coverage intake"))?;
             add(
-                batch.columnar_metadata_bytes(),
+                new_metadata.ok_or_else(|| failed("missing coverage intake"))?,
                 self.acquired.missing.len() as u64,
             )?;
         }
-        for hit in self.acquired.hits.iter().flatten() {
+        for hit in self
+            .acquired
+            .hits
+            .iter()
+            .flatten()
+            .filter(|hit| hit.charged_fields != 0)
+        {
             for fragment in &hit.coverage.fragments {
                 if fragment.first_row < end
                     && fragment.first_row + fragment.batch.rows() as u64 > first_row
                 {
-                    let schema = if hit.first_for_entry {
-                        fragment.batch.metadata_bytes()
-                    } else {
-                        0
-                    };
-                    add(schema, 1)?;
+                    add(fragment.batch.metadata_bytes(), hit.charged_fields)?;
                 }
             }
         }
@@ -570,7 +614,9 @@ impl ColumnarReader {
             .first_row
             .checked_add(coverage.emitted_rows)
             .ok_or_else(|| failed("native coverage source position overflow"))?;
-        let source = coverage.compose(&self.prepared, session, context, first_row, rows, None)?;
+        let source = coverage
+            .compose(&self.prepared, session, context, first_row, rows, None)?
+            .ok_or_else(|| failed("complete coverage requires a retained field"))?;
         coverage.emitted_rows += rows as u64;
         let hit_fields = coverage.hit_fields();
         self.record_served(rows, hit_fields)?;
@@ -589,24 +635,16 @@ impl ColumnarReader {
             ResidentMemorySource::from_local_arrow_with_coverage(session, batch, context)?;
         let hit_fields = self.coverage.as_ref().map_or(0, ReaderCoverage::hit_fields);
         let source = if let Some(coverage) = &mut self.coverage {
-            if let Some(ticket) = coverage.ticket
-                && let Some((store, _)) = context.columnar_coverage()
-            {
-                if let Some(detached) = detached {
-                    store.append(ticket, first_row, detached);
-                } else {
-                    store.discard(ticket);
-                    coverage.ticket = None;
-                }
-            }
             coverage.emitted_rows = coverage
                 .emitted_rows
                 .checked_add(rows as u64)
                 .filter(|rows| *rows <= coverage.expected_rows)
                 .ok_or_else(|| failed("coverage exceeded its admitted extent"))?;
-            // Delivery metadata must be separate from optional cache metadata.
-            // This preserves the existing per-batch consumer-release witness.
-            if hit_fields > 0 || coverage.ticket.is_some() {
+
+            // Reserve delivery wrappers before the store can own the batch.
+            // With no hits we can always deliver the original intake if the
+            // optional reservation or publication declines.
+            let delivery = if hit_fields > 0 || (coverage.ticket.is_some() && detached.is_some()) {
                 coverage.compose(
                     &self.prepared,
                     session,
@@ -615,6 +653,19 @@ impl ColumnarReader {
                     rows,
                     Some(&source),
                 )?
+            } else {
+                None
+            };
+            if let Some(ticket) = coverage.ticket
+                && let Some((store, _)) = context.columnar_coverage()
+                && (delivery.is_none()
+                    || !detached.is_some_and(|batch| store.append(ticket, first_row, batch)))
+            {
+                store.discard(ticket);
+                coverage.ticket = None;
+            }
+            if hit_fields > 0 || coverage.ticket.is_some() {
+                delivery.ok_or_else(|| failed("coverage delivery requires credited fields"))?
             } else {
                 source
             }

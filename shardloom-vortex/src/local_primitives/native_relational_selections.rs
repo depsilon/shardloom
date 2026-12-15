@@ -149,6 +149,7 @@ impl Table {
             self.slots.values[index].ok_or_else(|| failed("ordered selector slot is absent"))?;
         let input = Batch::for_ordering(array.clone(), &spec.names, context)?;
         let paired = measure.function.requires_secondary();
+        let checks = input.aggregate_checks(&spec.order, paired);
         let validity = if paired {
             Some(parent_validity(
                 &logical_field_from_native_array(
@@ -178,7 +179,7 @@ impl Table {
                 {
                     continue;
                 }
-                validate(spec, paired, &input, row)?;
+                checks.selected(row)?;
                 let prior = selected
                     .map(|row| (&input, row))
                     .or_else(|| state.as_ref().map(|batch| (batch, 0)));
@@ -231,18 +232,6 @@ impl Table {
                 .transpose()
         })
     }
-}
-
-fn validate(spec: &Spec, paired: bool, batch: &Batch, row: usize) -> Result<()> {
-    batch.validate_keys(row)?;
-    for (index, key) in spec.order.iter().enumerate() {
-        if key.nulls.is_none() && batch.key_is_null(row, index + usize::from(paired))? {
-            return Err(failed(
-                "aggregate ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn compare(

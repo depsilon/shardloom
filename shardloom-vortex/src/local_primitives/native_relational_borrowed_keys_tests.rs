@@ -6,6 +6,7 @@ use vortex::array::{
     IntoArray as _,
     arrays::{ChunkedArray, DictArray, PrimitiveArray, StructArray, VarBinArray, VarBinViewArray},
     dtype::FieldNames,
+    validity::Validity,
 };
 
 fn hash(key: &KeyColumn, row: usize) -> Result<(bool, u64)> {

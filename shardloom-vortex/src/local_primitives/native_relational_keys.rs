@@ -409,6 +409,50 @@ impl KeyColumn {
         }
     }
 
+    /// The array's bound type and physical storage admit every value after
+    /// checking row bounds. Codes, raw offsets, floats and nested children
+    /// retain their ordered checks, as do time-of-day and date64 values.
+    pub(super) fn validated_storage(&self) -> bool {
+        match self {
+            Self::Null(_) => true,
+            Self::Boolean { values, valid } => values.len() == valid.len(),
+            Self::Numeric(values) => values.is_integer(),
+            Self::Date(values) => values.ptype() == PType::I32,
+            Self::Timestamp(values) => values.ptype() == PType::I64,
+            Self::Temporal { values, dtype } => {
+                crate::native_temporal::unrestricted_storage(dtype) == Some(values.ptype())
+            }
+            Self::Variable(column) if column.codes.is_none() => {
+                column.values.views().is_some_and(|values| {
+                    values.len() == column.rows
+                        && column.valid.len() == column.rows
+                        && values.as_ref().is_host()
+                        && (column.binary || values.has_validated_utf8())
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// A complete physical mask establishes presence. It says nothing about
+    /// value validity. In particular, it cannot validate a float or code.
+    pub(super) fn all_present(&self) -> bool {
+        match self {
+            Self::Numeric(values)
+            | Self::Date(values)
+            | Self::Timestamp(values)
+            | Self::Temporal { values, .. } => values.all_valid(),
+            Self::Boolean { values, valid } => values.len() == valid.len() && valid.all_true(),
+            Self::Variable(column) if column.codes.is_none() => {
+                column.valid.len() == column.rows
+                    && column.values.len() == column.rows
+                    && column.valid.all_true()
+            }
+            Self::Decimal(column) => column.valid.len() == self.len() && column.valid.all_true(),
+            _ => false,
+        }
+    }
+
     /// Metadata proof only: after complete value validation, matching flat
     /// domains cannot introduce a comparison error for in-bounds rows. Nested
     /// and mixed domains retain their original fallible comparison sequence.

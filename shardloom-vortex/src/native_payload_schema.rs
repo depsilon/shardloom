@@ -14,6 +14,13 @@ mod dtype;
 mod walk;
 #[cfg(any(feature = "vortex-local-primitives", test))]
 pub(crate) use dtype::schema_bytes;
+#[cfg(all(
+    feature = "vortex-local-primitives",
+    feature = "universal-format-io",
+    feature = "vortex-write",
+    unix
+))]
+pub(crate) use dtype::unique_names;
 #[cfg(feature = "vortex-local-primitives")]
 pub(crate) use dtype::{admitted_decimal, reserve_fields, reserve_names};
 #[cfg(any(all(feature = "vortex-local-primitives", unix), test))]

@@ -147,12 +147,17 @@ pub(crate) fn temporal_dtype(dtype: &DType) -> Option<TemporalDType> {
 /// Date64 must still be day-aligned and a time must lie within one day.
 #[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
 pub(crate) fn accepts_all_storage_values(dtype: &DType) -> bool {
-    temporal_dtype(dtype).is_some_and(|typed| {
-        matches!(
-            typed.kind(),
-            TemporalKind::Date32 | TemporalKind::Timestamp { .. } | TemporalKind::Duration(_)
-        )
-    })
+    temporal_dtype(dtype).is_some_and(|typed| unrestricted_storage(&typed).is_some())
+}
+
+/// Only a matching physical width can discharge the complete value check.
+#[cfg(all(feature = "vortex-local-primitives", any(unix, test)))]
+pub(crate) fn unrestricted_storage(dtype: &TemporalDType) -> Option<PType> {
+    match dtype.kind() {
+        TemporalKind::Date32 => Some(PType::I32),
+        TemporalKind::Timestamp { .. } | TemporalKind::Duration(_) => Some(PType::I64),
+        TemporalKind::Date64 | TemporalKind::Time(_) => None,
+    }
 }
 
 pub(crate) fn vortex_dtype(

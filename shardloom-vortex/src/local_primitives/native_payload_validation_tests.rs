@@ -208,6 +208,26 @@ fn payload_positions_check_first_bad_index_before_any_selected_value() {
                     assert!(err.to_string().contains(reason), "{err}");
                 }
             }
+            for indices in [
+                PrimitiveArray::from_iter([0i32, -1]).into_array(),
+                PrimitiveArray::from_iter([0.5f64, 1.0]).into_array(),
+                vortex::array::arrays::BoolArray::from_iter([true, false]).into_array(),
+                vortex::array::arrays::ConstantArray::new(-1i64, 1).into_array(),
+            ] {
+                let before = context.memory().snapshot().reserved_bytes;
+                for error in [
+                    validate_selection(&input, &indices, input.dtype(), context).unwrap_err(),
+                    take(&input, &indices, input.dtype(), context).unwrap_err(),
+                ] {
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("payload index exceeds native input"),
+                        "{error}"
+                    );
+                }
+                assert_eq!(context.memory().snapshot().reserved_bytes, before);
+            }
             let indices = PrimitiveArray::from_option_iter([None, Some(1_u64), None]).into_array();
             let dtype = input.dtype().as_nullable();
             let output = take(&input, &indices, &dtype, context)?;

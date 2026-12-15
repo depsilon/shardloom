@@ -48,7 +48,7 @@ impl<'a> Join<'a> {
             return Err(failed("as-of build is already sealed"));
         };
         let batch = Batch::for_ordering(array, &self.spec.right_keys, context)?;
-        validate(&batch, context)?;
+        batch.key_checks(self.spec.right_keys.len()).all(context)?;
         ordered.reserve(batch.array.len())?;
         let rows = self.right.push(batch)?;
         ordered.values.extend(rows);
@@ -99,7 +99,7 @@ impl<'a> Join<'a> {
             return Err(failed("as-of build must be sealed before probing"));
         }
         let left = Batch::for_ordering(array, &self.spec.left_keys, context)?;
-        validate(&left, context)?;
+        left.key_checks(self.spec.left_keys.len()).all(context)?;
         let mut pairs = Pairs::new(batch_rows, context.memory())?;
         let mut written = 0;
         let mut search = ResidentSearch {
@@ -156,16 +156,6 @@ fn options(spec: &Spec) -> Result<Options> {
     }
     spec.asof
         .ok_or_else(|| failed("as-of selection policy is absent"))
-}
-
-fn validate(batch: &Batch, context: &NativeExecutionContext<'_>) -> Result<()> {
-    for row in 0..batch.array.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        batch.validate_keys(row)?;
-    }
-    context.check_cancelled()
 }
 
 fn compare(left: &Batch, a: usize, right: &Batch, b: usize, keys: usize) -> Result<Ordering> {

@@ -43,7 +43,7 @@ pub(super) use leaf::{copy_selected, selected_numeric};
 
 #[path = "native_payload_rows.rs"]
 mod rows;
-pub(super) use rows::{Positions, Rows, primitive_leaf};
+pub(super) use rows::{Positions, Rows, primitive_leaf, resident_validity, scalar_position};
 
 #[path = "native_payload_storage.rs"]
 mod storage;
@@ -95,6 +95,10 @@ mod missing_tests;
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_variable_tests.rs"]
 mod variable_tests;
+
+#[cfg(all(test, feature = "vortex-write"))]
+#[path = "native_payload_nested_selection_tests.rs"]
+mod nested_selection_tests;
 
 #[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_validation_tests.rs"]
@@ -199,7 +203,7 @@ pub(super) fn detach_with_unobserved_fields(
         return Err(failed("field copy policy exceeds its record"));
     }
     let metadata = crate::native_payload_schema::reserve_schema(array.dtype(), context)?;
-    take_admitted::<true>(
+    take_admitted(
         array,
         None.into(),
         array.dtype(),
@@ -234,7 +238,7 @@ pub(super) fn take_record_with_scalar_count<'a>(
 ) -> Result<(ArrayRef, u64)> {
     let metadata = crate::native_payload_schema::reserve_schema(dtype, context)?;
     let scalars = Cell::new(0);
-    let output = take_admitted::<true>(
+    let output = take_admitted(
         array,
         indices.into(),
         dtype,
@@ -281,7 +285,7 @@ pub(super) fn take_with_policy<'a>(
     // A struct-valued column is one nested value, not a table schema. In
     // particular, sparse state may retain many independent one-row values.
     let metadata = crate::native_payload_schema::reserve_metadata(dtype, context)?;
-    take_admitted::<true>(
+    take_admitted(
         source,
         indices.into(),
         dtype,
@@ -309,7 +313,7 @@ pub(super) fn take_record_with_policy<'a>(
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
     let metadata = crate::native_payload_schema::reserve_schema(dtype, context)?;
-    take_admitted::<true>(
+    take_admitted(
         source,
         indices.into(),
         dtype,
@@ -328,18 +332,23 @@ pub(super) fn validate_selection<'a>(
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {
     let metadata = crate::native_payload_schema::reserve_metadata(dtype, context)?;
-    take_admitted::<false>(
-        source,
-        indices.into(),
+    let (positions, allocator) = admit_positions(source, indices.into(), dtype, context, metadata)?;
+    let rows = positions.rows();
+    if source.dtype() == dtype && validation::prove_selection(source, rows, context)? {
+        return Ok(());
+    }
+    copy_rows::<false>(
+        Some(source),
+        rows,
         dtype,
         CopyState::unmeasured(CopyPolicy::ValidateValues),
         context,
-        metadata,
+        &allocator,
     )
     .map(drop)
 }
 
-fn take_admitted<const RETAIN: bool>(
+fn take_admitted(
     source: &ArrayRef,
     indices: IndexInput<'_>,
     dtype: &DType,
@@ -347,6 +356,26 @@ fn take_admitted<const RETAIN: bool>(
     context: &NativeExecutionContext<'_>,
     metadata: MemoryLease,
 ) -> Result<ArrayRef> {
+    let (positions, allocator) = admit_positions(source, indices, dtype, context, metadata)?;
+    copy_rows::<true>(
+        Some(source),
+        positions.rows(),
+        dtype,
+        copy,
+        context,
+        &allocator,
+    )
+}
+
+/// Every caller checks the same type, grant and entire ordered selection
+/// before reading storage or relying on an intrinsic value domain.
+fn admit_positions<'a>(
+    source: &ArrayRef,
+    indices: IndexInput<'a>,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+    metadata: MemoryLease,
+) -> Result<(Positions<'a>, HostAllocatorRef)> {
     if source.dtype().as_nonnullable() != dtype.as_nonnullable() {
         return Err(failed(
             "nested payload gathering requires the same declared child types",
@@ -356,14 +385,7 @@ fn take_admitted<const RETAIN: bool>(
         crate::owned_buffers::with_credit(context.native_session().host_allocator(), metadata);
     context.check_cancelled()?;
     let positions = Positions::payload(indices, source.len(), dtype.is_nullable(), context)?;
-    copy_rows::<RETAIN>(
-        Some(source),
-        positions.rows(),
-        dtype,
-        copy,
-        context,
-        &allocator,
-    )
+    Ok((positions, allocator))
 }
 
 /// Typed empty/null output, including a missing outer-join side. Nonnullable
@@ -466,8 +488,10 @@ pub(super) fn retained_column(
     )
 }
 
+const CHECK_INTERVAL: usize = 1024;
+
 fn check(row: usize, context: &NativeExecutionContext<'_>) -> Result<()> {
-    if row.is_multiple_of(1024) {
+    if row.is_multiple_of(CHECK_INTERVAL) {
         context.check_cancelled()?;
     }
     Ok(())
@@ -511,6 +535,14 @@ fn validity<const RETAIN: bool>(
         allocator,
         |row| Ok(Value::Bool(valid[row])),
     )?))
+}
+
+fn validated_leaf(dtype: &DType, allocator: &HostAllocatorRef) -> Result<ArrayRef> {
+    #[cfg(all(test, debug_assertions))]
+    super::native_relational_observation::record(|counts| {
+        counts.payload_recursive_typed_validation_columns += 1;
+    });
+    result_batch::build_column(dtype, 0, allocator, |_| default_value(dtype))
 }
 
 #[allow(clippy::too_many_arguments)] // One existing selected leaf and its admitted owners.
@@ -590,11 +622,7 @@ fn copy_leaf<const RETAIN: bool>(
         // recursive owner. Reuse typed validation only after those
         // obligations have produced a complete observed leaf domain.
         // Missing coordinates still use the existing placeholder path.
-        #[cfg(all(test, debug_assertions))]
-        super::native_relational_observation::record(|counts| {
-            counts.payload_recursive_typed_validation_columns += 1;
-        });
-        return result_batch::build_column(dtype, 0, allocator, |_| default_value(dtype));
+        return validated_leaf(dtype, allocator);
     }
     let variable = selected
         .as_ref()

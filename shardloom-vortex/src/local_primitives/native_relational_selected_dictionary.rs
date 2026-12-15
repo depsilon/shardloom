@@ -1,7 +1,7 @@
 //! Compose a demanded selection over an already validated native text dictionary.
 
 use super::{NativeNumericOwner, failed, vortex_error};
-use crate::local_primitives::result_batch;
+use crate::local_primitives::{native_payload::resident_validity, result_batch};
 use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
@@ -87,9 +87,7 @@ pub(super) fn plain_codes(
     let Some(codes) = array.as_opt::<Primitive>().filter(|_| array.is_host()) else {
         return Ok(None);
     };
-    if !super::borrowed::resident_validity(
-        &vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&codes),
-    ) {
+    if !resident_validity(&vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&codes)) {
         return Ok(None);
     }
     let codes = NativeNumericOwner::new(codes.into_owned(), context)?;

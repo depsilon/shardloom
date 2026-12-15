@@ -2,12 +2,11 @@
 //! Vortex can lift one shared dictionary across chunks. Independent value
 //! arrays need disjoint code spaces, even when they look identical.
 
-use super::{
-    NativeNumericOwner, borrowed::resident_validity, failed, selected_dictionary::plain_codes,
-    vortex_error,
-};
+use super::{NativeNumericOwner, failed, selected_dictionary::plain_codes, vortex_error};
 use crate::{
-    local_primitives::{native_capacity::ReservedVec, result_batch},
+    local_primitives::{
+        native_capacity::ReservedVec, native_payload::resident_validity, result_batch,
+    },
     native_provider_memory::concatenate_views,
 };
 use shardloom_core::Result;

@@ -102,7 +102,8 @@ fn agrees(source: ArrayRef, function: Function, admitted: bool) {
             }
             assert_eq!(
                 actual.as_ref().err().map(ToString::to_string),
-                expected.as_ref().err().map(ToString::to_string)
+                expected.as_ref().err().map(ToString::to_string),
+                "expected UTF-8 batch admission = {admitted}"
             );
             if let (Ok(actual), Ok(expected)) = (actual, expected) {
                 assert_eq!(actual.dtype(), expected.dtype());

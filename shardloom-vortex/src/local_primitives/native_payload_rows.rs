@@ -11,6 +11,26 @@ use vortex::array::{
     validity::Validity,
 };
 
+/// A raw provider coordinate can be signed, null or wider than the host.
+/// Reject a malformed or unrepresentable index without truncation. The
+/// caller decides how nulls and the particular source extent are handled.
+pub(in crate::local_primitives) fn scalar_position(
+    value: &vortex::array::scalar::Scalar,
+) -> Option<usize> {
+    if !value.dtype().is_int() {
+        return None;
+    }
+    value.as_primitive_opt()?.as_opt::<usize>()?
+}
+
+/// A mask can be inspected at one checked position without running a provider.
+pub(in crate::local_primitives) fn resident_validity(validity: &Validity) -> bool {
+    match validity {
+        Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => true,
+        Validity::Array(array) => array.is_host() && array.is::<Bool>(),
+    }
+}
+
 // Inspect only physical storage whose value and validity access cannot execute
 // another provider. Encoded leaves retain selected-input provider evaluation.
 pub(in crate::local_primitives) fn primitive_leaf(mut array: &ArrayRef) -> Option<&ArrayRef> {
@@ -30,11 +50,8 @@ pub(in crate::local_primitives) fn primitive_leaf(mut array: &ArrayRef) -> Optio
     if !array.is_host() {
         return None;
     }
-    match vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&primitive) {
-        Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => Some(array),
-        Validity::Array(mask) if mask.is::<Bool>() && mask.is_host() => Some(array),
-        Validity::Array(_) => None,
-    }
+    resident_validity(&vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&primitive))
+        .then_some(array)
 }
 
 /// Only a directly readable unsigned coordinate leaf can be dispatched to
@@ -126,9 +143,7 @@ impl<'a> Positions<'a> {
                 None
             } else {
                 Some(
-                    scalar
-                        .as_primitive()
-                        .as_::<usize>()
+                    scalar_position(&scalar)
                         .filter(|index| *index < source_len)
                         .ok_or_else(|| failed(BOUNDS))?,
                 )

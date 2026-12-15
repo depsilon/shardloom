@@ -92,6 +92,30 @@ class NativeColumnarCoverageTests(unittest.TestCase):
         del cold, partial, reused, written
         self.assertEqual(native_session.snapshot()["reserved_bytes"], 0)
 
+    def test_wide_partial_and_complete_coverage_keep_projection_order_and_ownership(self):
+        names = [f"x{i}" for i in range(257)]
+        table = self.pa.table({name: [i, None, -i] for i, name in enumerate(names)})
+        self.parquet.write_table(table, self.path, row_group_size=3)
+        self.schema = table.schema
+        rows = table.to_pylist()
+        narrow = names[3::4]
+        reverse = names[::-1]
+        path = self.path.as_posix().replace("'", "''")
+        cold = self.context.sql(f"SELECT {','.join(narrow)} FROM '{path}'").collect(check=True)
+        self.checked(cold, rows, narrow, 3, 0)
+        del cold
+        partial = self.context.read_parquet(self.path).select(*reverse).collect(check=True)
+        self.checked(partial, rows, reverse, 3, 3 * len(narrow))
+        del partial
+        reused = self.context.sql(f"SELECT * FROM '{path}'").collect(check=True)
+        self.checked(reused, rows, names, 0, 3 * len(names))
+        owner = self.context.client._native_backend.session
+        self.context.close()
+        self.path.unlink()
+        self.assertEqual(reused.to_arrow().to_pylist(), rows)
+        del reused
+        self.assertEqual(owner.snapshot()["reserved_bytes"], 0)
+
     def test_replacement_and_new_session_never_reuse_old_values(self):
         self.context.read_parquet(self.path).select("a").collect(check=True)
         with self.sl.context(transport="native", memory_bytes=64 << 20, max_parallelism=1) as other:

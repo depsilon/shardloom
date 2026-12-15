@@ -553,6 +553,10 @@ the negative cases where the engine must retain work.
       physical and mapped fields, layout ownership, selected rows, empty
       inputs and release of table controls under the same memory grant
       (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] [Check bound keys before ordered operations](source-aware-execution-review-2026-12-13.md#checking-bound-keys-before-ordered-operations)
+      in one batch owner. Separate valid values from non-null positions,
+      preserve row and group failure order, and keep selected payload
+      obligations intact (CG-1, CG-2, CG-5, CG-20, CG-21).
     - [x] Keep [temporal ordering after a projection](source-aware-execution-review-2026-12-13.md#bounded-ordering-with-temporal-keys)
       bounded across admitted domains. Check stored dictionary output,
       hidden keys, offsets, ties, nulls, mixed domains, late value errors
@@ -568,10 +572,26 @@ the negative cases where the engine must retain work.
       group membership across independent codebooks, typed reductions
       and filters, ordinary stored inputs and all five public interfaces
       (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] [Bind text names once for discovery and replay](source-aware-execution-review-2026-12-13.md#binding-text-names-once-for-discovery-and-replay)
+      and apply declared JSON conversions only to resolved fields.
+      Keep syntax checks, schema error order, partial declarations
+      and independent reader grants (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] [Reuse wide Parquet projections within the session grant](source-aware-execution-review-2026-12-13.md#reusing-wide-parquet-projections-within-the-session-grant)
+      while keeping generation checks, byte and fragment limits,
+      mandatory delivery and cleanup under pressure
+      (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Share the [unary binding for wide file and relation inputs](source-aware-execution-review-2026-12-13.md#sharing-one-binding-for-wide-unary-operations)
+      under the schema grant. Preserve visible names, hidden keys,
+      typed admission, cancellation and refusal before allocation
+      (CG-1, CG-2, CG-5, CG-20, CG-21).
     - [x] Preserve [separate dictionaries in one scan batch](source-aware-execution-review-2026-12-13.md#keeping-separate-dictionaries-inside-one-scan-batch)
       through native key preparation. Validate each codebook before
       combining views, then verify grouping, expression work and bounded
       order across physical chunk sizes (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Carry [dense group intervals](source-aware-execution-review-2026-12-13.md#emitting-complete-group-ranges)
+      from the group directory to output. Check selected keys, count
+      slots, cancellation and final column ownership across page and
+      segment boundaries (CG-1, CG-2, CG-5, CG-20, CG-21).
     - [x] Use [one resident frame traversal](source-aware-execution-review-2026-12-13.md#moving-values-through-a-resident-window)
       for single and compatible windows. Preserve arithmetic order,
       check departing observations against their exact positions and
@@ -587,6 +607,14 @@ the negative cases where the engine must retain work.
       only while the original directory or segment proof holds. Check
       both star orders, malformed text, collisions, resize and denial
       before publication (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] [Check selected records and lists in place](source-aware-execution-review-2026-12-13.md#checking-selected-records-and-lists-in-place)
+      using the same checked list extents for streamed and indexed
+      values. Preserve nulls, failure order, release and owned output
+      for repeated positions (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] [Validate discarded views in their original buffers](source-aware-execution-review-2026-12-13.md#validating-a-discarded-selection-without-gathering-it)
+      only after binding the full selection. Keep source and result
+      ordinals distinct in diagnostics, skip masked values and preserve
+      independent output ownership (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

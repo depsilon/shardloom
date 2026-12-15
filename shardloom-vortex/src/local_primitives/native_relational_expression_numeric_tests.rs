@@ -528,7 +528,8 @@ fn coalesce_literal_agrees(source: ArrayRef, value: Expression, dtype: DType, ad
             }
             assert_eq!(
                 actual.as_ref().err().map(ToString::to_string),
-                expected.as_ref().err().map(ToString::to_string)
+                expected.as_ref().err().map(ToString::to_string),
+                "expected literal coalesce admission = {admitted}"
             );
             if let (Ok(actual), Ok(expected)) = (actual, expected) {
                 assert_same(&actual, &expected, context);

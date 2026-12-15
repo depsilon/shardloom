@@ -79,7 +79,10 @@ fn verify_batches(arrays: Vec<Vec<ArrayRef>>, expect_cache: &[bool]) {
                 #[cfg(debug_assertions)]
                 let observation = super::super::native_relational_observation::Session::start();
                 let actual = set.intern_batch(record(sources.clone()), context, 7)?;
-                assert_eq!(actual.values, expected);
+                assert_eq!(
+                    actual.values, expected,
+                    "expected key cache use = {expect_cache}"
+                );
                 assert_eq!(set.rows(), first.len());
                 #[cfg(debug_assertions)]
                 {
@@ -94,10 +97,10 @@ fn verify_batches(arrays: Vec<Vec<ArrayRef>>, expect_cache: &[bool]) {
                     assert_eq!(counts.group_ordinal_rows, sources[0].len() as u64);
                 }
             }
-            let rows = (0..first.len()).map(Some).collect::<Vec<_>>();
+            let gather = set.source_range(0..first.len())?;
             let outputs = fields
                 .iter()
-                .map(|(name, dtype)| set.gather(&rows, context)?.column(name, dtype, context))
+                .map(|(name, dtype)| gather.column(name, dtype, context))
                 .collect::<Result<Vec<_>>>()?;
             drop(set);
             drop(arrays);

@@ -164,12 +164,7 @@ pub(super) fn input_batch(
     let batch = Batch::from_prepared_keys(array, keys);
     // Validate all ordering keys even in sorted or singleton partitions.
     // A measure outside the prefix may be excluded by its frame or filter.
-    for row in 0..batch.array.len() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        batch.validate_key_prefix(row, spec.ordering_keys)?;
-    }
+    batch.key_checks(spec.ordering_keys).all(context)?;
     Ok(batch)
 }
 

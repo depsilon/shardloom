@@ -120,19 +120,7 @@ impl Table {
         )?;
         let batch = Batch::for_ordering(compact, names, context)?;
         if !self.ordered {
-            for row in 0..selected.len() {
-                if row.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                batch.validate_keys(row)?;
-                for (key, order) in spec.order.iter().enumerate() {
-                    if order.nulls.is_none() && batch.key_is_null(row, key)? {
-                        return Err(failed(
-                            "aggregate ORDER BY requires explicit NULLS FIRST or NULLS LAST for null values",
-                        ));
-                    }
-                }
-            }
+            batch.aggregate_checks(&spec.order, false).all(context)?;
         }
         let range = state.batches.push(batch)?;
         for (local, row) in selected.iter().enumerate() {

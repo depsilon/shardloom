@@ -22,6 +22,8 @@ use vortex::{
 };
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+#[path = "local_primitive_unary_admission_tests.rs"]
+mod admission_tests;
 #[path = "local_primitive_unary_bound_tests.rs"]
 mod bound_tests;
 #[path = "local_primitive_unary_explode_tests.rs"]
