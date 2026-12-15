@@ -285,36 +285,52 @@ Arrow IPC requested fewer bytes through more reads. Three IPC counts used
 checked headers. The Parquet key and payload totals now reconcile.
 These checks establish source activation at the measured tree.
 
-The [December 15 comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
-advances both complete references to local integration `70e1d4f32`.
+The [December 15 scan comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
+advanced both complete references to local integration `70e1d4f32`.
 All 489 native requests passed. The distinct and window families account
 for 93.39% of the same-file engine time reduction. Many individual calls
 still took longer. Keep those observations in the record.
 
-Prioritize the following work within item 20. Check the physical work an
-ordinary request performs before changing its owner. Preserve public
-semantics, late errors, resource grants, cancellation and decline cases
-on every representation. A new broad comparison needs its own approval.
+The [subsequent grouping and join comparison](../benchmarks/native-requests-grouping-2026-12-15/README.md)
+split the two references. Keep `70e1d4f32` for the 318 same-file calls
+(28.974586 s). Advance to `3c26f9c29` for the 159 prepared calls
+(25.769997 s). Both comparisons use engine execution only. Preserve
+the 12 interface controls and both original failures separately.
+The same-file loss remains on record until another approved pass.
 
-1. **Join inputs and matches.** Trace the probe, exact match, group
-   identity and reduction on the same rows. The 34 prepared joins took
-   19.994194 s of 34.534558 s. Narrower input fields left match counts
-   unchanged. Look for repeated validation, decoding and key work before
-   expanding the set of admissible plans. Keep duplicate, outer, residual,
-   null, empty and spill controls.
-2. **Windows and grouping.** Trace each comparison, permutation and
-   retained group through its last consumer. Check the two larger
-   multi-key increases against low and high cardinalities, shuffled
-   input, nulls, signed zero and ties. Preserve source order and
-   dictionary identity. Reconcile these owners on matched and prepared
-   inputs before drawing conclusions from either representation.
-3. **Projected values and reader ownership.** Follow text byte lengths,
-   ordered keys and hidden payloads through bounded selection. A discarded
-   row can still owe an observable error. Verify that source inspection,
-   preparation and reads use the same generation and charged metadata.
-   Keep payload selection subordinate to visibility, coverage and
-   validation. Revisit scheduling or layout feedback only when the
-   evidence required for Orders 6 and 7 exists.
+### Remaining work within item 20
+
+The shared route is established. Each remaining change needs a check
+through the public request that triggered it. Preserve complete results,
+late errors, memory grants, cancellation and honest declines at every step.
+
+1. **Join filters and exact matches.** Twelve two-dimension calls lost
+   their second filter when a text field crossed the first join. Check
+   both join orders and the number of processed matches. Tie any proof
+   to the exact reader, field and generation. Keep validation for unread
+   text, empty and all-null builds, plus duplicate, outer, residual and
+   spill controls. The 34 prepared joins still take 14.627762 s. Follow
+   exact match positions, validation and reduction together.
+2. **Group identity and ordered frames.** Together with joins these
+   account for 71.87% of same-file engine time. Trace bucket visits,
+   exact equality, group metadata and resize work. Check permutation
+   ownership, frame entry and departure on low and high cardinalities,
+   shuffled input, ties, nulls and signed zero. Preserve stable order
+   and dictionary identity. Cover the last short batch and repeat an
+   operation after a refused grant.
+3. **Projected values and reader ownership.** Check which projections
+   actually reach a reader, which payloads stay encoded, and when a
+   rejected row still owes an error. Follow aliases and hidden text or
+   decimal fields through selection and the last consumer. Keep the
+   common selector behind every public binding. Require one generation
+   and charged metadata through admission, reads and delivery. Retain
+   the prerequisites for Orders 6 and 7 before scheduling or layout
+   feedback.
+4. **Acceptance.** Verify physical work with independent results and a
+   negative control on the shared owner. Keep evidence from untimed
+   fixes separate. A new broad comparison needs its own approval and
+   must compare each population with its retained reference. CG-5 and
+   CG-6 still govern competitive claims.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the

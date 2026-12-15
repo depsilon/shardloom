@@ -360,8 +360,12 @@ duplicate controls. The [December 14 comparison](../benchmarks/native-requests-s
 uses the same requests on the locally approved combined build and
 advances both references to `a8aa9697b`. The [December 15 comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
 advances both to `70e1d4f32`. Its complete totals declined even though
-170 same-file and 54 prepared requests took longer. Select future work
-from evidence of the affected operators. The [timing policy](../skills/benchmarking.md) requires separate
+170 same-file and 54 prepared requests took longer.
+
+The [later combined comparison](../benchmarks/native-requests-grouping-2026-12-15/README.md)
+moves only prepared Vortex to `3c26f9c29`. Keep `70e1d4f32` for matched
+inputs. Select future work from evidence at the affected operators.
+The [timing policy](../skills/benchmarking.md) requires separate
 authorization for another broad pass. For a full comparison use this procedure.
 
 1. Pin the merged revision, ordinary build, resource grants, input generations,

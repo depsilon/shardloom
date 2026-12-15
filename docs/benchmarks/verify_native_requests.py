@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Verify the complete request chain and recompute the two clocks without any engine."""
+
+import hashlib
+import runpy
+import sys
+from collections import Counter
+from decimal import Decimal
+from pathlib import Path
+from typing import NamedTuple
+
+
+class Snapshot(NamedTuple):
+    directory: str
+    manifest: str
+    revision: str
+    tree: str
+    final_component: str
+    components: int
+    inventory: int
+    surfaces: str | None = None
+
+
+ROOT = Path(__file__).resolve().parent
+PRIOR = ROOT / "native-requests-source-2026-12-14"
+SERIES = (
+    Snapshot(
+        "native-requests-scans-2026-12-15",
+        "b277352ce8bcf410db58821f5c2964787d60125b85c96f2f26574dc8549aa21a",
+        "70e1d4f32f00f5bc281b195275f1dac74f7b334d",
+        "8f132dad6419ec75e749edd51b3abb9083b09ffc",
+        "partition-file-admission", 20, 4945,
+    ),
+    Snapshot(
+        "native-requests-grouping-2026-12-15",
+        "16d443aee654110dbb1e03be2ba34e336a70fdd7b922d2d17464998a98c01ed2",
+        "3c26f9c29f600008071cfb6f00fd0ff0c3657f72",
+        "3172edc0ea798828c1f7afd994078e77c79b72c6",
+        "held-join-validation", 7, 4985,
+        "b54ca5094b8223d2b54c077a4cc8d12a657c80a0009c9ba7a48a130be8da4056",
+    ),
+)
+PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
+
+
+def previous():
+    path = PRIOR / "verify.py"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == PRIOR_VERIFIER
+    # Reuse the sealed checks on all earlier manifests, including the two
+    # original failures. No runner, native bindings or external engine imports.
+    prior = runpy.run_path(str(path))
+    rows, work = prior["observations"]()
+    prior["check_work"](rows, work)
+    return prior, rows, [w for w in work if w["side"] == "current"]
+
+
+def observations(read, snapshot, baseline, baseline_digest, old):
+    folder = ROOT / snapshot.directory
+    current = read(folder, "requests.json", snapshot.manifest)
+    assert current["schema"] == "native_requests_integrated.v2"
+    assert current["current"]["revision"] == snapshot.revision
+    assert current["tree"] == snapshot.tree
+    assert current["prior_requests_sha256"] == baseline_digest
+    assert current["prior_revision"] == baseline["current"]["revision"]
+    assert current["prior_observations_sha256"] == baseline["observations_sha256"]
+    for key in ("environment", "limits", "procedure"):
+        assert current[key] == baseline[key], key
+    for key in ("binary", "library"):
+        assert current["current"]["runtime_sha256"][key] != baseline["current"]["runtime_sha256"][key]
+    checks = current["checks"]
+    assert checks["mode"] == "local_integration" and not checks["competitive_claim"]
+    assert checks["main_base"] == current["prior_revision"]
+    assert len(checks["component_heads"]) == snapshot.components
+    assert checks["component_heads"][snapshot.final_component] == current["current"]["revision"]
+    assert checks["native_inventory"] == snapshot.inventory and checks["native_ignored"] == 42
+    assert checks["unmodified_reference_checks"] == 153 and checks["installed_tests"] == 615
+    rows = read(folder, "observations.csv", current["observations_sha256"])
+    assert Counter(r["role"] for r in rows) == dict(matched=318, prepared=159, interface=12)
+    slots = [int(r["seq"]) for r in rows]
+    partners = [int(r["polars_saved_seq"]) for r in rows if r["role"] == "matched"]
+    assert sorted(slots + partners) == list(range(807))
+    assert len({r["current_packet_sha256"] for r in rows}) == 489
+    identity = "seq role profile format family query surface rows polars_saved_seq polars_collect_s".split()
+    for prev, row in zip(old, rows, strict=True):
+        assert all(row[k] == prev[k] for k in identity), row["seq"]
+        assert row["current_status"] == "passed"
+        assert len(bytes.fromhex(row["current_packet_sha256"])) == 32
+        assert row["current_packet_sha256"] != prev["current_packet_sha256"]
+        for clock in ("engine_s", "collect_s"):
+            assert Decimal(prev["current_" + clock]) == Decimal(row["prior_" + clock]) > 0
+        engine = Decimal(row["current_engine_s"])
+        collect = Decimal(row["current_collect_s"])
+        assert 0 < engine <= collect and collect.is_finite()
+        assert engine * 10**9 == int(engine * 10**9)
+        assert bool(row["fact_projected_field_count"]) == bool(prev["fact_projected_field_count"])
+    return current, rows, read(folder, "work.csv", current["work_sha256"])
+
+
+def check_audits(read, folder, snapshot, current, rows):
+    """Cross-check the archived worker summaries against the ordered slot records."""
+    receipt = read(folder, "receipt-audit.json", current["receipt_audit_sha256"])
+    comparison = read(folder, "comparison.json", current["comparison_sha256"])
+    surfaces = read(folder, "surface-audit.json", snapshot.surfaces)
+    assert comparison["prior"] == current["prior_revision"]
+    assert comparison["original"] == receipt["previous"]
+    assert comparison["sha256"]["report/receipt-audit.json"] == surfaces["receipt_sha256"] == current["receipt_audit_sha256"]
+    assert receipt["tree"] == snapshot.tree
+    assert receipt["candidate"] == comparison["candidate"] == surfaces["candidate"] == snapshot.revision
+    assert receipt["previous_failures"] == comparison["previous_failures"] == [789, 792]
+    assert receipt["new_polars"] == comparison["new_polars"] == 0
+    assert receipt["reused_polars"] == comparison["polars_reused"] == 318
+    assert receipt["current_jobs"] == receipt["current_successes"] == receipt["present_native_no_fallback"] == len(rows)
+    assert receipt["current_result_rows"] == sum(int(r["rows"]) for r in rows) == 10311
+    assert not comparison["semantically_checked_output_differences"]
+    assert comparison["observations"]["current"]["denied_reservations"] == 0
+    assert comparison["observations"]["current"]["total_spill_bytes"] == 0
+    for role in ("matched", "prepared", "interface"):
+        group = [r for r in rows if r["role"] == role]
+        totals = comparison["cohorts"][role]
+        audit = receipt["cohorts"][role]
+        assert audit["requests"] == totals["requests"] == len(group)
+        assert audit["saved_polars_engine_seconds"] is None
+        for clock in ("engine_s", "collect_s"):
+            for side in ("prior_", "current_"):
+                name = side + clock
+                assert Decimal(totals[name]) == sum(Decimal(r[name]) for r in group)
+        assert audit["current_native_nanos"] == Decimal(totals["current_engine_s"]) * 10**9
+        assert Decimal(audit["current_public_seconds"]) == Decimal(totals["current_collect_s"])
+        if role == "matched":
+            saved = sum(Decimal(r["polars_collect_s"]) for r in group)
+            assert Decimal(audit["saved_polars_public_seconds"]) == Decimal(totals["polars_collect_s"]) == saved
+            wins = [int(r["seq"]) for r in group if Decimal(r["current_collect_s"]) < Decimal(r["polars_collect_s"])]
+            assert wins == comparison["public_wins"] == receipt["public_wins"]
+        else:
+            assert audit["saved_polars_public_seconds"] is totals["polars_collect_s"] is None
+    check_answers(surfaces, rows)
+
+
+def check_answers(audit, rows):
+    by_seq = {int(r["seq"]): r for r in rows}
+    groups = audit["answer_groups"]
+    assert audit["format_row_matches"] == audit["format_schema_matches"] == len(groups) == 159
+    assert audit["unchanged_native_answers"] == 159 and not audit["multiple_answer_encodings"]
+    assert sorted(i for g in groups for i in g["slots"]) == sorted(by_seq)
+    for g in groups:
+        cases = [by_seq[i] for i in g["slots"]]
+        assert g["rows_match"] and g["schema_match"] and len(g["output_sha256"]) == 1
+        base = [r["format"] for r in cases if r["role"] != "interface"]
+        assert sorted(base) == ["arrow-ipc", "parquet", "vortex"]
+        assert {(r["profile"], r["query"]) for r in cases} == {(g["profile"], g["query"])}
+        assert len({r["rows"] for r in cases}) == 1
+    # The independent reference allows the original floating-point tolerance.
+    different = {(g["profile"], g["query"]) for g in groups if g["output_sha256"] != [g["expected_sha256"]]}
+    assert different == {("million", "variance_reduction"), ("shuffled", "variance_reduction")}
+    assert set(audit["surfaces"]) == {"join", "top_k", "window"}
+    for query, proof in audit["surfaces"].items():
+        expected = {r["surface"]: i for i, r in by_seq.items()
+                    if r["query"] == query and r["profile"] == "small" and r["format"] == "parquet"}
+        assert len(expected) == 5 and proof["slots"] == expected
+        assert proof["identical_answers"] and not proof["differences"]
+        assert proof["shared"] == proof["identical"] == len(set(proof["shared_field_names"])) == 121
+        digests = proof["shared_field_sha256"]
+        assert digests.keys() == expected.keys() and len(set(digests.values())) == 1
+
+
+def check_work(prior, rows, before, work):
+    assert [(w["side"], w["seq"]) for w in work] == [
+        (side, row["seq"]) for side in ("prior", "current") for row in rows
+    ]
+    # Unobserved measures can be absent in one pair of builds. A published
+    # zero is an observation and must match exactly.
+    for prev, old in zip(before, work[:len(rows)], strict=True):
+        fields = (prev.keys() | old.keys()) - {"side"}
+        assert all(prev.get(k, "") == old.get(k, "") for k in fields), old["seq"]
+    prior["check_work"](rows, work[len(rows):])
+    cases = {r["seq"]: r for r in rows}
+    for w in work:
+        row = cases[w["seq"]]
+        if w["side"] == "current" and row["fact_projected_field_count"]:
+            assert 0 < int(row["fact_projected_field_count"]) <= 38
+            assert w["runtime_filter_admitted"] == row["filters_admitted"]
+            assert w["runtime_filter_rejected_rows"] == row["filter_rows_rejected"]
+        if w["native_input_columnar_buffer_bytes_transferred"]:
+            transferred = int(w["native_input_columnar_buffer_bytes_transferred"])
+            assert 0 <= transferred <= int(w["native_input_columnar_allocation_bytes_transferred"])
+        if w["native_source_ranked_sources"] and int(w["native_source_ranked_sources"]):
+            assert int(w["native_source_ranked_sources"]) == int(w["input_sources"]) == 1
+            assert int(w["native_source_ranked_selected_rows"]) <= int(w["native_source_ranked_rank_rows"])
+            assert int(w["input_data_read_bytes"]) == (
+                int(w["native_source_ranked_rank_read_bytes"]) + int(w["native_source_ranked_payload_read_bytes"])
+            )
+        assert not w["parquet_unaccounted_data_bytes"] or int(w["parquet_unaccounted_data_bytes"]) == 0
+        if w["segment_lookups"]:
+            assert int(w["segment_cross_call_hits"]) <= int(w["segment_hits"]) <= int(w["segment_lookups"])
+        for key in (k for k in w if k.endswith("_considered")):
+            name = key.removesuffix("_considered")
+            if name + "_executed" not in w:
+                continue
+            values = [w[name + "_" + suffix] for suffix in ("considered", "admitted", "declined", "executed")]
+            if any(values):
+                considered, admitted, declined, executed = map(int, values)
+                assert considered == admitted + declined and 0 <= executed <= admitted, (w["seq"], key)
+                assert considered > 0 and declined >= 0
+                assert bool(admitted) == bool(w[name + "_admission_reasons"])
+                assert bool(declined) == bool(w[name + "_decline_reasons"])
+
+
+def source_work(rows, work):
+    for fmt in ("arrow-ipc", "parquet", "vortex"):
+        ids = {r["seq"] for r in rows if r["format"] == fmt and r["role"] != "interface"}
+        assert len(ids) == 159
+        fields = [
+            "metadata_count_executed", "runtime_filter_admitted", "runtime_filter_rejected_rows",
+            "input_projected_columns", "input_data_read_bytes", "input_metadata_read_bytes",
+            "native_input_parquet_key_filter_rows_decoded", "native_input_parquet_payload_rows_decoded",
+            "vortex_completed_read_requests", "vortex_completed_read_bytes", "segment_hits",
+            "relational_ordered_window_stages", "direct_aggregate_source_batches_direct",
+        ]
+        print(fmt, "work per field as (observed requests, positive requests, sum)")
+        for key in fields:
+            changes = []
+            for side in ("prior", "current"):
+                values = [int(w[key]) for w in work if w["side"] == side and w["seq"] in ids and w.get(key)]
+                changes.append((len(values), sum(v > 0 for v in values), sum(values)) if values else None)
+            if any(changes):
+                print(" ", key, changes[0], changes[1])
+
+
+def verify(directory):
+    if not __debug__ or len(sys.argv) != 1:
+        raise SystemExit("Run with assertions enabled and no arguments")
+    prior, old, before = previous()
+    digest = prior["MANIFEST"]
+    baseline = prior["read"](PRIOR, "requests.json", digest)
+    for snapshot in SERIES:
+        current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
+        check_work(prior, rows, before, work)
+        if snapshot.surfaces:
+            check_audits(prior["read"], ROOT / snapshot.directory, snapshot, current, rows)
+        if ROOT / snapshot.directory == directory:
+            break
+        baseline, digest, old = current, snapshot.manifest, rows
+        before = [w for w in work if w["side"] == "current"]
+    else:
+        raise SystemExit(f"Unknown request snapshot {directory.name}")
+    print("Verified 489 native slots, 318 archived partners and", sum(int(r["rows"]) for r in rows), "rows")
+    for role in ("matched", "prepared"):
+        group = [r for r in rows if r["role"] == role]
+        prior["report"](role, group)
+        for field in ("format", "family"):
+            for value in sorted({r[field] for r in group}):
+                prior["report"](value, [r for r in group if r[field] == value])
+        prior["report"]("all joins", [r for r in group if r["family"] in ("joins", "multiway_joins")])
+    source_work(rows, work)
+
+
+if __name__ == "__main__":
+    verify(ROOT / SERIES[-1].directory)
