@@ -471,14 +471,13 @@ fn shared_parallel_controller_covers_vortex_file_owned_array_canonical_and_float
             );
         }
         assert!(res_int.execution.source_workers >= 2, "is_owned={is_owned}");
-        if is_owned {
-            assert!(
-                res_int.execution.operator_workers >= 2,
-                "is_owned={is_owned}"
-            );
-        } else {
-            // Unfiltered .vortex direct column-ref aggregates execute via Strategy::Aggregate FileKernel.
-            assert_eq!(res_int.execution.operator_workers, 1, "is_owned={is_owned}");
+        assert!(
+            res_int.execution.operator_workers >= 2,
+            "is_owned={is_owned}"
+        );
+        if !is_owned {
+            assert!(!prepared_int.root_has_file_kernel());
+            // The same typed state must survive a residual filter.
             let filtered_plan =
                 VortexRelationalPlan::Aggregate(Box::new(VortexRelationalAggregate {
                     input: VortexRelationalPlan::Filter(Box::new(VortexRelationalFilter {

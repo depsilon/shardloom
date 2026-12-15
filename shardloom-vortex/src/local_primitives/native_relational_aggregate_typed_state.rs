@@ -110,6 +110,19 @@ pub(super) struct Table {
     float_extrema: DensePages<Extreme<f64>>,
 }
 
+impl Spec {
+    /// Share the state admission rule with file planning. A plain COUNT(*)
+    /// can still use a count-only file kernel without loading a measure.
+    pub(in crate::local_primitives) fn owns_typed_group_values(&self, policy: FloatPolicy) -> bool {
+        !self.groups.is_empty()
+            && self.measures.iter().any(|measure| measure.column.is_some())
+            && self
+                .measures
+                .iter()
+                .all(|measure| kind(measure, policy).is_some())
+    }
+}
+
 fn kind(measure: &Measure, policy: FloatPolicy) -> Option<Kind> {
     if measure.secondary_column.is_some()
         || measure.quantile_level.is_some()

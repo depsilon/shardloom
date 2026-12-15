@@ -186,7 +186,11 @@ pub(super) fn prepare(
     }
     let mut metadata = memory.reserve(bytes)?;
     let names: Vec<_> = root.fields.iter().map(|(name, _)| name.clone()).collect();
-    let Some(mut lowered) = plan::lower(root, source.dtype(), &names) else {
+    // A caller-supplied spill grant must stay on the complete bound
+    // operation. Ordinary groups can use the same credited state as any
+    // other batch source before we construct a file-specific aggregate.
+    let resident = matches!(admitted, FileKernels::Equivalent(None)).then_some(float_policy);
+    let Some(mut lowered) = plan::lower(root, source.dtype(), &names, resident) else {
         return Ok(Selection::declined(
             "bound_semantics_have_no_equivalent_file_provider",
         ));

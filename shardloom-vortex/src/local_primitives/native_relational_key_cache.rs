@@ -105,18 +105,13 @@ impl<'a> KeyLookupCache<'a> {
         {
             return Self::new(first, memory, cancellation);
         }
-        if let (KeyColumn::Numeric(left), Some(KeyColumn::Numeric(right))) = (first, second)
-            && inline::candidate(left.len(), 2)
-            && left.len() == right.len()
-            && left.is_integer()
-            && right.is_integer()
-            && let Some(directory) = Directory::pair(left, right, memory, cancellation)?
+        if let Some(right) = second
+            && let Some(directory) = Directory::pair(first, right, memory, cancellation)?
         {
             return Ok(Some(Self::Directory(directory)));
         }
-        // Sampling unchecked codebooks could observe errors ahead of a
-        // predicate. Borrowed dictionary positions enter as integers only
-        // when the caller has confined them to this batch.
+        // When the batch-local product does not fit, sampling dictionary
+        // values could move a later error ahead of its predicate.
         let encoded =
             |key: &KeyColumn| matches!(key, KeyColumn::Variable(values) if values.codes.is_some());
         if encoded(first) || second.is_some_and(encoded) {
@@ -142,13 +137,28 @@ impl<'a> KeyLookupCache<'a> {
         if let (KeyView::Direct(key), None) = (first, second) {
             return Self::for_columns([key], memory, cancellation);
         }
+        if let (KeyView::Direct(left), Some(KeyView::Direct(right))) = (first, second)
+            && let Some(directory) = Directory::pair(left, right, memory, cancellation)?
+        {
+            return Ok(Some(Self::Directory(directory)));
+        }
         Ok(inline::Cache::from_views(first, second, memory, cancellation)?.map(Self::Inline))
     }
 
     pub(in crate::local_primitives) fn probe(&self, row: usize) -> Result<Option<Probe>> {
+        self.probe_with_nulls(row, true)
+    }
+
+    pub(in crate::local_primitives) fn probe_with_nulls(
+        &self,
+        row: usize,
+        nulls_equal: bool,
+    ) -> Result<Option<Probe>> {
         let probe = match self {
             Self::Directory(directory) => {
-                let slot = directory.slot(row)?;
+                let Some(slot) = directory.slot(row, nulls_equal)? else {
+                    return Ok(None);
+                };
                 Some(Probe {
                     slot,
                     exact: None,
@@ -174,53 +184,82 @@ impl<'a> KeyLookupCache<'a> {
     }
 }
 
-struct Integer<'a> {
-    values: &'a NativeNumericOwner,
-    min: i128,
-    slots: usize,
-}
-
-impl<'a> Integer<'a> {
-    fn bound(
-        values: &'a NativeNumericOwner,
-        limit: usize,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<Self>> {
-        // Slot zero is reserved for NULL, even in an all-null batch.
-        let Some(span_limit) = limit.checked_sub(1) else {
-            return Ok(None);
-        };
-        Ok(values
-            .bounded_integer_range(span_limit, cancellation)?
-            .map(|(min, span)| Self {
-                values,
-                min,
-                slots: span + 1,
-            }))
-    }
-
-    fn slot(&self, row: usize) -> Result<usize> {
-        let Some(value) = self.values.integer_ordinal(row)? else {
-            return Ok(0);
-        };
-        usize::try_from(value - self.min + 1)
-            .ok()
-            .filter(|&slot| slot > 0 && slot < self.slots)
-            .ok_or_else(|| failed("integer key directory offset exceeds its domain"))
-    }
-}
-
 enum Domain<'a> {
-    Integer(Integer<'a>),
-    Pair(Integer<'a>, Integer<'a>),
+    Integer {
+        values: &'a NativeNumericOwner,
+        min: i128,
+    },
     Dictionary(&'a VariableColumn),
 }
 
-/// This directory never supplies an unproved identity. The caller resolves a
-/// slot's first visit through exact hashing/equality and only then publishes it.
-/// Its borrow confines codes and integer offsets to this batch's value domain.
-pub(in crate::local_primitives) struct Directory<'a> {
+struct Field<'a> {
     domain: Domain<'a>,
+    slots: usize,
+}
+
+impl<'a> Field<'a> {
+    fn eligible(key: &KeyColumn) -> bool {
+        match key {
+            KeyColumn::Numeric(column) => column.is_integer(),
+            KeyColumn::Variable(column) => column.codes.is_some(),
+            _ => false,
+        }
+    }
+
+    fn bind(
+        key: &'a KeyColumn,
+        limit: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>> {
+        // Every field needs a NULL slot, even in an all-null batch.
+        let Some(span_limit) = limit.checked_sub(1) else {
+            return Ok(None);
+        };
+        let (domain, span) = match key {
+            KeyColumn::Numeric(values) if values.is_integer() => {
+                let Some((min, span)) = values.bounded_integer_range(span_limit, cancellation)?
+                else {
+                    return Ok(None);
+                };
+                (Domain::Integer { values, min }, span)
+            }
+            KeyColumn::Variable(values)
+                if values.codes.is_some() && values.values.len() <= span_limit =>
+            {
+                // The codebook bounds storage. Do not sample codes or look
+                // through the value mask until this row is actually selected.
+                (Domain::Dictionary(values), values.values.len())
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self {
+            domain,
+            slots: span + 1,
+        }))
+    }
+
+    fn slot(&self, row: usize) -> Result<usize> {
+        match self.domain {
+            Domain::Dictionary(values) => Ok(values.index(row)?.map_or(0, |index| index + 1)),
+            Domain::Integer { values, min } => {
+                let Some(value) = values.integer_ordinal(row)? else {
+                    return Ok(0);
+                };
+                usize::try_from(value - min + 1)
+                    .ok()
+                    .filter(|slot| *slot < self.slots)
+                    .ok_or_else(|| failed("integer key directory offset exceeds its domain"))
+            }
+        }
+    }
+}
+
+/// The exact index publishes a group only after resolving the first visit.
+/// Slots for aliased dictionary values can point to the same group. No
+/// positions survive a change of batch, codebook or key projection.
+pub(in crate::local_primitives) struct Directory<'a> {
+    first: Field<'a>,
+    second: Option<Field<'a>>,
     groups: ReservedVec<usize>,
 }
 
@@ -234,61 +273,46 @@ impl<'a> Directory<'a> {
         if key.len() < 64 {
             return Ok(None);
         }
-        // Slot zero represents NULL, including nullable dictionary values.
-        let max_slots = MAX_SLOTS.min(key.len() / 4);
-        let (domain, slots) = match key {
-            KeyColumn::Numeric(values) if values.is_integer() => {
-                let Some(domain) = Integer::bound(values, max_slots, cancellation)? else {
-                    return Ok(None);
-                };
-                let slots = domain.slots;
-                (Domain::Integer(domain), slots)
-            }
-            KeyColumn::Variable(values) if values.codes.is_some() => {
-                let Some(slots) = values.values.len().checked_add(1) else {
-                    return Ok(None);
-                };
-                if slots > max_slots {
-                    return Ok(None);
-                }
-                (Domain::Dictionary(values), slots)
-            }
-            _ => return Ok(None),
+        let limit = MAX_SLOTS.min(key.len() / 4);
+        let Some(field) = Field::bind(key, limit, cancellation)? else {
+            return Ok(None);
         };
-        Self::allocate(domain, slots, memory, cancellation)
+        Self::allocate(field, None, memory, cancellation)
     }
 
-    /// Two complete resident integer columns can share the same directory.
-    /// The product bounds every pair, including NULL on either side. Never
-    /// inspect unselected dictionary values or a joined source to prove it.
     fn pair(
-        left: &'a NativeNumericOwner,
-        right: &'a NativeNumericOwner,
+        left: &'a KeyColumn,
+        right: &'a KeyColumn,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>> {
-        // Keep at most as many entries as the inline table it replaces.
-        let limit = inline::SLOTS.min(left.len() / 4);
-        if !has_headroom(memory, bytes::<usize>(8)?) {
+        // Confine the product to the old inline table's maximum size.
+        if !inline::candidate(left.len(), 2)
+            || left.len() != right.len()
+            || !Field::eligible(left)
+            || !Field::eligible(right)
+            || !has_headroom(memory, bytes::<usize>(8)?)
+        {
             return Ok(None);
         }
-        let Some(a) = Integer::bound(left, limit, cancellation)? else {
+        let limit = inline::SLOTS.min(left.len() / 4);
+        let Some(a) = Field::bind(left, limit, cancellation)? else {
             return Ok(None);
         };
-        let Some(b) = Integer::bound(right, limit / a.slots, cancellation)? else {
+        let Some(b) = Field::bind(right, limit / a.slots, cancellation)? else {
             return Ok(None);
         };
-        // The division above proves the product fits the cache and usize.
-        let slots = a.slots * b.slots;
-        Self::allocate(Domain::Pair(a, b), slots, memory, cancellation)
+        Self::allocate(a, Some(b), memory, cancellation)
     }
 
     fn allocate(
-        domain: Domain<'a>,
-        slots: usize,
+        first: Field<'a>,
+        second: Option<Field<'a>>,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>> {
+        // Binding capped the second domain by the remaining quotient.
+        let slots = first.slots * second.as_ref().map_or(1, |field| field.slots);
         // ReservedVec's initial allocation has at least eight slots. Keep the
         // optional directory small relative to remaining operator/output room.
         let required = bytes::<usize>(slots.max(8))?;
@@ -305,19 +329,29 @@ impl<'a> Directory<'a> {
             counts.key_cache_batches += 1;
             counts.key_cache_slots += slots as u64;
         });
-        Ok(Some(Self { domain, groups }))
+        Ok(Some(Self {
+            first,
+            second,
+            groups,
+        }))
     }
 
-    pub(in crate::local_primitives) fn slot(&self, row: usize) -> Result<usize> {
-        let slot = match &self.domain {
-            Domain::Integer(single) => single.slot(row)?,
-            Domain::Pair(left, right) => left.slot(row)? * right.slots + right.slot(row)?,
-            Domain::Dictionary(values) => values.index(row)?.map_or(0, |index| index + 1),
+    fn slot(&self, row: usize, nulls_equal: bool) -> Result<Option<usize>> {
+        let first = self.first.slot(row)?;
+        // Match the hash visitor's left-to-right NULL short circuit.
+        // In a non-matching row a later code may be unobservable.
+        if first == 0 && !nulls_equal {
+            return Ok(None);
+        }
+        let slot = if let Some(right) = &self.second {
+            first * right.slots + right.slot(row)?
+        } else {
+            first
         };
         if slot >= self.groups.values.len() {
             return Err(failed("key directory slot exceeds its admitted domain"));
         }
-        Ok(slot)
+        Ok(Some(slot))
     }
 
     pub(in crate::local_primitives) fn get(&self, slot: usize) -> Option<usize> {

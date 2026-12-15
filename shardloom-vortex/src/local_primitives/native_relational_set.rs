@@ -446,7 +446,7 @@ impl<'a> RowSet<'a> {
             }
             let probe = cache
                 .as_ref()
-                .map(|cache| cache.probe(row))
+                .map(|cache| cache.probe_with_nulls(row, self.nulls_equal))
                 .transpose()?
                 .flatten();
             if let Some(probe) = probe

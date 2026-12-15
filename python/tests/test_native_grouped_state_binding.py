@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Complete grouped results span independent typed-state page boundaries."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -55,6 +56,13 @@ def grouped_cases(groups):
     elif groups == 4097:
         add("mixed_optional_value", "optional_value")
         add("mixed_unsigned_value", "unsigned_value")
+        # Unmodified source columns can enter a different file admission
+        # decision than row_id % groups. Exercise both on the same files.
+        for keys in (("group_key",), ("group_key", "category")):
+            grouped = fact.aggregate(keys, [measure(fact, "sum", "signed_value", "total")])
+            ordering = [Order(name, True, "first") for name in ("total", *keys)]
+            plan = grouped.order(*ordering).take(31, 3)
+            cases.append(case(f"grouped_direct_{len(keys)}", "grouped_aggregation", plan, ordered=True))
     else:
         add("mixed_signed_value", "signed_value")
         add("mixed_metric", "metric")
@@ -80,6 +88,17 @@ class NativeGroupedStateTests(unittest.TestCase):
         fields = report["fields"]
         self.assertEqual(fields["fallback_attempted"], "false")
         self.assertEqual(fields["external_engine_invoked"], "false")
+        if extension == "vortex" and label.startswith("grouped_direct_"):
+            self.assertIsNone(fields.get("local_primitive_group_state_mode"))
+            scan, = json.loads(fields["local_primitive_native_io_file_scans_json"])["contracts"]
+            self.assertEqual(scan["route"], "projection")
+            self.assertEqual(scan["provider_scan_invocations"], 1)
+            self.assertEqual(scan["delivered_rows"], scan["source_rows"])
+            required = {"group_key", "signed_value"}
+            if label.endswith("_2"):
+                required.add("category")
+            self.assertCountEqual(scan["projected_columns"], required)
+            self.assertCountEqual(scan["output_columns"], required)
         if extension == "parquet":
             self.assertGreater(int(fields["native_source_demand_sources"]), 0)
             self.assertEqual(fields["native_source_demand_prepared_input_bytes_written"], "0")
@@ -102,11 +121,13 @@ class NativeGroupedStateTests(unittest.TestCase):
                                    entity_rows=11, product_rows=7, relationship_rows=13,
                                    calendar_rows=5, profile="null_heavy")
                 cases = grouped_cases(groups)
-                self.assertEqual(len(cases), 8 if groups in (1, 16) else 2 if groups == 4097 else 3)
+                self.assertEqual(len(cases), 8 if groups in (1, 16) else 4 if groups == 4097 else 3)
                 self.assertEqual(len({item.id for item in cases}), len(cases))
                 references = {item.id: expected(item, spec) for item in cases}
                 for item in cases:
-                    if "filtered" not in item.id:
+                    if item.id.startswith("grouped_direct_"):
+                        self.assertGreater(len(references[item.id].rows), 0)
+                    elif "filtered" not in item.id:
                         self.assertEqual(len(references[item.id].rows), groups)
                 for extension in ("parquet", "arrow", "vortex"):
                     format_root = root / f"{groups}-{extension}"
@@ -126,7 +147,7 @@ class NativeGroupedStateTests(unittest.TestCase):
                                 count += 1
                                 if extension == "parquet":
                                     self.assertFalse((format_root / ".shardloom").exists())
-        self.assertEqual(count, 450)
+        self.assertEqual(count, 480)
 
 
 if __name__ == "__main__":

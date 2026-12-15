@@ -214,6 +214,50 @@ def check_window_order(test):
                                                 report_check=check):
                     test.assertTrue(actual.schema.equals(schema, check_metadata=True), actual.schema)
                     test.assertTrue(actual.equals(expected), actual)
+                check_rolling_order(test, source, data, extension, binding)
+
+
+def check_rolling_order(test, source, data, extension, binding):
+    """Only a bounded result survives, but every window row contributes to the order."""
+    import shardloom as sl
+    from shardloom import functions as f
+
+    native, pa = test.native, test.pa
+    path, _ = binding
+    by_region = sl.Window.partition_by("region").order_by("id", nulls="last")
+    frame = (source.select("id", f.sum("priority").over(by_region.rows_between(-3, 0)).alias("rolling"))
+             .sort("rolling", "id", descending=True, nulls="last").limit(31))
+    bounds = native.WindowFrame("rows", ("preceding", native.FrameOffset.number(
+        native.Expression.literal(3))), ("current_row", None))
+    measure = native.WindowExpression("sum", "rolling", source_column="priority",
+        partition_by=["region"], order_by=[("id", False, "last")], frame=bounds)
+    relation = (native.Relation.scan(str(path)).window(["id"], [measure])
+                .sort([("rolling", True, "last"), ("id", True, "last")]).limit(31))
+    statement = (f"SELECT * FROM (SELECT id, SUM(priority) OVER (PARTITION BY region ORDER BY id "
+                 f"ASC NULLS LAST ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS rolling FROM '{path}') AS w "
+                 "ORDER BY rolling DESC NULLS LAST, id DESC NULLS LAST LIMIT 31")
+
+    # The fixture stores increasing ids with interleaved nullable partitions.
+    history, rows = {}, []
+    for row in data.select(["id", "region", "priority"]).to_pylist():
+        partition = history.setdefault(row["region"], [])
+        partition.append(row["priority"])
+        terms = [value for value in partition[-4:] if value is not None]
+        rows.append(dict(id=row["id"], rolling=float(sum(terms)) if terms else None))
+    rows.sort(key=lambda row: (row["rolling"] is None, -(row["rolling"] or 0), -row["id"]))
+    schema = pa.schema([data.schema.field("id"), pa.field("rolling", pa.float64())])
+    expected = pa.Table.from_pylist(rows[:31], schema=schema)
+
+    def check(get):
+        assert_source_fields(test, get, extension, data, ["id", "region", "priority"])
+        proof = get("local_primitive_native_io_pushdown_proof_basis").split()
+        test.assertIn(f"streaming_ordering_prefix_rows_validated={data.num_rows}", proof)
+        detached = 0 if extension == "vortex" else data.num_rows
+        test.assertIn(f"streaming_window_rows_detached={detached}", proof)
+
+    for actual in test.all_surfaces(frame, relation, statement, file_binding=binding, report_check=check):
+        test.assertTrue(actual.schema.equals(schema, check_metadata=True), actual.schema)
+        test.assertTrue(actual.equals(expected), actual)
 
 
 def check_multi_window_compositions(test):

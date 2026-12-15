@@ -312,10 +312,22 @@ fn projected_window_keys_skip_the_order_column_and_find_long_peer_runs() {
 
 #[test]
 fn partition_directories_reset_for_new_dictionary_codes_and_merge_aliases() {
+    for partition in [&[0_usize][..], &[0, 2], &[2, 0]] {
+        check_partition_directory(partition);
+    }
+}
+
+fn check_partition_directory(partition: &[usize]) {
     use vortex::array::arrays::{DictArray, VarBinViewArray};
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();
     let mut spec = window_spec(true, false, false, None);
+    let paired = partition.len() == 2;
+    if paired {
+        spec.keys.push("region".into());
+        spec.ordering_keys = 3;
+        spec.groups[0].partition = partition.to_vec();
+    }
     spec.columns.clear();
     spec.fields.drain(..3);
     session
@@ -329,9 +341,10 @@ fn partition_directories_reset_for_new_dictionary_codes_and_merge_aliases() {
                 [Some("b"), None, Some("c"), Some("a")],
             ] {
                 let codes = (0..1024_u16).map(|row| (row % 9 != 0).then_some(row % 4));
-                for code in codes.clone() {
+                for (row, code) in codes.clone().enumerate() {
                     let value = code.and_then(|code| domain[usize::from(code)]);
-                    let next = numbers.entry(value).or_insert(0_u64);
+                    let region = if paired { row / 4 % 3 } else { 0 };
+                    let next = numbers.entry((value, region)).or_insert(0_u64);
                     *next += 1;
                     expected.push(*next);
                 }
@@ -341,16 +354,21 @@ fn partition_directories_reset_for_new_dictionary_codes_and_merge_aliases() {
                 )
                 .unwrap()
                 .into_array();
-                let batch = StructArray::new(
-                    FieldNames::from(["g", "ord"]),
-                    vec![
-                        groups,
-                        PrimitiveArray::from_iter([5_i64; 1024]).into_array(),
-                    ],
-                    1024,
-                    Validity::NonNullable,
-                )
-                .into_array();
+                let mut columns = vec![
+                    groups,
+                    PrimitiveArray::from_iter([5_i64; 1024]).into_array(),
+                ];
+                let names = if paired {
+                    columns.push(
+                        PrimitiveArray::from_iter((0..1024_i64).map(|row| row / 4 % 3))
+                            .into_array(),
+                    );
+                    FieldNames::from(["g", "ord", "region"])
+                } else {
+                    FieldNames::from(["g", "ord"])
+                };
+                let batch =
+                    StructArray::new(names, columns, 1024, Validity::NonNullable).into_array();
                 window.build(batch, context)?;
             }
             let mut seen = 0;
@@ -369,12 +387,14 @@ fn partition_directories_reset_for_new_dictionary_codes_and_merge_aliases() {
             assert_eq!(seen, expected.len());
             assert_eq!(work.key_cache_batches, 2);
             assert_eq!(work.variable_hash_slot_bytes, 0);
-            // Only three non-null keys per dictionary miss the cache.
-            // Duplicate labels are checked against the same exact index.
-            assert_eq!(work.variable_hash_values, 6);
-            assert_eq!(work.variable_hash_on_demand_values, 6);
-            assert!(work.key_cache_hits >= 2038, "{work:?}");
-            assert!(work.row_index_lookups <= 10, "{work:?}");
+            // Each code resolves against the exact index once per region.
+            // Aliases share a logical group across both codebooks.
+            let regions = if paired { 3 } else { 1 };
+            assert_eq!(work.variable_hash_values, 6 * regions);
+            assert_eq!(work.variable_hash_on_demand_values, 6 * regions);
+            assert_eq!(work.key_cache_slots, if paired { 2 * 5 * 4 } else { 10 });
+            assert!(work.key_cache_hits >= 2048 - 10 * regions, "{work:?}");
+            assert!(work.row_index_lookups <= 10 * regions, "{work:?}");
             Ok(())
         })
         .unwrap();

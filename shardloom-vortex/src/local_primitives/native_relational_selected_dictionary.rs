@@ -1,18 +1,17 @@
 //! Compose a demanded selection over an already validated native text dictionary.
 
-use super::{AggregateDistinctValue, NativeNumericOwner, failed, vortex_error};
+use super::{NativeNumericOwner, failed, vortex_error};
 use crate::local_primitives::result_batch;
 use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use vortex::array::{
     ArrayRef, ExecutionCtx, IntoArray as _,
     arrays::{
-        Bool, Dict, DictArray, Primitive, VarBinView, dict::DictArraySlotsExt as _,
+        Dict, DictArray, Primitive, VarBinView, dict::DictArraySlotsExt as _,
         varbinview::VarBinViewArrayExt as _,
     },
     dtype::{NativePType, PType},
     memory::HostBufferElement,
-    validity::Validity,
 };
 
 #[cfg(test)]
@@ -79,7 +78,7 @@ pub(super) fn compose(
     Ok(Some(composed))
 }
 
-fn plain_codes(
+pub(super) fn plain_codes(
     array: &ArrayRef,
     domain: usize,
     context: &mut ExecutionCtx,
@@ -88,28 +87,19 @@ fn plain_codes(
     let Some(codes) = array.as_opt::<Primitive>().filter(|_| array.is_host()) else {
         return Ok(None);
     };
-    match vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&codes) {
-        Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => {}
-        Validity::Array(mask) if mask.is::<Bool>() && mask.is_host() => {}
-        Validity::Array(_) => return Ok(None),
-    }
-    let codes = NativeNumericOwner::new(codes.into_owned(), context)?;
-    if !codes.is_integer() {
+    if !super::borrowed::resident_validity(
+        &vortex::array::arrays::primitive::PrimitiveArrayExt::validity(&codes),
+    ) {
         return Ok(None);
     }
-    for row in 0..codes.len() {
-        if row.is_multiple_of(1024) {
-            cancellation.check()?;
-        }
-        let code = match codes.distinct_value(row)? {
-            AggregateDistinctValue::Null => continue,
-            AggregateDistinctValue::UInt64(value) => usize::try_from(value),
-            AggregateDistinctValue::Int64(value) => usize::try_from(value),
-            _ => return Ok(None),
-        };
-        if code.map_or(true, |code| code >= domain) {
-            return Ok(None);
-        }
+    let codes = NativeNumericOwner::new(codes.into_owned(), context)?;
+    // Dispatch width and validity once per buffer. The returned interval is
+    // exact, with (0, 0) for an all-null selection.
+    let Some((first, span)) = codes.bounded_integer_range(domain, cancellation)? else {
+        return Ok(None);
+    };
+    if first < 0 || first + span as i128 > domain as i128 {
+        return Ok(None);
     }
     Ok(Some(codes))
 }
@@ -133,16 +123,10 @@ fn copy_codes<T: NativePType + HostBufferElement + Copy>(
             if row.is_multiple_of(1024) {
                 cancellation.check()?;
             }
-            let index = match indices.distinct_value(row)? {
-                AggregateDistinctValue::Null => return Ok(None),
-                AggregateDistinctValue::UInt64(value) => {
-                    usize::try_from(value).map_err(vortex_error)?
-                }
-                AggregateDistinctValue::Int64(value) => {
-                    usize::try_from(value).map_err(vortex_error)?
-                }
-                _ => return Err(failed("dictionary selection must use integer codes")),
+            let Some(index) = indices.integer_ordinal(row)? else {
+                return Ok(None);
             };
+            let index = usize::try_from(index).map_err(vortex_error)?;
             Ok(codes.validity().value(index).then_some(values[index]))
         },
     )

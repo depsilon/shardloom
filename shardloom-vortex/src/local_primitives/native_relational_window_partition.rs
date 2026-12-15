@@ -358,10 +358,8 @@ fn fixed(
             context,
         )?;
         let ranges = frame::intervals(range, &at, spec.frame.exclusion);
-        output.push(
-            state.advance(ranges, spec, input.range.len(), input, context)?,
-            context,
-        )?;
+        let (value, _) = state.advance(ranges, spec, input.range.len(), input, context)?;
+        output.push(value, context)?;
     }
     Ok(())
 }

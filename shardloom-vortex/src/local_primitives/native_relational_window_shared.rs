@@ -1,4 +1,4 @@
-//! Share contiguous compatible resident frames without retaining another owner.
+//! One resident traversal for a single frame, compatible outputs and ordered error recovery.
 
 use super::{Values, Window, failed, frame, native_relational_order::Rows};
 use crate::resident_session::NativeExecutionContext;
@@ -33,41 +33,50 @@ impl Window<'_> {
                 }
                 end += 1;
             }
-            if end == start + 1 {
-                self.evaluate_frame(primary, rows, peers, &mut values[function], context)?;
-            } else {
-                self.evaluate_shared_frames(&functions[start..end], rows, peers, values, context)?;
+            let family = &functions[start..end];
+            let cutoff = self.evaluate_family(family, rows, peers, values, context)?;
+            // Restore function-major error precedence using the same traversal.
+            // The first owner's state and temporary observations are gone.
+            for member in &family[cutoff..] {
+                #[cfg(all(test, debug_assertions))]
+                crate::local_primitives::native_relational_observation::record(|counts| {
+                    counts.window_exceptional_suffix_functions += 1;
+                });
+                self.evaluate_family(std::slice::from_ref(member), rows, peers, values, context)?;
             }
             start = end;
         }
         Ok(())
     }
 
-    fn evaluate_shared_frames(
+    /// Return the earliest companion that needs its own ordered evaluation.
+    fn evaluate_family(
         &self,
         functions: &[usize],
         rows: Rows<'_>,
         peers: &[usize],
         values: &mut [Values],
         context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        check_companion_cancelled(context)?;
-        let primary = self.shared_frame(functions[0])?;
+    ) -> Result<usize> {
+        let shared = functions.len() > 1;
+        if shared {
+            check_companion_cancelled(context)?;
+        }
+        let primary = self.bound_frame(functions[0])?;
         let mut cursor = frame::Cursor::default();
         let mut state = frame::State::new(primary, context.memory())?;
-        let mut input = frame::Resident {
-            rows,
-            table: &self.table,
-        };
+        let mut input = frame::Resident::for_frame(rows, &self.table, primary, context)?;
         let mut peer_edge = |index| Ok(peers.get(index).copied().unwrap_or(rows.len()));
         let mut peer = 0;
         let mut cutoff = functions.len();
         let mut companions_since_check = 0usize;
         #[cfg(all(test, debug_assertions))]
-        crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.window_shared_groups += 1;
-            counts.window_shared_outputs += functions.len() as u64;
-        });
+        if shared {
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.window_shared_groups += 1;
+                counts.window_shared_outputs += functions.len() as u64;
+            });
+        }
         for position in 0..rows.len() {
             if position.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -85,7 +94,14 @@ impl Window<'_> {
             let range = cursor.advance(&primary.frame, &at, &mut input, &mut peer_edge, context)?;
             let ranges = frame::intervals(range, &at, primary.frame.exclusion);
             let (value, summary) =
-                state.advance_shared(ranges, primary, rows.len(), &mut input, context)?;
+                state.advance(ranges, primary, rows.len(), &mut input, context)?;
+            let value = value.map_source(
+                |at| {
+                    rows.get(at)
+                        .ok_or_else(|| failed("selected window position exceeds its partition"))
+                },
+                context,
+            )?;
             write(&mut values[functions[0]], rows.at(position), value)?;
             for (member, &function) in functions.iter().enumerate().take(cutoff).skip(1) {
                 if companions_since_check == 1024 {
@@ -93,7 +109,7 @@ impl Window<'_> {
                     companions_since_check = 0;
                 }
                 companions_since_check += 1;
-                let companion = self.shared_frame(function)?;
+                let companion = self.bound_frame(function)?;
                 if state
                     .finish_shared(primary, companion, summary, context)
                     .and_then(|value| write(&mut values[function], rows.at(position), value))
@@ -106,29 +122,13 @@ impl Window<'_> {
                 }
             }
         }
-        // Restore function-major error precedence with the existing evaluator.
-        // Its state must not overlap the shared owner's memory reservation.
-        drop(state);
-        for &function in &functions[cutoff..] {
-            #[cfg(all(test, debug_assertions))]
-            crate::local_primitives::native_relational_observation::record(|counts| {
-                counts.window_exceptional_suffix_functions += 1;
-            });
-            self.evaluate_frame(
-                self.shared_frame(function)?,
-                rows,
-                peers,
-                &mut values[function],
-                context,
-            )?;
-        }
-        Ok(())
+        Ok(cutoff)
     }
 
-    fn shared_frame(&self, function: usize) -> Result<&frame::Spec> {
+    fn bound_frame(&self, function: usize) -> Result<&frame::Spec> {
         self.spec.frames[function]
             .as_ref()
-            .ok_or_else(|| failed("shared window frame is absent"))
+            .ok_or_else(|| failed("bound window frame is absent"))
     }
 }
 

@@ -52,6 +52,8 @@ use vortex::{
 
 #[path = "native_provider_chunked.rs"]
 mod chunked;
+#[cfg(unix)]
+pub(crate) use chunked::concatenate_views;
 
 #[path = "native_provider_decimal.rs"]
 mod decimal;

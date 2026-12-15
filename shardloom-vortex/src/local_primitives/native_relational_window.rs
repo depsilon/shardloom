@@ -8,9 +8,8 @@ pub(in crate::local_primitives) mod spill;
 
 use super::{
     native_capacity::ReservedVec,
-    native_collection_ordinals,
     native_relational_aggregate::Function as Aggregate,
-    native_relational_batch::{Batch, RowPair, SourceRow, Table, failed},
+    native_relational_batch::{Batch, RowPair, Table, failed},
     native_relational_keys::{KeyColumn, Preparation},
     native_relational_order, native_relational_window_frame as frame, result_batch, vortex_error,
 };
@@ -24,12 +23,12 @@ use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
 use std::cmp::Ordering;
 use vortex::array::{
-    ArrayRef, VortexSessionExecute as _,
-    arrays::StructArray,
-    dtype::{DType, FieldNames},
-    memory::HostMemorySessionExt as _,
-    validity::Validity,
+    ArrayRef, VortexSessionExecute as _, dtype::DType, memory::HostMemorySessionExt as _,
 };
+
+#[path = "native_relational_window_output.rs"]
+mod output;
+use output::Values;
 
 #[path = "native_relational_window_group_order.rs"]
 mod partition_order;
@@ -347,10 +346,7 @@ impl<'a> Window<'a> {
         }
         for &function in &group.functions {
             if let Some(spec) = &self.spec.fills[function] {
-                let mut input = frame::Resident {
-                    rows,
-                    table: &self.table,
-                };
+                let mut input = frame::Resident::new(rows, &self.table);
                 fill::run(spec, rows.len(), &mut input, context, |position, value| {
                     values[function].set_frame(
                         rows.at(position),
@@ -367,208 +363,6 @@ impl<'a> Window<'a> {
         }
         Ok(())
     }
-
-    fn evaluate_frame(
-        &self,
-        spec: &frame::Spec,
-        rows: native_relational_order::Rows<'_>,
-        peers: &[usize],
-        values: &mut Values,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        let mut cursor = frame::Cursor::default();
-        let mut state = frame::State::new(spec, context.memory())?;
-        let mut input = frame::Resident {
-            rows,
-            table: &self.table,
-        };
-        let mut peer_edge = |index| Ok(peers.get(index).copied().unwrap_or(rows.len()));
-        let mut peer = 0;
-        for position in 0..rows.len() {
-            if position.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            while peers[peer + 1] <= position {
-                peer += 1;
-            }
-            let at = frame::Position {
-                rows: rows.len(),
-                peer_start: peers[peer],
-                peer_end: peers[peer + 1],
-                peer,
-                row: position,
-            };
-            let range = cursor.advance(&spec.frame, &at, &mut input, &mut peer_edge, context)?;
-            let ranges = frame::intervals(range, &at, spec.frame.exclusion);
-            values.set_frame(
-                rows.at(position),
-                state
-                    .advance(ranges, spec, rows.len(), &mut input, context)?
-                    .map_source(
-                        |position| {
-                            rows.get(position).ok_or_else(|| {
-                                failed("selected window position exceeds its partition")
-                            })
-                        },
-                        context,
-                    )?,
-            )?;
-            #[cfg(all(test, debug_assertions))]
-            crate::local_primitives::native_relational_observation::record(|counts| {
-                counts.window_resident_frame_writes += 1;
-            });
-        }
-        Ok(())
-    }
-
-    fn collection_output(
-        &self,
-        index: usize,
-        source: &native_collection_ordinals::Resident,
-        range: std::ops::Range<usize>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        let frame = self.spec.frames[index]
-            .as_ref()
-            .ok_or_else(|| failed("collection window frame is absent"))?;
-        let column = frame
-            .column
-            .as_deref()
-            .ok_or_else(|| failed("collection window column is absent"))?;
-        let ordinals = source.output(range, context)?;
-        native_collection_ordinals::gather(
-            &ordinals,
-            &self.spec.fields[self.spec.columns.len() + index].1,
-            frame.separator.as_deref(),
-            |rows, dtype| {
-                self.table
-                    .gather(rows, false, context)?
-                    .column(column, dtype, context)
-            },
-            context,
-        )
-    }
-
-    #[allow(clippy::too_many_lines)] // One typed output dispatch preserves the shared row mapping and column ownership.
-    fn output(
-        &self,
-        range: std::ops::Range<usize>,
-        values: &[Values],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        let mut columns = ReservedVec::new(context.memory())?;
-        columns.reserve(self.spec.fields.len())?;
-        if !self.spec.columns.is_empty() {
-            // Window calculations use partition order, but the carried input
-            // fields are always delivered in their original row order.
-            let input = self.table.source_range(range.clone())?;
-            for (name, (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
-                columns.values.push(input.column(name, dtype, context)?);
-            }
-        }
-        for (index, (function, values)) in self.spec.functions.iter().zip(values).enumerate() {
-            context.check_cancelled()?;
-            let dtype = &self.spec.fields[self.spec.columns.len() + index].1;
-            columns.values.push(match (function, values) {
-                (_, Values::Sources(source)) => {
-                    self.collection_output(index, source, range.clone(), context)?
-                }
-                (_, Values::Source(source)) => {
-                    let column = match function {
-                        Function::Lag { column, .. }
-                        | Function::Lead { column, .. }
-                        | Function::Fill { column, .. } => column.as_str(),
-                        Function::Framed(_) => self.spec.frames[index]
-                            .as_ref()
-                            .and_then(|frame| frame.column.as_deref())
-                            .ok_or_else(|| failed("framed value selection has no source column"))?,
-                        _ => return Err(failed("window selection storage has no source function")),
-                    };
-                    self.table
-                        .gather(&source.values[range.clone()], true, context)?
-                        .column(column, dtype, context)?
-                }
-                (_, Values::Integer(values)) => result_batch::build_column_with_float_policy(
-                    dtype,
-                    range.len(),
-                    &context.native_session().host_allocator(),
-                    context.float_policy(),
-                    |row| {
-                        Ok(result_batch::Value::Int(
-                            i64::try_from(values.values[range.start + row])
-                                .map_err(vortex_error)?,
-                        ))
-                    },
-                )?,
-                (_, Values::Fraction(values)) => result_batch::build_column_with_float_policy(
-                    dtype,
-                    range.len(),
-                    &context.native_session().host_allocator(),
-                    context.float_policy(),
-                    |row| Ok(result_batch::Value::Float(values.values[range.start + row])),
-                )?,
-                (_, Values::Count(values)) => result_batch::build_column_with_float_policy(
-                    dtype,
-                    range.len(),
-                    &context.native_session().host_allocator(),
-                    context.float_policy(),
-                    |row| Ok(result_batch::Value::UInt(values.values[range.start + row])),
-                )?,
-                (_, Values::NullableFraction(values)) => {
-                    result_batch::build_column_with_float_policy(
-                        dtype,
-                        range.len(),
-                        &context.native_session().host_allocator(),
-                        context.float_policy(),
-                        |row| {
-                            Ok(values.values[range.start + row]
-                                .map_or(result_batch::Value::Null, result_batch::Value::Float))
-                        },
-                    )?
-                }
-                (_, Values::Decimal(values)) => {
-                    let DType::Decimal(decimal, _) = dtype else {
-                        return Err(failed("window decimal output lost its metadata"));
-                    };
-                    result_batch::build_column_with_float_policy(
-                        dtype,
-                        range.len(),
-                        &context.native_session().host_allocator(),
-                        context.float_policy(),
-                        |row| {
-                            Ok(values.values[range.start + row]
-                                .map_or(result_batch::Value::Null, |value| {
-                                    result_batch::Value::Decimal(value, *decimal)
-                                }))
-                        },
-                    )?
-                }
-            });
-        }
-        let (columns, _ownership) = columns.into_parts();
-        StructArray::try_new(
-            self.spec
-                .fields
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<FieldNames>(),
-            columns,
-            range.len(),
-            Validity::NonNullable,
-        )
-        .map_err(vortex_error)
-        .map(vortex::array::IntoArray::into_array)
-    }
-}
-
-enum Values {
-    Integer(ReservedVec<u64>),
-    Fraction(ReservedVec<f64>),
-    Source(ReservedVec<SourceRow>),
-    Sources(native_collection_ordinals::Resident),
-    Count(ReservedVec<u64>),
-    NullableFraction(ReservedVec<Option<f64>>),
-    Decimal(ReservedVec<Option<i128>>),
 }
 
 #[derive(Clone, Copy)]
@@ -578,103 +372,6 @@ pub(super) struct PeerRow {
     pub(super) peer_start: usize,
     pub(super) peer_end: usize,
     pub(super) dense_rank: u64,
-}
-
-impl Values {
-    fn new(
-        function: &Function,
-        frame: Option<&frame::Spec>,
-        rows: usize,
-        memory: &LiveMemoryPool,
-    ) -> Result<Self> {
-        Ok(match function {
-            Function::Framed(_) => {
-                let frame = frame.ok_or_else(|| failed("framed function has no bound frame"))?;
-                match frame.function {
-                    frame::Function::Aggregate(function) if function.is_collection() => {
-                        Self::Sources(native_collection_ordinals::Resident::new(rows, memory)?)
-                    }
-                    frame::Function::Aggregate(function) if function.is_moment() => {
-                        Self::NullableFraction(filled(rows, None, memory)?)
-                    }
-                    frame::Function::Aggregate(Aggregate::Count | Aggregate::CountDistinct) => {
-                        Self::Count(filled(rows, 0, memory)?)
-                    }
-                    frame::Function::Aggregate(
-                        Aggregate::Sum
-                        | Aggregate::Avg
-                        | Aggregate::SumDistinct
-                        | Aggregate::AvgDistinct
-                        | Aggregate::Median
-                        | Aggregate::QuantileCont,
-                    ) if frame.decimal.is_some() => Self::Decimal(filled(rows, None, memory)?),
-                    frame::Function::Aggregate(
-                        Aggregate::Sum
-                        | Aggregate::Avg
-                        | Aggregate::SumDistinct
-                        | Aggregate::AvgDistinct
-                        | Aggregate::Median
-                        | Aggregate::QuantileCont,
-                    ) => Self::NullableFraction(filled(rows, None, memory)?),
-                    _ => Self::Source(filled(rows, SourceRow::default(), memory)?),
-                }
-            }
-            Function::Fill {
-                method: crate::relational_query::VortexRelationalFillMethod::Linear,
-                ..
-            } => Self::NullableFraction(filled(rows, None, memory)?),
-            Function::Lag { .. } | Function::Lead { .. } | Function::Fill { .. } => {
-                Self::Source(filled(rows, SourceRow::default(), memory)?)
-            }
-            Function::PercentRank | Function::CumeDist => {
-                Self::Fraction(filled(rows, 0.0, memory)?)
-            }
-            _ => Self::Integer(filled(rows, 0, memory)?),
-        })
-    }
-
-    fn set_frame(&mut self, row: usize, value: frame::Value) -> Result<()> {
-        match (self, value) {
-            (Self::Integer(values), frame::Value::Integer(value))
-            | (Self::Count(values), frame::Value::Count(value)) => values.values[row] = value,
-            (Self::Fraction(values), frame::Value::Float(Some(value))) => {
-                values.values[row] = value;
-            }
-            (Self::NullableFraction(values), frame::Value::Float(value)) => {
-                values.values[row] = value;
-            }
-            (Self::Decimal(values), frame::Value::Decimal(value)) => values.values[row] = value,
-            (Self::Source(values), frame::Value::Source(value)) => {
-                values.values[row] = SourceRow::new(value)?;
-            }
-            (Self::Sources(values), frame::Value::Sources(value)) => {
-                values.set(row, &value.values)?;
-            }
-            _ => {
-                return Err(failed(
-                    "framed value disagrees with its bound output storage",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn set(
-        &mut self,
-        function: &Function,
-        at: PeerRow,
-        rows: native_relational_order::Rows<'_>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        let value = ranking_value(function, at)?.map_source(
-            |position| {
-                rows.get(position)
-                    .ok_or_else(|| failed("selected window position exceeds its partition"))
-            },
-            context,
-        )?;
-        self.set_frame(rows.at(at.position), value)
-    }
 }
 
 #[allow(clippy::cast_precision_loss)] // SQL distribution output is an explicit F64 ratio.
@@ -705,13 +402,6 @@ pub(super) fn ranking_value(function: &Function, at: PeerRow) -> Result<frame::V
         Function::Framed(_) => return Err(failed("framed function used ranking semantics")),
         Function::Fill { .. } => return Err(failed("fill function used ranking semantics")),
     })
-}
-
-fn filled<T: Clone>(rows: usize, value: T, memory: &LiveMemoryPool) -> Result<ReservedVec<T>> {
-    let mut values = ReservedVec::new(memory)?;
-    values.reserve(rows)?;
-    values.values.resize(rows, value);
-    Ok(values)
 }
 
 fn ntile(position: usize, rows: usize, buckets: usize) -> Result<usize> {

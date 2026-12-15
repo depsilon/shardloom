@@ -187,7 +187,12 @@ struct Input {
 
 /// The caller reserves declaration scratch before this metadata-only pass and
 /// verifies every output dtype against the already-bound relational schema.
-pub(super) fn lower(plan: &Node, source: &DType, names: &[String]) -> Option<Lowered> {
+pub(super) fn lower(
+    plan: &Node,
+    source: &DType,
+    names: &[String],
+    resident: Option<shardloom_core::FloatPolicy>,
+) -> Option<Lowered> {
     let mut plan = View::Node(plan);
     let mut output = names.to_vec();
     let mut limit = None;
@@ -275,7 +280,8 @@ pub(super) fn lower(plan: &Node, source: &DType, names: &[String]) -> Option<Low
             _ => break,
         }
     }
-    if let Step::Aggregate { input, spec } = plan.kind() {
+    if let Step::Aggregate { input: child, spec } = plan.kind() {
+        let input = file_aggregate_input(child, spec, source, resident)?;
         return lower_aggregate(input, spec, source, output, limit, order, having);
     }
     if !having.is_empty() {
@@ -376,18 +382,41 @@ fn constant_group_anchor<'a>(
         })
 }
 
-fn legacy_aggregate_admitted(aggregate: &native_relational_aggregate::Spec) -> bool {
-    !aggregate.measures.is_empty()
-        && aggregate.measures.len() <= 1024
-        && aggregate.groups.len() <= 1024
-        && aggregate
+fn file_aggregate_input(
+    child: View<'_>,
+    spec: &native_relational_aggregate::Spec,
+    source: &DType,
+    resident: Option<shardloom_core::FloatPolicy>,
+) -> Option<Input> {
+    if spec.measures.is_empty()
+        || spec.measures.len() > 1024
+        || spec.groups.len() > 1024
+        || spec
             .measures
             .iter()
-            .all(|measure| measure.function.is_legacy() && measure.filter_column.is_none())
+            .any(|m| !m.function.is_legacy() || m.filter_column.is_some())
+    {
+        return None;
+    }
+    let input = input(child, source)?;
+    // Raw fields and aliases do not require a file transform. Keep the
+    // bound groups, masks and measure pages together. The child scan
+    // still owns file pruning and projection. Computed file expressions
+    // retain their separate eligibility checks below.
+    if resident.is_some_and(|policy| spec.owns_typed_group_values(policy))
+        && input.evaluated.is_empty()
+        && spec
+            .groups
+            .iter()
+            .all(|(name, _)| input.columns.get(name).and_then(Value::column).is_some())
+    {
+        return None;
+    }
+    Some(input)
 }
 
 fn lower_aggregate(
-    input_node: View<'_>,
+    input: Input,
     aggregate: &native_relational_aggregate::Spec,
     source: &DType,
     mut output: Vec<String>,
@@ -395,10 +424,6 @@ fn lower_aggregate(
     order: Option<Vec<VortexAggregateOrderExpr>>,
     having: Vec<VortexAggregateHavingExpr>,
 ) -> Option<Lowered> {
-    if !legacy_aggregate_admitted(aggregate) {
-        return None;
-    }
-    let input = input(input_node, source)?;
     if input.prefix.is_some() {
         return None;
     }

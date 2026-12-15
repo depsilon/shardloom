@@ -233,6 +233,62 @@ fn inline_cache_masks_padding_and_distinguishes_empty_null_and_binary_lengths() 
 }
 
 #[test]
+fn paired_dictionaries_reuse_only_exact_visits_and_charge_the_product() {
+    let pool = LiveMemoryPool::new(2 << 20).unwrap();
+    let token = CancellationToken::default();
+    let make = |width: u8, divisor: u16| {
+        let codes =
+            PrimitiveArray::from_iter((0..2048_u16).map(|n| (n / divisor) % u16::from(width)))
+                .into_array();
+        let values = VarBinViewArray::from_iter_str(
+            (0..width).map(|i| format!("a long dictionary label {i}")),
+        )
+        .into_array();
+        DictArray::try_new(codes, values).unwrap().into_array()
+    };
+    let columns = keys(&[make(15, 1), make(31, 15)], &pool);
+    let before = pool.snapshot().reserved_bytes;
+    let needed = bytes::<usize>(512).unwrap();
+    {
+        let pressure = pool
+            .reserve(pool.snapshot().limit_bytes - before - 16 * needed + 1)
+            .unwrap();
+        assert!(
+            KeyLookupCache::for_columns(&columns, &pool, &token)
+                .unwrap()
+                .is_none()
+        );
+        drop(pressure);
+        let mut cache = KeyLookupCache::for_columns(&columns, &pool, &token)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(cache, KeyLookupCache::Directory(_)));
+        assert_eq!(pool.snapshot().reserved_bytes - before, needed);
+        for row in 0..2048 {
+            let probe = cache.probe(row).unwrap().unwrap();
+            if row < 15 * 31 {
+                assert!(probe.group().is_none());
+                cache.insert(probe, row);
+            } else {
+                assert_eq!(probe.group(), Some(row % (15 * 31)));
+            }
+        }
+        assert!(cache.probe(2048).is_err());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, before);
+    let too_large = keys(&[make(15, 1), make(32, 15)], &pool);
+    assert!(
+        KeyLookupCache::for_columns(&too_large, &pool, &token)
+            .unwrap()
+            .is_none()
+    );
+    token.cancel();
+    assert!(KeyLookupCache::for_columns(&columns, &pool, &token).is_err());
+    drop((columns, too_large));
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn key_directory_pairs_retain_nulls_and_both_integer_extremes_under_one_credit() {
     // The first 256 pairs are all distinct. Bounded domains still prove
     // that there can be at most 512 different pairs in the whole batch.

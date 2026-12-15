@@ -1302,6 +1302,107 @@ table had no extra misses on this input. Separate [boundary tests](../../shardlo
 exercise signed extremes, changes after the sample, NULLs, allocation
 denial and cancellation. These are work and correctness checks.
 
+### Grouping on plain fields and dictionary pairs
+
+The file compiler used to replace a plain grouped sum on Vortex with
+a separate group map. The December 15 observations
+identify that map for both a one-key and a two-key sum. Ten new [public controls](../../python/tests/test_native_grouped_state_binding.py)
+reproduced it on all five interfaces. Each answer was correct. Arrow IPC
+and Parquet batches already used the
+[bound aggregate](../../shardloom-vortex/src/local_primitives/native_relational_aggregate.rs).
+
+For a resident reduction over plain fields, including renamed fields,
+the [compiler](../../shardloom-vortex/src/local_primitive_relational_provider_plan.rs)
+now consults the [same measure rule](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_typed_state.rs)
+as the bound operator. The scan still prunes and projects physical
+fields. Group identity, measure state, HAVING, ordering and output
+stay in the bound pipeline. A missing grant, invalid row or cancelled
+execution does not retry on the other implementation. Count-only file
+kernels for COUNT(*), scalar footer answers, transformed file expressions,
+distinct-specific kernels and explicit spill keep their own admission
+conditions. Grouped counts of a column continue to use shared state.
+
+The [key directory](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+can combine small integer ranges and resident dictionary positions.
+One or both keys can use a dictionary. Each field reserves a NULL slot.
+The combined limit remains 512 slots and at most a quarter of the rows.
+Only the exact index can establish a group. Two codes for the same label
+may point at one group. The directory expires with the batch, even
+when the next dictionary has the same size. Mixed borrowed sources use
+logical values across dictionaries.
+
+No code is sampled to admit the directory. The lookup reads fields
+in key order after selection. For a membership test where NULLs never
+match, a missing first key leaves an invalid second code unobserved.
+With NULL equality or a present first key that code must still fail.
+[Set controls](../../shardloom-vortex/src/local_primitives/native_relational_set_cache_tests.rs)
+exercise both key orders, changing dictionaries, binary keys, aliases
+and NULLs. [Windows](../../shardloom-vortex/src/local_primitives/native_relational_window_order_tests.rs)
+project the partition columns in either order, even with another
+ordering key between them. Stable peer order and group membership
+continue across dictionary boundaries.
+
+For [8,192 stored rows](../../shardloom-vortex/src/local_primitive_relational_dictionary_exposure_tests.rs)
+each batch of 2,048 combines ten integer values with six dictionary
+positions. The directory reserves 77 slots, including one NULL slot
+per field. Both ordinary grouping and grouping on LOWER use 60 first
+visits per batch and 7,952 hits across the four batches. The first
+produces 60 logical groups. The second produces 50 because two labels
+become equal. Independent sums cover every group, including NULL.
+The [projection control](../../shardloom-vortex/src/local_primitive_native_file_scan_evidence_tests.rs)
+keeps both required physical fields and reads each row once. The
+sum alias appears only in the result. The [numeric checks](../../shardloom-vortex/src/local_primitive_relational_provider_group_tests.rs)
+distinguish integer extrema from rounded sums and averages around
+`2^53`. They check admission pressure, cancellation, source order,
+repeated consumption, restoration of the memory grant and the original
+result types. These observations measure work and correctness.
+
+### Keeping separate dictionaries inside one scan batch
+
+A physical read can span two stored dictionaries even when the request
+asks for one column. The [Vortex reader](../../vendor/vortex-layout/src/layouts/chunked/reader.rs)
+then returns a chunked array. Lifting a shared Vortex dictionary is safe
+when the value arrays have one identity. Adjacent reads can name entirely
+different values with code zero. Neither the type nor the width proves
+that two dictionaries have the same meaning.
+
+The [shared key owner](../../shardloom-vortex/src/local_primitives/native_relational_keys.rs)
+recognizes direct resident dictionaries before requesting flat views.
+It [checks each local code interval](../../shardloom-vortex/src/local_primitives/native_relational_selected_dictionary.rs)
+against that dictionary before assigning any new position. This matters
+when a bad code would otherwise point into a later dictionary. Only
+plain host integer codes and host variable-width views with plain
+validity qualify. Text must already have a UTF-8 proof. Empty leaves add
+no positions. Mixed shapes, deferred providers, large collections of
+chunks and domains over half the row count keep ordinary native preparation.
+
+[Independent dictionaries](../../shardloom-vortex/src/local_primitives/native_relational_chunked_dictionary.rs)
+keep disjoint positions. A single shared allocation needs no extra
+value views. Otherwise the [admitted Vortex builder](../../shardloom-vortex/src/native_provider_chunked.rs)
+joins the views and validity while retaining long payload buffers.
+The new domain cannot inherit the source population's statistics.
+The narrowest unsigned width that holds every position carries the
+remapped codes. Their owner retains the original source credit.
+Expression evaluation, grouping, ordering, hashing and on-demand
+hashing all use those same checked values.
+
+In the [stored length and ordering check](../../shardloom-vortex/src/local_primitive_relational_provider_temporal_order_tests.rs),
+the same 8,192 logical rows arrive in four batches. With two 1,024-row
+leaves per batch the old path made 6,553 row calls. The new path makes
+32 dictionary calls and zero row calls. With one 2,048-row leaf per
+batch it still makes 16 dictionary calls. Both forms validate the full
+ordering input and retain 36 positions for the limit and offset.
+[Raw and lowercased groups](../../shardloom-vortex/src/local_primitive_relational_dictionary_exposure_tests.rs)
+keep four scan batches while reversing the second dictionary inside
+each batch. Each two-dictionary directory has 143 slots and the four
+batches reuse 7,752 lookups. Every sum agrees with an independent
+accumulation on the original values.
+[Independent key controls](../../shardloom-vortex/src/local_primitives/native_relational_chunked_dictionary_tests.rs)
+compare text, arbitrary bytes, null codes and null values against the
+flat result. They check the 256-position width boundary, cancellation,
+pressure and the lifetime of producer credit. These checks record
+work and answers after the December 15 timing pass.
+
 ### Reusing exact partition membership
 
 A [window](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)
@@ -1351,6 +1452,50 @@ from nullable navigation. The [two-stage public cases](../../python/tests/native
 check input detachment independently of output selections. Batch readers
 still release their input owners before advancing. These are correctness
 and work checks. They establish no engine-time result.
+
+### Moving values through a resident window
+
+In the December 15 observations, three forms of the same request
+partitioned a nullable value by group, summed the current row and
+three preceding rows, and kept the first 31 rows in result order.
+[Window ordering](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)
+and the final prefix solve different problems. A small output limit
+does not allow an early stop in an unordered window input.
+
+[Frame traversal](../../shardloom-vortex/src/local_primitives/native_relational_window_shared.rs)
+now handles single functions, compatible neighbors and a companion
+that needs separate evaluation to preserve the first error. A resident
+partition and a stored partition both use the same
+[state update](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_state.rs).
+The primary produces the summary needed by compatible statistical
+functions. Exact sums still remove departures before adding arrivals.
+
+A short resident ROWS frame ending at the current row can reuse an
+[observation](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_input.rs)
+for SUM or AVG, including compatible counts. Only an exact match of the
+partition position and key can supply a value. The original NULL, float
+bits or decimal coefficient crosses the same validation and arithmetic
+boundary. The optional reservation covers one live frame, at most
+4 KiB. Insufficient credit, a frame without departures, other frame
+units and exclusions leave the original row access in place. The
+reservation ends before any companion is evaluated separately.
+
+[Result assembly](../../shardloom-vortex/src/local_primitives/native_relational_window_output.rs)
+uses a validity bitmap for nullable floating and decimal values as it
+restores input order. A replacement clears any previous validity bit.
+The 8,197-row floating control reserves 66,601 bytes for values and
+validity, compared with 131,152 for an array of optional doubles on
+the test host. This counts temporary output storage alone. Batches
+own their delivered values. The window still retains its input.
+
+In the [interleaved partition test](../../shardloom-vortex/src/local_primitive_relational_window_frame_tests.rs),
+8,197 arrivals and 8,145 departures over 13 partitions previously
+borrowed 16,342 rows. The same computation now borrows 8,197. Both
+plan forms validate all ordering rows and agree with the independently
+computed 31 winners. [Public cases](../../python/tests/native_optimization_breadth_cases.py)
+check ordering, results, schema and input ownership for 1,031 rows
+across five interfaces on Vortex, Arrow IPC and Parquet. These are
+work and correctness observations only.
 
 ### Carrying the same rows through retained operators
 

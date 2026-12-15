@@ -14,7 +14,7 @@ fn instant(row: usize) -> Option<i64> {
     (!row.is_multiple_of(13)).then(|| i64::try_from((row * 37) % 67).unwrap() - 33)
 }
 
-fn dictionary_input() -> Fixture {
+fn dictionary_input(chunk_rows: usize) -> Fixture {
     let codes =
         PrimitiveArray::from_iter((0..ROWS).map(|row| u8::try_from(row % LABELS.len()).unwrap()))
             .into_array();
@@ -40,7 +40,7 @@ fn dictionary_input() -> Fixture {
         ])
         .unwrap()
         .into_array(),
-        2048,
+        chunk_rows,
     )
 }
 
@@ -72,7 +72,13 @@ fn ordered_lengths(fixture: &Fixture) -> VortexRelationalPlan {
 
 #[test]
 fn bounded_temporal_order_keeps_dictionary_lengths_until_winner_selection() {
-    let fixture = dictionary_input();
+    for chunk_rows in [2048, 1024] {
+        check_ordered_lengths(chunk_rows);
+    }
+}
+
+fn check_ordered_lengths(chunk_rows: usize) {
+    let fixture = dictionary_input(chunk_rows);
     let plan = ordered_lengths(&fixture);
     let mut order = (0..ROWS).collect::<Vec<_>>();
     order.sort_by_key(|&row| std::cmp::Reverse((instant(row), row)));
@@ -108,6 +114,13 @@ fn bounded_temporal_order_keeps_dictionary_lengths_until_winner_selection() {
         ] {
             assert!(fields.contains(&fact), "missing {fact} in {fields:?}");
         }
+        // Two physical chunks in one read keep independent codebooks.
+        // Only four non-null values in each leaf call the length kernel.
+        let calls = format!(
+            "dictionary_text_dictionary_kernel_calls={}",
+            4 * ROWS / chunk_rows
+        );
+        assert!(fields.contains(&calls.as_str()), "{fields:?}");
         #[cfg(debug_assertions)]
         {
             assert_eq!(work.sort_retained_ordinals, 36);

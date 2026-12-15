@@ -28,7 +28,7 @@ use vortex::array::{
     validity::Validity,
 };
 
-fn resident_validity(validity: &Validity) -> bool {
+pub(super) fn resident_validity(validity: &Validity) -> bool {
     match validity {
         Validity::NonNullable | Validity::AllValid | Validity::AllInvalid => true,
         Validity::Array(array) => array.is_host() && array.is::<Bool>(),
