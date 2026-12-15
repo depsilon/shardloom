@@ -497,6 +497,10 @@ Keep timing decisions separate from work counts.
       physical and mapped fields, layout ownership, selected rows, empty
       inputs and release of table controls under the same memory grant
       (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Keep [temporal ordering after a projection](source-aware-execution-review-2026-12-13.md#bounded-ordering-with-temporal-keys)
+      bounded across admitted domains. Check stored dictionary output,
+      hidden keys, offsets, ties, nulls, mixed domains, late value errors
+      and constrained memory (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

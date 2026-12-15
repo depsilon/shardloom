@@ -705,6 +705,30 @@ end of input and physical versus mapped fields. The
 check dictionary and string-view columns on a single file and a directory.
 These are work and ownership checks. The frozen comparison predates them.
 
+### Bounded ordering with temporal keys
+
+A computed projection can return the byte length of a string and sort by
+a timestamp that disappears from the result. In the saved request the
+dictionary transformation ran, yet the timestamp kept the comparison
+on the full population. The same issue occurred on a fresh stored
+fixture with a secondary key, ties, nulls and an offset.
+
+[Temporal admission](../../shardloom-vortex/src/native_temporal.rs) now
+serves both join demand and [ordering after a projection](../../shardloom-vortex/src/local_primitive_relational_transform.rs).
+Every physical value is legal for a properly bound day, timestamp or
+duration. Millisecond dates and times of day still require value checks.
+The [bounded comparator](../../shardloom-vortex/src/local_primitives/native_relational_sort_numeric.rs)
+borrows the validated storage only within a common logical domain.
+Different units, zones or widths keep the ordinary comparison rules.
+Predicates and expressions still run before the limit.
+
+The [stored test](../../shardloom-vortex/src/local_primitive_relational_provider_temporal_order_tests.rs)
+checks all 8,192 rows, transforms dictionary entries and constructs 36
+ordered rows for a 31-row result after an offset of five. A separate
+[control](../../shardloom-vortex/src/local_primitives/native_relational_sort_numeric_tests.rs)
+rejects invalid ticks beyond the requested range. These are correctness
+and work checks. The frozen comparison predates this change.
+
 ### Reading ordered Vortex rows through one provider
 
 The [bound operator](../../shardloom-vortex/src/local_primitive_relational_provider.rs)

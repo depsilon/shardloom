@@ -1,6 +1,9 @@
 use super::*;
 use crate::local_primitives::native_relational_sort::numeric;
-use shardloom_core::FloatPolicy;
+use shardloom_core::{
+    FloatPolicy,
+    temporal::{TemporalDType, TemporalKind, TemporalUnit},
+};
 use vortex::array::{
     arrays::{BoolArray, ChunkedArray, ConstantArray, DictArray, VarBinArray},
     scalar::Scalar,
@@ -162,6 +165,102 @@ fn numeric_prefix_preserves_original_integer_widths_nulls_ties_and_endpoints() {
     );
 }
 
+fn temporal(kind: TemporalKind, storage: ArrayRef) -> ArrayRef {
+    use vortex::array::{arrays::ExtensionArray, dtype::Nullability};
+    let nullable = if storage.dtype().is_nullable() {
+        Nullability::Nullable
+    } else {
+        Nullability::NonNullable
+    };
+    let DType::Extension(extension) =
+        &crate::native_temporal::vortex_dtype(&TemporalDType::new(kind).unwrap(), nullable)
+            .unwrap()
+    else {
+        unreachable!()
+    };
+    ExtensionArray::new(extension.clone(), storage).into_array()
+}
+
+#[test]
+fn numeric_prefix_reuses_validated_temporal_owners_without_changing_domains() {
+    let days = [
+        None,
+        Some(i32::MIN),
+        Some(3),
+        Some(i32::MAX),
+        Some(3),
+        Some(-2),
+    ];
+    let values: Vec<_> = days.into_iter().cycle().take(77).collect();
+    let date = temporal(
+        TemporalKind::Date32,
+        PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
+    );
+    check(&date, FloatPolicy::Strict, |a, b, desc, first| {
+        independent_order(values[a], values[b], desc, first)
+    });
+    for kind in [
+        TemporalKind::Timestamp {
+            unit: TemporalUnit::Microseconds,
+            timezone: None,
+        },
+        TemporalKind::Timestamp {
+            unit: TemporalUnit::Nanoseconds,
+            timezone: Some("America/Chicago".into()),
+        },
+        TemporalKind::Duration(TemporalUnit::Seconds),
+        TemporalKind::Time(TemporalUnit::Microseconds),
+        TemporalKind::Date64,
+    ] {
+        let ticks: [i64; 4] = match kind {
+            TemporalKind::Date64 => [-86_400_000, 86_400_000, 0, 0],
+            TemporalKind::Time(_) => [86_399_999_999, 0, 1, 1],
+            _ => [i64::MIN, i64::MAX, -1, -1],
+        };
+        let values: Vec<_> = (0_usize..91)
+            .map(|i| (!i.is_multiple_of(7)).then_some(ticks[i % ticks.len()]))
+            .collect();
+        let column = temporal(
+            kind,
+            PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
+        );
+        check(&column, FloatPolicy::Strict, |a, b, desc, first| {
+            independent_order(values[a], values[b], desc, first)
+        });
+    }
+}
+
+#[test]
+fn numeric_prefix_cannot_hide_invalid_temporal_ticks_outside_the_limit() {
+    let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (kind, invalid, diagnostic) in [
+                (
+                    TemporalKind::Time(TemporalUnit::Microseconds),
+                    86_400_000_000_i64,
+                    "time-of-day",
+                ),
+                (TemporalKind::Date64, 86_400_001_i64, "date64"),
+            ] {
+                let column = temporal(
+                    kind,
+                    PrimitiveArray::from_iter([0, 0, invalid]).into_array(),
+                );
+                let input = record(&column);
+                let binding = spec(&input, &["key"]);
+                let mut sort = Sort::new(&binding, &memory)?;
+                let err = sort.build(input, context).unwrap_err();
+                assert!(err.to_string().contains(diagnostic), "{err}");
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 fn float_reference(left: f64, right: f64) -> Ordering {
     match (left.is_nan(), right.is_nan()) {
         (true, true) => Ordering::Equal,
@@ -276,6 +375,39 @@ fn numeric_prefix_declines_mixed_domains_and_text_without_changing_general_error
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             for columns in [
+                vec![
+                    temporal(
+                        TemporalKind::Date32,
+                        PrimitiveArray::from_iter([1i32, 0]).into_array(),
+                    ),
+                    PrimitiveArray::from_iter([2i32, -7]).into_array(),
+                ],
+                vec![
+                    temporal(
+                        TemporalKind::Timestamp {
+                            unit: TemporalUnit::Nanoseconds,
+                            timezone: Some("UTC".into()),
+                        },
+                        PrimitiveArray::from_iter([1i64, 0]).into_array(),
+                    ),
+                    temporal(
+                        TemporalKind::Timestamp {
+                            unit: TemporalUnit::Nanoseconds,
+                            timezone: None,
+                        },
+                        PrimitiveArray::from_iter([2i64, -7]).into_array(),
+                    ),
+                ],
+                vec![
+                    temporal(
+                        TemporalKind::Duration(TemporalUnit::Seconds),
+                        PrimitiveArray::from_iter([1i64, 0]).into_array(),
+                    ),
+                    temporal(
+                        TemporalKind::Duration(TemporalUnit::Milliseconds),
+                        PrimitiveArray::from_iter([2i64, -7]).into_array(),
+                    ),
+                ],
                 vec![
                     PrimitiveArray::from_iter([u64::MAX, 3]).into_array(),
                     PrimitiveArray::from_iter([-1i64, i64::MAX]).into_array(),

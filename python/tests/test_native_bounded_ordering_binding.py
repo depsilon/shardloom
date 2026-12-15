@@ -79,13 +79,20 @@ class NativeBoundedOrderingTests(unittest.TestCase):
         return fixture.NativeJoinDemandTests.write_sources(self, root, spec, tables,
                                                            extension, group_rows=13)
 
-    def checked(self, wanted, actual, contract, report, *, label, extension, surface):
+    def checked(self, wanted, actual, contract, report, *, label, extension, surface, fact_rows):
         compare(wanted, actual, contract)
         self.assertTrue(report["complete_consumption"])
         self.assertEqual(report["surface"], surface)
         fields = report["fields"]
         self.assertEqual(fields["fallback_attempted"], "false")
         self.assertEqual(fields["external_engine_invoked"], "false")
+        if extension == "vortex" and label.endswith("_expression_order"):
+            # All four computed payloads are evaluated before ordering. The
+            # hidden key may be temporal, but every row still needs a check.
+            proof = fields["local_primitive_native_io_pushdown_proof_basis"]
+            work = dict(pair.split("=", 1) for pair in proof.replace(";", " ").split() if "=" in pair)
+            self.assertEqual(int(work["streaming_ordering_prefix_rows_validated"]), fact_rows)
+            self.assertLess(int(work["streaming_ordering_rows_detached"]), fact_rows)
         if extension == "parquet":
             self.assertGreater(int(fields["native_source_demand_sources"]), 0)
             self.assertEqual(fields["native_source_demand_prepared_input_bytes_written"], "0")
@@ -123,7 +130,8 @@ class NativeBoundedOrderingTests(unittest.TestCase):
                                 with patch.object(subprocess, "Popen", side_effect=AssertionError("external execution")):
                                     actual, report = execute(item.relation, sources, surface, **kwargs)
                             self.checked(wanted, actual, item.contract, report,
-                                         label=item.id, extension=extension, surface=surface)
+                                         label=item.id, extension=extension, surface=surface,
+                                         fact_rows=spec.fact_rows)
                             if extension == "parquet":
                                 self.assertFalse((format_root / ".shardloom").exists())
 

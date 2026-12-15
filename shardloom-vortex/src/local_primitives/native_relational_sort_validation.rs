@@ -3,10 +3,7 @@
 
 use super::{DType, NativeExecutionContext, Result, Sort};
 use crate::local_primitives::native_payload;
-use vortex::array::{
-    arrays::{Struct, struct_::StructArrayExt as _},
-    extension::datetime::Timestamp,
-};
+use vortex::array::arrays::{Struct, struct_::StructArrayExt as _};
 
 impl Sort<'_> {
     /// `build` checked each key in input order. An exact integer leaf also
@@ -60,10 +57,7 @@ impl Sort<'_> {
 fn covered_key(dtype: &DType) -> bool {
     match dtype {
         DType::Bool(_) | DType::Utf8(_) | DType::Binary(_) => true,
-        DType::Extension(ext) => {
-            ext.metadata_opt::<Timestamp>().is_some()
-                && crate::native_payload_schema::temporal_storage(dtype).is_some()
-        }
+        DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(dtype),
         _ => false,
     }
 }
