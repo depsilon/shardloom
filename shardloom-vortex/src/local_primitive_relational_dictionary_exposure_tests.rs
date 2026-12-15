@@ -57,6 +57,13 @@ fn dictionary_batch(domain: [Option<&str>; 3]) -> ArrayRef {
 }
 
 fn different_dictionary_chunks() -> Fixture {
+    stored_batches([
+        dictionary_batch([Some(" A "), Some("a"), None]),
+        dictionary_batch([Some(" B "), Some("a"), None]),
+    ])
+}
+
+fn stored_batches<const N: usize>(batches: [ArrayRef; N]) -> Fixture {
     let directory = std::env::temp_dir().join(format!(
         "shardloom-dictionary-chunks-{}-{}",
         std::process::id(),
@@ -66,18 +73,17 @@ fn different_dictionary_chunks() -> Fixture {
     let fixture = Fixture(directory);
     let runtime = CurrentThreadRuntime::new();
     let session = VortexSession::default().with_handle(runtime.handle());
-    let left = dictionary_batch([Some(" A "), Some("a"), None]);
-    let right = dictionary_batch([Some(" B "), Some("a"), None]);
     let mut file = fs::File::create(fixture.path()).unwrap();
     let mut writer = session
         .write_options()
         .with_strategy(
-            crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(2),
+            crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(N),
         )
         .blocking(&runtime)
-        .writer(&mut file, left.dtype().clone());
-    writer.push(left).unwrap();
-    writer.push(right).unwrap();
+        .writer(&mut file, batches[0].dtype().clone());
+    for batch in batches {
+        writer.push(batch).unwrap();
+    }
     writer.finish().unwrap();
     fixture
 }
@@ -161,7 +167,8 @@ fn checked(plan: &VortexRelationalPlan, dictionary_slots: usize) -> Vec<serde_js
 #[test]
 fn stored_pair_grouping_reuses_codes_for_plain_and_transformed_columns() {
     for lowercase in [false, true] {
-        verify_stored_grouping(lowercase);
+        verify_stored_grouping(lowercase, false);
+        verify_stored_grouping(lowercase, true);
     }
 }
 
@@ -190,7 +197,43 @@ fn paired_group_plan(fixture: &Fixture, lowercase: bool) -> VortexRelationalPlan
     }))
 }
 
-fn verify_stored_grouping(lowercase: bool) {
+fn paired_text(labels: [Option<&str>; 6], base: i64, split: bool) -> ArrayRef {
+    let dictionary = |start: i64, stop: i64, reverse: bool| {
+        let mut labels = labels;
+        if reverse {
+            labels.reverse();
+        }
+        let codes = (start..stop).map(|row| {
+            let index = usize::try_from(row / 10 % 6).unwrap();
+            u8::try_from(if reverse {
+                labels.len() - 1 - index
+            } else {
+                index
+            })
+            .unwrap()
+        });
+        DictArray::try_new(
+            PrimitiveArray::from_iter(codes).into_array(),
+            VarBinViewArray::from_iter_nullable_str(labels).into_array(),
+        )
+        .unwrap()
+        .into_array()
+    };
+    if split {
+        // Keep the physical scan batch size fixed. Reverse the second
+        // codebook in each batch so that equal local codes mean different things.
+        let left = dictionary(base, base + 1024, false);
+        let right = dictionary(base + 1024, base + 2048, true);
+        let dtype = left.dtype().clone();
+        vortex::array::arrays::ChunkedArray::try_new([left, right], dtype)
+            .unwrap()
+            .into_array()
+    } else {
+        dictionary(base, base + 2048, false)
+    }
+}
+
+fn verify_stored_grouping(lowercase: bool, split: bool) {
     const LABELS: [Option<&str>; 6] = [
         Some("ABC"),
         Some("abc"),
@@ -202,27 +245,19 @@ fn verify_stored_grouping(lowercase: bool) {
     const ROWS: i64 = 8192;
     let code = |row: i64| usize::try_from((row / 10) % 6).unwrap();
     let value = |row: i64| (row % 37) - 18;
-    let text = DictArray::try_new(
-        PrimitiveArray::from_iter((0..ROWS).map(|row| u8::try_from(code(row)).unwrap()))
-            .into_array(),
-        VarBinViewArray::from_iter_nullable_str(LABELS).into_array(),
-    )
-    .unwrap()
-    .into_array();
-    let input = StructArray::from_fields(&[
-        (
-            "n",
-            PrimitiveArray::from_iter((0..ROWS).map(|i| i % 10)).into_array(),
-        ),
-        ("key", text),
-        (
-            "v",
-            PrimitiveArray::from_iter((0..ROWS).map(value)).into_array(),
-        ),
-    ])
-    .unwrap()
-    .into_array();
-    let fixture = Fixture::new(input, 2048);
+    let fixture = stored_batches([0, 2048, 4096, 6144].map(|base| {
+        let rows = base..base + 2048;
+        StructArray::from_fields(&[
+            (
+                "n",
+                PrimitiveArray::from_iter(rows.clone().map(|i| i % 10)).into_array(),
+            ),
+            ("key", paired_text(LABELS, base, split)),
+            ("v", PrimitiveArray::from_iter(rows.map(value)).into_array()),
+        ])
+        .unwrap()
+        .into_array()
+    }));
     let plan = paired_group_plan(&fixture, lowercase);
     let mut expected = std::collections::BTreeMap::new();
     for row in 0..ROWS {
@@ -276,8 +311,11 @@ fn verify_stored_grouping(lowercase: bool) {
         assert_eq!(work.aggregate_typed_contiguous_state_binds, 4);
         assert_eq!(work.aggregate_typed_paged_state_binds, 0);
         assert_eq!(work.key_cache_batches, 4);
-        assert_eq!(work.key_cache_slots, 4 * 11 * 7);
-        assert_eq!(work.key_cache_hits, 8192 - 4 * 10 * 6);
+        // Independent domains share only the NULL lookup. Equal labels
+        // still reach the exact value index on their first local occurrence.
+        let domains = u64::from(split) + 1;
+        assert_eq!(work.key_cache_slots, 4 * 11 * (domains * 6 + 1));
+        assert_eq!(work.key_cache_hits, 8192 - 4 * 10 * (domains * 5 + 1));
         drop((actual, prepared));
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }

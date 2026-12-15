@@ -36,6 +36,9 @@ pub(super) use key_view::{KeySegment, KeyView};
 #[path = "native_relational_selected_dictionary.rs"]
 mod selected_dictionary;
 
+#[path = "native_relational_chunked_dictionary.rs"]
+mod chunked_dictionary;
+
 #[path = "native_relational_borrowed_keys.rs"]
 mod borrowed;
 
@@ -54,7 +57,7 @@ use vortex::{
     array::{
         ArrayRef, ExecutionCtx,
         arrays::{
-            BoolArray, DecimalArray, Dict, PrimitiveArray, VarBinViewArray,
+            BoolArray, Chunked, DecimalArray, Dict, PrimitiveArray, VarBinViewArray,
             bool::BoolArrayExt as _, decimal::DecimalArrayExt as _, dict::DictArraySlotsExt as _,
             varbinview::VarBinViewArrayExt as _,
         },
@@ -936,12 +939,17 @@ impl VariableColumn {
         purpose: Preparation,
     ) -> Result<Self> {
         let binary = matches!(array.dtype(), DType::Binary(_));
-        let normalized = if purpose == Preparation::Values && !binary {
+        let normalized = if array.is::<Chunked>() {
+            chunked_dictionary::concatenate(array, context, memory, cancellation)?
+        } else if purpose == Preparation::Values && !binary {
             selected_dictionary::compose(array, context, cancellation)?
         } else {
             None
         };
-        let selected_source = normalized.as_ref().map(|_| array.clone());
+        let selected_source = normalized
+            .as_ref()
+            .filter(|_| array.is::<Dict>())
+            .map(|_| array.clone());
         let array = normalized.as_ref().unwrap_or(array);
         let dictionary = array.as_opt::<Dict>();
         let domain = dictionary

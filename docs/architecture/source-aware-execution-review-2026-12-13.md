@@ -1332,6 +1332,52 @@ distinguish integer extrema from rounded sums and averages around
 repeated consumption, restoration of the memory grant and the original
 result types. These observations measure work and correctness.
 
+### Keeping separate dictionaries inside one scan batch
+
+A physical read can span two stored dictionaries even when the request
+asks for one column. The [Vortex reader](../../vendor/vortex-layout/src/layouts/chunked/reader.rs)
+then returns a chunked array. Lifting a shared Vortex dictionary is safe
+when the value arrays have one identity. Adjacent reads can name entirely
+different values with code zero. Neither the type nor the width proves
+that two dictionaries have the same meaning.
+
+The [shared key owner](../../shardloom-vortex/src/local_primitives/native_relational_keys.rs)
+recognizes direct resident dictionaries before requesting flat views.
+It [checks each local code interval](../../shardloom-vortex/src/local_primitives/native_relational_selected_dictionary.rs)
+against that dictionary before assigning any new position. This matters
+when a bad code would otherwise point into a later dictionary. Only
+plain host integer codes and host variable-width views with plain
+validity qualify. Text must already have a UTF-8 proof. Empty leaves add
+no positions. Mixed shapes, deferred providers, large collections of
+chunks and domains over half the row count keep ordinary native preparation.
+
+[Independent dictionaries](../../shardloom-vortex/src/local_primitives/native_relational_chunked_dictionary.rs)
+keep disjoint positions. A single shared allocation needs no extra
+value views. Otherwise the [admitted Vortex builder](../../shardloom-vortex/src/native_provider_chunked.rs)
+joins the views and validity while retaining long payload buffers.
+The new domain cannot inherit the source population's statistics.
+The narrowest unsigned width that holds every position carries the
+remapped codes. Their owner retains the original source credit.
+Expression evaluation, grouping, ordering, hashing and on-demand
+hashing all use those same checked values.
+
+In the [stored length and ordering check](../../shardloom-vortex/src/local_primitive_relational_provider_temporal_order_tests.rs),
+the same 8,192 logical rows arrive in four batches. With two 1,024-row
+leaves per batch the old path made 6,553 row calls. The new path makes
+32 dictionary calls and zero row calls. With one 2,048-row leaf per
+batch it still makes 16 dictionary calls. Both forms validate the full
+ordering input and retain 36 positions for the limit and offset.
+[Raw and lowercased groups](../../shardloom-vortex/src/local_primitive_relational_dictionary_exposure_tests.rs)
+keep four scan batches while reversing the second dictionary inside
+each batch. Each two-dictionary directory has 143 slots and the four
+batches reuse 7,752 lookups. Every sum agrees with an independent
+accumulation on the original values.
+[Independent key controls](../../shardloom-vortex/src/local_primitives/native_relational_chunked_dictionary_tests.rs)
+compare text, arbitrary bytes, null codes and null values against the
+flat result. They check the 256-position width boundary, cancellation,
+pressure and the lifetime of producer credit. These checks record
+work and answers after the December 15 timing pass.
+
 ### Reusing exact partition membership
 
 A [window](../../shardloom-vortex/src/local_primitives/native_relational_window_group_order.rs)

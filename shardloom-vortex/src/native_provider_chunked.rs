@@ -137,11 +137,31 @@ fn decode(
     ctx: &mut ExecutionCtx,
     memory: &LiveMemoryPool,
 ) -> VortexResult<ArrayRef> {
+    let retained = concatenate_views(
+        std::iter::once(array),
+        array.dtype(),
+        array.len(),
+        ctx,
+        memory,
+    )?;
+    retained.statistics().inherit_from(array.statistics());
+    Ok(retained)
+}
+
+/// Append admitted string leaves without compacting or copying their payloads.
+/// Only the caller with the original row sequence may inherit root statistics.
+pub(crate) fn concatenate_views<'a>(
+    arrays: impl IntoIterator<Item = &'a ArrayRef>,
+    dtype: &DType,
+    rows: usize,
+    ctx: &mut ExecutionCtx,
+    memory: &LiveMemoryPool,
+) -> VortexResult<ArrayRef> {
     // VarBinViewBuilder uses 16-byte alignment with no preferred over-alignment.
     // Its lazy null builder allocates at most one ceil(rows/8)-byte bit buffer.
-    let views = aligned_capacity(mul(array.len(), 16)?, 16)?;
-    let validity = if array.dtype().is_nullable() {
-        capacity(u64::try_from(array.len().div_ceil(8)).map_err(|_| size_overflow())?)?
+    let views = aligned_capacity(mul(rows, 16)?, 16)?;
+    let validity = if dtype.is_nullable() {
+        capacity(u64::try_from(rows.div_ceil(8)).map_err(|_| size_overflow())?)?
     } else {
         0
     };
@@ -156,12 +176,11 @@ fn decode(
     let finish_credit = views_credit
         .split(finish_bytes)
         .map_err(|error| vortex_err!("{error}"))?;
-    let mut builder = VarBinViewBuilder::with_admitted_buffers(
-        array.dtype().clone(),
-        array.len(),
-        &ctx.host_allocator(),
-    )?;
-    append_leaves(array, &mut builder, ctx, memory)?;
+    let mut builder =
+        VarBinViewBuilder::with_admitted_buffers(dtype.clone(), rows, &ctx.host_allocator())?;
+    for array in arrays {
+        append_leaves(array, &mut builder, ctx, memory)?;
+    }
     let output = builder.finish()?;
     drop(finish_credit);
     let validity = match output.validity()? {
@@ -188,7 +207,10 @@ fn decode(
         output.dtype().clone(),
         validity,
     )?;
-    retained.statistics().inherit_from(array.statistics());
+    vortex_ensure!(
+        retained.len() == rows,
+        "native string concatenation changed row count"
+    );
     Ok(retained.into_array())
 }
 

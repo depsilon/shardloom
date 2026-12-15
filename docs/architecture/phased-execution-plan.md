@@ -512,6 +512,10 @@ Keep timing decisions separate from work counts.
       group membership across independent codebooks, typed reductions
       and filters, ordinary stored inputs and all five public interfaces
       (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Preserve [separate dictionaries in one scan batch](source-aware-execution-review-2026-12-13.md#keeping-separate-dictionaries-inside-one-scan-batch)
+      through native key preparation. Validate each codebook before
+      combining views, then verify grouping, expression work and bounded
+      order across physical chunk sizes (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.
