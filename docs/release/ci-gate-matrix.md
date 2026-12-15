@@ -162,10 +162,17 @@ and workflow markers verbatim for contract checking.
 
 ### python_test_shards — python-test-shards
 
-Only the core shard installs the locked PyArrow and Avro readers. It runs the
-source-package tests for IPC, temporal input and result delivery. The native
-wheel job runs both transports from the published quickstart in an isolated
-installation.
+Three existing jobs split the Python checks. Each runs its client tests first,
+then its assigned checks. The core job installs the locked PyArrow and Avro
+readers before testing IPC, temporal input and result delivery. The other
+two install the same readers after their client tests. The native wheel
+job still checks both quickstart transports in an isolated installation.
+
+| Shard | Checks after the client tests |
+| --- | --- |
+| `core` | Seven expanded analytical replays, starting with `python -B benchmarks/traditional_analytics/query_surface/expanded_replay.py --packet "$packet/packet" --reports "$packet"` |
+| `front_door_benchmark_publication` | Ten saved I/O and operator replays, starting with `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03` |
+| `release_scripts` | Isolated script suites via `python -B scripts/run_python_test_shard.py --script-tests` |
 
 `test_count` counts discovered cases. `started_count` includes cases that
 `unittest` starts and explicitly skips. A skipped class fixture contributes
@@ -173,14 +180,12 @@ one skip event to `skipped_count` even if all its methods remain in
 `not_started_count`. Only a successful test callback adds to `passed_count`.
 Expected failures are recorded separately. Module coverage describes discovery.
 
-- The core shard runs `python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt` before the tests.
+- The shared install uses `python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt`.
 - Commands: `python scripts/run_python_test_shard.py --shard ${{ matrix.shard }}`
 - Artifacts: `target/python-test-shards/${{ matrix.shard }}.json`; `python-test-shard-${{ matrix.shard }}`
 - Release blockers: `Python test shards`
-- The install step uses `if: matrix.shard == 'core'`. The other shards are
-  `front_door_benchmark_publication` and `release_scripts`. All use `fail-fast: false`.
-
-### python_tests — python-tests
+- The first install uses `if: matrix.shard == 'core'`. The second reuses the same
+  command under `if: matrix.shard != 'core'`. The matrix uses `fail-fast: false`.
 
 The [key](../../scripts/verify_shared_key_lookup_packet.py) and
 [numeric](../../scripts/verify_shared_numeric_values_packet.py) suites each
@@ -202,12 +207,15 @@ in a temporary directory and check the [window totals](../../scripts/generate_na
 against exact rational arithmetic. The checked-in files consumed by Rust stay
 read-only during verification.
 
-The Python job runs the following checks.
+### python_tests — python-tests
+
+The aggregate job uses a source checkout to compile Python and reconcile
+the three reports. A shard can upload its test report and then fail a
+saved check. The aggregate therefore requires the matrix to succeed before
+merging reports. Cancellation still stops the job.
 
 - `python -m compileall -q python/src python/tests scripts examples benchmarks/traditional_analytics`
-- `python -m pip install --require-hashes --only-binary=:all: -r .github/requirements/ci-local-io-replay.txt`
-- `python -B scripts/run_python_test_shard.py --script-tests`
-- `python -B scripts/verify_local_io_packet.py docs/benchmarks/evidence/native-local-io-portable-2026-11-03`
+- `test "${{ needs.python-test-shards.result }}" = success`
 - `python scripts/merge_python_test_shard_evidence.py`
 
 - Artifacts: `python-test-shard-*`; `target/python-test-evidence.json`; `python-test-evidence`

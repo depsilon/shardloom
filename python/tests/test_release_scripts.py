@@ -5344,24 +5344,33 @@ jobs:
                       "shared_numeric_values_packet", "maintain_shared_cargo_target"):
             self.assertIn(f"test_{suite}.py", suites)
         job = module.workflow_job_section(workflow, lane.job_id)
-        self.assertNotIn("unittest discover -s scripts", job)
-        commands = [command for command in lane.commands if "local_io" in command
-                    or "ci-local-io-replay" in command or "--script-tests" in command]
-        self.assertEqual(len(commands), 3)
-        install = next(command for command in commands if "ci-local-io-replay" in command)
-        self.assertLess(job.index(install), job.index(" --script-tests"))
-        self.assertIn(install, core.commands)
-        for original in (install, "if: matrix.shard == 'core'"):
-            changed = workflow.replace(core_job, core_job.replace(original, "echo omitted"))
-            self.assertEqual(module.lane_status(core, changed, doc)["status"], "failed")
-        # An inline unquoted colon followed by a space prevents Actions from creating any jobs.
-        broken = workflow.replace(f"run: |\n          {install}", f"run: {install}")
-        self.assertEqual(module.lane_status(lane, broken, doc)["status"], "failed")
-        for command in commands:
-            for replacement in ("echo omitted", f"echo skipped  # {command}", f"{command}\n        run: {command}"):
-                with self.subTest(command=command, replacement=replacement):
-                    changed = workflow.replace(command, replacement)
-                    self.assertEqual(module.lane_status(lane, changed, doc)["status"], "failed")
+        self.assertNotIn("unittest discover -s scripts", core_job)
+        self.assertNotIn("--script-tests", job)
+        self.assertNotIn("ci-local-io-replay.txt", job)
+        self.assertLess(core_job.index(" --shard "), core_job.index("run: *locked-python-readers"))
+        self.assertLess(core_job.index("run: *locked-python-readers"), core_job.index(" --script-tests"))
+        self.assertLess(job.index("needs.python-test-shards.result"), job.index("merge_python_test_shard_evidence"))
+        # Check ownership, failure propagation and the two mutually exclusive installs.
+        for original in (
+            "if: matrix.shard == 'core'", "if: matrix.shard != 'core'",
+            "if: matrix.shard == 'front_door_benchmark_publication'",
+            "if: matrix.shard == 'release_scripts'", "run: *locked-python-readers", "set -euxo pipefail",
+        ):
+            with self.subTest(original=original):
+                changed = workflow.replace(core_job, core_job.replace(original, "echo omitted"))
+                self.assertEqual(module.lane_status(core, changed, doc)["status"], "failed")
+        # An unquoted inline ': ' would invalidate the workflow before any gate can run.
+        broken = workflow.replace("run: &locked-python-readers |\n          python", "run: python")
+        self.assertEqual(module.lane_status(core, broken, doc)["status"], "failed")
+        for owner, section in ((core, core_job), (lane, job)):
+            for bypass in ("continue-on-error: true", "if: false"):
+                changed = section.replace("        run:", f"        {bypass}\n        run:", 1)
+                self.assertEqual(module.lane_status(owner, workflow.replace(section, changed), doc)["status"], "failed")
+            for command in owner.commands:
+                for replacement in ("echo omitted", f"echo skipped  # {command}", f"{command}\n        run: {command}"):
+                    with self.subTest(command=command, replacement=replacement):
+                        changed = workflow.replace(section, section.replace(command, replacement))
+                        self.assertEqual(module.lane_status(owner, changed, doc)["status"], "failed")
 
     def test_script_suites_discover_new_files_and_propagate_child_failures(self) -> None:
         runner = self._load_script_module("run_python_test_shard.py", "script_suite_runner")

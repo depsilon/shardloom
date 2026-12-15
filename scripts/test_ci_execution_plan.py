@@ -401,6 +401,37 @@ class WorkflowTests(unittest.TestCase):
         chunks = workflow.split("\njobs:\n", 1)[1]
         return dict(re.findall(r"(?ms)^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)", chunks))
 
+    def test_every_saved_replay_runs_once_on_its_assigned_shard(self) -> None:
+        jobs = self.workflow_jobs()
+        shards = jobs["python-test-shards"]
+        # The two checked-in replay groups retain their original order and
+        # isolated Python flags. No packet verifier runs in the merger.
+        prefix = "benchmarks/traditional_analytics/query_surface/expanded"
+        expected = {
+            "front_door_benchmark_publication": [
+                f"python -B scripts/verify_{name}_packet.py"
+                for name in ("local_io", "shared_performance", "shared_followthrough",
+                             "single_predicate_mask", "grouped_cost", "grouped_state",
+                             "adjacent_reads", "ordered_input", "typed_ordering", "native_performance_batch")
+            ],
+            "core": [
+                f"python -B {prefix}_replay.py",
+                f"python -B {prefix}_membership_replay.py",
+                *(f"python -B -S {prefix}_{name}_replay.py"
+                  for name in ("operator", "batch", "updated", "shared", "selection")),
+            ],
+        }
+        for shard, wanted in expected.items():
+            matches = [
+                block for block in shards.split("      - name: ")
+                if f"if: matrix.shard == '{shard}'" in block and "set -euxo pipefail" in block
+            ]
+            self.assertEqual(len(matches), 1)
+            self.assertEqual(re.findall(r"(?m)^          (python -B [^\n]+?\.py) ", matches[0]), wanted)
+            for command in wanted:
+                self.assertEqual(shards.count(command), 1, command)
+                self.assertNotIn(command, jobs["python-tests"])
+
     def test_macos_proves_the_same_package_on_its_build_runner(self) -> None:
         jobs = self.workflow_jobs()
         mac = jobs["python-native-wheel-macos"]
@@ -430,9 +461,9 @@ class WorkflowTests(unittest.TestCase):
         for job in ("ci-work-shaping", "rust-baseline"):
             self.assertIn("sparse-checkout-cone-mode: false", jobs[job])
         for job in ("native-test-build", "native-test-partitions", "python-native-wheel-linux",
-                    "python-native-wheel-macos", "release-readiness"):
+                    "python-native-wheel-macos", "python-tests", "release-readiness"):
             self.assertIn("with: *source-checkout", jobs[job], job)
-        for job in ("python-test-shards", "python-tests", "dependency-security",
+        for job in ("python-test-shards", "dependency-security",
                     "python-package", "release-package-governance", "website-docs"):
             self.assertIn("uses: actions/checkout@", jobs[job], job)
             self.assertNotIn("source-checkout", jobs[job], job)
