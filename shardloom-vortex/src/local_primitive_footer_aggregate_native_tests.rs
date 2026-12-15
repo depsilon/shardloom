@@ -199,7 +199,9 @@ fn observed_prepare(
     let (policy, _) = policy.with_physical_policy_for_request(request);
     let session = ResidentVortexSession::new(16 << 20, parallelism).unwrap();
     let uri = request.source_uri.as_ref().unwrap();
-    let path = local_vortex_path(uri, request.kind).unwrap().unwrap();
+    let path = runtime::local_vortex_path(uri, request.kind)
+        .unwrap()
+        .unwrap();
     let (source, observer) = session
         .prepare_observed_file(&path, ReadObservationLimits::default())
         .unwrap();

@@ -6,9 +6,8 @@ use super::{
     VortexLocalPrimitiveExecutionPolicy, VortexLocalPrimitiveExecutionReport,
     VortexLocalPrimitivePhysicalPolicyReport, VortexQueryPrimitiveKind,
     VortexQueryPrimitiveRequest, aggregate_count_workers, aggregate_lowering::AggregateLowering,
-    local_primitive_native_io_certificate, local_vortex_path,
-    read_lowered_vortex_simple_aggregate_scan_with_pool, required_simple_aggregate,
-    simple_aggregate_report,
+    local_primitive_native_io_certificate, read_lowered_vortex_simple_aggregate_scan_with_pool,
+    required_simple_aggregate, simple_aggregate_report,
 };
 use crate::resident_session::{
     NativeExecutionContext, PreparedVortexSource, ResidentSessionSnapshot, ResidentVortexSession,
@@ -952,7 +951,7 @@ impl PreparedVortexAggregate {
                     .source_uri
                     .as_ref()
                     .ok_or_else(|| failed("source URI is absent"))?;
-                let path = local_vortex_path(uri, self.request.kind)?
+                let path = super::local_vortex_path(uri, self.request.kind)?
                     .map(std::fs::canonicalize)
                     .transpose()
                     .map_err(super::vortex_error)?;
