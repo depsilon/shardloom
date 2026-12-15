@@ -25,7 +25,7 @@ fn keys(arrays: &[ArrayRef], memory: &LiveMemoryPool) -> Vec<KeyColumn> {
 
 #[test]
 fn matched_dictionary_positions_use_logical_bytes_across_epochs_and_selected_keys() {
-    use crate::local_primitives::native_relational_keys::KeySegment;
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
     let memory = LiveMemoryPool::new(4 << 20).unwrap();
     let token = CancellationToken::default();
     let dictionary = |codes: [u8; 4], labels: [Option<&str>; 4]| {
@@ -54,20 +54,16 @@ fn matched_dictionary_positions_use_logical_bytes_across_epochs_and_selected_key
             .iter()
             .all(|key| matches!(key, KeyColumn::Variable(values) if values.codes.is_some()))
     );
-    let segments = bound
-        .into_iter()
-        .enumerate()
-        .map(|(i, values)| KeySegment {
-            start: i * 4,
-            values,
-        })
-        .collect::<Vec<_>>();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, bound.len())
+        .unwrap()
+        .unwrap();
     // Both sides have already crossed the match validator. Equal codes can
     // mean different labels and different codes can mean the same label.
-    for segment in &segments {
+    for (i, values) in bound.into_iter().enumerate() {
         for row in 0..4 {
-            segment.values.validate_at(row).unwrap();
+            values.validate_at(row).unwrap();
         }
+        segments.push(i * 4, values).unwrap();
     }
     let mut positions = vec![0; 1024];
     positions[..9].copy_from_slice(&[0, 4, 6, 2, 5, 3, 7, 0, 1]);

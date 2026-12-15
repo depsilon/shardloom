@@ -34,7 +34,7 @@ mod source_facts;
 #[path = "local_primitive_relational_provider_view.rs"]
 mod view;
 pub(super) use plan::{conjoin, predicate_preserves_typed_semantics, scan_predicate};
-pub(super) use source_facts::finite_payload;
+pub(super) use source_facts::validated_payload;
 
 pub(super) fn single_file(node: &Node) -> Option<usize> {
     view::View::Node(node)

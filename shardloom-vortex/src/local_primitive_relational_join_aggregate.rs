@@ -24,6 +24,12 @@ use vortex::array::{
     dtype::{DType, Nullability, PType},
 };
 
+struct ProbeValidation {
+    detached_build: bool,
+    typed_fact: bool,
+    used_footer: bool,
+}
+
 struct Stage<'a> {
     node: &'a Node,
     right: &'a Node,
@@ -119,29 +125,56 @@ impl<'a> Plan<'a> {
     fn stage_validation_infallible(
         &self,
         stage: &Stage<'_>,
+        dimensions: &mut [Source],
         prepared: &PreparedVortexRelational,
-        used_footer: &mut bool,
-    ) -> bool {
-        stage.validation.values.iter().all(|origin| {
+        context: &NativeExecutionContext<'_>,
+        proof: &mut ProbeValidation,
+    ) -> Result<bool> {
+        // Probe keys are prepared even when a projection drops them. A
+        // later filter must preserve that work as well as the values the
+        // first join would have emitted or checked at its match barrier.
+        for origin in stage.probe.values.iter().chain(&stage.validation.values) {
             let source = if origin.source == 0 {
                 self.fact
             } else {
                 let Some(dim) = self.stages.values.get(origin.source - 1) else {
-                    return false;
+                    return Ok(false);
                 };
                 dim.right
             };
             let Some((name, dtype)) = source.fields.get(origin.column) else {
-                return false;
+                return Ok(false);
             };
-            if super::super::native_relational_probe_filter::is_infallible_key_dtype(dtype) {
-                return true;
+            if super::super::native_relational_probe_filter::is_infallible_payload_dtype(dtype) {
+                continue;
+            }
+            // A detached build has already passed complete payload validation.
+            // A resident dimension may prove its own text. The fact input has
+            // not been read yet and cannot borrow either proof.
+            if origin.source != 0 {
+                if matches!(dtype, DType::Utf8(_)) {
+                    if proof.detached_build {
+                        continue;
+                    }
+                    if let Some(dim) = dimensions.get_mut(origin.source - 1)
+                        && dim.prove_text(origin.column, context)?
+                    {
+                        continue;
+                    }
+                }
+                return Ok(false);
+            }
+            // Only the bound private reader supplies validated text batches.
+            // Its physical projection and sparse reads remain subject to the
+            // reader's own schema and payload checks. A caller or a held
+            // native file can still contain unchecked text.
+            if proof.typed_fact && matches!(dtype, DType::Utf8(_)) {
+                continue;
             }
             // A later membership filter can omit earlier matches. Preserve
             // their validation unless the exact fact file proves every
-            // non-null value finite. Derived and dimension fields stay put.
-            if origin.source == 0
-                && matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _))
+            // non-null value finite.
+            if matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _))
                 && let NodeKind::Scan {
                     source: super::ScanSource::File(index),
                     columns,
@@ -150,13 +183,14 @@ impl<'a> Plan<'a> {
                 } = source.semantic_kind()
                 && columns.get(origin.column) == Some(name)
                 && let Some(file) = prepared.sources.get(*index)
-                && super::provider::finite_payload(file.file(), name, dtype)
+                && super::provider::validated_payload(file.file(), name, dtype)
             {
-                *used_footer = true;
-                return true;
+                proof.used_footer = true;
+                continue;
             }
-            false
-        })
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -205,7 +239,12 @@ impl<'a> Plan<'a> {
         let mut fact_probe_filters = Vec::new();
         let target = fact_probe_filter_target(self.fact);
         if target != FactProbeFilterTarget::UnsupportedOrMemory {
-            let mut used_footer = false;
+            let mut proof = ProbeValidation {
+                detached_build: metrics.detaches_join_build(),
+                typed_fact: matches!(target, FactProbeFilterTarget::ColumnarBatch(index)
+                    if prepared.batch_sources.get(index).is_some_and(|source| !source.external())),
+                used_footer: false,
+            };
             for (stage_idx, (join, stage)) in
                 joins.values.iter().zip(&self.stages.values).enumerate()
             {
@@ -213,9 +252,11 @@ impl<'a> Plan<'a> {
                 if stage_idx > 0
                     && !self.stage_validation_infallible(
                         &self.stages.values[stage_idx - 1],
+                        &mut dimensions.values,
                         prepared,
-                        &mut used_footer,
-                    )
+                        context,
+                        &mut proof,
+                    )?
                 {
                     break;
                 }
@@ -226,7 +267,7 @@ impl<'a> Plan<'a> {
                     .map(|origin| &self.fact.fields[origin.column].0);
                 let need_membership = !direct || target != FactProbeFilterTarget::FileOrRetained;
                 let filters = join.probe_filters_for(keys, need_membership, context)?;
-                if used_footer && !filters.is_empty() {
+                if proof.used_footer && !filters.is_empty() {
                     metrics.pipeline.finite_join_filter.set(true);
                 }
                 fact_probe_filters.extend(filters);

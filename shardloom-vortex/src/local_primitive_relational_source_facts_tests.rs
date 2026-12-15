@@ -15,13 +15,17 @@ fn schema(ptype: PType, nullable: Nullability) -> DType {
     )
 }
 
-fn facts(dtype: &DType, entries: &[(Stat, Precision<ScalarValue>)]) -> FileStatistics {
+fn column_stats(entries: &[(Stat, Precision<ScalarValue>)]) -> StatsSet {
     let mut stats = StatsSet::default();
     for (stat, value) in entries {
         stats.set(*stat, value.clone());
     }
+    stats
+}
+
+fn facts(dtype: &DType, entries: &[(Stat, Precision<ScalarValue>)]) -> FileStatistics {
     FileStatistics::from_stats(
-        Arc::from([stats]),
+        Arc::from([column_stats(entries)]),
         Arc::from([dtype.as_struct_fields().field("value").unwrap()]),
     )
 }
@@ -228,5 +232,124 @@ fn source_facts_whole_conjunction_and_in_list_keep_decline_contracts() {
         ]),
     ] {
         assert!(normalize(invalid, &dtype, 3, Some(&statistics)).is_none());
+    }
+}
+
+fn decimal_schema(precision: u8, scale: i8, nullable: Nullability) -> DType {
+    DType::Struct(
+        StructFields::new(
+            FieldNames::from(["value"]),
+            vec![DType::Decimal(
+                vortex::array::dtype::DecimalDType::new(precision, scale),
+                nullable,
+            )],
+        ),
+        Nullability::NonNullable,
+    )
+}
+
+#[test]
+fn source_facts_check_both_decimal_extrema_without_rounding_or_reinterpreting_scale() {
+    use vortex::array::scalar::DecimalValue;
+    let dtype = decimal_schema(4, 2, Nullability::Nullable);
+    let column = ColumnRef::new("value").unwrap();
+    let valid = [
+        (
+            Stat::Min,
+            Precision::Exact(ScalarValue::Decimal(DecimalValue::I16(-9999))),
+        ),
+        (
+            Stat::Max,
+            Precision::Exact(ScalarValue::Decimal(DecimalValue::I128(9999))),
+        ),
+        (Stat::NullCount, Precision::Exact(1u64.into())),
+    ];
+    let admits = |entries: &[(Stat, Precision<ScalarValue>)]| {
+        // Vortex refuses ill-typed FileStatistics at construction. Exercise
+        // those adversarial entries directly at the domain check instead.
+        let field = dtype.as_struct_fields().field("value").unwrap();
+        validated_domain(field, 4, Some(&column_stats(entries))).is_some()
+    };
+    assert!(admits(&valid));
+    let stats = facts(&dtype, &valid);
+    assert!(validated_column(&dtype, 4, Some(&stats), &column).is_some());
+    assert_eq!(finite_column(&dtype, 4, Some(&stats), &column), None);
+    assert!(validated_column(&dtype, 4, None, &column).is_none());
+    assert!(validated_column(&dtype, 2, Some(&stats), &column).is_none());
+    assert!(validated_column(&dtype, 4, Some(&stats), &ColumnRef::new("alias").unwrap()).is_none());
+    for index in [0, 1] {
+        let mut missing = valid.to_vec();
+        missing.remove(index);
+        assert!(!admits(&missing));
+        let mut inexact = valid.clone();
+        let Precision::Exact(value) = inexact[index].1.clone() else {
+            unreachable!()
+        };
+        inexact[index].1 = Precision::Inexact(value);
+        assert!(!admits(&inexact));
+    }
+    for (index, value) in [
+        (0, ScalarValue::Decimal(DecimalValue::I128(-10000))),
+        (1, ScalarValue::Decimal(DecimalValue::I128(10000))),
+        (0, ScalarValue::Decimal(DecimalValue::I128(i128::MIN))),
+        (1, ScalarValue::Decimal(DecimalValue::I128(i128::MAX))),
+        (0, ScalarValue::from(-1_i64)),
+        (1, ScalarValue::from(1_f64)),
+        (2, ScalarValue::from(4_u64)),
+        (2, ScalarValue::from(5_u64)),
+        (2, ScalarValue::from(-1_i64)),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[index].1 = Precision::Exact(value);
+        assert!(!admits(&invalid));
+    }
+    let mut reversed = valid.clone();
+    reversed[0].1 = valid[1].1.clone();
+    reversed[1].1 = valid[0].1.clone();
+    assert!(!admits(&reversed));
+    let mut impossible = valid.to_vec();
+    impossible.push((Stat::NaNCount, Precision::Exact(1_u64.into())));
+    assert!(!admits(&impossible));
+    for changed in [
+        decimal_schema(4, 1, Nullability::Nullable),
+        decimal_schema(5, 2, Nullability::Nullable),
+        decimal_schema(4, 2, Nullability::NonNullable),
+        dtype.as_nullable(),
+    ] {
+        assert!(validated_column(&changed, 4, Some(&stats), &column).is_none());
+    }
+}
+
+#[test]
+fn source_facts_decimal_proof_keeps_wide_signs_and_empty_domain_rules() {
+    use vortex::array::scalar::DecimalValue;
+    let limit = 10_i128.pow(38);
+    let dtype = decimal_schema(38, 6, Nullability::Nullable);
+    let column = ColumnRef::new("value").unwrap();
+    let entries = [
+        (
+            Stat::Min,
+            Precision::Exact(ScalarValue::Decimal(DecimalValue::I128(1 - limit))),
+        ),
+        (
+            Stat::Max,
+            Precision::Exact(ScalarValue::Decimal(DecimalValue::I128(limit - 1))),
+        ),
+    ];
+    let stats = facts(&dtype, &entries);
+    assert!(validated_column(&dtype, 2, Some(&stats), &column).is_some());
+    assert!(validated_column(&dtype, 0, Some(&stats), &column).is_none());
+    assert!(validated_column(&dtype, 0, None, &column).is_some());
+    let empty = [(Stat::NullCount, Precision::Exact(3_u64.into()))];
+    let stats = facts(&dtype, &empty);
+    assert!(validated_column(&dtype, 3, Some(&stats), &column).is_some());
+    assert!(validated_column(&dtype, 4, Some(&stats), &column).is_none());
+    for changed in [
+        decimal_schema(39, 2, Nullability::Nullable),
+        decimal_schema(4, -1, Nullability::Nullable),
+        decimal_schema(4, 2, Nullability::NonNullable),
+    ] {
+        let stats = facts(&changed, &empty);
+        assert!(validated_column(&changed, 3, Some(&stats), &column).is_none());
     }
 }

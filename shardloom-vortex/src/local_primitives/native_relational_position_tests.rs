@@ -230,3 +230,18 @@ fn retained_prefix_restarts_coordinate_proof_after_dropping_a_larger_batch() {
         })
         .unwrap();
 }
+
+#[test]
+fn retained_stride_rejects_wrapped_or_missing_interiors() {
+    let mut stride = SegmentStride::default();
+    assert!(stride.locate(0).is_none());
+    let width = usize::MAX / 2 + 1;
+    stride.observe(0, 0, width);
+    stride.observe(1, width, width - 1);
+    assert_eq!(stride.locate(usize::MAX - 1), Some((1, width - 2)));
+    stride.observe(2, 0, 1);
+    assert!(stride.locate(0).is_none());
+    stride.observe(0, 0, 3);
+    stride.observe(1, 6, 3);
+    assert!(stride.locate(6).is_none());
+}

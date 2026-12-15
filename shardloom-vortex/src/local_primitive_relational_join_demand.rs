@@ -10,7 +10,6 @@ use crate::local_primitives::{
     prepared_relational::provider,
 };
 use std::collections::BTreeSet;
-use vortex::array::dtype::PType;
 
 impl Binder<'_> {
     /// A streamed build must be validated in full. Only a single held
@@ -205,8 +204,8 @@ impl Binder<'_> {
         match dtype {
             DType::Bool(_) => true,
             DType::Primitive(ptype, _) if ptype.is_signed_int() || ptype.is_unsigned_int() => true,
-            DType::Primitive(PType::F32 | PType::F64, _) => {
-                provider::finite_payload(file, name, &dtype)
+            DType::Primitive(..) | DType::Decimal(..) => {
+                provider::validated_payload(file, name, &dtype)
             }
             DType::Extension(_) => crate::native_temporal::accepts_all_storage_values(&dtype),
             // A logical UTF-8 declaration does not prove its byte contents.

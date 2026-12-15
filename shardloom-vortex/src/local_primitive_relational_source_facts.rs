@@ -6,7 +6,7 @@ use vortex::{
     array::{
         dtype::{DType, PType},
         expr::stats::{Precision, Stat},
-        scalar::Scalar,
+        scalar::{Scalar, ScalarValue},
         stats::StatsSet,
     },
     file::{FileStatistics, VortexFile},
@@ -16,19 +16,15 @@ pub(super) fn admit(predicate: PredicateExpr, file: &VortexFile) -> Option<Predi
     normalize(predicate, file.dtype(), file.row_count(), file.file_stats())
 }
 
-/// Only a direct field of the held generation can discharge a strict float
-/// validation obligation. No inferred bounds, samples or additional reads.
-pub(in super::super) fn finite_payload(file: &VortexFile, name: &str, dtype: &DType) -> bool {
-    let Some(fields) = file.dtype().as_struct_fields_opt() else {
-        return false;
-    };
-    if fields.field(name).as_ref() != Some(dtype) {
-        return false;
-    }
+/// A field can discharge validation only on the same held generation,
+/// under its bound name and complete logical type. This is not a grant
+/// to push a predicate or evaluate any measure from a footer.
+pub(in super::super) fn validated_payload(file: &VortexFile, name: &str, dtype: &DType) -> bool {
     let Ok(column) = ColumnRef::new(name) else {
         return false;
     };
-    finite_column(file.dtype(), file.row_count(), file.file_stats(), &column).is_some()
+    validated_column(file.dtype(), file.row_count(), file.file_stats(), &column).as_ref()
+        == Some(dtype)
 }
 
 /// A scalar extremum observes every non-null input. Preserve its typed
@@ -123,19 +119,39 @@ fn finite_column(
     statistics: Option<&FileStatistics>,
     column: &ColumnRef,
 ) -> Option<PType> {
+    match validated_column(dtype, rows, statistics, column)? {
+        DType::Primitive(ptype @ (PType::F32 | PType::F64), _) => Some(ptype),
+        _ => None,
+    }
+}
+
+fn validated_column(
+    dtype: &DType,
+    rows: u64,
+    statistics: Option<&FileStatistics>,
+    column: &ColumnRef,
+) -> Option<DType> {
     if dtype.is_nullable() {
         return None;
     }
     let fields = dtype.as_struct_fields_opt()?;
     let index = fields.find(column.as_str())?;
     let field = fields.field(column.as_str())?;
-    let DType::Primitive(ptype @ (PType::F32 | PType::F64), _) = &field else {
-        return None;
-    };
     if statistics.is_some_and(|stats| stats.dtypes().get(index) != Some(&field)) {
         return None;
     }
     let stats = statistics.and_then(|stats| stats.stats_sets().get(index));
+    validated_domain(field, rows, stats)
+}
+
+fn validated_domain(field: DType, rows: u64, stats: Option<&StatsSet>) -> Option<DType> {
+    let decimal = match &field {
+        DType::Primitive(PType::F32 | PType::F64, _) => None,
+        DType::Decimal(decimal, _) if crate::native_payload_schema::admitted_decimal(*decimal) => {
+            Some(*decimal)
+        }
+        _ => return None,
+    };
     let nulls = stats.and_then(|stats| count(stats, Stat::NullCount));
     let nans = stats.and_then(|stats| count(stats, Stat::NaNCount));
     if stats.is_some_and(|stats| {
@@ -158,13 +174,32 @@ fn finite_column(
         }) {
             return None;
         }
-        return Some(*ptype);
+        return Some(field);
     }
-    if nans != Some(0) {
-        return None;
+    if let Some(decimal) = decimal {
+        if nans.is_some_and(|n| n != 0) {
+            return None;
+        }
+        // Vortex compares the exact signed coefficients across storage
+        // widths. Scale is part of the field identity checked above.
+        let bound = |stat| {
+            let Precision::Exact(ScalarValue::Decimal(value)) = stats?.get(stat) else {
+                return None;
+            };
+            value.fits_in_precision(decimal).then_some(value)
+        };
+        let min = bound(Stat::Min)?;
+        let max = bound(Stat::Max)?;
+        if min > max || (rows - nulls.unwrap_or(0) == 1 && min != max) {
+            return None;
+        }
+    } else {
+        if nans != Some(0) {
+            return None;
+        }
+        crate::local_primitives::file_pruning::exact_ordered_bounds(stats, &field)?;
     }
-    crate::local_primitives::file_pruning::exact_ordered_bounds(stats, &field)?;
-    Some(*ptype)
+    Some(field)
 }
 
 fn count(stats: &StatsSet, stat: Stat) -> Option<u64> {

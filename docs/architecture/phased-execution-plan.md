@@ -577,6 +577,16 @@ the negative cases where the engine must retain work.
       check departing observations against their exact positions and
       charge nullable output through final delivery (CG-1, CG-2, CG-5,
       CG-20, CG-21).
+    - [x] Keep [payload validation with the file that supplied it](source-aware-execution-review-2026-12-13.md#validating-hidden-fields-on-their-own-file)
+      through joins and partitioned reads. Prove exact decimal
+      coefficients for each generation and retain unproved text and
+      numeric checks before returning a result (CG-1, CG-2, CG-5,
+      CG-20, CG-21).
+    - [x] Bind checked reader text to the exact source. Protect
+      earlier probe keys from later filters and [reuse exact join coordinates](source-aware-execution-review-2026-12-13.md#reusing-exact-join-coordinates)
+      only while the original directory or segment proof holds. Check
+      both star orders, malformed text, collisions, resize and denial
+      before publication (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

@@ -1333,12 +1333,18 @@ impl Metrics<'_> {
         )
     }
 
+    // A streamed input cannot lend its buffers beyond the callback. The
+    // complete detached build has passed native payload validation.
+    fn detaches_join_build(&self) -> bool {
+        self.input.is_some()
+    }
+
     fn detach_join_build(
         &self,
         array: ArrayRef,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        if self.input.is_none() {
+        if !self.detaches_join_build() {
             return Ok(array);
         }
         let detached = detach_batch(&array, context)?;

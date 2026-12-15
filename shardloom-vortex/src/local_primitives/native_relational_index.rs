@@ -34,13 +34,21 @@ pub(super) struct RowIndex {
     adaptive: adaptive::State,
 }
 
+/// Only a completed directory walk can name an empty slot. A sealed
+/// filter rejection or a first insertion has no directory coordinate.
+enum Probe {
+    Occupied(usize),
+    Vacant(usize),
+    Absent,
+}
+
 /// One exact probe. The mutable borrow keeps the result valid until
 /// the caller has admitted its corresponding source coordinate.
 pub(super) struct Insertion<'a> {
     index: &'a mut RowIndex,
     hash: u64,
     cancellation: &'a CancellationToken,
-    existing: Option<usize>,
+    probe: Probe,
 }
 
 impl Insertion<'_> {
@@ -49,7 +57,7 @@ impl Insertion<'_> {
         row: usize,
         prepare: impl FnOnce(usize) -> Result<()>,
     ) -> Result<(usize, bool)> {
-        if let Some(position) = self.existing {
+        if let Probe::Occupied(position) = self.probe {
             return Ok((position, false));
         }
         self.insert(row, prepare).map(|position| (position, true))
@@ -60,21 +68,11 @@ impl Insertion<'_> {
             index,
             hash,
             cancellation,
-            existing,
+            probe,
         } = self;
-        if existing.is_some() {
+        if let Probe::Occupied(position) = probe {
             index.links.reserve_one()?;
-        } else {
-            index.entries.reserve_one()?;
-            index.reserve_entry(cancellation)?;
-        }
-        // Resolve every fallible operation before publishing a row or link.
-        let vacant = existing
-            .is_none()
-            .then(|| vacant_bucket(&index.buckets.values, hash, cancellation))
-            .transpose()?;
-        cancellation.check()?;
-        if let Some(position) = existing {
+            cancellation.check()?;
             let entry = &mut index.entries.values[position];
             let link = index.links.values.len();
             let tail = entry.duplicate_tail;
@@ -92,6 +90,16 @@ impl Insertion<'_> {
             entry.duplicate_tail = link;
             return Ok(position);
         }
+        index.entries.reserve_one()?;
+        let rebuilt = index.reserve_entry(cancellation)?;
+        // The exclusive insertion borrow covers the original lookup and
+        // this publication. Growing the entry vector preserves the slot.
+        // Rebuilding the buckets changes its mask and can move every key.
+        let bucket = match probe {
+            Probe::Vacant(bucket) if !rebuilt => bucket,
+            _ => vacant_bucket(&index.buckets.values, hash, cancellation)?,
+        };
+        cancellation.check()?;
         let position = index.entries.values.len();
         // A set may need to materialize its first gapped coordinate here.
         // On denial, neither the entry nor the bucket can be observed.
@@ -101,7 +109,6 @@ impl Insertion<'_> {
             first: row,
             duplicate_tail: EMPTY,
         });
-        let bucket = vacant.expect("new entry has a vacant bucket");
         index.buckets.values[bucket] = position;
         if let Some(controls) = &mut index.controls {
             publish_control(&mut controls.values, bucket, hash);
@@ -126,11 +133,23 @@ impl RowIndex {
         &self,
         hash: u64,
         cancellation: &CancellationToken,
-        mut equal: impl FnMut(usize) -> Result<bool>,
+        equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Option<usize>> {
+        match self.probe(hash, cancellation, equal)? {
+            Probe::Occupied(position) => Ok(Some(position)),
+            Probe::Vacant(_) | Probe::Absent => Ok(None),
+        }
+    }
+
+    fn probe(
+        &self,
+        hash: u64,
+        cancellation: &CancellationToken,
+        mut equal: impl FnMut(usize) -> Result<bool>,
+    ) -> Result<Probe> {
         cancellation.check()?;
         if !self.adaptive.might_contain(hash)? {
-            return Ok(None);
+            return Ok(Probe::Absent);
         }
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
@@ -138,7 +157,7 @@ impl RowIndex {
             counts.row_index_large_lookups += u64::from(self.buckets.values.len() >= 128);
         });
         if self.buckets.values.is_empty() {
-            return Ok(None);
+            return Ok(Probe::Absent);
         }
         if let Some(controls) = &self.controls {
             return self.find_with_controls(hash, &controls.values, cancellation, equal);
@@ -157,7 +176,7 @@ impl RowIndex {
             let position = self.buckets.values[bucket];
             if position == EMPTY {
                 cancellation.check()?;
-                return Ok(None);
+                return Ok(Probe::Vacant(bucket));
             }
             let entry = &self.entries.values[position];
             #[cfg(all(test, debug_assertions))]
@@ -174,7 +193,7 @@ impl RowIndex {
             });
             if entry.hash == hash && equal(entry.first)? {
                 cancellation.check()?;
-                return Ok(Some(position));
+                return Ok(Probe::Occupied(position));
             }
             bucket = (bucket + 1) & (self.buckets.values.len() - 1);
             visited += 1;
@@ -187,7 +206,7 @@ impl RowIndex {
         controls: &[u8],
         cancellation: &CancellationToken,
         mut equal: impl FnMut(usize) -> Result<bool>,
-    ) -> Result<Option<usize>> {
+    ) -> Result<Probe> {
         let mask = self.buckets.values.len() - 1;
         let fingerprint = fingerprint(hash);
         let mut bucket = compound_count_partial::bucket(hash, self.buckets.values.len());
@@ -223,7 +242,7 @@ impl RowIndex {
                 });
                 if entry.hash == hash && equal(entry.first)? {
                     cancellation.check()?;
-                    return Ok(Some(position));
+                    return Ok(Probe::Occupied(position));
                 }
                 matches &= matches - 1;
             }
@@ -235,7 +254,7 @@ impl RowIndex {
             });
             if empty < GROUP_BYTES {
                 cancellation.check()?;
-                return Ok(None);
+                return Ok(Probe::Vacant((bucket + empty) & mask));
             }
             bucket = (bucket + GROUP_BYTES) & mask;
             visited += GROUP_BYTES;
@@ -262,12 +281,12 @@ impl RowIndex {
         equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Insertion<'a>> {
         self.ensure_building()?;
-        let existing = self.find(hash, cancellation, equal)?;
+        let probe = self.probe(hash, cancellation, equal)?;
         Ok(Insertion {
             index: self,
             hash,
             cancellation,
-            existing,
+            probe,
         })
     }
 
@@ -283,7 +302,8 @@ impl RowIndex {
             .insert_unique(row, |_| Ok(()))
     }
 
-    fn reserve_entry(&mut self, cancellation: &CancellationToken) -> Result<()> {
+    /// Returns whether this reservation rebuilt the directory.
+    fn reserve_entry(&mut self, cancellation: &CancellationToken) -> Result<bool> {
         cancellation.check()?;
         let needed = self
             .entries
@@ -292,7 +312,7 @@ impl RowIndex {
             .checked_add(1)
             .ok_or_else(failed)?;
         if needed <= self.buckets.values.len() / 2 {
-            return Ok(());
+            return Ok(false);
         }
         let capacity = needed
             .checked_mul(2)
@@ -322,7 +342,7 @@ impl RowIndex {
         cancellation.check()?;
         self.buckets = next;
         self.controls = next_controls;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn rows(&self, entry: usize) -> Result<Rows<'_>> {

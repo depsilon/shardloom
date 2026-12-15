@@ -409,80 +409,137 @@ fn prepared_join_field_fixture(keys: &[i64], values: ArrayRef) -> Fixture {
     )
 }
 
+fn join_validation_file(statistics: bool, values: ArrayRef) -> Fixture {
+    use vortex::array::expr::stats::Stat;
+    let array = StructArray::new(
+        FieldNames::from(["n", "other", "text"]),
+        vec![
+            PrimitiveArray::from_iter([7_i64, 1, 8]).into_array(),
+            PrimitiveArray::from_iter([70_i64, 10, 80]).into_array(),
+            values,
+        ],
+        3,
+        Validity::NonNullable,
+    )
+    .into_array();
+    Fixture::with_strategy_statistics(
+        array,
+        3,
+        vec![],
+        crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
+        if statistics {
+            vec![Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
+        } else {
+            vec![]
+        },
+    )
+}
+
+#[test]
+fn prepared_join_cannot_borrow_a_decimal_proof_from_the_other_file() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let decimal = |last| {
+        DecimalArray::from_option_iter([Some(9999_i128), None, Some(last)], DecimalDType::new(4, 2))
+            .into_array()
+    };
+    let valid = join_validation_file(true, decimal(-9999));
+    for value in [-10000, 10000] {
+        let invalid = join_validation_file(false, decimal(value));
+        for (left, right) in [(&valid, &invalid), (&invalid, &valid)] {
+            let plan = aggregate(join_scans(left.scan(), right.scan(), JoinKind::Inner), true);
+            let operation = prepare(&[], &plan);
+            let baseline = operation.snapshot().reserved_without_source_segment_cache();
+            for _ in 0..2 {
+                let error = operation
+                    .collect_jsonl(&CancellationToken::default())
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains("precision"), "{error}");
+                assert_eq!(operation.snapshot().completed_executions, 0);
+                assert_eq!(
+                    operation.snapshot().reserved_without_source_segment_cache(),
+                    baseline
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn prepared_join_reads_only_keys_outputs_and_unproved_validation_fields() {
-    use vortex::array::expr::stats::Stat;
-    let schema = ParquetFixture::new();
-    let file = |statistics: bool, values: [f64; 3]| {
-        let array = StructArray::new(
-            FieldNames::from(["n", "other", "text"]),
-            vec![
-                PrimitiveArray::from_iter([7_i64, 1, 8]).into_array(),
-                PrimitiveArray::from_iter([70_i64, 10, 80]).into_array(),
-                PrimitiveArray::from_iter(values).into_array(),
-            ],
-            3,
-            Validity::NonNullable,
-        )
-        .into_array();
-        Fixture::with_strategy_statistics(
-            array,
-            3,
-            vec![],
-            crate::local_primitives::native_flat_layout::SequentialNativeFlatLayout::strategy(1),
-            if statistics {
-                vec![Stat::Min, Stat::Max, Stat::NullCount, Stat::NaNCount]
-            } else {
-                vec![]
-            },
-        )
-    };
-    for statistics in [false, true] {
-        let fact = file(statistics, [1., 2., 3.]);
-        let build = file(statistics, [-2., -5., -6.]);
-        let VortexRelationalPlan::Join(mut join) = joined(&schema, &schema, JoinKind::Inner) else {
-            unreachable!()
-        };
-        join.left = fact.scan();
-        join.right = build.scan();
-        let plan = aggregate(VortexRelationalPlan::Join(join), true);
-        let operation = prepare(&[], &plan);
-        let baseline = operation.snapshot().reserved_without_source_segment_cache();
-        for _ in 0..2 {
-            let result = operation
-                .collect_jsonl(&CancellationToken::default())
-                .unwrap();
-            assert_eq!(
-                json_rows(&result),
-                [json!({"rows":3, "sum":160.0, "min":10, "max":80})]
-            );
-            let certificate = &result.execution.native_io_certificate;
-            assert!(certificate.is_certified());
-            let mut selections = certificate
-                .file_scans
-                .contracts
-                .iter()
-                .map(|scan| {
-                    let mut columns = scan.projected_columns.clone().unwrap();
-                    columns.sort();
-                    columns
-                })
-                .collect::<Vec<_>>();
-            selections.sort_by_key(Vec::len);
-            let expected = if statistics {
-                vec![vec!["n"], vec!["n", "other"]]
-            } else {
-                vec![vec!["n", "text"], vec!["n", "other", "text"]]
-            };
-            assert_eq!(selections, expected);
-            let work = &certificate.join_work.direct_aggregate;
-            assert_eq!(work.aggregate_rows, 3);
-            assert_eq!(work.validated_cells, if statistics { 3 } else { 9 });
-            drop(result);
-            assert_eq!(
-                operation.snapshot().reserved_without_source_segment_cache(),
-                baseline
-            );
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let decimal =
+        |values| DecimalArray::from_option_iter(values, DecimalDType::new(4, 2)).into_array();
+    for (left, right) in [
+        (
+            PrimitiveArray::from_iter([1.0_f64, 2., 3.]).into_array(),
+            PrimitiveArray::from_iter([-2.0_f64, -5., -6.]).into_array(),
+        ),
+        (
+            decimal([Some(9999_i128), None, Some(-9999_i128)]),
+            decimal([Some(-9999_i128), Some(2), Some(9999)]),
+        ),
+    ] {
+        for (left_stats, right_stats) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let fact = join_validation_file(left_stats, left.clone());
+            let build = join_validation_file(right_stats, right.clone());
+            let plan = aggregate(join_scans(fact.scan(), build.scan(), JoinKind::Inner), true);
+            let operation = prepare(&[], &plan);
+            let baseline = operation.snapshot().reserved_without_source_segment_cache();
+            for _ in 0..2 {
+                let result = operation
+                    .collect_jsonl(&CancellationToken::default())
+                    .unwrap();
+                assert_eq!(
+                    json_rows(&result),
+                    [json!({"rows":3, "sum":160.0, "min":10, "max":80})]
+                );
+                let certificate = &result.execution.native_io_certificate;
+                assert!(certificate.is_certified());
+                let mut selections = certificate
+                    .file_scans
+                    .contracts
+                    .iter()
+                    .map(|scan| {
+                        let mut columns = scan.projected_columns.clone().unwrap();
+                        columns.sort();
+                        columns
+                    })
+                    .collect::<Vec<_>>();
+                selections.sort();
+                let mut expected = vec![
+                    if left_stats {
+                        vec!["n", "other"]
+                    } else {
+                        vec!["n", "other", "text"]
+                    },
+                    if right_stats {
+                        vec!["n"]
+                    } else {
+                        vec!["n", "text"]
+                    },
+                ];
+                expected.sort();
+                assert_eq!(
+                    selections,
+                    expected,
+                    "left={left_stats}, right={right_stats}, dtype={}",
+                    left.dtype()
+                );
+                let work = &certificate.join_work.direct_aggregate;
+                assert_eq!(work.aggregate_rows, 3);
+                assert_eq!(
+                    work.validated_cells,
+                    3 * (1 + u64::from(!left_stats) + u64::from(!right_stats))
+                );
+                drop(result);
+                assert_eq!(
+                    operation.snapshot().reserved_without_source_segment_cache(),
+                    baseline
+                );
+            }
         }
     }
 }

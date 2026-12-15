@@ -87,8 +87,8 @@ def _check_work(test, get, probe, build, shape, frame, hits):
         fact.add("label")
         if shape in ("rich", "prepared"):
             fact.add("some_list")
-        if shape == "prepared":
-            fact.add("fee")
+        # Exact decimal bounds discharge the prepared fee. Neither text nor
+        # the nested payload inherits that proof.
     dimension = {"k"}
     requested = [fact]
     if build == "vortex":
@@ -105,21 +105,32 @@ def _check_work(test, get, probe, build, shape, frame, hits):
         test.assertEqual(work["validated_cells"], hits * (len(fact) + len(dimension) - 2))
 
 
-def _star_result(test, ctx, path, order, mode, amounts, keys):
+def _star_frame(ctx, path, order, mode):
     import shardloom as sl
 
     frame = ctx.read(path("f"))
+    if mode == "projected":
+        frame = frame.select("a", "b", "amount")
     if mode == "simple":
         frame = frame.filter(sl.col("gate") < 5)
     if mode == "computed":
         frame = frame.filter((sl.col("gate") % 3) == 1)
     first, second = order
-    frame = (frame.join(ctx.read(path(first)), condition=f"f.{first}=d.id", how="inner")
-             .select(f"f.{second} AS next_id", "f.amount AS amount", f"d.prefix AS g{first}")
+    text = mode == "fact_text"
+    carry = ["f.hidden_text AS category"] if text else []
+    keep = ["f.category AS category"] if text else []
+    groups_by = ["ga", "gb", "category"] if text else ["ga", "gb"]
+    return (frame.join(ctx.read(path(first)), condition=f"f.{first}=d.id", how="inner")
+             .select(f"f.{second} AS next_id", "f.amount AS amount", f"d.prefix AS g{first}", *carry)
              .join(ctx.read(path(second)), condition="f.next_id=d.id", how="inner")
-             .select("f.amount AS amount", f"f.g{first} AS g{first}", f"d.prefix AS g{second}")
-             .group_by("ga", "gb").agg("COUNT(*) AS hits", "SUM(amount) AS total")
-             .sort("ga", "gb", nulls="last"))
+             .select("f.amount AS amount", f"f.g{first} AS g{first}", f"d.prefix AS g{second}", *keep)
+             .group_by(*groups_by).agg("COUNT(*) AS hits", "SUM(amount) AS total")
+             .sort(*groups_by, nulls="last")), groups_by
+
+
+def _star_result(test, ctx, path, order, mode, amounts, keys):
+    frame, groups_by = _star_frame(ctx, path, order, mode)
+    text = mode == "fact_text"
     groups = {}
     for i, amount in enumerate(amounts):
         a, b = i % 61, i % 43
@@ -127,9 +138,12 @@ def _star_result(test, ctx, path, order, mode, amounts, keys):
             continue
         if (mode == "simple" and i % 7 >= 5) or (mode == "computed" and i % 7 % 3 != 1):
             continue
-        groups.setdefault((f"a{a % 2}", f"b{b % 2}"), []).append(amount)
-    expected = [dict(ga=a, gb=b, hits=len(group), total=float(sum(group)))
-                for (a, b), group in sorted(groups.items())]
+        key = (f"a{a % 2}", f"b{b % 2}")
+        if text:
+            key += (f"word{i % 13}",)
+        groups.setdefault(key, []).append(amount)
+    expected = [dict(zip(groups_by, key), hits=len(group), total=float(sum(group)))
+                for key, group in sorted(groups.items())]
     result = frame.collect(check=True)
     test.assertFalse(result.fallback_attempted)
     test.assertEqual(result.to_arrow().to_pylist(), expected)
@@ -139,19 +153,55 @@ def _star_result(test, ctx, path, order, mode, amounts, keys):
     test.assertGreater(work["source_batches_direct"], 0)
     test.assertEqual(work["source_batches_declined"], 0)
     test.assertEqual(work["aggregate_rows"], sum(map(len, groups.values())))
-    # Do not pull probe filters through a computed predicate without proof
-    # that skipped rows cannot raise. The later aggregation remains eligible.
-    test.assertEqual(work["probe_filters_pushed"], 0 if mode == "computed" else 2)
-    if path("f").suffix == ".vortex":
+    # A computed predicate can fail before the first join. An unproved
+    # fact payload can fail at that join, before the second filter. With
+    # an explicit projection only checked build text crosses the barrier.
+    held = path("f").suffix == ".vortex"
+    hidden = held and mode != "projected"
+    expected_filters = 0 if mode == "computed" else (1 if hidden else 2)
+    test.assertEqual(work["probe_filters_pushed"], expected_filters)
+    if text and not held:
+        # Both dimension domains fit exact ordinal filters. Each survivor
+        # should appear just once at each join, even through both aliases.
+        test.assertEqual(work["match_rows"], 2 * work["aggregate_rows"])
+    if held:
         contracts = json.loads(get("local_primitive_native_io_file_scans_json"))["contracts"]
-        fact = {"a", "b", "amount", "hidden_text"}
+        fact = {"a", "b", "amount"}
+        if hidden:
+            fact.add("hidden_text")
         if mode == "computed":
             fact.add("gate")
         test.assertCountEqual([set(c["output_columns"]) for c in contracts], [
             fact, {"id", "prefix", "hiddena"}, {"id", "prefix", "hiddenb"},
         ])
     else:
-        test.assertEqual(int(get("native_source_demand_projected_columns")), 7 + (mode != "plain"))
+        test.assertEqual(int(get("native_source_demand_projected_columns")), 7 + (mode in ("simple", "computed", "fact_text")))
+
+
+def _star_invalid_selected_text(test, ctx, path):
+    from shardloom.errors import ShardLoomCommandError
+
+    # Corrupt only the final surviving category in a fresh input. Metadata
+    # must remain readable, and neither key filter may hide the bad value.
+    marker = b"last-selected-star-category"
+    target = path("bad_fact")
+    table = test.pa.table({
+        "a": [2] * 1025, "b": [3] * 1025, "amount": [7] * 1025,
+        "hidden_text": ["ok"] * 1024 + [marker.decode()],
+    })
+    if target.suffix == ".parquet":
+        import pyarrow.parquet as pq
+        pq.write_table(table, target, row_group_size=1024, compression="NONE",
+                       use_dictionary=False, write_statistics=False)
+    else:
+        _write(test, target, table)
+    data = target.read_bytes()
+    test.assertEqual(data.count(marker), 1)
+    target.write_bytes(data.replace(marker, b"\xff" + marker[1:]))
+    frame, _ = _star_frame(ctx, lambda name: target if name == "f" else path(name), "ab", "fact_text")
+    with test.assertRaisesRegex(ShardLoomCommandError, "(?i)utf.?8") as failure:
+        frame.collect(check=True)
+    test.assertFalse(failure.exception.envelope.fallback.attempted)
 
 
 def check_star(test):
@@ -180,9 +230,12 @@ def check_star(test):
                     "aux": [22] * len(ids), f"hidden{name}": ["ok"] * len(ids),
                 }))
             for order in ("ab", "ba"):
-                for mode in ("plain", "simple", "computed"):
+                for mode in ("plain", "simple", "computed", "projected", "fact_text"):
                     with test.subTest(encoding=encoding, order=order, predicate=mode):
                         _star_result(test, ctx, path, order, mode, amounts, keys)
+            if encoding != "vortex":
+                with test.subTest(encoding=encoding, invalid="selected_text"):
+                    _star_invalid_selected_text(test, ctx, path)
 
 
 def _grouped_frame(probe, build):
@@ -200,8 +253,6 @@ def check_wrapped_probe(test):
             left, right = Path(root) / "f.vortex", Path(root) / f"d.{build}"
             expected = _population(test, left, right, shape)
             required = {"k", "bucket", "amount", "label", "some_list"}
-            if shape == "prepared":
-                required.add("fee")
             fact, dimension = ctx.read(left), ctx.read(right)
             renamed = fact.rename({"pad0": "renamed"})
             # All stages preserve the fixture's rows. The scanner still needs
