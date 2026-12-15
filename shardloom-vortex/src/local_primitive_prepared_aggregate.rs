@@ -686,7 +686,9 @@ impl AggregateBinding {
         } else {
             None
         };
-        let lowering = AggregateLowering::new(request, source.dtype(), policy.resource_envelope())?;
+        let scope = context.map_or_else(|| session.memory().into(), Into::into);
+        let lowering =
+            AggregateLowering::bind(request, source.dtype(), policy.resource_envelope(), scope)?;
         if retaining {
             // Validate aliases/functions before returning a reusable handle.
             // An immediate execution checks them when opening its actual state.

@@ -346,6 +346,8 @@ fn prepared_scalar_reexecutes_complete_values_and_retains_only_source_and_loweri
     let fixture = Fixture::new();
     for parallelism in [1, 2] {
         let session = ResidentVortexSession::new(16 << 20, parallelism).unwrap();
+        #[cfg(debug_assertions)]
+        let binding = crate::local_primitives::native_relational_observation::Session::start();
         let prepared = prepare_aggregate_in_session(
             &fixture.request(scalar()),
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(parallelism, 4).unwrap(),
@@ -353,6 +355,8 @@ fn prepared_scalar_reexecutes_complete_values_and_retains_only_source_and_loweri
         )
         .unwrap();
         assert_eq!(prepared.snapshot().completed_executions, 0);
+        #[cfg(debug_assertions)]
+        assert_eq!(binding.finish().file_expression_bindings, 1);
         let mut retained_first_report = None;
         for execution in 1..=4 {
             #[cfg(debug_assertions)]
@@ -363,7 +367,11 @@ fn prepared_scalar_reexecutes_complete_values_and_retains_only_source_and_loweri
                 prepared.execute().unwrap()
             };
             #[cfg(debug_assertions)]
-            assert_eq!(observed.finish().file_view_checkouts, 1, "call {execution}");
+            {
+                let work = observed.finish();
+                assert_eq!(work.file_view_checkouts, 1, "call {execution}");
+                assert_eq!(work.file_expression_bindings, 0, "call {execution}");
+            }
             certified(&result, execution);
             // Checked file: value=1..=5 and metric=10,20,30,40,50.
             assert_eq!(

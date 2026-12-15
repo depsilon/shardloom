@@ -125,9 +125,7 @@ fn native_file_scan_evidence_direct_projection_owns_report_and_refunds_failures(
     let source = session.prepare_file(&fixture.0).unwrap();
     assert!(
         source
-            .prepare_projection(&["value"], 5, 1 << 20)
-            .unwrap()
-            .with_filter(Some(vortex::expr::lit(1_i64)))
+            .prepare_filtered_projection(&["value"], Some(vortex::expr::lit(1_i64)), 5, 1 << 20)
             .is_err()
     );
     let projection = source.prepare_projection(&["value"], 2, 1 << 20).unwrap();

@@ -3,7 +3,7 @@
 //! delivery window and result consumer differ.
 
 use super::{
-    LocalVortexScanPlan, Result, ShardLoomError, SortRowCandidate, bind_vortex_scan_expr,
+    Result, ShardLoomError, SortRowCandidate,
     completed_result::CompletedRows,
     logical_field_from_native_array,
     partition_file::Source,
@@ -130,8 +130,7 @@ impl Batch {
 struct FileScan {
     #[cfg(unix)]
     file: SelectedFile,
-    plan: Arc<LocalVortexScanPlan>,
-    projection: Option<vortex::expr::BoundExpression>,
+    expressions: Arc<scan_plan::BoundScanExpressions>,
 }
 
 struct Reader<'a, 'session> {
@@ -174,26 +173,24 @@ impl<'a, 'session> Reader<'a, 'session> {
             .saturating_add(4096);
         self.memory
             .resize(self.memory.bytes().saturating_add(bytes))?;
-        let (plan, projection) = if let Some((&first, scan)) = self.files.first_key_value()
+        let expressions = if let Some((&first, scan)) = self.files.first_key_value()
             && self.sources[first].file.dtype() == file.dtype()
         {
-            (Arc::clone(&scan.plan), scan.projection.clone())
+            Arc::clone(&scan.expressions)
         } else {
             let plan = scan_plan::bound_projection(file.dtype(), self.columns.to_vec());
-            let projection = plan
-                .projection
-                .as_ref()
-                .map(|expr| bind_vortex_scan_expr(file, expr))
-                .transpose()?;
-            (Arc::new(plan), projection)
+            Arc::new(scan_plan::BoundScanExpressions::bind(
+                file.dtype(),
+                &plan,
+                self.context.into(),
+            )?)
         };
         self.files.insert(
             partition,
             FileScan {
                 #[cfg(unix)]
                 file: SelectedFile::new(source.path, file, self.context)?,
-                plan,
-                projection,
+                expressions,
             },
         );
         Ok(())
@@ -274,25 +271,28 @@ impl<'a, 'session> Reader<'a, 'session> {
         #[cfg(not(unix))]
         let file = source.file.as_ref();
         #[cfg(unix)]
-        let observation = super::native_file_scan_evidence::Observation::file_plan(
-            file,
-            &reader.plan,
-            shardloom_core::native_file_scan::NativeFileScanRoute::SortPayload,
-            self.context,
-        )?;
+        let observation = {
+            let mut observation = super::native_file_scan_evidence::Observation::file_bound(
+                file,
+                reader.expressions.projection.as_ref(),
+                reader.expressions.filter.as_ref(),
+                shardloom_core::native_file_scan::NativeFileScanRoute::SortPayload,
+                self.context,
+            )?;
+            observation.output_columns(self.columns)?;
+            observation
+        };
         let unique = ordinals.len();
         let indices =
             StrictSortedBuffer::try_new(Buffer::from_iter(ordinals)).map_err(vortex_error)?;
-        let mut scan = file
+        let scan = file
             .scan()
             .map_err(vortex_error)?
             .with_ordered(true)
             .with_row_indices(indices)
             .with_split_by(SplitBy::RowCount(WINDOW))
             .with_concurrency(concurrency);
-        if let Some(projection) = &reader.projection {
-            scan = scan.with_projection(projection.clone());
-        }
+        let scan = reader.expressions.apply(scan);
         let mut cursor = 0;
         let mut rows = 0;
         let mut iter = scan.into_array_iter(runtime).map_err(vortex_error)?;

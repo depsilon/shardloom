@@ -326,13 +326,12 @@ pub(crate) fn check_native_predicate(
         "file-stat proof must not request payload"
     );
     let result = source
-        .prepare_projection(
+        .prepare_filtered_projection(
             columns,
+            Some(expression.clone()),
             u64::try_from(expected_source.len().max(1)).unwrap(),
             1 << 20,
         )
-        .unwrap()
-        .with_filter(Some(expression.clone()))
         .unwrap()
         .execute()
         .unwrap();
@@ -386,6 +385,61 @@ pub(crate) fn check_native_predicate(
         );
     }
     (can_prune, requests)
+}
+
+#[test]
+fn resident_projection_excludes_before_a_reader_in_direct_and_borrowed_calls() {
+    let fixture = Fixture::new("constant", true);
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let unrelated = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    for stats in [false, true] {
+        let source = session.prepare_file(fixture.path(stats)).unwrap();
+        let before = session.memory().snapshot().reserved_bytes;
+        let projection = source
+            .prepare_filtered_projection(
+                &["renamed_text"],
+                Some(Predicate::EqualIntegerMaximum.expression()),
+                7,
+                4096,
+            )
+            .unwrap();
+        assert!(session.memory().snapshot().reserved_bytes > before);
+        let cancellation = CancellationToken::default();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let result = projection.execute().unwrap();
+        assert_eq!(result.row_count(), 0);
+        let contract = &result.file_scan_evidence().contracts[0];
+        assert_eq!(contract.whole_file_exclusions, u64::from(stats));
+        assert_eq!(contract.provider_scan_invocations, Some(u64::from(!stats)));
+        drop(result);
+        let counts = session
+            .with_native_execution_context(&cancellation, |context| {
+                projection.consume_in_context(context, &mut |batch| {
+                    assert!(batch.is_empty());
+                    Ok(())
+                })
+            })
+            .unwrap();
+        assert_eq!(counts, (0, 0, stats));
+        assert!(
+            unrelated
+                .with_native_execution_context(&cancellation, |context| {
+                    projection.consume_in_context(context, &mut |_| panic!("foreign operation"))
+                })
+                .is_err()
+        );
+        #[cfg(debug_assertions)]
+        {
+            let work = observed.finish();
+            assert_eq!(work.file_expression_bindings, 0);
+            assert_eq!(work.file_view_checkouts, 2 * u64::from(!stats));
+        }
+        drop((projection, source));
+    }
+    let memory = session.memory().clone();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

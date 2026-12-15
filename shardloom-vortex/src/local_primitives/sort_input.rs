@@ -148,6 +148,13 @@ pub(super) struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    pub(super) fn expressions(
+        &self,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<scan_plan::BoundScanExpressions> {
+        scan_plan::BoundScanExpressions::bind(self.dtype, &self.first, context.into())
+    }
+
     /// Equal physical schemas borrow the binding. A different dictionary of
     /// fields or literal type requires its own rewrite and compatibility check.
     pub(super) fn bind(&self, dtype: &DType) -> Result<Cow<'_, LocalVortexScanPlan>> {

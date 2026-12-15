@@ -1,6 +1,6 @@
 //! Conservative file-level metadata pruning from held Vortex footer statistics.
 //!
-//! Supplements upstream [`VortexFile::can_prune`] only with exact, type-safe
+//! Supplements [`VortexFile::can_prune_bound`] only with exact, type-safe
 //! bounds already persisted in the file footer:
 //! - finite `F32`/`F64` comparisons when `Stat::NaNCount == Some(0)`
 //! - `Bool`, `Utf8`, and integer `InList`, constant `NotEq`, `IsNull`, `IsNotNull`
@@ -19,7 +19,7 @@ use std::cmp::Ordering;
 use vortex::array::{
     dtype::{DType, PType, StructFields},
     expr::{
-        Expression,
+        BoundExpression,
         stats::{Precision, Stat},
     },
     scalar::Scalar,
@@ -29,10 +29,10 @@ use vortex::file::{FileStatistics, VortexFile};
 
 pub(in crate::local_primitives) fn can_prune_file_with_predicate(
     file: &VortexFile,
-    filter: &Expression,
+    filter: &BoundExpression,
     predicate: Option<&PredicateExpr>,
 ) -> Result<bool> {
-    if file.can_prune(filter).map_err(vortex_error)? {
+    if file.can_prune_bound(filter).map_err(vortex_error)? {
         return Ok(true);
     }
     let Some(predicate) = predicate else {
@@ -53,50 +53,60 @@ pub(in crate::local_primitives) fn can_prune_file_with_predicate(
     ))
 }
 
-/// Returns `false` when an optional runtime min/max range hint over an integer
-/// column already spans at least half of the file's recorded `[min, max]` domain
-/// (and is not falsified), avoiding per-row scan filter overhead when the file
-/// metadata cannot reject most segments.
-pub(in crate::local_primitives) fn runtime_predicate_is_selective_on_file(
+/// Only an exact footer proof can exclude a file. Overlap is a cost hint
+/// for choosing a scan predicate and cannot establish which rows match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuntimePredicateUse {
+    Exclude,
+    Filter,
+    Decline,
+}
+
+pub(super) fn runtime_predicate_use(
     file: &VortexFile,
     predicate: &PredicateExpr,
-) -> bool {
+) -> RuntimePredicateUse {
     let Some(file_stats) = file.file_stats() else {
-        return true;
+        return RuntimePredicateUse::Filter;
     };
     let DType::Struct(fields, vortex::array::dtype::Nullability::NonNullable) = file.dtype() else {
-        return true;
+        return RuntimePredicateUse::Filter;
     };
     if predicate_falsified_by_file_stats(predicate, fields, file.row_count(), file_stats) {
-        return true;
+        return RuntimePredicateUse::Exclude;
     }
     let Some((column, pred_lo, pred_hi)) = single_integer_range_bounds(predicate) else {
-        return true;
+        return RuntimePredicateUse::Filter;
     };
     let Some((field_dtype, stats)) = lookup_column_stats(column, fields, file_stats) else {
-        return true;
+        return RuntimePredicateUse::Filter;
     };
     let nulls = exact_null_count(stats, &field_dtype, file.row_count());
     let Some((min_val, max_val)) = exact_minmax(stats, &field_dtype, file.row_count(), nulls)
     else {
-        return true;
+        return RuntimePredicateUse::Filter;
     };
     let (Some(file_lo), Some(file_hi)) =
         (stat_value_as_i128(&min_val), stat_value_as_i128(&max_val))
     else {
-        return true;
+        return RuntimePredicateUse::Filter;
     };
     let file_span = file_hi.saturating_sub(file_lo).saturating_add(1);
     if file_span <= 0 {
-        return true;
+        return RuntimePredicateUse::Filter;
     }
     let overlap_lo = pred_lo.map_or(file_lo, |v| v.max(file_lo));
     let overlap_hi = pred_hi.map_or(file_hi, |v| v.min(file_hi));
     if overlap_lo > overlap_hi {
-        return true;
+        return RuntimePredicateUse::Filter;
     }
     let overlap_span = overlap_hi.saturating_sub(overlap_lo).saturating_add(1);
-    overlap_span.saturating_mul(2) < file_span
+    // Avoid a per-row range hint that covers at least half the domain.
+    if overlap_span.saturating_mul(2) < file_span {
+        RuntimePredicateUse::Filter
+    } else {
+        RuntimePredicateUse::Decline
+    }
 }
 
 fn stat_value_as_i128(value: &StatValue) -> Option<i128> {

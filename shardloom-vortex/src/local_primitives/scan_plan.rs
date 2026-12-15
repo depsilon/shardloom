@@ -27,28 +27,141 @@ pub(super) struct LocalVortexScanPlan {
     pub(super) embedded_derived_column_rewrites: Vec<String>,
 }
 
-/// The immutable expressions submitted to Vortex. Consumers can inspect
-/// these same bindings without rebuilding or re-optimizing a logical plan.
-#[cfg(unix)]
-pub(super) struct BoundScanExpressions {
-    pub(super) projection: Option<vortex::expr::BoundExpression>,
-    pub(super) filter: Option<vortex::expr::BoundExpression>,
+/// Bind once for a resolved physical schema. Pruning still needs each
+/// file's footer. A binding contains no file, ranges, statistics or results.
+fn bind_original(
+    dtype: &DType,
+    expression: &Expression,
+) -> vortex::error::VortexResult<vortex::expr::BoundExpression> {
+    #[cfg(all(test, debug_assertions, unix))]
+    super::native_relational_observation::record(|counts| counts.file_expression_bindings += 1);
+    expression.bind(dtype)
 }
 
-#[cfg(unix)]
+pub(super) fn bind_expression(
+    dtype: &DType,
+    expression: &Expression,
+) -> vortex::error::VortexResult<vortex::expr::BoundExpression> {
+    bind_original(dtype, expression)?.optimize_recursive()
+}
+
+/// The immutable expressions submitted to Vortex. Consumers can inspect
+/// these same bindings without rebuilding or re-optimizing a logical plan.
+pub(crate) struct BoundScanExpressions {
+    pub(crate) projection: Option<vortex::expr::BoundExpression>,
+    pub(crate) filter: Option<vortex::expr::BoundExpression>,
+    // A scan rewrite need not have the same statistics proof as the input.
+    // Keep the original only when optimization actually changed the tree.
+    before_rewrite: Option<Box<vortex::expr::BoundExpression>>,
+    _metadata: shardloom_exec::live_memory::MemoryLease,
+}
+
 impl BoundScanExpressions {
     pub(super) fn bind(
-        file: &vortex::file::VortexFile,
+        dtype: &DType,
         plan: &LocalVortexScanPlan,
+        scope: crate::native_payload_schema::Scope<'_>,
     ) -> Result<Self> {
-        let bind = |expr| super::bind_vortex_scan_expr(file, expr);
+        Self::bind_parts(
+            dtype,
+            plan.projection.as_ref(),
+            plan.filter.as_ref(),
+            scope,
+            super::vortex_error,
+        )
+    }
+
+    pub(crate) fn bind_parts(
+        dtype: &DType,
+        projection: Option<&Expression>,
+        filter: Option<&Expression>,
+        scope: crate::native_payload_schema::Scope<'_>,
+        error: fn(vortex::error::VortexError) -> ShardLoomError,
+    ) -> Result<Self> {
+        // Keep the existing per-node binding allowance until the last
+        // reader releases the expressions. Certificate names and temporary
+        // dependency walks have their own shorter lifetime.
+        fn admit(
+            expression: &Expression,
+            credit: &mut shardloom_exec::live_memory::MemoryLease,
+            scope: crate::native_payload_schema::Scope<'_>,
+        ) -> Result<()> {
+            scope.check_cancelled()?;
+            credit.resize(credit.bytes().checked_add(1024).ok_or_else(|| {
+                ShardLoomError::InvalidOperation("Vortex scan expression size overflow".into())
+            })?)?;
+            for child in expression.children() {
+                admit(child, credit, scope)?;
+            }
+            Ok(())
+        }
+        scope.check_cancelled()?;
+        let mut credit = scope.memory().reserve(0)?;
+        for expression in [projection, filter].into_iter().flatten() {
+            admit(expression, &mut credit, scope)?;
+        }
+        let projection = projection
+            .map(|expr| bind_expression(dtype, expr).map_err(error))
+            .transpose()?;
+        let mut before_rewrite = None;
+        let filter = if let Some(predicate) = filter {
+            let original = bind_original(dtype, predicate).map_err(error)?;
+            if let Some(optimized) = original.try_optimize_recursive().map_err(error)? {
+                admit(predicate, &mut credit, scope)?;
+                before_rewrite = Some(Box::new(original));
+                Some(optimized)
+            } else {
+                Some(original)
+            }
+        } else {
+            None
+        };
         Ok(Self {
-            projection: plan.projection.as_ref().map(bind).transpose()?,
-            filter: plan.filter.as_ref().map(bind).transpose()?,
+            projection,
+            filter,
+            before_rewrite,
+            _metadata: credit,
         })
     }
 
-    pub(super) fn apply(
+    pub(crate) fn footer_filter(&self) -> Option<&vortex::expr::BoundExpression> {
+        self.before_rewrite.as_deref().or(self.filter.as_ref())
+    }
+
+    /// Every physical file makes its own decision, even when fingerprints,
+    /// ordering and datatypes allow the scan declaration to be shared.
+    pub(super) fn exclusion(
+        &self,
+        file: &vortex::file::VortexFile,
+        plan: &LocalVortexScanPlan,
+    ) -> Result<Option<bool>> {
+        self.footer_filter()
+            .map(|filter| {
+                super::file_pruning::can_prune_file_with_predicate(
+                    file,
+                    filter,
+                    plan.pushdown_predicate.as_ref(),
+                )
+            })
+            .transpose()
+    }
+
+    /// Immediate readers use the same binding and exact exclusion as a
+    /// prepared scan. A successful proof must still update the file report.
+    pub(super) fn for_file(
+        file: &vortex::file::VortexFile,
+        plan: &LocalVortexScanPlan,
+        layout: &mut super::VortexLocalPrimitiveEmbeddedLayoutReport,
+        scope: crate::native_payload_schema::Scope<'_>,
+    ) -> Result<Self> {
+        let expressions = Self::bind(file.dtype(), plan, scope)?;
+        if let Some(pruned) = expressions.exclusion(file, plan)? {
+            layout.mark_pruning_consulted(pruned)?;
+        }
+        Ok(expressions)
+    }
+
+    pub(crate) fn apply(
         &self,
         mut scan: vortex::layout::scan::scan_builder::ScanBuilder<vortex::array::ArrayRef>,
     ) -> vortex::layout::scan::scan_builder::ScanBuilder<vortex::array::ArrayRef> {
@@ -596,6 +709,56 @@ mod tests {
                 .map(|name| (name, DType::Primitive(PType::U64, REQUIRED))),
             REQUIRED,
         )
+    }
+
+    #[test]
+    fn scan_rewrite_keeps_the_original_typed_predicate_for_each_footer() {
+        use shardloom_exec::live_memory::LiveMemoryPool;
+        use vortex::array::expr::{cast, get_item, gt, lit, root};
+
+        let dtype = source();
+        let predicate = gt(
+            get_item("a", root()),
+            cast(lit(7_u32), DType::Primitive(PType::U64, REQUIRED)),
+        );
+        let original = predicate.bind(&dtype).unwrap();
+        let expected_scan = original.optimize_recursive().unwrap();
+        assert_ne!(original, expected_scan);
+        let bind = |memory: &LiveMemoryPool| {
+            BoundScanExpressions::bind_parts(
+                &dtype,
+                None,
+                Some(&predicate),
+                memory.into(),
+                super::super::vortex_error,
+            )
+        };
+        let memory = LiveMemoryPool::new(64 << 10).unwrap();
+        let expressions = bind(&memory).unwrap();
+        assert_eq!(expressions.footer_filter(), Some(&original));
+        assert_eq!(expressions.filter.as_ref(), Some(&expected_scan));
+        let retained = memory.snapshot().reserved_bytes;
+        drop(expressions);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        let denied = LiveMemoryPool::new(retained - 1).unwrap();
+        assert!(bind(&denied).is_err());
+        assert_eq!(denied.snapshot().reserved_bytes, 0);
+
+        let literal = lit(true);
+        let unchanged = BoundScanExpressions::bind_parts(
+            &dtype,
+            None,
+            Some(&literal),
+            (&memory).into(),
+            super::super::vortex_error,
+        )
+        .unwrap();
+        assert!(std::ptr::eq(
+            unchanged.footer_filter().unwrap(),
+            unchanged.filter.as_ref().unwrap()
+        ));
+        drop(unchanged);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 
     #[test]

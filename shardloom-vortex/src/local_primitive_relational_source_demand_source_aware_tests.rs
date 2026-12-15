@@ -512,9 +512,19 @@ fn shared_parallel_controller_covers_vortex_file_owned_array_canonical_and_float
                 |_| Ok(filtered_plan.clone()),
             )
             .unwrap();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
             let res_filtered = prepared_filtered
                 .collect_jsonl(&CancellationToken::default())
                 .unwrap();
+            #[cfg(debug_assertions)]
+            {
+                let work = observed.finish();
+                assert_eq!(
+                    (work.file_view_checkouts, work.file_expression_bindings),
+                    (1, 0)
+                );
+            }
             let filtered_rows = json_rows(&res_filtered);
             assert_eq!(filtered_rows.len(), expected_int.len());
             for row in filtered_rows {

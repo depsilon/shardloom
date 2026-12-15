@@ -63,7 +63,7 @@ pub struct ResidentCallTiming {
 /// rather than reacquiring request admission. A callback must join its own compute
 /// jobs before returning. Running OS reads drain before this grant is released.
 pub struct NativeExecutionContext<'a> {
-    owner: &'a RuntimeOwner,
+    owner: &'a Arc<RuntimeOwner>,
     class: CallClass,
     operation: u64,
     cancellation: CancellationToken,
@@ -94,7 +94,7 @@ struct OpenedSources {
 
 impl RuntimeOwner {
     pub(super) fn enter(
-        &self,
+        self: &Arc<Self>,
         class: CallClass,
         cancellation: CancellationToken,
     ) -> Result<NativeExecutionContext<'_>> {
@@ -673,8 +673,29 @@ impl NativeExecutionContext<'_> {
         self.owner.shared_compute_pool(requested_parallelism)
     }
 
+    /// Prepare a source with this operation's session without entering its
+    /// admission gate again. Keep the identity under the operation's credit
+    /// and final generation check even if the scan drops its input first.
+    #[cfg(unix)]
+    pub(crate) fn with_scan_file<T>(
+        &self,
+        path: &std::path::Path,
+        scan: impl FnOnce(&super::PreparedVortexSource) -> Result<T>,
+    ) -> Result<T> {
+        let identity = self.capture_opened_source(path)?;
+        // The opening driver can outlive the last blocking read. Keep the
+        // same reader guard as a segment scan until that driver is gone.
+        let reader = self.file_io_scope()?.retain_reader(self.memory())?;
+        let source = super::ResidentVortexSession(Arc::clone(self.owner)).prepare_admitted_file(
+            identity,
+            self,
+            Some(reader),
+        )?;
+        scan(&source)
+    }
+
     pub(super) fn belongs_to(&self, owner: &RuntimeOwner) -> bool {
-        std::ptr::eq(self.owner, owner)
+        std::ptr::eq(self.owner.as_ref(), owner)
     }
 
     pub(crate) fn merge_worker_delta(&self, delta: WorkerExecutionDelta) -> Result<()> {

@@ -1228,6 +1228,7 @@ fn persisted_numeric_utf8_grouping_uses_typed_native_decode_and_exact_reference(
     // at numeric execution, and propagates failure without retry. This explicit
     // session-local test effect makes no claim that FoR honors HostAllocator;
     // the real malformed-codec test above covers native error propagation.
+    let binding_memory = shardloom_exec::live_memory::LiveMemoryPool::new(1 << 20).unwrap();
     let denied_memory = shardloom_exec::live_memory::LiveMemoryPool::new(1).unwrap();
     let assert_query_denied = |request: &VortexQueryPrimitiveRequest| {
         use vortex::{array::memory::HostMemorySessionExt as _, file::OpenOptionsSessionExt as _};
@@ -1253,7 +1254,8 @@ fn persisted_numeric_utf8_grouping_uses_typed_native_decode_and_exact_reference(
             &file,
             &denied_session,
             &runtime,
-            None,
+            &binding_memory,
+            false,
             None,
         )
         .err()

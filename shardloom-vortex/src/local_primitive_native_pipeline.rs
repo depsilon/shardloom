@@ -108,6 +108,23 @@ pub(super) fn compile(
 }
 
 impl Compiler<'_> {
+    fn bind_file(
+        &self,
+        index: usize,
+        plan: &super::super::LocalVortexScanPlan,
+    ) -> Result<std::sync::Arc<super::super::BoundScanExpressions>> {
+        let source = self
+            .sources
+            .get(index)
+            .ok_or_else(|| failed("native scan input is absent"))?;
+        super::super::BoundScanExpressions::bind(
+            source.dtype(),
+            plan,
+            (self.session.memory(), self.cancellation).into(),
+        )
+        .map(std::sync::Arc::new)
+    }
+
     fn node(&mut self, node: &mut Node) -> Result<()> {
         self.cancellation.check()?;
         let admitted = self.file_kernels;
@@ -158,12 +175,22 @@ impl Compiler<'_> {
             )),
             NodeKind::FileKernel(_) => unreachable!("compiled kernel returned above"),
             NodeKind::Scan {
-                source: super::ScanSource::File(_),
+                source: super::ScanSource::File(index),
                 columns,
+                plan,
+                file_expressions,
                 ..
-            } if columns.is_empty() && node.fields.is_empty() => Err(failed(
-                "column-free Vortex input requires an admitted metadata count",
-            )),
+            } => {
+                if columns.is_empty() && node.fields.is_empty() {
+                    return Err(failed(
+                        "column-free Vortex input requires an admitted metadata count",
+                    ));
+                }
+                if file_expressions.is_none() {
+                    *file_expressions = Some(self.bind_file(*index, plan)?);
+                }
+                Ok(())
+            }
             NodeKind::Scan { .. }
             | NodeKind::Outer
             | NodeKind::RecursiveInput(_)

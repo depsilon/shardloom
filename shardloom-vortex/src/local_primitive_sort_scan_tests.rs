@@ -86,9 +86,10 @@ fn prepared_sort_each_delivery_binds_the_request_path_once() {
                         counts.file_path_bindings,
                         counts.local_file_opens,
                         counts.file_view_checkouts,
+                        counts.file_expression_bindings,
                     )
                 }),
-                [(1, 0, 1); 4]
+                [(1, 0, 1, 1), (1, 0, 1, 2), (1, 0, 1, 2), (1, 0, 1, 2)]
             );
             Ok(())
         })
@@ -112,6 +113,8 @@ fn prepared_sort_keeps_output_batches_bounded_across_provider_layout_splits() {
                         prepare_source_in_session(&request, policy, session, &cancellation)?;
                     let mut seen = 0;
                     let mut batches = 0;
+                    #[cfg(debug_assertions)]
+                    let bindings = crate::local_primitives::native_relational_observation::Session::start();
                     let execution = for_each_sort_batch(
                         &request,
                         policy,
@@ -123,6 +126,8 @@ fn prepared_sort_keeps_output_batches_bounded_across_provider_layout_splits() {
                             Ok(())
                         },
                     )?;
+                    #[cfg(debug_assertions)]
+                    assert_eq!(bindings.finish().file_expression_bindings, 1 + u64::from(rows > 0));
                     assert_eq!(seen, rows);
                     assert_eq!(execution.report.rows_scanned, rows as u64);
                     assert_eq!(execution.report.max_chunk_rows, rows.min(CHUNK_ROWS));

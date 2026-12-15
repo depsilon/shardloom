@@ -2,12 +2,11 @@
 
 use super::{
     LocalVortexRowsScan, Result, VortexLocalPrimitiveEmbeddedLayoutReport as Layout,
-    bind_vortex_scan_expr,
     completed_result::CompletedRows,
-    file_pruning,
     parallel_sort_topk::State,
     partition_file::Source,
     result_batch::Rows,
+    scan_plan::BoundScanExpressions,
     select_sort_rows_with_tie_policy,
     sort_input::{Plan, failed},
     sort_materialized_rows, sort_memory,
@@ -83,10 +82,17 @@ fn scan_files(
         rewrites: Vec::new(),
         splits: "not_scanned",
     };
+    let first = plan.expressions(context)?;
     for (partition, source) in sources.iter().enumerate() {
         context.check_cancelled()?;
         let file = source.file.as_ref();
         let binding = plan.bind(file.dtype())?;
+        let expressions = match &binding {
+            std::borrow::Cow::Borrowed(_) => &first,
+            std::borrow::Cow::Owned(other) => {
+                &BoundScanExpressions::bind(file.dtype(), other, context.into())?
+            }
+        };
         observed.filter |= binding.filter.is_some();
         observed.projection |= binding.projection.is_some();
         for name in &binding.embedded_derived_column_rewrites {
@@ -101,31 +107,21 @@ fn scan_files(
             binding.projection.is_some(),
         );
         #[cfg(unix)]
-        let observation = super::native_file_scan_evidence::Observation::file_plan(
+        let observation = super::native_file_scan_evidence::Observation::file_bound_plan(
             file,
             &binding,
+            expressions,
             shardloom_core::native_file_scan::NativeFileScanRoute::Sort,
             context,
         )?;
-        if let Some(filter) = &binding.filter {
-            let pruned = file_pruning::can_prune_file_with_predicate(
-                file,
-                filter,
-                binding.pushdown_predicate.as_ref(),
-            )?;
+        if let Some(pruned) = expressions.exclusion(file, &binding)? {
             layout.mark_pruning_consulted(pruned)?;
         }
         let pruned = layout.metadata_pruned_entire_input;
         let rows = if pruned {
             0
         } else {
-            let mut scan = file.scan().map_err(vortex_error)?.with_ordered(true);
-            if let Some(filter) = &binding.filter {
-                scan = scan.with_filter(bind_vortex_scan_expr(file, filter)?);
-            }
-            if let Some(projection) = &binding.projection {
-                scan = scan.with_projection(bind_vortex_scan_expr(file, projection)?);
-            }
+            let scan = expressions.apply(file.scan().map_err(vortex_error)?.with_ordered(true));
             let (scan, splits) = configure(scan, plan, context)?;
             observed.splits = match observed.splits {
                 "not_scanned" => splits,

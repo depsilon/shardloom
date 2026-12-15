@@ -777,17 +777,38 @@ fn vortex_multifile_inner_join_prunes_probe_files_via_runtime_filter() {
         ],
     }));
     let prepared = prepare_relational(&plan, policy()).unwrap();
+    #[cfg(debug_assertions)]
+    let observed = crate::local_primitives::native_relational_observation::Session::start();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
+    #[cfg(debug_assertions)]
+    {
+        let work = observed.finish();
+        assert_eq!(
+            (work.file_view_checkouts, work.file_expression_bindings),
+            (2, 1)
+        );
+    }
     assert_eq!(json_rows(&result), vec![json!({"k": 101, "v": 777})]);
     let scans = &result.execution.native_io_certificate.file_scans;
     assert_eq!(scans.contracts.len(), 3);
-    assert!(
-        scans
-            .contracts
-            .iter()
-            .any(|contract| contract.whole_file_exclusions == 1 && contract.delivered_rows == 0)
+    let mut probes = scans.contracts.iter().filter(|scan| scan.source_rows == 3);
+    let mut pair = [probes.next().unwrap(), probes.next().unwrap()];
+    assert!(probes.next().is_none());
+    pair.sort_by_key(|scan| scan.delivered_rows);
+    let [excluded, matching] = pair;
+    assert_eq!(excluded.whole_file_exclusions, 1);
+    assert_eq!(excluded.provider_scan_invocations, Some(0));
+    assert_eq!(excluded.delivered_rows, 0);
+    // No scan filter was submitted for the exact exclusion.
+    assert_eq!(excluded.pushed_predicate_columns, Some(Vec::new()));
+    assert_eq!(matching.whole_file_exclusions, 0);
+    assert_eq!(matching.provider_scan_invocations, Some(1));
+    assert_eq!(matching.delivered_rows, 1);
+    assert_eq!(
+        matching.pushed_predicate_columns,
+        Some(vec!["entity".into()])
     );
 }
 

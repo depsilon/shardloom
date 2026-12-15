@@ -876,9 +876,12 @@ fn empty_completed_result_writes_native_schema_after_source_owner_drops() {
     let memory = session.memory().clone();
     let source = session.prepare_file(&source_path).unwrap();
     let projection = source
-        .prepare_projection(&["destination", "priority"], 37, 4096)
-        .unwrap()
-        .with_filter(Some(vortex::expr::lit(false)))
+        .prepare_filtered_projection(
+            &["destination", "priority"],
+            Some(vortex::expr::lit(false)),
+            37,
+            4096,
+        )
         .unwrap();
     let result = projection.execute().unwrap();
     assert_eq!(result.row_count(), 0);

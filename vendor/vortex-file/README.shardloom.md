@@ -6,6 +6,16 @@ original member hashes, license and dirty upstream revision. The workspace
 lockfile owns production dependency resolution; the archive's crate-local
 lockfile is recorded but omitted.
 
+The local `VortexFile::can_prune_bound` accepts a typed boolean predicate
+whose scope roots all match the file's physical dtype. It calls the same
+statistics proof as `can_prune` with this file's footer and row count.
+A constant can have no root. A missing statistics table cannot exclude a
+file. An invalid scope or non-boolean expression fails before consulting
+statistics. The caller keeps the pre-optimization predicate for this proof
+and uses the optimized expression for the scan. No proof or statistics
+travel between files. Remove this extension when the upstream provider
+can accept an equivalent bound predicate.
+
 The November 3 read-policy extension adds an optional coalescing amplification
 limit to `VortexOpenOptions`. Each added request must justify the extra aligned
 extent bytes with its own useful byte length. Existing distance and maximum

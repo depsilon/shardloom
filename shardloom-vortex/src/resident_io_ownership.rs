@@ -333,6 +333,31 @@ mod tests {
         assert_release_before_wake(|scope, _| scope.admit(1).unwrap());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn immediate_scan_waits_for_the_opening_driver_on_success_and_error() {
+        use crate::resident_session::ResidentVortexSession;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/local_primitive_struct_five.vortex");
+        let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+        let cancel = CancellationToken::default();
+        for fail in [false, true, false] {
+            let result = session.with_native_execution_context(&cancel, |context| {
+                context.with_scan_file(&path, |source| {
+                    let scope = context.io_scope().unwrap();
+                    assert_eq!(scope.completion.state.lock().unwrap().readers, 1);
+                    assert_eq!(source.file().row_count(), 5);
+                    if fail {
+                        return Err(resident_error("after footer"));
+                    }
+                    Ok(())
+                })
+            });
+            assert_eq!(result.is_err(), fail);
+            assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+        }
+    }
+
     #[test]
     fn reader_releases_all_metadata_before_notifying_drain() {
         assert_release_before_wake(|scope, memory| scope.retain_reader(memory).unwrap());

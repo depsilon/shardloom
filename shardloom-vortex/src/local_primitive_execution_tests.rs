@@ -328,6 +328,104 @@ fn assert_count_releases_shared_session_lease(max_parallelism: usize) {
 }
 
 #[test]
+fn session_scan_rechecks_the_file_after_the_last_reader_drops() {
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(SESSION_BYTES, 2).unwrap();
+    let token = CancellationToken::default();
+    let failed = session.with_native_execution_context(&token, |context| {
+        context.with_scan_file(&fixture.path(), |source| {
+            assert_eq!(source.file().row_count(), 5);
+            Ok(())
+        })?;
+        let replacement = fixture.0.join("replacement.vortex");
+        std::fs::copy(fixture.path(), &replacement).unwrap();
+        std::fs::rename(replacement, fixture.path()).unwrap();
+        Ok(())
+    });
+    let error = failed.expect_err("the final generation became stale");
+    assert!(
+        error.to_string().contains("prepare the source again"),
+        "{error}"
+    );
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+    let report = execution::execute_in_session(
+        &fixture.filter_project_request(),
+        policy(SESSION_BYTES, 2),
+        &session,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(report.rows_selected, Some(3));
+    assert_eq!(session.snapshot().completed_executions, 1);
+}
+
+#[test]
+fn session_scan_reports_share_the_prepared_owner_and_only_read_when_needed() {
+    let fixture = Fixture::new();
+    let policy = policy(SESSION_BYTES, 2);
+    let uri = Fixture::uri(&fixture.path());
+    let predicate = |threshold| PredicateExpr::Compare {
+        column: ColumnRef::new("value").unwrap(),
+        op: ComparisonOp::Gt,
+        value: StatValue::UInt64(threshold),
+    };
+    let projection = ProjectionRequest::columns(vec![ColumnRef::new("metric").unwrap()]);
+    let session = ResidentVortexSession::new(SESSION_BYTES, 2).unwrap();
+    let token = CancellationToken::default();
+    let requests = [
+        (
+            VortexQueryPrimitiveRequest::count_where(uri.clone(), predicate(99)),
+            true,
+        ),
+        (
+            VortexQueryPrimitiveRequest::count_where(uri.clone(), predicate(2)),
+            false,
+        ),
+        (
+            VortexQueryPrimitiveRequest::filter(uri.clone(), predicate(2)),
+            false,
+        ),
+        (
+            VortexQueryPrimitiveRequest::project(uri.clone(), projection),
+            false,
+        ),
+        (fixture.filter_project_request(), false),
+    ];
+    for (index, (request, excluded)) in requests.into_iter().enumerate() {
+        let expected =
+            crate::local_primitives::execute_vortex_local_primitive_with_policy(&request, policy)
+                .unwrap();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
+        let report = execution::execute_in_session(&request, policy, &session, &token).unwrap();
+        assert!(!report.has_errors());
+        assert!(!report.fallback_execution_allowed);
+        assert_eq!(report.rows_scanned, 5);
+        assert_eq!(report.rows_selected, expected.rows_selected);
+        assert_eq!(report.rows_projected, expected.rows_projected);
+        assert_eq!(report.projected_columns, expected.projected_columns);
+        assert_eq!(report.result_summary, expected.result_summary);
+        if excluded {
+            assert_eq!(report.rows_selected, Some(0));
+            assert!(!report.upstream_scan_called);
+        }
+        #[cfg(debug_assertions)]
+        {
+            let work = observed.finish();
+            assert_eq!(
+                (work.local_file_opens, work.file_view_checkouts),
+                (0, u64::from(!excluded))
+            );
+        }
+        drop(report);
+        let runtime = session.snapshot();
+        assert_eq!(runtime.prepared_source_opens, index as u64 + 1);
+        assert_eq!(runtime.completed_executions, index as u64 + 1);
+        assert_eq!(runtime.memory.reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn filter_project_report_and_native_collect_cover_single_and_partitioned_results() {
     let fixture = Fixture::new();
     let policy = policy(SESSION_BYTES, 2);

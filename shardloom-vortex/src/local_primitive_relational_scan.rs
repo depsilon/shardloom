@@ -1,5 +1,6 @@
 //! Ordered source delivery preserves native payload until an operator consumes it.
 
+use super::super::BoundScanExpressions;
 use super::super::native_relational_probe_filter::{
     ProbeRuntimeFilter, apply_membership_mask, is_infallible_key_dtype,
 };
@@ -14,6 +15,7 @@ use shardloom_core::{
         NativeIoCapability, NativeIoDecisionOutcome, NativeIoDecisionReason, NativeIoObservedWork,
     },
 };
+use std::sync::Arc;
 use vortex::io::runtime::BlockingRuntime as _;
 
 pub(super) const SCAN_ROWS: usize = 8192;
@@ -295,14 +297,15 @@ impl FileProbe {
         super::super::native_relational_observation::record(|counts| {
             counts.source_probe_assessments += 1;
         });
-        if let Some(runtime) = RuntimePredicate::admit(probes, source.dtype())
-            && super::super::file_pruning::runtime_predicate_is_selective_on_file(
-                source.file(),
-                &runtime.predicate,
-            )
-        {
-            Self::Narrow(Box::new(runtime.apply(plan)))
-        } else if probes
+        if let Some(runtime) = RuntimePredicate::admit(probes, source.dtype()) {
+            use super::super::file_pruning::{RuntimePredicateUse, runtime_predicate_use};
+            match runtime_predicate_use(source.file(), &runtime.predicate) {
+                RuntimePredicateUse::Exclude => return Self::Exclude,
+                RuntimePredicateUse::Filter => return Self::Narrow(Box::new(runtime.apply(plan))),
+                RuntimePredicateUse::Decline => {}
+            }
+        }
+        if probes
             .iter()
             .any(|probe| probe.admitted_membership(source.dtype()).is_some())
         {
@@ -362,16 +365,15 @@ pub(super) fn run(
     match path.source {
         ScanSource::File(index) => with_file(
             &prepared.sources[*index],
-            plan,
-            &path.file_probe,
+            path,
             context,
             metrics,
-            |file, plan, context| {
+            |file, expressions, range, context| {
                 read_file_range(
                     file,
-                    plan,
+                    &expressions,
                     fields,
-                    requested_rows(plan, file.row_count()),
+                    range,
                     context,
                     scan_batches,
                     &mut accept,
@@ -490,102 +492,119 @@ fn run_batch_scan(
     )
 }
 
-fn prune_empty_file(
+/// Bind a changed runtime predicate only for this scan. The prepared
+/// operator keeps the projection and its credit through all joined readers.
+fn file_input<'a>(
     source: &PreparedVortexSource,
-    plan: &LocalVortexScanPlan,
+    path: &'a super::source_path::ScanPath<'_, '_>,
     context: &NativeExecutionContext<'_>,
-    metrics: &Metrics<'_>,
-) -> Result<()> {
-    source.with_admitted_native_execution(context, |_file, context| {
-        let observation = super::super::native_file_scan_evidence::Observation::plan(
-            source,
+) -> Result<(&'a LocalVortexScanPlan, Arc<BoundScanExpressions>)> {
+    let plan = match &path.file_probe {
+        FileProbe::Narrow(updated) => updated.as_ref(),
+        FileProbe::Exclude | FileProbe::Unchanged | FileProbe::Membership => path.plan,
+    };
+    let Some(first) = path.file_expressions else {
+        // A projected file kernel may have changed field order or folded
+        // another predicate. Its input declaration still runs below the
+        // original transforms, so only the declaration's binding is valid.
+        return Ok((
             plan,
-            shardloom_core::native_file_scan::NativeFileScanRoute::RelationalScan,
-            context,
-        )?;
-        add(&metrics.scans_started, 1)?;
-        context.record_capability_decision(
-            NativeIoCapability::RegionExclusion,
-            NativeIoDecisionOutcome::Executed,
-            NativeIoDecisionReason::ExclusionProved,
-            NativeIoObservedWork {
-                regions: Some(1),
-                excluded_regions: Some(1),
-                ..NativeIoObservedWork::default()
-            },
-        )?;
-        add(&metrics.scans_pruned, 1)?;
-        observation.complete(source, context, 0, 0, 1, 1)
-    })
+            Arc::new(BoundScanExpressions::bind(
+                source.dtype(),
+                plan,
+                context.into(),
+            )?),
+        ));
+    };
+    if !matches!(path.file_probe, FileProbe::Narrow(_)) {
+        return Ok((plan, Arc::clone(first)));
+    }
+    let mut narrowed = BoundScanExpressions::bind_parts(
+        source.dtype(),
+        None,
+        plan.filter.as_ref(),
+        context.into(),
+        vortex_error,
+    )?;
+    narrowed.projection.clone_from(&first.projection);
+    Ok((plan, Arc::new(narrowed)))
 }
 
 pub(super) fn with_file(
     source: &PreparedVortexSource,
-    plan: &LocalVortexScanPlan,
-    probe: &FileProbe,
+    path: &super::source_path::ScanPath<'_, '_>,
     context: &NativeExecutionContext<'_>,
     metrics: &Metrics<'_>,
     read: impl FnOnce(
         &vortex::file::VortexFile,
-        &LocalVortexScanPlan,
+        Arc<BoundScanExpressions>,
+        std::ops::Range<u64>,
         &NativeExecutionContext<'_>,
     ) -> Result<u64>,
 ) -> Result<()> {
-    let plan = match probe {
-        FileProbe::Exclude => return prune_empty_file(source, plan, context, metrics),
-        FileProbe::Narrow(updated) => updated.as_ref(),
-        FileProbe::Unchanged | FileProbe::Membership => plan,
+    context.check_cancelled()?;
+    let (plan, expressions) = file_input(source, path, context)?;
+    let file = source.file();
+    let observation = super::super::native_file_scan_evidence::Observation::file_bound_plan(
+        file,
+        plan,
+        &expressions,
+        shardloom_core::native_file_scan::NativeFileScanRoute::RelationalScan,
+        context,
+    )?;
+    add(&metrics.scans_started, 1)?;
+    let decision = if matches!(path.file_probe, FileProbe::Exclude) {
+        Some(true)
+    } else {
+        expressions.exclusion(file, plan)?
     };
-    source.with_admitted_native_execution(context, |file, context| {
-        let observation = super::super::native_file_scan_evidence::Observation::plan(
-            source,
-            plan,
-            shardloom_core::native_file_scan::NativeFileScanRoute::RelationalScan,
-            context,
-        )?;
-        let pruning_checks = u64::from(plan.filter.is_some());
-        add(&metrics.scans_started, 1)?;
-        if let Some(filter) = &plan.filter {
-            let excluded = crate::local_primitives::file_pruning::can_prune_file_with_predicate(
-                file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?;
-            context.record_capability_decision(
-                NativeIoCapability::RegionExclusion,
-                if excluded {
-                    NativeIoDecisionOutcome::Executed
-                } else {
-                    NativeIoDecisionOutcome::Declined
-                },
-                if excluded {
-                    NativeIoDecisionReason::ExclusionProved
-                } else {
-                    NativeIoDecisionReason::ExclusionNotProved
-                },
-                NativeIoObservedWork {
-                    regions: Some(1),
-                    excluded_regions: Some(u64::from(excluded)),
-                    ..NativeIoObservedWork::default()
-                },
-            )?;
+    if let Some(excluded) = decision {
+        context.record_capability_decision(
+            NativeIoCapability::RegionExclusion,
             if excluded {
-                add(&metrics.scans_pruned, 1)?;
-                return observation.complete(source, context, 0, 0, 1, 1);
-            }
+                NativeIoDecisionOutcome::Executed
+            } else {
+                NativeIoDecisionOutcome::Declined
+            },
+            if excluded {
+                NativeIoDecisionReason::ExclusionProved
+            } else {
+                NativeIoDecisionReason::ExclusionNotProved
+            },
+            NativeIoObservedWork {
+                regions: Some(1),
+                excluded_regions: Some(u64::from(excluded)),
+                ..NativeIoObservedWork::default()
+            },
+        )?;
+        if excluded {
+            add(&metrics.scans_pruned, 1)?;
         }
-        if requested_rows(plan, file.row_count()).is_empty() {
-            return observation.complete(source, context, 0, 0, pruning_checks, 0);
-        }
+    }
+    let pruning_checks = u64::from(decision.is_some());
+    let excluded = decision == Some(true);
+    let range = requested_rows(plan, file.row_count());
+    if excluded || range.is_empty() {
+        // Validate the same file and aliases on both sides of the
+        // observation without checking out an unused layout reader.
+        return source.retained_session().with_admitted_sources_execution(
+            std::slice::from_ref(source),
+            context,
+            |context| {
+                observation.complete(source, context, 0, 0, pruning_checks, u64::from(excluded))
+            },
+        );
+    }
+    source.with_admitted_native_execution(context, |file, context| {
         add(&metrics.data_scans, 1)?;
-        let delivered = read(file, plan, context)?;
+        let delivered = read(file, expressions, range, context)?;
         observation.complete(source, context, delivered, 1, pruning_checks, 0)
     })
 }
 
 pub(super) fn read_file_range(
     file: &vortex::file::VortexFile,
-    plan: &LocalVortexScanPlan,
+    expressions: &BoundScanExpressions,
     fields: &[(String, DType)],
     range: std::ops::Range<u64>,
     context: &NativeExecutionContext<'_>,
@@ -596,18 +615,13 @@ pub(super) fn read_file_range(
     // file endpoints instead of expanding a full-file split vector at the
     // output batch size (which may be a single row).
     let _split_metadata = context.memory().reserve(4096 + 2 * 16)?;
-    let mut scan = file
+    let scan = file
         .scan()
         .map_err(vortex_error)?
         .with_ordered(true)
         .with_concurrency(1)
         .with_natural_splits([0, file.row_count()].into());
-    if let Some(filter) = &plan.filter {
-        scan = scan.with_filter(super::super::bind_vortex_scan_expr(file, filter)?);
-    }
-    if let Some(projection) = &plan.projection {
-        scan = scan.with_projection(super::super::bind_vortex_scan_expr(file, projection)?);
-    }
+    let scan = expressions.apply(scan);
     // Upstream stream concurrency is per host worker. Drive one task at a
     // time instead, so retained order/join state cannot overlap with host-
     // sized speculative reads. Bind once and execute bounded row ranges.

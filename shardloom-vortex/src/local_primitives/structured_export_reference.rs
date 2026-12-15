@@ -80,16 +80,9 @@ pub(super) fn execute_vortex_local_structured_binary_row_export_enabled(
 
         let filter_pushdown_applied = plan.filter.is_some();
         let projection_pushdown_applied = plan.projection.is_some();
-        let metadata_pruned = if let Some(filter) = plan.filter.as_ref() {
-            file_pruning::can_prune_file_with_predicate(
-                &file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?
-        } else {
-            false
-        };
-        if metadata_pruned {
+        let expressions =
+            BoundScanExpressions::bind(file.dtype(), &plan, control_memory.pool().into())?;
+        if expressions.exclusion(&file, &plan)?.unwrap_or(false) {
             if output_format == VortexLocalPrimitiveRowExportFormat::Vortex {
                 return execute_vortex_local_structured_vortex_row_export_enabled(
                     request,
@@ -180,14 +173,9 @@ pub(super) fn execute_vortex_local_structured_binary_row_export_enabled(
             }
             return write_result;
         }
-        let mut scan = file.scan().map_err(vortex_error)?;
-        if let Some(filter) = plan.filter {
-            scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-        }
-        if let Some(projection) = plan.projection {
-            scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-        }
-        scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+        let scan = expressions
+            .apply(file.scan().map_err(vortex_error)?)
+            .with_concurrency(policy.scan_concurrency_per_worker());
 
         let mut rows = Vec::<Vec<(String, ScalarValue)>>::new();
         let mut pre_limit_result_row_count = 0usize;

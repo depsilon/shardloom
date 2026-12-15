@@ -371,12 +371,16 @@ fn prepared_count_reexecutes_complete_predicate_with_one_open_and_real_certifica
     for threshold in [2, 99] {
         let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
         let request = fixture.request(threshold);
+        #[cfg(debug_assertions)]
+        let binding = crate::local_primitives::native_relational_observation::Session::start();
         let prepared = prepare_count_where_in_session(
             &request,
             VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 4).unwrap(),
             &session,
         )
         .unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(binding.finish().file_expression_bindings, 2);
         assert_eq!(prepared.source_row_count(), 5);
         assert_eq!(session.snapshot().prepared_source_opens, 1);
         assert_eq!(session.snapshot().completed_executions, 0);
@@ -387,6 +391,7 @@ fn prepared_count_reexecutes_complete_predicate_with_one_open_and_real_certifica
             #[cfg(debug_assertions)]
             {
                 let work = observed.finish();
+                assert_eq!(work.file_expression_bindings, 0);
                 assert_eq!(
                     work.file_view_checkouts,
                     u64::from(threshold != 99),

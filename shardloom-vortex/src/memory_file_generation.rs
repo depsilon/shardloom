@@ -376,8 +376,7 @@ impl MemoryFileGeneration {
         }
         self.0
             .source
-            .prepare_projection(columns, max_rows, max_output_bytes)?
-            .with_filter(filter)
+            .prepare_filtered_projection(columns, filter, max_rows, max_output_bytes)
             .map_err(generation_error)
     }
 

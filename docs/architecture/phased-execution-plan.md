@@ -478,6 +478,15 @@ Keep timing decisions separate from work counts.
       with the existing expression order. Verify late failures, hidden keys,
       reusable position storage, exact offsets and cancellation across the
       native operator and public consumers (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Carry [bound file expressions](source-aware-execution-review-2026-12-13.md#keeping-the-physical-scan-expressions-with-their-owner)
+      across session reads, providers, range workers, spill passes and
+      evidence. Check new runtime predicates, exact exclusions, changed
+      generations, no-statistics controls and final reader release
+      (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Check [each Vortex footer](source-aware-execution-review-2026-12-13.md#checking-each-footer-with-the-bound-scan-predicate)
+      with the bound predicate. Preserve pre-rewrite statistics proofs,
+      caller memory ownership, missing-statistics behavior and provider
+      provenance (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

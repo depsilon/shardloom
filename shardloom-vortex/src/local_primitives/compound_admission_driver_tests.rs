@@ -129,7 +129,11 @@ fn actual_compound_worker_admission_denial_restores_same_runtime_provider_driver
         let resident = ResidentVortexSession::for_external_cpu_pool(32 << 20, parallelism).unwrap();
         let prepared = resident.prepare_file(&fixture.0).unwrap();
         let envelope = policy.resource_envelope();
-        let lowering = AggregateLowering::new(&query, prepared.dtype(), envelope).unwrap();
+        let prepared_bytes = resident.memory().snapshot().reserved_bytes;
+        let lowering =
+            AggregateLowering::bind(&query, prepared.dtype(), envelope, resident.memory().into())
+                .unwrap();
+        assert!(resident.memory().snapshot().reserved_bytes > prepared_bytes);
         let states = lowering
             .worker_states(query.source_order_limit, envelope, false)
             .unwrap();
@@ -142,6 +146,10 @@ fn actual_compound_worker_admission_denial_restores_same_runtime_provider_driver
             .is_some()
         );
         drop(states);
+        // This independent admission probe owns both expression credit and
+        // the bound root dtype, which can retain the file's footer buffer.
+        drop(lowering);
+        assert_eq!(resident.memory().snapshot().reserved_bytes, prepared_bytes);
         assert_eq!(resident.snapshot().provider_background_workers, 0);
         // A successful call follows the failed admission too: no retained
         // driver guard or pressure state may leak into the next execution.
@@ -157,7 +165,8 @@ fn actual_compound_worker_admission_denial_restores_same_runtime_provider_driver
                         file,
                         session,
                         runtime,
-                        Some(resident.memory()),
+                        resident.memory(),
+                        true,
                         None,
                     )
                 })
@@ -254,7 +263,8 @@ fn cached_compound_admission_denial_reports_actual_restored_provider_drivers() {
                             file,
                             session,
                             runtime,
-                            Some(resident.memory()),
+                            resident.memory(),
+                            true,
                             Some(&mut retry),
                         )
                     },

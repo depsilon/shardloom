@@ -37,7 +37,7 @@ pub struct PreparedVortexCountWhere {
     source: PreparedVortexSource,
     session: ResidentVortexSession,
     path: std::path::PathBuf,
-    plan: LocalVortexScanPlan,
+    binding: prepared_scan::Binding,
     policy: VortexLocalPrimitiveExecutionPolicy,
     physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
 }
@@ -301,13 +301,15 @@ fn prepare_count_where(
     cancellation.check()?;
     let mut plan = LocalVortexScanPlan::passthrough();
     attach_predicate_to_scan_plan(&mut plan, predicate, source.dtype(), request.kind)?;
+    let binding =
+        prepared_scan::Binding::new(source.file(), plan, (session.memory(), cancellation).into())?;
     let (policy, physical_policy) = policy.with_physical_policy_for_request(request);
     Ok(PreparedVortexCountWhere {
         request: request.clone(),
         source,
         session: session.clone(),
         path,
-        plan,
+        binding,
         policy,
         physical_policy,
     })
@@ -458,7 +460,7 @@ impl PreparedVortexCountWhere {
             self.request.kind,
             self.policy,
             context,
-            |_| Ok(self.plan.clone()),
+            || Ok(&self.binding),
         )?;
         cancellation.check()?;
         let report = count_where_report(&self.path, &self.request, &scan, predicate)?

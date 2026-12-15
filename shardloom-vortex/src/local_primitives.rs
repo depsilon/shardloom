@@ -334,6 +334,8 @@ use embedded_derived::{
 #[path = "local_primitives/scan_plan.rs"]
 mod scan_plan;
 #[cfg(feature = "vortex-local-primitives")]
+pub(crate) use scan_plan::BoundScanExpressions;
+#[cfg(feature = "vortex-local-primitives")]
 use scan_plan::{
     LocalVortexScanPlan, append_predicate_columns, attach_predicate_to_scan_plan,
     local_field_names, projected_column_names, projection_request_from_declared_columns,
@@ -965,11 +967,7 @@ fn bind_vortex_scan_expr(
     file: &vortex::file::VortexFile,
     expr: &vortex::expr::Expression,
 ) -> Result<vortex::expr::BoundExpression> {
-    #[cfg(all(test, debug_assertions, unix))]
-    native_relational_observation::record(|counts| counts.file_expression_bindings += 1);
-    expr.bind(file.dtype())
-        .and_then(|expr| expr.optimize_recursive())
-        .map_err(vortex_error)
+    scan_plan::bind_expression(file.dtype(), expr).map_err(vortex_error)
 }
 
 #[cfg(feature = "vortex-local-primitives")]
@@ -12822,24 +12820,27 @@ fn read_local_vortex_scan_in_context(
     check_local_vortex_context(context)?;
     #[cfg(unix)]
     if let Some(context) = context {
-        use vortex::io::runtime::BlockingRuntime as _;
         let started = Instant::now();
-        let file = context
-            .runtime()
-            .block_on(context.open_local_file(path))
-            .map_err(vortex_error)?;
-        let plan = configure(file.dtype())?;
-        return prepared_scan::execute(
-            source_uri,
-            primitive_kind,
-            policy,
-            &file,
-            context.runtime(),
-            context.native_session(),
-            plan,
-            started.elapsed().as_micros(),
-            context.cancellation(),
-        );
+        return context.with_scan_file(path, |source| {
+            let preparation_micros = started.elapsed().as_micros();
+            let (mut scan, _) = prepared_scan::read_prepared_in_context(
+                source_uri,
+                source,
+                primitive_kind,
+                policy,
+                context,
+                || {
+                    prepared_scan::Binding::new(
+                        source.file(),
+                        configure(source.dtype())?,
+                        context.into(),
+                    )
+                },
+            )?;
+            scan.control_plane_micros =
+                scan.control_plane_micros.saturating_add(preparation_micros);
+            Ok(scan)
+        });
     }
     read_local_vortex_scan(source_uri, path, primitive_kind, policy, configure)
 }
@@ -12871,7 +12872,7 @@ fn read_local_vortex_scan(
     let mut control_plane_micros = 0_u128;
     let mut evidence_collection_micros = 0_u128;
     let runtime = local_vortex_runtime(policy);
-    let (session, _control_memory) = local_vortex_session(policy, &runtime)?;
+    let (session, control_memory) = local_vortex_session(policy, &runtime)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(
@@ -12887,7 +12888,7 @@ fn read_local_vortex_scan(
             ))
         })?;
     let source_row_count = file.row_count();
-    let mut plan = configure(file.dtype())?;
+    let plan = configure(file.dtype())?;
     if plan.source_order_limit == Some(0) {
         return Err(ShardLoomError::InvalidOperation(
             "local Vortex source-order limit must be >= 1".to_string(),
@@ -12907,57 +12908,50 @@ fn read_local_vortex_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let evidence_started = Instant::now();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            evidence_collection_micros =
-                evidence_collection_micros.saturating_add(evidence_started.elapsed().as_micros());
-            control_plane_micros =
-                control_plane_micros.saturating_add(control_plane_started.elapsed().as_micros());
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros,
-                evidence_collection_micros,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: output_columns,
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        control_memory.pool().into(),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let evidence_started = Instant::now();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        evidence_collection_micros =
+            evidence_collection_micros.saturating_add(evidence_started.elapsed().as_micros());
+        control_plane_micros =
+            control_plane_micros.saturating_add(control_plane_started.elapsed().as_micros());
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros,
+            evidence_collection_micros,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: output_columns,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter.take() {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection.take() {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| {
@@ -13086,7 +13080,7 @@ fn read_local_vortex_partitioned_scan(
     let mut evidence_collection_micros = 0_u128;
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let mut source_row_count = 0_u64;
     let mut result_row_count = 0_usize;
@@ -13126,7 +13120,7 @@ fn read_local_vortex_partitioned_scan(
                         .to_string(),
                 )
             })?;
-        let mut plan = configure(file.dtype())?;
+        let plan = configure(file.dtype())?;
         if plan.source_order_limit == Some(0) {
             return Err(ShardLoomError::InvalidOperation(
                 "local Vortex source-order limit must be >= 1".to_string(),
@@ -13177,30 +13171,21 @@ fn read_local_vortex_partitioned_scan(
             plan.filter.is_some(),
             plan.projection.is_some(),
         );
-        if let Some(filter) = plan.filter.as_ref() {
-            let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-                &file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )?;
-            partition_layout.mark_pruning_consulted(metadata_pruned)?;
-            embedded_layout.merge_partition(&partition_layout)?;
-            if metadata_pruned {
-                control_plane_micros = control_plane_micros
-                    .saturating_add(control_plane_started.elapsed().as_micros());
-                continue;
-            }
-        } else {
-            embedded_layout.merge_partition(&partition_layout)?;
+        let expressions = BoundScanExpressions::for_file(
+            &file,
+            &plan,
+            &mut partition_layout,
+            context.map_or_else(|| control_memory.pool().into(), Into::into),
+        )?;
+        embedded_layout.merge_partition(&partition_layout)?;
+        if partition_layout.metadata_pruned_entire_input {
+            control_plane_micros =
+                control_plane_micros.saturating_add(control_plane_started.elapsed().as_micros());
+            continue;
         }
-        let mut scan = file.scan().map_err(vortex_error)?;
-        if let Some(filter) = plan.filter.take() {
-            scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-        }
-        if let Some(projection) = plan.projection.take() {
-            scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-        }
-        scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+        let scan = expressions
+            .apply(file.scan().map_err(vortex_error)?)
+            .with_concurrency(policy.scan_concurrency_per_worker());
         let residual_evaluator = plan
             .residual_predicate
             .as_ref()
@@ -16145,7 +16130,7 @@ fn read_local_vortex_distinct_scan(
     use vortex::io::runtime::BlockingRuntime as _;
 
     check_local_vortex_context(context)?;
-    let (runtime, session, _control_memory, parallel_memory) =
+    let (runtime, session, control_memory, parallel_memory) =
         local_vortex_scan_runtime_and_session(policy, context, request.predicate.is_none())?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
@@ -16157,7 +16142,7 @@ fn read_local_vortex_distinct_scan(
             ))
         })?;
     let source_row_count = file.row_count();
-    let mut plan = row_export_scan_plan(request, file.dtype())?;
+    let plan = row_export_scan_plan(request, file.dtype())?;
     if plan.source_order_limit == Some(0) {
         return Err(ShardLoomError::InvalidOperation(
             "local Vortex distinct source-order limit must be >= 1".to_string(),
@@ -16185,52 +16170,45 @@ fn read_local_vortex_distinct_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: output_columns,
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites,
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: output_columns,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites,
+        });
     }
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter.take() {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection.take() {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| {
@@ -16385,7 +16363,7 @@ fn read_local_vortex_drop_duplicate_scan(
     use vortex::io::runtime::BlockingRuntime as _;
 
     check_local_vortex_context(context)?;
-    let (runtime, session, _control_memory, parallel_memory) =
+    let (runtime, session, control_memory, parallel_memory) =
         local_vortex_scan_runtime_and_session(policy, context, request.predicate.is_none())?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
@@ -16418,52 +16396,45 @@ fn read_local_vortex_drop_duplicate_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: output_columns,
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites,
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: output_columns,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites,
+        });
     }
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter.take() {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection.take() {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| {
@@ -16904,7 +16875,7 @@ fn read_local_vortex_sample_scan(
 
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(open_local_vortex_file(&session, path, context))
@@ -16954,52 +16925,45 @@ fn read_local_vortex_sample_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: output_columns,
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: output_columns,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter.take() {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection.take() {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
@@ -17147,7 +17111,7 @@ fn read_local_vortex_expression_project_scan(
 
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(open_local_vortex_file(&session, path, context))
@@ -17189,55 +17153,48 @@ fn read_local_vortex_expression_project_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: expression_projection_output_columns(
-                    &output_columns,
-                    expression_projection,
-                ),
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: expression_projection_output_columns(
+                &output_columns,
+                expression_projection,
+            ),
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter.take() {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection.take() {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &projected_columns))
@@ -17365,7 +17322,7 @@ fn read_local_vortex_melt_scan(
     let melt_projection = required_melt_projection(request)?;
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(open_local_vortex_file(&session, path, context))
@@ -17401,56 +17358,49 @@ fn read_local_vortex_melt_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: melt_projection.output_columns(),
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: melt_projection.output_columns(),
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
         .transpose()?;
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
 
     let mut result_row_count = 0usize;
     let mut pre_limit_result_row_count = 0usize;
@@ -17554,7 +17504,7 @@ fn read_local_vortex_pivot_scan(
     let aggregate = normalized_pivot_aggregate(pivot_projection)?;
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(open_local_vortex_file(&session, path, context))
@@ -17597,56 +17547,49 @@ fn read_local_vortex_pivot_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: vec![pivot_projection.index_column.as_str().to_string()],
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: vec![pivot_projection.index_column.as_str().to_string()],
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
         .transpose()?;
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
 
     let mut arrays_read_count = 0usize;
     let mut reader_splits = Vec::new();
@@ -17758,7 +17701,7 @@ fn read_local_vortex_explode_scan(
     let explode_projection = required_explode_projection(request)?;
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(open_local_vortex_file(&session, path, context))
@@ -17799,56 +17742,49 @@ fn read_local_vortex_explode_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: output_columns,
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: output_columns,
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
         .transpose()?;
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
 
     let mut result_row_count = 0usize;
     let mut pre_limit_result_row_count = 0usize;
@@ -17960,7 +17896,7 @@ fn read_local_vortex_rolling_window_scan(
     let rolling_window = required_rolling_window(request)?;
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
-    let (session, _control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
+    let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
     let mut ctx = native_numeric_execution_ctx(&session);
     let file = runtime
         .block_on(open_local_vortex_file(&session, path, context))
@@ -17998,56 +17934,49 @@ fn read_local_vortex_rolling_window_scan(
         filter_pushdown_applied,
         projection_pushdown_applied,
     );
-    if let Some(filter) = plan.filter.as_ref() {
-        let metadata_pruned = file_pruning::can_prune_file_with_predicate(
-            &file,
-            filter,
-            plan.pushdown_predicate.as_ref(),
-        )?;
-        embedded_layout.mark_pruning_consulted(metadata_pruned)?;
-        if metadata_pruned {
-            let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
-            let reader_splits = Vec::new();
-            let reader_generated_prepared_batch_report =
-                plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
-            return Ok(LocalVortexScan {
-                source_row_count,
-                result_row_count: 0,
-                pre_limit_result_row_count: 0,
-                arrays_read_count: 0,
-                reader_splits,
-                reader_generated_prepared_batch_report,
-                control_plane_micros: 0,
-                evidence_collection_micros: 0,
-                max_chunk_rows: 0,
-                resource_envelope: policy.resource_envelope(),
-                max_parallelism_requested: policy.max_parallelism,
-                scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
-                projected_columns: rolling_window.output_columns(),
-                filter_pushdown_applied,
-                projection_pushdown_applied,
-                residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
-                    residual_predicate.is_some(),
-                    false,
-                ),
-                source_order_limit,
-                embedded_layout,
-                embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
-            });
-        }
+    let expressions = BoundScanExpressions::for_file(
+        &file,
+        &plan,
+        &mut embedded_layout,
+        context.map_or_else(|| control_memory.pool().into(), Into::into),
+    )?;
+    if embedded_layout.metadata_pruned_entire_input {
+        let source = UniversalInputSource::from_dataset_uri(source_uri.clone())?;
+        let reader_splits = Vec::new();
+        let reader_generated_prepared_batch_report =
+            plan_vortex_reader_generated_prepared_batch_envelopes(&source, &reader_splits);
+        return Ok(LocalVortexScan {
+            source_row_count,
+            result_row_count: 0,
+            pre_limit_result_row_count: 0,
+            arrays_read_count: 0,
+            reader_splits,
+            reader_generated_prepared_batch_report,
+            control_plane_micros: 0,
+            evidence_collection_micros: 0,
+            max_chunk_rows: 0,
+            resource_envelope: policy.resource_envelope(),
+            max_parallelism_requested: policy.max_parallelism,
+            scan_concurrency_per_worker: policy.scan_concurrency_per_worker(),
+            projected_columns: rolling_window.output_columns(),
+            filter_pushdown_applied,
+            projection_pushdown_applied,
+            residual_predicate_materialization: ResidualPredicateMaterialization::from_flags(
+                residual_predicate.is_some(),
+                false,
+            ),
+            source_order_limit,
+            embedded_layout,
+            embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
+        });
     }
     let residual_evaluator = residual_predicate
         .as_ref()
         .map(|predicate| MaterializedPredicateEvaluator::compile(predicate, &declared_columns))
         .transpose()?;
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter {
-        scan = scan.with_filter(bind_vortex_scan_expr(&file, &filter)?);
-    }
-    if let Some(projection) = plan.projection {
-        scan = scan.with_projection(bind_vortex_scan_expr(&file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
 
     let mut result_row_count = 0usize;
     let mut pre_limit_result_row_count = 0usize;
@@ -18242,10 +18171,11 @@ fn read_local_vortex_simple_aggregate_scan_in_context(
             .map_err(vortex_error)?;
         let (policy, physical_policy) =
             policy.with_physical_policy_for_request_and_dtype(request, Some(file.dtype()));
-        let lowering = aggregate_lowering::AggregateLowering::new(
+        let lowering = aggregate_lowering::AggregateLowering::bind(
             request,
             file.dtype(),
             policy.resource_envelope(),
+            context.into(),
         )?;
         #[cfg(unix)]
         let evidence = aggregate_scan_source::FileEvidence::path(path, context);
@@ -18270,13 +18200,13 @@ fn read_local_vortex_simple_aggregate_scan_in_context(
         result.physical_policy = Some(physical_policy);
         #[cfg(unix)]
         if evidence.scan_invocations() == 0 {
-            let mut observation = native_file_scan_evidence::Observation::file_plan(
+            let observation = native_file_scan_evidence::Observation::file_bound_plan(
                 &file,
                 &lowering.plan,
+                &lowering.expressions,
                 shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
                 context,
             )?;
-            observation.residual(lowering.plan.residual_predicate.as_ref())?;
             observation.complete_path(
                 path,
                 context,
@@ -18312,7 +18242,7 @@ fn read_local_vortex_simple_aggregate_scan(
         use vortex::io::runtime::BlockingRuntime as _;
 
         let runtime = local_vortex_runtime(policy);
-        let (session, _control_memory) = local_vortex_session(policy, &runtime)?;
+        let (session, control_memory) = local_vortex_session(policy, &runtime)?;
         let file = runtime
             .block_on(
                 session
@@ -18327,7 +18257,15 @@ fn read_local_vortex_simple_aggregate_scan(
                 ))
             })?;
         read_prepared_vortex_simple_aggregate_scan(
-            source_uri, request, policy, &file, &session, &runtime, None, None,
+            source_uri,
+            request,
+            policy,
+            &file,
+            &session,
+            &runtime,
+            control_memory.pool(),
+            false,
+            None,
         )
     }
 }
@@ -18341,16 +18279,18 @@ fn read_prepared_vortex_simple_aggregate_scan(
     file: &vortex::file::VortexFile,
     session: &vortex::session::VortexSession,
     runtime: &impl aggregate_scan_runtime::AggregateScanRuntime,
-    worker_memory: Option<&shardloom_exec::live_memory::LiveMemoryPool>,
+    memory: &shardloom_exec::live_memory::LiveMemoryPool,
+    use_workers: bool,
     uncached_retry: Option<&mut dyn FnMut(&vortex::error::VortexError) -> bool>,
 ) -> Result<LocalVortexAggregateScan> {
     let attempt_started = Instant::now();
     let (policy, physical_policy) =
         policy.with_physical_policy_for_request_and_dtype(request, Some(file.dtype()));
-    let lowering = aggregate_lowering::AggregateLowering::new(
+    let lowering = aggregate_lowering::AggregateLowering::bind(
         request,
         file.dtype(),
         policy.resource_envelope(),
+        memory.into(),
     )?;
     let mut scan = read_lowered_vortex_simple_aggregate_scan_with_pool(
         source_uri,
@@ -18359,7 +18299,7 @@ fn read_prepared_vortex_simple_aggregate_scan(
         aggregate_scan_source::AggregateScanSource::File(file),
         session,
         runtime,
-        worker_memory,
+        use_workers.then_some(memory),
         uncached_retry,
         &lowering,
         attempt_started,
@@ -18506,7 +18446,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
     let declared_columns = &plan.projected_columns;
     let mut filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
-    let mut embedded_layout = file.plan_layout(request.kind, plan)?;
+    let mut embedded_layout = file.plan_layout(request.kind, plan, &lowering.expressions)?;
     let aggregate_has_grouping =
         !aggregate.group_by.is_empty() || !aggregate.group_expressions.is_empty();
     // These compact candidate states represent non-null keys. Decide from the
@@ -18798,15 +18738,16 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         } else {
             file.scan(session).map_err(vortex_error)?
         };
-        let scan = file.configure_scan(
+        let scan = aggregate_scan_source::AggregateScanSource::configure_scan(
             scan,
             plan,
+            &lowering.expressions,
             winner_filter
                 .as_ref()
                 .map(|filter| file.bind(filter))
                 .transpose()?,
             policy.scan_concurrency_per_worker(),
-        )?;
+        );
         let mut scan = scan
             .into_array_iter_for_ranges(runtime, session, regional_ranges)
             .map_err(vortex_error)?;
@@ -19115,7 +19056,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         if !states.numeric_pair_late_measure_retained_keys_is_empty() {
             let second_scan = file.rescan(
                 session,
-                plan,
+                lowering,
                 request.kind,
                 policy.scan_concurrency_per_worker(),
                 states.numeric_pair_late_measure_second_pass_pushdown_predicate(),
@@ -19150,7 +19091,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             states.prepare_numeric_utf8_topk_heavy_hitter_second_pass()?;
             let second_scan = file.rescan(
                 session,
-                plan,
+                lowering,
                 request.kind,
                 policy.scan_concurrency_per_worker(),
                 None,
@@ -19198,7 +19139,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         )?;
         let exact_scan = file.rescan(
             session,
-            plan,
+            lowering,
             request.kind,
             policy.scan_concurrency_per_worker(),
             None,
@@ -19240,7 +19181,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             states.prepare_string_count_topk_heavy_hitter_second_pass()?;
             let second_scan = file.rescan(
                 session,
-                plan,
+                lowering,
                 request.kind,
                 policy.scan_concurrency_per_worker(),
                 None,
@@ -19308,7 +19249,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         )?;
         let exact_scan = file.rescan(
             session,
-            plan,
+            lowering,
             request.kind,
             policy.scan_concurrency_per_worker(),
             None,
@@ -19351,7 +19292,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
             states.prepare_string_count_distinct_topk_heavy_hitter_second_pass()?;
             let second_scan = file.rescan(
                 session,
-                plan,
+                lowering,
                 request.kind,
                 policy.scan_concurrency_per_worker(),
                 None,
@@ -19401,7 +19342,7 @@ fn execute_lowered_vortex_simple_aggregate_scan(
         )?;
         let exact_scan = file.rescan(
             session,
-            plan,
+            lowering,
             request.kind,
             policy.scan_concurrency_per_worker(),
             None,

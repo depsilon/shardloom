@@ -2,20 +2,21 @@
 //!
 //! `CountWhere`/filter/project execution uses the resident allocator and
 //! generation gate without changing projection, predicate, or result semantics.
-//! The ordinary reader prepares a source for each call. Callers that already
-//! retain a source can use `read_prepared`; neither path caches query answers.
-//! Cache admission/evidence is deliberately a separate next integration: the
-//! existing count projection pins predicate fields and has no measured saving.
+//! Immediate and retained requests share a physical binding, footer check,
+//! provider driver grant and scan. Only the prepared request retains the
+//! binding across calls. Every invocation evaluates its own input.
 
 use super::{
     DatasetUri, Instant, LocalVortexScan, LocalVortexScanPlan, MaterializedPredicateEvaluator,
     ResidualPredicateMaterialization, Result, ShardLoomError, UniversalInputSource,
     VortexLocalPrimitiveEmbeddedLayoutReport, VortexLocalPrimitiveExecutionPolicy,
-    VortexQueryPrimitiveKind, VortexReaderBackedSplitEvidence, bind_vortex_scan_expr,
-    native_numeric_execution_ctx, plan_vortex_reader_generated_prepared_batch_envelopes,
-    row_export_columns_from_chunk, row_export_materialized_row_count, vortex_error,
+    VortexQueryPrimitiveKind, VortexReaderBackedSplitEvidence, native_numeric_execution_ctx,
+    plan_vortex_reader_generated_prepared_batch_envelopes, row_export_columns_from_chunk,
+    row_export_materialized_row_count, vortex_error,
 };
-use crate::resident_session::{PreparedVortexSource, ResidentVortexSession};
+use crate::resident_session::{
+    NativeExecutionContext, PreparedVortexSource, ResidentVortexSession,
+};
 use shardloom_exec::compute_pool::CancellationToken;
 
 /// Preserve the existing planner callback and reports while owning the source,
@@ -83,26 +84,62 @@ pub(super) fn read_prepared_controlled(
         std::slice::from_ref(source),
         cancellation,
         |context| {
-            read_prepared_in_context(
-                source_uri,
-                source,
-                primitive_kind,
-                policy,
-                context,
-                configure,
-            )
+            read_prepared_in_context(source_uri, source, primitive_kind, policy, context, || {
+                Binding::new(source.file(), configure(source.dtype())?, context.into())
+            })
         },
     )
 }
 
+/// A prepared request owns a binding. An immediate request uses the same
+/// binding for the duration of the operation.
+pub(super) struct Binding {
+    plan: LocalVortexScanPlan,
+    expressions: super::scan_plan::BoundScanExpressions,
+}
+
+impl Binding {
+    pub(super) fn new(
+        file: &vortex::file::VortexFile,
+        mut plan: LocalVortexScanPlan,
+        scope: crate::native_payload_schema::Scope<'_>,
+    ) -> Result<Self> {
+        let expressions = super::scan_plan::BoundScanExpressions::bind(file.dtype(), &plan, scope)?;
+        // The expressions carry the original proof tree and the physical scan.
+        plan.projection = None;
+        plan.filter = None;
+        Ok(Self { plan, expressions })
+    }
+
+    fn observe(
+        &self,
+        file: &vortex::file::VortexFile,
+        kind: VortexQueryPrimitiveKind,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<super::native_file_scan_evidence::Observation> {
+        use shardloom_core::native_file_scan::NativeFileScanRoute;
+        let route = match kind {
+            VortexQueryPrimitiveKind::CountWhere => NativeFileScanRoute::CountWhere,
+            _ => NativeFileScanRoute::Projection,
+        };
+        super::native_file_scan_evidence::Observation::file_bound_plan(
+            file,
+            &self.plan,
+            &self.expressions,
+            route,
+            context,
+        )
+    }
+}
+
 /// Reuse the complete operation's grant for the same scan, pruning and evidence.
-pub(super) fn read_prepared_in_context(
+pub(super) fn read_prepared_in_context<B: std::borrow::Borrow<Binding>>(
     source_uri: &DatasetUri,
     source: &PreparedVortexSource,
     primitive_kind: VortexQueryPrimitiveKind,
     mut policy: VortexLocalPrimitiveExecutionPolicy,
-    context: &crate::resident_session::NativeExecutionContext<'_>,
-    configure: impl FnOnce(&vortex::array::dtype::DType) -> Result<LocalVortexScanPlan>,
+    context: &NativeExecutionContext<'_>,
+    configure: impl FnOnce() -> Result<B>,
 ) -> Result<(LocalVortexScan, usize)> {
     let cancellation = context.cancellation();
     cancellation.check()?;
@@ -123,19 +160,13 @@ pub(super) fn read_prepared_in_context(
         .resource_envelope
         .scan_concurrency_per_worker
         .min(parallelism);
-    let plan = configure(source.dtype())?;
+    let binding = configure()?;
+    let binding = binding.borrow();
     let preparation_micros = preparation_started.elapsed().as_micros();
     cancellation.check()?;
-    let route = match primitive_kind {
-        VortexQueryPrimitiveKind::CountWhere => {
-            shardloom_core::native_file_scan::NativeFileScanRoute::CountWhere
-        }
-        _ => shardloom_core::native_file_scan::NativeFileScanRoute::Projection,
-    };
-    let observation =
-        super::native_file_scan_evidence::Observation::plan(source, &plan, route, context)?;
+    let observation = binding.observe(source.file(), primitive_kind, context)?;
     let started = Instant::now();
-    let metadata_pruned = consult_metadata_pruning(source.file(), &plan, cancellation)?;
+    let metadata_pruned = consult_metadata_pruning(source.file(), binding, cancellation)?;
     let preparation_micros = preparation_micros.saturating_add(started.elapsed().as_micros());
     // This scan owns no other compute pool. Restore drivers only when
     // metadata cannot answer it, within the same source and call grant.
@@ -147,11 +178,9 @@ pub(super) fn read_prepared_in_context(
                 primitive_kind,
                 policy,
                 file,
-                context.runtime(),
-                context.native_session(),
-                plan,
+                context,
+                binding,
                 preparation_micros,
-                cancellation,
                 metadata_pruned,
             )
         })
@@ -176,56 +205,18 @@ pub(super) fn read_prepared_in_context(
     Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn execute(
-    source_uri: &DatasetUri,
-    primitive_kind: VortexQueryPrimitiveKind,
-    policy: VortexLocalPrimitiveExecutionPolicy,
-    file: &vortex::file::VortexFile,
-    runtime: &impl vortex::io::runtime::BlockingRuntime,
-    session: &vortex::session::VortexSession,
-    plan: LocalVortexScanPlan,
-    preparation_micros: u128,
-    cancellation: &CancellationToken,
-) -> Result<LocalVortexScan> {
-    let started = Instant::now();
-    let metadata_pruned = consult_metadata_pruning(file, &plan, cancellation)?;
-    execute_after_pruning(
-        source_uri,
-        primitive_kind,
-        policy,
-        file,
-        runtime,
-        session,
-        plan,
-        preparation_micros.saturating_add(started.elapsed().as_micros()),
-        cancellation,
-        metadata_pruned,
-    )
-}
-
 fn consult_metadata_pruning(
     file: &vortex::file::VortexFile,
-    plan: &LocalVortexScanPlan,
+    binding: &Binding,
     cancellation: &CancellationToken,
 ) -> Result<Option<bool>> {
     cancellation.check()?;
-    if plan.source_order_limit == Some(0) {
+    if binding.plan.source_order_limit == Some(0) {
         return Err(ShardLoomError::InvalidOperation(
             "local Vortex source-order limit must be >= 1".to_string(),
         ));
     }
-    let metadata_pruned = plan
-        .filter
-        .as_ref()
-        .map(|filter| {
-            crate::local_primitives::file_pruning::can_prune_file_with_predicate(
-                file,
-                filter,
-                plan.pushdown_predicate.as_ref(),
-            )
-        })
-        .transpose()?;
+    let metadata_pruned = binding.expressions.exclusion(file, &binding.plan)?;
     cancellation.check()?;
     Ok(metadata_pruned)
 }
@@ -236,22 +227,22 @@ fn execute_after_pruning(
     primitive_kind: VortexQueryPrimitiveKind,
     policy: VortexLocalPrimitiveExecutionPolicy,
     file: &vortex::file::VortexFile,
-    runtime: &impl vortex::io::runtime::BlockingRuntime,
-    session: &vortex::session::VortexSession,
-    mut plan: LocalVortexScanPlan,
+    context: &NativeExecutionContext<'_>,
+    binding: &Binding,
     preparation_micros: u128,
-    cancellation: &CancellationToken,
     metadata_pruned: Option<bool>,
 ) -> Result<LocalVortexScan> {
+    let cancellation = context.cancellation();
     cancellation.check()?;
-    let mut ctx = native_numeric_execution_ctx(session);
+    let Binding { plan, expressions } = binding;
+    let mut ctx = native_numeric_execution_ctx(context.native_session());
     let control_plane_started = Instant::now();
     let mut control_plane_micros = preparation_micros;
     let mut evidence_collection_micros = 0_u128;
     let source_row_count = file.row_count();
-    let filter_pushdown_applied = plan.filter.is_some();
-    let projection_pushdown_applied = plan.projection.is_some();
-    let residual_predicate = plan.residual_predicate.clone();
+    let filter_pushdown_applied = expressions.filter.is_some();
+    let projection_pushdown_applied = expressions.projection.is_some();
+    let residual_predicate = plan.residual_predicate.as_ref();
     let source_order_limit = plan.source_order_limit;
     let output_columns = plan
         .output_columns
@@ -304,16 +295,10 @@ fn execute_after_pruning(
             return Ok(scan);
         }
     }
-    let mut scan = file.scan().map_err(vortex_error)?;
-    if let Some(filter) = plan.filter.take() {
-        scan = scan.with_filter(bind_vortex_scan_expr(file, &filter)?);
-    }
-    if let Some(projection) = plan.projection.take() {
-        scan = scan.with_projection(bind_vortex_scan_expr(file, &projection)?);
-    }
-    scan = scan.with_concurrency(policy.scan_concurrency_per_worker());
+    let scan = expressions
+        .apply(file.scan().map_err(vortex_error)?)
+        .with_concurrency(policy.scan_concurrency_per_worker());
     let residual_evaluator = residual_predicate
-        .as_ref()
         .map(|predicate| {
             MaterializedPredicateEvaluator::compile(predicate, &plan.projected_columns)
         })
@@ -326,7 +311,9 @@ fn execute_after_pruning(
     let mut reader_splits = Vec::new();
     let mut max_chunk_rows = 0usize;
     let mut residual_predicate_materialized = false;
-    let mut chunks = scan.into_array_iter(runtime).map_err(vortex_error)?;
+    let mut chunks = scan
+        .into_array_iter(context.runtime())
+        .map_err(vortex_error)?;
     loop {
         cancellation.check()?;
         let Some(chunk) = chunks.next() else {
@@ -433,7 +420,7 @@ fn execute_after_pruning(
         ),
         source_order_limit,
         embedded_layout,
-        embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites,
+        embedded_derived_column_rewrites: plan.embedded_derived_column_rewrites.clone(),
     };
     cancellation.check()?;
     Ok(result)

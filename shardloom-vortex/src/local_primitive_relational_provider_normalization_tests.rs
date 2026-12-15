@@ -120,8 +120,12 @@ fn shared_provider_partitioned_sort_uses_one_bound_prefix_across_repeated_inputs
     {
         let counts = seen.finish();
         assert_eq!(
-            (counts.local_file_opens, counts.file_view_checkouts),
-            (0, 1)
+            (
+                counts.local_file_opens,
+                counts.file_view_checkouts,
+                counts.file_expression_bindings
+            ),
+            (0, 1, 2)
         );
     }
     let ids: Vec<_> = json_rows(&result)
@@ -154,9 +158,13 @@ fn shared_provider_partitioned_sort_preserves_both_files_and_hidden_filter_order
     let ordered = range(sort(filtered, "entity"), 4, 1);
     let plan = project(ordered, vec![("kept", column("amount"))]);
     let prepared = prepare_relational(&plan, policy()).unwrap();
+    #[cfg(debug_assertions)]
+    let seen = crate::local_primitives::native_relational_observation::Session::start();
     let result = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
+    #[cfg(debug_assertions)]
+    assert_eq!(seen.finish().file_expression_bindings, 3);
     let actual = json_rows(&result);
     let expected = [22, 9, 21, 10].map(|id| serde_json::json!({"kept":id}));
     assert_eq!(actual, expected);
@@ -427,9 +435,13 @@ fn projection_provider_preserves_aliases_nulls_filter_order_and_limit() {
         assert!(prepared.root_has_file_kernel());
         let mut general = prepare_relational(&plan, policy()).unwrap();
         general.remove_file_kernels_for_reference().unwrap();
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
         let expected = general
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(observed.finish().file_expression_bindings, 0);
         let baseline = prepared.snapshot().reserved_without_source_segment_cache();
         for completed in 1..=2 {
             let actual = prepared
