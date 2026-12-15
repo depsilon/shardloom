@@ -9,6 +9,20 @@ measures the changes through #1745. It predates the shared join filter in
 #1746 and subsequent Arrow IPC intake changes. The [December 14 comparison](../benchmarks/native-requests-source-2026-12-14/README.md)
 measures their combined effect with the later changes in the recorded tree.
 It distinguishes reader bytes, intake copies, retained rows and engine time.
+The [December 15 comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
+covers subsequent changes through ordered partition scans. All 34 prepared
+joins kept their result rows while requesting two fewer fact fields apiece.
+The later changes to columnar admission and table control records are
+outside that measured tree.
+
+The [next combined run](../benchmarks/native-requests-grouping-2026-12-15/README.md)
+kept the prepared match count while reducing direct validation by
+10,190,970 cells. All 12 same-file two-dimension requests lost a
+probe filter. In the two million-row products-first cases the same
+4,933 aggregate inputs required 984,805 matches each, up from 9,866.
+Parquet also decoded more rows. IPC decoded the same number. Check the
+per-chain filter count and matches alongside the source-level count,
+which stayed unchanged. The two populations now have separate references.
 
 ## Where a source fact belongs
 

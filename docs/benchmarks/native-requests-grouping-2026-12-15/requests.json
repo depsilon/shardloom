@@ -1,0 +1,88 @@
+{
+  "checks": {
+    "cli_ignored": 3,
+    "cli_tests": 1689,
+    "competitive_claim": false,
+    "component_heads": {
+      "held-join-validation": "3c26f9c29f600008071cfb6f00fd0ff0c3657f72",
+      "one-columnar-source": "93789814567b48f7c83bf7beb6df8eb7571bf8ef",
+      "paired-dictionary-keys": "a3e743e735a682f998cba3163fc2e3eca9ad3ac1",
+      "resident-chunked-dictionaries": "df18001539aa59540af7c51ec713f9f43716a025",
+      "rolling-window-ownership": "5ddf8ba9bfcd818e6972c0c6cda38fb039b60eba",
+      "shared-selection-ownership": "2b23c456ac973957bca0e7457e1ebd09a09ac2b9",
+      "temporal-order-prefix": "70d855e3799532f11fe280d6b60008fd5ec3b64b"
+    },
+    "installed_tests": 615,
+    "main_base": "70e1d4f32f00f5bc281b195275f1dac74f7b334d",
+    "mode": "local_integration",
+    "native_ignored": 42,
+    "native_inventory": 4985,
+    "public_tests": 464,
+    "unmodified_reference_checks": 153,
+    "workspace_tests": 3425
+  },
+  "comparison_sha256": "4d2ee87c8fc48dc34dddd8c738abb88f20b08166067670899b2efb7b1b09d6f4",
+  "current": {
+    "receipt_manifest_sha256": "c23a480eea841575956e4791095c3da88e2d75b17795bd46d4841341de51ce1d",
+    "revision": "3c26f9c29f600008071cfb6f00fd0ff0c3657f72",
+    "runtime_sha256": {
+      "binary": "9f44f8a930609674af12c35b1d018bd9aaaaa1b064254a4275791bc8023e923d",
+      "library": "492b93310d720cea6cf634464d7e41f1cb7ce707dfba2d4a3dab40d504a97333"
+    },
+    "seal_sha256": "0ccf1ea611842412785a8ddf68e6864f15615f505acd9aa9d72b44872f091fb8"
+  },
+  "environment": {
+    "cpu": [
+      "Mac17,3",
+      "10",
+      "17179869184",
+      "Apple M5"
+    ],
+    "packages": {
+      "polars": "2.1.0",
+      "polars-runtime-32": "2.1.0",
+      "pyarrow": "25.0.1"
+    },
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "profile": "cargo build --offline --locked --release -p shardloom-cli -p shardloom-python --features shardloom-cli/release-user-surfaces,shardloom-python/python-native",
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+    "sqlite": "3.54.1"
+  },
+  "limits": {
+    "expected_max_rows": 10000,
+    "external_rss_limit_bytes": 2684354560,
+    "native_memory_gb": 2,
+    "no_fallback": true,
+    "polars_internal_memory_limit": null,
+    "retries": 0,
+    "threads": 2,
+    "timeout_seconds": 120
+  },
+  "observations_sha256": "1949abb5ce20a70fd68081f487fc131964bbeef62ea5c96aceab2226d3272dd4",
+  "prior_observations_sha256": "5acf5a0d7dbfc5660c0d17bedea46af4368b39cea159a7e3a038b93f718c14b6",
+  "prior_requests_sha256": "b277352ce8bcf410db58821f5c2964787d60125b85c96f2f26574dc8549aa21a",
+  "prior_revision": "70e1d4f32f00f5bc281b195275f1dac74f7b334d",
+  "procedure": {
+    "cache": "Uncontrolled filesystem cache. Preflight hashes read all files outside query intervals. The earlier alternating engine order cannot be repeated when reusing Polars.",
+    "clocks": {
+      "both": "collect_call_seconds",
+      "native": "engine_execution_seconds",
+      "polars_engine": null
+    },
+    "competitive_claim": false,
+    "populations": {
+      "interface_controls": 12,
+      "matched": 318,
+      "prepared": 159
+    },
+    "result_rules": "Validate exact inputs, full typed reference, complete consumption, runtime, grants and no fallback. Withhold incomplete totals and never substitute an engine clock.",
+    "selection": "All native entries of the original schedule in original relative order, keeping original slot numbers. No Polars calls."
+  },
+  "protocol_sha256": "5caebb0f8bec70609b79c75d5ab25160567e4fa933e87d333d28a269da55c96a",
+  "receipt_audit_sha256": "2693b0289c53793bf17b4e9d3c4fd6a4429f90b3b4318fcae6dd169473685641",
+  "schema": "native_requests_integrated.v2",
+  "tree": "3172edc0ea798828c1f7afd994078e77c79b72c6",
+  "validation_sha256": "f2e6b7c3d4373db23adeb39891033237dd0b90575cbe74c60776b7bdb225a58e",
+  "work_sha256": "36716b8234c3c974206ec3e96c8f2e392fc26019bcb2b24d497738e9abee608b"
+}

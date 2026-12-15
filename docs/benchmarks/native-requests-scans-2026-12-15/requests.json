@@ -1,0 +1,101 @@
+{
+  "checks": {
+    "cli_ignored": 3,
+    "cli_tests": 1689,
+    "competitive_claim": false,
+    "component_heads": {
+      "borrow-match-positions": "1b3fa0a5d0b8323f9e219bf3bd561892c3cd65b6",
+      "bound-projection-admission": "9568c14ab953ee5983f6cfbabac82686c7e9d0d3",
+      "bound-sort-inputs": "03897a6ca6e7f09fc633bf1e1fee0f183fb1c88d",
+      "bounded-native-candidates": "04ac6fd810a34f8caf4ba7014e1523f51cd3f6e6",
+      "compact-window-sources": "4e04e80b3ed0d973f121b6eab8b4250b169337b6",
+      "distinct-key-history": "b57a50578405486c6bfafa95e98403910da6c68f",
+      "held-partition-inputs": "c140d902708025d5ee0a9818564b96ed782d9754",
+      "one-bound-scan-predicate": "6ae59319c7c05335e6a948ce94ca7773f3113d22",
+      "partition-file-admission": "70e1d4f32f00f5bc281b195275f1dac74f7b334d",
+      "partition-order-proof": "77bf1eeeb4206f7a54b4e8e2e2f0833848a511bd",
+      "partitioned-source-views": "0d3b4a13ec800ae60fbf374321c76ba7eb846511",
+      "prepared-order-demand": "c5663cdf45149727e18d3726e9241222434e4b9b",
+      "projected-order-prefix": "67ee1568fb604138603fa92ca004c6b262401a7b",
+      "shared-integer-membership": "f4d4ac64682deee2c5590a8ec9a3a3d6e9deeb47",
+      "shared-order-positions": "ae3867900cc14ec06ea324b8076731ad07c95468",
+      "shared-repeated-key-proof": "b107975d126b8c59ee86a3e2cc5d4a44d911789b",
+      "shared-scan-expressions": "c5ee5ce66bbdd5e3f65d70ce69cc311235e5fa58",
+      "shared-unary-selector": "a6fa9755ab9cbcdfd8ca43a563345d7a881cd6d0",
+      "typed-retained-values": "eab71fa2e08d654ce0ca8bca9aa77615290a4486",
+      "vortex-footer-predicates": "9b809de152337b4ea946b0a75aa542f50d1eca87"
+    },
+    "installed_tests": 615,
+    "main_base": "a8aa9697b3f868474da929012bc792b53c6451fc",
+    "mode": "local_integration",
+    "native_ignored": 42,
+    "native_inventory": 4945,
+    "public_tests": 460,
+    "unmodified_reference_checks": 153,
+    "workspace_tests": 3425
+  },
+  "comparison_sha256": "e20eff2db3d612dc3054c60cfd609b3186df6802134cec84aeebf703c37d3658",
+  "current": {
+    "receipt_manifest_sha256": "74441f20e0cf3c3046bc97fdec14f915016de27888429958ac4a9d6a86c3f901",
+    "revision": "70e1d4f32f00f5bc281b195275f1dac74f7b334d",
+    "runtime_sha256": {
+      "binary": "16f62c2128ec6a7ddee788da32bfa76f22a741436e717124e88dad7dfb12a1c8",
+      "library": "6bb93908a2db882aec95e96c48a66f9dcedfc016a2aea8e9f591a17b219dd65b"
+    },
+    "seal_sha256": "b244784e2bf8f9ba226781777b84bd1a88c42f8e13615a248b12e296b74aef37"
+  },
+  "environment": {
+    "cpu": [
+      "Mac17,3",
+      "10",
+      "17179869184",
+      "Apple M5"
+    ],
+    "packages": {
+      "polars": "2.1.0",
+      "polars-runtime-32": "2.1.0",
+      "pyarrow": "25.0.1"
+    },
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "profile": "cargo build --offline --locked --release -p shardloom-cli -p shardloom-python --features shardloom-cli/release-user-surfaces,shardloom-python/python-native",
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+    "sqlite": "3.54.1"
+  },
+  "limits": {
+    "expected_max_rows": 10000,
+    "external_rss_limit_bytes": 2684354560,
+    "native_memory_gb": 2,
+    "no_fallback": true,
+    "polars_internal_memory_limit": null,
+    "retries": 0,
+    "threads": 2,
+    "timeout_seconds": 120
+  },
+  "observations_sha256": "5acf5a0d7dbfc5660c0d17bedea46af4368b39cea159a7e3a038b93f718c14b6",
+  "prior_observations_sha256": "9005bfbae20f19e2563e0a67eb81b5ae97739a531cd247b908769ec43b1fbbb0",
+  "prior_requests_sha256": "4b54150f6f676213773ddd15cf30d69323492c7cca19abb0ef5bad93974add4c",
+  "prior_revision": "a8aa9697b3f868474da929012bc792b53c6451fc",
+  "procedure": {
+    "cache": "Uncontrolled filesystem cache. Preflight hashes read all files outside query intervals. The earlier alternating engine order cannot be repeated when reusing Polars.",
+    "clocks": {
+      "both": "collect_call_seconds",
+      "native": "engine_execution_seconds",
+      "polars_engine": null
+    },
+    "competitive_claim": false,
+    "populations": {
+      "interface_controls": 12,
+      "matched": 318,
+      "prepared": 159
+    },
+    "result_rules": "Validate exact inputs, full typed reference, complete consumption, runtime, grants and no fallback. Withhold incomplete totals and never substitute an engine clock.",
+    "selection": "All native entries of the original schedule in original relative order, keeping original slot numbers. No Polars calls."
+  },
+  "protocol_sha256": "3f5d764842258dc1b59e1a8eecaccbff5b4abfc27f4e9e77aabd8af6b5e29d2b",
+  "receipt_audit_sha256": "e6f0c71a7e9239ad921a6debc9a18987a161ac0957a85be28c9fe13c1d6cf1e7",
+  "schema": "native_requests_integrated.v2",
+  "tree": "8f132dad6419ec75e749edd51b3abb9083b09ffc",
+  "validation_sha256": "61c287deeaf4fba4f9fc1f30547b257a95004792dc1c23f0f9a4f29a4309abf3",
+  "work_sha256": "29ad657405600cc1bc781d52cd787a4e0f0bb76164c88addcf4431a72638a79b"
+}
