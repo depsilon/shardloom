@@ -24,7 +24,8 @@ pub(super) use take::Take;
 
 enum Indices {
     Run(Range<usize>),
-    Compact(ReservedVec<u16>),
+    U16(ReservedVec<u16>),
+    U32(ReservedVec<u32>),
     Wide(ReservedVec<usize>),
 }
 
@@ -132,13 +133,10 @@ impl OrderedSelection {
 }
 
 impl LocalSelection {
-    #[cfg(all(test, feature = "vortex-write"))]
-    fn new(source_rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
+    /// Explicit positions can repeat in arbitrary order. The complete source
+    /// extent bounds both the coordinate width and the initial capacity.
+    pub(super) fn new(source_rows: usize, context: &NativeExecutionContext<'_>) -> Result<Self> {
         Self::with_capacity(source_rows, source_rows, None, context)
-    }
-
-    fn compact(source_rows: usize) -> bool {
-        index_type(source_rows) == PType::U16
     }
 
     fn hold(
@@ -146,10 +144,10 @@ impl LocalSelection {
         count: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<MemoryLease> {
-        if Self::compact(source_rows) {
-            ReservedVec::<u16>::hold_initial(context.memory(), count)
-        } else {
-            ReservedVec::<usize>::hold_initial(context.memory(), count)
+        match index_type(source_rows) {
+            PType::U16 => ReservedVec::<u16>::hold_initial(context.memory(), count),
+            PType::U32 => ReservedVec::<u32>::hold_initial(context.memory(), count),
+            _ => ReservedVec::<usize>::hold_initial(context.memory(), count),
         }
     }
 
@@ -165,21 +163,24 @@ impl LocalSelection {
             None => Self::hold(source_rows, selected_rows, context)?,
         };
         // Ordinal width depends on the original extent, never on density.
-        let rows = if Self::compact(source_rows) {
-            let rows = ReservedVec::from_initial(admission, selected_rows)?;
-            #[cfg(all(test, feature = "vortex-write"))]
-            if source_rows != 0 {
-                super::selection_observation::owner(source_rows);
+        let rows = match index_type(source_rows) {
+            PType::U16 => {
+                let rows = ReservedVec::from_initial(admission, selected_rows)?;
+                #[cfg(all(test, feature = "vortex-write"))]
+                if source_rows != 0 {
+                    super::selection_observation::owner(source_rows);
+                }
+                Indices::U16(rows)
             }
-            Indices::Compact(rows)
-        } else {
-            Indices::Wide(ReservedVec::from_initial(admission, selected_rows)?)
+            PType::U32 => Indices::U32(ReservedVec::from_initial(admission, selected_rows)?),
+            _ => Indices::Wide(ReservedVec::from_initial(admission, selected_rows)?),
         };
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.local_selection_capacity_bytes += match &rows {
                 Indices::Run(_) => 0,
-                Indices::Compact(v) => v.values.capacity() * std::mem::size_of::<u16>(),
+                Indices::U16(v) => v.values.capacity() * std::mem::size_of::<u16>(),
+                Indices::U32(v) => v.values.capacity() * std::mem::size_of::<u32>(),
                 Indices::Wide(v) => v.values.capacity() * std::mem::size_of::<usize>(),
             } as u64;
         });
@@ -302,14 +303,13 @@ impl LocalSelection {
         Ok(selected.finish())
     }
 
-    fn push(&mut self, row: usize) -> Result<()> {
+    pub(super) fn push(&mut self, row: usize) -> Result<()> {
         if row >= self.source_rows {
             return Err(failed("selection ordinal exceeds its local source extent"));
         }
         match &mut self.rows {
-            AllOr::Some(Indices::Compact(rows)) => {
-                rows.push(u16::try_from(row).map_err(vortex_error)?)
-            }
+            AllOr::Some(Indices::U16(rows)) => rows.push(u16::try_from(row).map_err(vortex_error)?),
+            AllOr::Some(Indices::U32(rows)) => rows.push(u32::try_from(row).map_err(vortex_error)?),
             AllOr::Some(Indices::Wide(rows)) => rows.push(row),
             AllOr::All | AllOr::None | AllOr::Some(Indices::Run(_)) => {
                 Err(failed("cannot append to a selection extent"))
@@ -331,7 +331,8 @@ impl LocalSelection {
                 first: range.start,
                 len: range.len(),
             },
-            AllOr::Some(Indices::Compact(rows)) => Rows::Compact(&rows.values),
+            AllOr::Some(Indices::U16(rows)) => Rows::U16(&rows.values),
+            AllOr::Some(Indices::U32(rows)) => Rows::U32(&rows.values),
             AllOr::Some(Indices::Wide(rows)) => Rows::Positions(&rows.values),
         }
     }
@@ -352,7 +353,7 @@ impl LocalSelection {
     pub(super) fn run_bounds(&self) -> Option<Range<usize>> {
         match self.rows() {
             Rows::Range { first, len } => Some(first..first + len),
-            Rows::Compact(_) | Rows::Positions(_) | Rows::Reversed { .. } => None,
+            Rows::U16(_) | Rows::U32(_) | Rows::Positions(_) | Rows::Reversed { .. } => None,
         }
     }
 

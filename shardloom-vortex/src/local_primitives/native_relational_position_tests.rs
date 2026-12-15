@@ -68,6 +68,70 @@ fn bound_gather_stream_intervals_do_not_allocate_identity_indices() {
 }
 
 #[test]
+fn checked_coordinate_width_preserves_last_address_and_semantic_ordinals() {
+    let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut execution = context.native_session().create_execution_ctx();
+            let mut extents = vec![
+                (1_usize, PType::U16),
+                (65_536, PType::U16),
+                (65_537, PType::U32),
+                (500_000, PType::U32),
+                (5_000_000, PType::U32),
+            ];
+            if let Ok(end) = usize::try_from(1_u64 << 32) {
+                extents.extend([
+                    (end, PType::U32),
+                    (end + 1, PType::U64),
+                    (usize::MAX, PType::U64),
+                ]);
+            }
+            for (len, width) in extents {
+                let rows = [Some(len - 1), None, Some(0), Some(len - 1)];
+                let mut visits = 0;
+                let positions = take_indices(len, rows.len(), true, context, |i| {
+                    assert_eq!(visits, i);
+                    visits += 1;
+                    Ok(rows[i])
+                })?;
+                assert_eq!(visits, rows.len());
+                assert_eq!(
+                    positions.array().dtype(),
+                    &DType::Primitive(width, Nullability::Nullable)
+                );
+                assert!(!positions.checked(len)?.1);
+                let prefix = positions.prefix(2, context)?;
+                drop(positions);
+                assert!(prefix.checked(len - 1).is_err());
+                let last = prefix.array().execute_scalar(0, &mut execution).unwrap();
+                assert_eq!(last.as_primitive().as_::<usize>(), Some(len - 1));
+                assert!(
+                    prefix
+                        .array()
+                        .execute_scalar(1, &mut execution)
+                        .unwrap()
+                        .is_null()
+                );
+                let error = take_indices(len, 2, false, context, |i| Ok(Some(len - 1 + i)));
+                assert!(
+                    error
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("index exceeds native input")
+                );
+                let logical = index_array(1, false, context, |_| Ok(Some(len - 1)))?;
+                assert_eq!(logical.dtype().as_ptype(), PType::U64);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn checked_coordinate_prefix_has_its_own_mask_and_original_extent() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -137,7 +201,7 @@ fn bound_gather_detaches_consecutive_rows_and_sizes_gaps_by_source_extent() {
                     }
                     #[cfg(debug_assertions)]
                     {
-                        let width = if len <= 65536 { 2 } else { 8 };
+                        let width = if len <= 65536 { 2 } else { 4 };
                         let expected = if gather { rows.len() as u64 * width } else { 0 };
                         let work = work.finish();
                         assert_eq!(work.take_index_bytes, expected, "{len} {rows:?}");

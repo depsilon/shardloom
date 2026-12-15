@@ -57,6 +57,81 @@ fn window_admission_uses_bound_integer_values_and_per_batch_null_masks() {
 }
 
 #[test]
+fn stable_partition_order_uses_checked_source_runs_and_rejects_late_disorder() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    for (rows, descending, change) in [
+        (8193, false, None),
+        (65537, true, None),
+        (8193, false, Some(4095)),
+        (8193, true, Some(8192)),
+    ] {
+        let spec = window_spec(true, true, descending, Some(NullOrder::Last));
+        let source = (0..i64::try_from(rows).unwrap()).collect::<Vec<_>>();
+        let partitions = source.iter().map(|i| Some(i % 13)).collect::<Vec<_>>();
+        let mut keys = source
+            .iter()
+            .map(|i| Some(if descending { -(i / 4) } else { i / 4 }))
+            .collect::<Vec<_>>();
+        if let Some(i) = change {
+            keys[i] = Some(if descending { i64::MAX } else { i64::MIN });
+        }
+        let mut reference = (0..rows).collect::<Vec<_>>();
+        reference.sort_by(|&a, &b| {
+            partitions[a].cmp(&partitions[b]).then_with(|| {
+                if descending {
+                    keys[b].cmp(&keys[a])
+                } else {
+                    keys[a].cmp(&keys[b])
+                }
+            })
+        });
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let mut window = Window::new(&spec, ctx.memory())?;
+                for span in [0..13, 13..4095, 4095..rows - 1, rows - 1..rows] {
+                    window.build(
+                        nullable_input(
+                            &source[span.clone()],
+                            &partitions[span.clone()],
+                            &keys[span],
+                        ),
+                        ctx,
+                    )?;
+                }
+                let before = memory.snapshot();
+                let observed = native_relational_observation::Session::start();
+                let order = super::super::order(&window, &spec.groups[0], true, ctx)?;
+                let work = observed.finish();
+                assert!(order.rows().iter().eq(reference.iter().copied()));
+                assert_eq!(
+                    work.local_selection_capacity_bytes,
+                    (rows * if rows <= 65536 { 2 } else { 4 }) as u64
+                );
+                if change.is_none() {
+                    // Global partition disorder, then the order of the thirteen group heads.
+                    assert_eq!(work.window_preserved_subsequence_rows, rows as u64);
+                    assert_eq!(work.order_checks, 2);
+                    assert_eq!(work.ordered_input_rows, 13);
+                } else {
+                    // A single inversion starts the same local comparison path as a fully shuffled key.
+                    assert_eq!(work.window_preserved_subsequence_rows, 0);
+                    assert_eq!(work.order_checks, 15);
+                }
+                drop(order);
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn reverse_window_positions_keep_only_endpoints_after_domain_validation() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();
@@ -158,8 +233,8 @@ fn ordered_text_partitions_validate_without_hash_storage_or_lookups() {
 #[test]
 fn interleaved_window_positions_reuse_only_proved_batch_groups_under_pressure() {
     const N: usize = 8193;
-    // Only one permutation and one group number per source row fit. The old
-    // duplicate links exhaust this grant before all rows have been observed.
+    // A permutation and U16 membership fit. Even a second machine-width
+    // buffer would exceed this grant before the groups are published.
     for descending in [false, true] {
         let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
         let memory = session.shared_memory_pool();
@@ -181,7 +256,7 @@ fn interleaved_window_positions_reuse_only_proved_batch_groups_under_pressure() 
                     )?;
                 }
                 let before = memory.snapshot();
-                let headroom = (2 * N * size_of::<usize>() + 16_384) as u64;
+                let headroom = (N * (size_of::<usize>() + size_of::<u16>()) + 16_384) as u64;
                 let pressure =
                     memory.reserve(before.limit_bytes - before.reserved_bytes - headroom)?;
                 let observation = native_relational_observation::Session::start();

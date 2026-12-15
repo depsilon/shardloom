@@ -3,7 +3,8 @@
 
 use super::{ExistingOrder, classify_order, record_order, sort};
 use crate::{
-    local_primitives::native_capacity::ReservedVec, resident_session::NativeExecutionContext,
+    local_primitives::{native_capacity::ReservedVec, native_relational_batch::Table},
+    resident_session::NativeExecutionContext,
 };
 use shardloom_core::Result;
 use std::{cmp::Ordering, ops::Range};
@@ -53,7 +54,8 @@ pub(in crate::local_primitives) enum Rows<'a> {
         len: usize,
     },
     Positions(&'a [usize]),
-    Compact(&'a [u16]),
+    U16(&'a [u16]),
+    U32(&'a [u32]),
 }
 
 impl<'a> Rows<'a> {
@@ -65,7 +67,8 @@ impl<'a> Rows<'a> {
         match self {
             Self::Range { len, .. } | Self::Reversed { len, .. } => len,
             Self::Positions(rows) => rows.len(),
-            Self::Compact(rows) => rows.len(),
+            Self::U16(rows) => rows.len(),
+            Self::U32(rows) => rows.len(),
         }
     }
 
@@ -82,7 +85,8 @@ impl<'a> Rows<'a> {
                 len: range.len(),
             },
             Self::Positions(rows) => Self::Positions(&rows[range]),
-            Self::Compact(rows) => Self::Compact(&rows[range]),
+            Self::U16(rows) => Self::U16(&rows[range]),
+            Self::U32(rows) => Self::U32(&rows[range]),
         }
     }
 
@@ -97,7 +101,8 @@ impl<'a> Rows<'a> {
                 }
             }
             Self::Positions(rows) => rows.get(position).copied(),
-            Self::Compact(rows) => rows.get(position).copied().map(usize::from),
+            Self::U16(rows) => rows.get(position).copied().map(usize::from),
+            Self::U32(rows) => rows.get(position).map(|&row| row as usize),
         }
     }
 
@@ -108,6 +113,66 @@ impl<'a> Rows<'a> {
     pub(in crate::local_primitives) fn at(self, position: usize) -> usize {
         self.get(position)
             .expect("position inside admitted row order")
+    }
+}
+
+/// Stable scatter preserves the order of every subsequence, including ties.
+/// Only a single fully present integer key can use this typed proof. The
+/// caller has already established the comparison domain and NULL policy.
+pub(in crate::local_primitives) struct OrderedSubsequences<'a>(&'a Table);
+
+impl<'a> OrderedSubsequences<'a> {
+    pub(in crate::local_primitives) fn prove(
+        table: &'a Table,
+        key: usize,
+        descending: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        use crate::local_primitives::native_relational_keys::KeyColumn;
+        use vortex::array::match_each_integer_ptype;
+
+        let mut last = None;
+        for (_, batch) in table.batches() {
+            context.check_cancelled()?;
+            let Some(KeyColumn::Numeric(owner)) = batch.key_column(key) else {
+                return Ok(None);
+            };
+            if owner.len() != batch.array.len() || !owner.is_integer() || !owner.all_valid() {
+                return Ok(None);
+            }
+            // Widen only the two endpoint values across each block boundary.
+            // This comparison is exact for all signed and unsigned widths.
+            match_each_integer_ptype!(owner.ptype(), |T| {
+                for block in owner.primitive().as_slice::<T>().chunks(1024) {
+                    context.check_cancelled()?;
+                    let first = i128::from(block[0]);
+                    let ordered = if descending {
+                        last.is_none_or(|prior| prior >= first) && block.is_sorted_by(|a, b| a >= b)
+                    } else {
+                        last.is_none_or(|prior| prior <= first) && block.is_sorted()
+                    };
+                    if !ordered {
+                        return Ok(None);
+                    }
+                    last = Some(i128::from(block[block.len() - 1]));
+                }
+            });
+        }
+        context.check_cancelled()?;
+        Ok(Some(Self(table)))
+    }
+
+    pub(in crate::local_primitives) fn record(
+        &self,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        debug_assert!(rows <= self.0.rows());
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.window_preserved_subsequence_rows += rows as u64;
+        });
+        record_order(context, ExistingOrder::Preserved, rows)
     }
 }
 

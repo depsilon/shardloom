@@ -428,7 +428,11 @@ fn source_range_validates_only_selected_floats_and_never_reorders_explicit_indic
             }
             // These batches come from a larger, disordered permutation.
             // The exact consecutive middle can use a range across segments.
-            for positions in [Rows::Positions(&[1, 2, 3, 4]), Rows::Compact(&[1, 2, 3, 4])] {
+            for positions in [
+                Rows::Positions(&[1, 2, 3, 4]),
+                Rows::U16(&[1, 2, 3, 4]),
+                Rows::U32(&[1, 2, 3, 4]),
+            ] {
                 let ordered = table.gather_ordered(positions, context)?;
                 assert!(ordered.indices().is_none());
                 let selected = ordered.column("value", &dtype, context)?;

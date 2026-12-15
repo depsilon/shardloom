@@ -100,7 +100,7 @@ fn filter_domain_preserves_group_and_row_coordinates_across_a_late_gap() {
                         } else if size <= 65536 {
                             2
                         } else {
-                            8
+                            4
                         };
                         assert_eq!(
                             work.take_index_bytes,

@@ -23,6 +23,24 @@ fn bound_gather_compact_payload_coordinates_never_expand_and_preserve_error_orde
                 selection.rows().iter().collect::<Vec<_>>(),
                 [Some(65535), None, Some(0), Some(65535)]
             );
+            let raw =
+                PrimitiveArray::from_option_iter([Some(65_536_u32), None, Some(1), Some(65_536)])
+                    .into_array();
+            let checked = Positions::payload(Some(&raw), 65_537, true, context)?;
+            assert!(matches!(checked, Positions::Native(_)));
+            assert_eq!(
+                checked.rows().iter().collect::<Vec<_>>(),
+                [Some(65_536), None, Some(1), Some(65_536)]
+            );
+            for (len, message) in [
+                (65_536, "index exceeds native input"),
+                (65_537, "requires a nullable output"),
+            ] {
+                let error = Positions::payload(Some(&raw), len, false, context)
+                    .err()
+                    .unwrap();
+                assert!(error.to_string().contains(message), "{error}");
+            }
             let identity = PrimitiveArray::from_iter([0_u16, 1, 2]).into_array();
             assert!(matches!(
                 Positions::payload(Some(&identity), 3, false, context)?,

@@ -2,7 +2,10 @@
 
 use super::{Group, Window, failed, native_relational_order};
 use crate::{
-    local_primitives::{native_capacity::ReservedVec, native_relational_index::RowIndex},
+    local_primitives::{
+        native_capacity::ReservedVec, native_local_selection::LocalSelection,
+        native_relational_index::RowIndex,
+    },
     resident_session::NativeExecutionContext,
 };
 use shardloom_core::{Result, ShardLoomError};
@@ -21,7 +24,7 @@ struct Partition {
 struct Partitions {
     groups: ReservedVec<Partition>,
     offsets: ReservedVec<usize>,
-    membership: ReservedVec<usize>,
+    membership: LocalSelection,
 }
 
 pub(super) fn order(
@@ -131,7 +134,7 @@ fn reorder(
         base += count;
     }
     debug_assert_eq!(base, ordinals.values.len());
-    for (row, &entry) in membership.values.iter().enumerate() {
+    for (row, entry) in membership.iter().enumerate() {
         if row.is_multiple_of(1024) {
             context.check_cancelled()?;
         }
@@ -140,22 +143,40 @@ fn reorder(
         *cursor += 1;
     }
     drop(membership);
+    // Every partition now contains a stable subsequence of the source.
+    // Ascending (or descending) values in the original batches therefore
+    // prove that same order inside every partition without random lookups.
+    let preserved = match &group.order[..] {
+        [key] if groups.values.len() < ordinals.values.len() => {
+            native_relational_order::OrderedSubsequences::prove(
+                &window.table,
+                key.key,
+                key.descending,
+                context,
+            )?
+        }
+        _ => None,
+    };
     let mut start = 0;
     for part in &groups.values {
         context.check_cancelled()?;
         // Each cursor now points one past its last member.
         let end = offsets.values[part.entry];
         if end - start > 1 {
-            native_relational_order::sort_with_order_evidence(
-                &mut ordinals.values[start..end],
-                context,
-                true,
-                |left, right| {
-                    Ok(window
-                        .compare_order(group, left, right)?
-                        .then(left.cmp(&right)))
-                },
-            )?;
+            if let Some(proof) = &preserved {
+                proof.record(end - start, context)?;
+            } else {
+                native_relational_order::sort_with_order_evidence(
+                    &mut ordinals.values[start..end],
+                    context,
+                    true,
+                    |left, right| {
+                        Ok(window
+                            .compare_order(group, left, right)?
+                            .then(left.cmp(&right)))
+                    },
+                )?;
+            }
         }
         start = end;
     }
@@ -172,8 +193,9 @@ fn collect(
     let mut index = RowIndex::new(context.memory())?;
     let mut groups = ReservedVec::new(context.memory())?;
     let mut offsets = ReservedVec::new(context.memory())?;
-    let mut membership = ReservedVec::new(context.memory())?;
-    membership.reserve(window.table.rows())?;
+    // Each entry is a distinct group's insertion index, at most rows - 1.
+    // Bind the physical width before allocating or publishing any group.
+    let mut membership = LocalSelection::new(window.table.rows(), context)?;
     for (start, batch) in window.table.batches() {
         context.check_cancelled()?;
         // Directory positions and dictionary codes are local to one batch.
@@ -217,8 +239,8 @@ fn collect(
                 entry
             };
             offsets.values[entry] += 1;
-            debug_assert_eq!(membership.values.len(), row);
-            membership.values.push(entry);
+            debug_assert_eq!(membership.len(), row);
+            membership.push(entry)?;
         }
     }
     Ok(Partitions {

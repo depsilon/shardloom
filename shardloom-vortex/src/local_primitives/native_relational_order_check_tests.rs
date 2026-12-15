@@ -138,11 +138,104 @@ fn ordered_input_check_polls_cancellation_on_scan_heap_and_empty_boundaries() {
 }
 
 #[test]
+fn integer_subsequence_proof_checks_every_width_block_and_mask_without_extra_credit() {
+    use crate::{
+        local_primitives::native_relational_batch::{Batch, Table},
+        resident_session::ResidentVortexSession,
+    };
+    use vortex::array::{
+        IntoArray as _,
+        arrays::{PrimitiveArray, StructArray},
+    };
+
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let token = CancellationToken::default();
+    let result = session.with_native_execution_context(&token, |ctx| {
+        let mut table = Table::new(ctx.memory())?;
+        let block = 1024_u16;
+        // "seam" regresses between ordered batches and "late" regresses
+        // on the last row. Neither can inherit a preceding batch's order.
+        for start in [0, block, 2 * block] {
+            let end = start + block;
+            macro_rules! column {
+                ($values:expr) => {
+                    PrimitiveArray::from_iter((start..end).map($values)).into_array()
+                };
+            }
+            let masked = PrimitiveArray::from_option_iter(
+                (start..end).map(|i| (i + 1 != 3 * block).then_some(i64::from(i))),
+            )
+            .into_array();
+            let data = [
+                ("i8", column!(|_| i8::MIN)),
+                ("i16", column!(|i| -i16::try_from(i).unwrap())),
+                ("i32", column!(|i| i32::from(i) - 2048)),
+                ("i64", column!(|i| i64::MIN + i64::from(i))),
+                ("u8", column!(|_| u8::MAX)),
+                ("u16", column!(|i| i / 3)),
+                ("u32", column!(|i| u32::MAX - u32::from(i))),
+                ("u64", column!(|i| u64::MAX - u64::from(i))),
+                ("seam", column!(|i| u32::from(i % (2 * block)))),
+                (
+                    "late",
+                    column!(|i| if i + 1 == 3 * block {
+                        0_u64
+                    } else {
+                        u64::from(i)
+                    }),
+                ),
+                ("masked", masked),
+                ("real", column!(f64::from)),
+            ];
+            let names = data.each_ref().map(|(name, _)| name.to_string());
+            let data = StructArray::from_fields(&data).unwrap().into_array();
+            table.push(Batch::for_ordering(data, &names, ctx)?)?;
+        }
+        let before = memory.snapshot();
+        let pressure = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+        for key in 0..12 {
+            for descending in [false, true] {
+                let expected = match key {
+                    0 | 4 => true,
+                    1 | 6 | 7 => descending,
+                    2 | 3 | 5 => !descending,
+                    _ => false,
+                };
+                assert_eq!(
+                    OrderedSubsequences::prove(&table, key, descending, ctx)?.is_some(),
+                    expected,
+                    "key {key}, descending {descending}"
+                );
+            }
+        }
+        assert_eq!(
+            memory.snapshot().denied_reservations,
+            before.denied_reservations
+        );
+        drop(pressure);
+        token.cancel();
+        let cancelled = OrderedSubsequences::prove(&table, 0, false, ctx);
+        assert!(matches!(
+            cancelled,
+            Err(shardloom_core::ShardLoomError::Cancelled(_))
+        ));
+        cancelled.map(drop)
+    });
+    assert!(matches!(
+        result,
+        Err(shardloom_core::ShardLoomError::Cancelled(_))
+    ));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn reversing_a_proved_order_borrows_the_original_source_coordinates() {
     for input in [
         Rows::Range { first: 4, len: 5 },
         Rows::Positions(&[4, 9, 11, 22, 101]),
-        Rows::Compact(&[4, 9, 11, 22, 101]),
+        Rows::U16(&[4, 9, 11, 22, 101]),
+        Rows::U32(&[4, 9, 11, 22, 65_536]),
     ] {
         let view = Ordinals::view(input, ExistingOrder::StrictReverse).unwrap();
         let reversed = view.rows();

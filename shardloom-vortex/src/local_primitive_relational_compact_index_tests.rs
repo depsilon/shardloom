@@ -56,7 +56,7 @@ fn compact_local_selection_builds_an_empty_variant_record_for_every_position_wid
             let none = LocalSelection::from_predicate(input.len(), context, |_| Ok(false))?;
             for selected in [
                 none.select(&input, context)?,
-                view_rows(&input, Rows::Compact(&[]), context)?,
+                view_rows(&input, Rows::U16(&[]), context)?,
                 view_rows(&input, Rows::Positions(&[]), context)?,
             ] {
                 assert!(selected.is_empty());
@@ -239,8 +239,12 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 let mut selection = LocalSelection::new(extent, context)?;
                 assert_eq!(
-                    matches!(selection.rows, AllOr::Some(Indices::Compact(_))),
+                    matches!(selection.rows, AllOr::Some(Indices::U16(_))),
                     extent <= 65_536
+                );
+                assert_eq!(
+                    matches!(selection.rows, AllOr::Some(Indices::U32(_))),
+                    extent == 65_537
                 );
                 assert!(selection.push(extent).is_err());
                 let rows = if extent == 0 {
@@ -268,7 +272,7 @@ fn compact_local_selection_width_edges_preserve_ordinals_and_nulls() {
                 })?;
                 assert_eq!(position, rows.len());
                 if extent == 0 {
-                    let empty = view_rows(&input, Rows::Compact(&[]), context)?;
+                    let empty = view_rows(&input, Rows::U16(&[]), context)?;
                     assert_eq!(empty.dtype(), input.dtype());
                     assert_eq!(empty.len(), 0);
                 }
@@ -363,11 +367,11 @@ fn ranked_positions_use_the_batch_origin_and_require_strict_order() {
             let rows = [3, 14, extent - 1];
             let winners = rows.map(|row| base + row as u64);
             let selected = LocalSelection::from_source_positions(extent, base, &winners, context)?;
-            // The original extent still requires wide indices. Only three positions
+            // The original extent requires 32-bit indices. Only three positions
             // are needed, so the owner fits in the allocator's minimum eight slots.
             assert_eq!(
                 context.memory().snapshot().reserved_bytes - before,
-                (8 * std::mem::size_of::<usize>()) as u64
+                (8 * std::mem::size_of::<u32>()) as u64
             );
             let mut received = 0;
             let mut exec = context.native_session().create_execution_ctx();
@@ -451,7 +455,7 @@ fn compact_local_selection_reserves_before_allocation_and_retries_after_denial()
                 let width = if extent <= 65_536 {
                     2
                 } else {
-                    std::mem::size_of::<usize>()
+                    std::mem::size_of::<u32>()
                 };
                 assert_eq!(
                     context.memory().snapshot().reserved_bytes - before,
