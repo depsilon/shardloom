@@ -465,6 +465,11 @@ Keep timing decisions separate from work counts.
       to select local candidates before copying and trim each merged prefix.
       Check cancellation, hidden row ids, stable ties, input domains,
       text ownership and exact widths (CG-1, CG-2, CG-5, CG-20).
+    - [x] Keep [prepared partition ownership](source-aware-execution-review-2026-12-13.md#keeping-the-admitted-files-through-the-last-consumer)
+      through the shared count, aggregate, bounded order and delivery.
+      Check repeated inputs, independent handles, logical ties, field
+      alignment, credit, final generation validation and native readback
+      (CG-1, CG-2, CG-3 payload checks, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

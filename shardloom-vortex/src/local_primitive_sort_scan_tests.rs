@@ -35,6 +35,67 @@ fn assert_sorted_batch(
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn prepared_sort_each_delivery_binds_the_request_path_once() {
+    use crate::local_primitives::{
+        native_relational_observation::Session,
+        prepared_dispatch::{collect_sort_controlled, execute_sort_controlled},
+    };
+    let fixture = Fixture::new(19);
+    let controller = ConfigurableResidentSession::new(resources(MEMORY_BYTES)).unwrap();
+    let request = sort_request(fixture.uri(), 7);
+    let token = CancellationToken::default();
+    controller
+        .with_resources(resources(MEMORY_BYTES), &token, |session, admitted| {
+            let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(admitted)?;
+            let source = prepare_source_in_session(&request, policy, session, &token)?;
+            let observe = Session::start();
+            execute_sort_controlled(&request, policy, &source, &token)?;
+            let report = observe.finish();
+            let observe = Session::start();
+            let streamed = for_each_sort_batch(&request, policy, &source, &token, |_, _| Ok(()))?;
+            let stream = observe.finish();
+            let observe = Session::start();
+            let owned = execute_sort_native_result(&request, policy, &source, &token)?;
+            let retain = observe.finish();
+            let observe = Session::start();
+            let collected = collect_sort_controlled(&request, policy, &source, &token)?;
+            let collect = observe.finish();
+            assert_eq!(owned.result.row_count(), 7);
+            assert_eq!(streamed.runtime.completed_executions, 2);
+            assert_eq!(owned.execution.runtime.completed_executions, 3);
+            assert_eq!(session.snapshot().completed_executions, 4);
+            for proof in [
+                &streamed.native_io_certificate,
+                &owned.execution.native_io_certificate,
+                &collected.native_io_certificate,
+            ] {
+                assert!(proof.is_certified());
+                assert_eq!(proof.file_scans.sources.len(), 1);
+                assert_eq!(proof.file_scans.contracts.len(), 2);
+                assert_eq!(proof.file_scans.contracts[0].delivered_rows, 19);
+                assert_eq!(proof.file_scans.contracts[1].delivered_rows, 7);
+                assert_eq!(
+                    proof.file_scans.contracts,
+                    streamed.native_io_certificate.file_scans.contracts
+                );
+            }
+            assert_eq!(
+                [report, stream, retain, collect].map(|counts| {
+                    (
+                        counts.file_path_bindings,
+                        counts.local_file_opens,
+                        counts.file_view_checkouts,
+                    )
+                }),
+                [(1, 0, 1); 4]
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn prepared_sort_keeps_output_batches_bounded_across_provider_layout_splits() {
     for rows in [0, 2048, 2049, 8193] {
         let fixture = Fixture::new(rows);

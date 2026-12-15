@@ -40,10 +40,8 @@ impl ExecutedVortexAggregate {
     // Only the root caller may close/drain the operation and take its evidence.
     // Nested kernels leave it with the enclosing relational owner.
     fn finish_file_evidence(mut self, context: &NativeExecutionContext<'_>) -> Result<Self> {
-        let (evidence, metadata) = context.take_native_file_scan_evidence()?;
-        self.native_io_certificate.file_scans = evidence;
-        self.file_scan_metadata = metadata;
-        context.append_fsst_matcher_certificate(&mut self.native_io_certificate);
+        self.file_scan_metadata =
+            context.finish_file_certificate(&mut self.native_io_certificate)?;
         Ok(self)
     }
 }

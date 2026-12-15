@@ -64,19 +64,16 @@ impl Selection {
     }
 }
 
+struct FileOperation {
+    request: Request,
+    sources: partitions::Files,
+    policy: VortexLocalPrimitiveExecutionPolicy,
+}
+
 enum Strategy {
-    Footer {
-        request: Request,
-        sources: partitions::Files,
-        policy: VortexLocalPrimitiveExecutionPolicy,
-    },
+    Files(Box<FileOperation>),
     CountWhere(Box<native::prepared_count::PreparedVortexCountWhere>),
     Aggregate(Box<native::prepared_aggregate::PreparedVortexAggregate>),
-    Sort {
-        request: Request,
-        source: PreparedVortexSource,
-        policy: VortexLocalPrimitiveExecutionPolicy,
-    },
     Projection(Box<PreparedVortexProjection>),
 }
 
@@ -233,17 +230,18 @@ pub(super) fn prepare(
         return Ok(Selection::declined(reason));
     }
     let strategy = if let Some(parts) = target.partitions {
-        let Some(files) = partitions::admit(parts, &request, source.dtype(), sources, memory)?
+        let scope = context.map_or_else(|| memory.into(), Into::into);
+        let Some(files) = partitions::admit(parts, &request, source.dtype(), sources, scope)?
         else {
             return Ok(Selection::declined(
                 "partitioned_inputs_require_shared_relational_execution",
             ));
         };
-        Strategy::Footer {
+        Strategy::Files(Box::new(FileOperation {
             request,
             sources: files,
             policy,
-        }
+        }))
     } else {
         if !source_facts::aggregate_inputs_are_safe(source.file(), &request) {
             return Ok(Selection::declined(
@@ -349,11 +347,11 @@ fn prepare_strategy(
     projection: Option<Box<PreparedVortexProjection>>,
 ) -> Result<Strategy> {
     Ok(match request.kind {
-        Kind::CountAll => Strategy::Footer {
+        Kind::CountAll | Kind::SortRows => Strategy::Files(Box::new(FileOperation {
             request,
             sources: partitions::Files::One(source.clone()),
             policy,
-        },
+        })),
         Kind::CountWhere => Strategy::CountWhere(Box::new(match context {
             Some(context) => native::prepared_count::prepare_count_where_from_source_in_context(
                 &request,
@@ -375,11 +373,6 @@ fn prepare_strategy(
                 context,
             )?,
         )),
-        Kind::SortRows => Strategy::Sort {
-            request,
-            source: source.clone(),
-            policy,
-        },
         Kind::ProjectColumns | Kind::FilterAndProject => Strategy::Projection(
             projection.ok_or_else(|| failed("missing checked projection operation"))?,
         ),
@@ -536,17 +529,18 @@ impl Prepared {
     #[cfg(feature = "native-plan-observation")]
     pub(super) fn observed_kind(&self) -> &'static str {
         match self.strategy {
-            Strategy::Footer { ref request, .. } if request.kind == Kind::CountAll => "file_count",
-            Strategy::Footer { .. } => "file_footer_aggregate",
+            Strategy::Files(ref op) if op.request.kind == Kind::CountAll => "file_count",
+            Strategy::Files(ref op) if op.request.kind == Kind::SortRows => "file_sort",
+            Strategy::Files(ref op) if op.sources.scans_files() => "file_aggregate",
+            Strategy::Files(_) => "file_footer_aggregate",
             Strategy::CountWhere(_) => "file_count_where",
             Strategy::Aggregate(_) => "file_aggregate",
-            Strategy::Sort { .. } => "file_sort",
             Strategy::Projection(_) => "file_projection",
         }
     }
 
     pub(super) fn is_metadata_count(&self) -> bool {
-        matches!(&self.strategy, Strategy::Footer { request, .. } if request.kind == Kind::CountAll)
+        matches!(&self.strategy, Strategy::Files(op) if op.request.kind == Kind::CountAll)
     }
 
     pub(super) fn is_projection(&self) -> bool {
@@ -591,13 +585,33 @@ impl Prepared {
                     certificate: None,
                 });
             }
-            Strategy::Footer {
-                request,
-                sources,
-                policy,
-            } => {
-                observe_workers(1, 1);
-                sources.consume(request, *policy, context, batch_rows, &mut emit)?
+            Strategy::Files(operation) => {
+                let FileOperation {
+                    request,
+                    sources,
+                    policy,
+                } = operation.as_ref();
+                let (report, certificate) =
+                    sources.consume(request, *policy, context, batch_rows, &mut emit)?;
+                let readers = if report.data_read {
+                    report.scan_concurrency_per_worker.max(1) as u64
+                } else {
+                    1
+                };
+                let operators = if request.kind == Kind::SortRows
+                    && sources.scans_files()
+                    && report.arrays_read_count > 0
+                {
+                    native::sort_input::worker_limit(
+                        report.max_parallelism_requested,
+                        context,
+                        context.cpu_lanes(),
+                    ) as u64
+                } else {
+                    1
+                };
+                observe_workers(readers, operators);
+                (report, certificate)
             }
             Strategy::CountWhere(operation) => {
                 let execution = operation.execute_in_context(context)?;
@@ -627,27 +641,6 @@ impl Prepared {
                 };
                 observe_workers(source, operators);
                 (execution.report, execution.native_io_certificate)
-            }
-            Strategy::Sort {
-                request,
-                source,
-                policy,
-            } => {
-                let (report, _) = native::prepared_dispatch::execute_sort_in_context(
-                    request,
-                    *policy,
-                    source,
-                    Some(&mut |array, _| emit(array)),
-                    context,
-                )?;
-                let certificate = native::local_primitive_native_io_certificate(request, &report)?;
-                let src_w = if report.data_read {
-                    report.scan_concurrency_per_worker.max(1) as u64
-                } else {
-                    1
-                };
-                observe_workers(src_w, 1);
-                (report, certificate)
             }
         };
         certificate.source_pushdown_report.proof_basis.push_str(

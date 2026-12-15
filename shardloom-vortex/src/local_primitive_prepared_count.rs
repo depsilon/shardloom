@@ -412,10 +412,8 @@ impl PreparedVortexCountWhere {
             self.source
                 .with_native_execution_controlled(cancellation, |_, context| {
                     let mut execution = self.execute_in_context(context)?;
-                    let (evidence, metadata) = context.take_native_file_scan_evidence()?;
-                    execution.native_io_certificate.file_scans = evidence;
-                    execution.file_scan_metadata = metadata;
-                    context.append_fsst_matcher_certificate(&mut execution.native_io_certificate);
+                    execution.file_scan_metadata =
+                        context.finish_file_certificate(&mut execution.native_io_certificate)?;
                     Ok(execution)
                 })?;
         let provider_workers = execution.runtime.provider_background_workers;

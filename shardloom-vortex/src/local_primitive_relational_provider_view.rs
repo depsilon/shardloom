@@ -191,7 +191,7 @@ impl<'a> View<'a> {
     }
 
     pub(super) fn target(mut self) -> Option<Target<'a>> {
-        let mut aggregate = false;
+        let mut reduction = false;
         let mut partitions = None;
         loop {
             self = match self.kind() {
@@ -208,18 +208,17 @@ impl<'a> View<'a> {
                         predicate,
                     });
                 }
-                Kind::UnionAll { node, left } if aggregate => {
+                Kind::UnionAll { node, left } if reduction => {
                     partitions.get_or_insert(node);
                     left
                 }
                 _ if partitions.is_some() => return None,
-                Kind::Aggregate { input, .. } => {
-                    aggregate = true;
+                Kind::Aggregate { input, .. } | Kind::Sort { input, .. } => {
+                    reduction = true;
                     input
                 }
                 Kind::Project { input, .. }
                 | Kind::Filter { input, .. }
-                | Kind::Sort { input, .. }
                 | Kind::Limit { input, .. } => input,
                 _ => return None,
             };

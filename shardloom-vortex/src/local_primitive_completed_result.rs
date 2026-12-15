@@ -373,6 +373,10 @@ fn validate_names(fields: &[(String, DType)]) -> Result<()> {
 }
 
 impl CompletedRows<'_> {
+    pub(super) fn column_names(&self) -> Vec<String> {
+        self.fields.iter().map(|(name, _)| name.clone()).collect()
+    }
+
     pub(super) fn is_streaming(&self) -> bool {
         matches!(self.delivery, Delivery::Stream { .. })
     }

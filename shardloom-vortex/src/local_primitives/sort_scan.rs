@@ -6,11 +6,12 @@ use super::{
     completed_result::CompletedRows,
     file_pruning,
     parallel_sort_topk::State,
+    partition_file::Source,
     result_batch::Rows,
     select_sort_rows_with_tie_policy,
     sort_input::{Plan, failed},
     sort_materialized_rows, sort_memory,
-    sort_payload::{self, Delivery, Source},
+    sort_payload::{self, Delivery},
     sort_report, sort_spill, vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -84,7 +85,7 @@ fn scan_files(
     };
     for (partition, source) in sources.iter().enumerate() {
         context.check_cancelled()?;
-        let file = source.file;
+        let file = source.file.as_ref();
         let binding = plan.bind(file.dtype())?;
         observed.filter |= binding.filter.is_some();
         observed.projection |= binding.projection.is_some();

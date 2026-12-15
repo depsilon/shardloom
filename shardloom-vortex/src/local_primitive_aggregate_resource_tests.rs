@@ -161,8 +161,8 @@ fn repeated_files_bind_aggregate_fields_once_and_consume_each_chunk_once() {
         })
         .collect::<Vec<_>>();
     let observed = native_relational_observation::Session::start();
-    let scan = read_local_vortex_simple_aggregate_partitioned_scan(
-        &sources,
+    let scan = aggregate_partitions::read(
+        sources.iter().map(partition_file::Input::from),
         &request,
         byte_policy(16 << 20),
         None,
@@ -189,6 +189,83 @@ fn repeated_files_bind_aggregate_fields_once_and_consume_each_chunk_once() {
     );
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn partitioned_aggregate_checks_out_the_held_generation_once_per_call() {
+    use crate::resident_session::ResidentVortexSession;
+    use shardloom_exec::compute_pool::CancellationToken;
+    use vortex::array::VortexSessionExecute as _;
+
+    let policy = byte_policy(16 << 20);
+    let cancel = CancellationToken::default();
+    let session = ResidentVortexSession::for_external_cpu_pool(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let source = session.prepare_file(fixture()).unwrap();
+    let mut outcomes = Vec::new();
+    for filtered in [false, true] {
+        let mut declaration = request(VortexSimpleAggregateRequest::new(vec![measure(
+            "count", None, "rows",
+        )]));
+        if filtered {
+            declaration.predicate = Some(PredicateExpr::Compare {
+                column: ColumnRef::new("value").unwrap(),
+                op: ComparisonOp::Gt,
+                value: StatValue::UInt64(2),
+            });
+        }
+        let uris = vec![declaration.source_uri.clone().unwrap(); 3];
+        let sources = vec![source.clone(); 3];
+        // The ordinary declaration has no held inputs. Ensure this observation
+        // sees the underlying open, independently of the preparation counter.
+        let observation = native_relational_observation::Session::start();
+        let raw = execution::execute_partitioned_in_session(
+            &declaration,
+            &uris,
+            policy,
+            &session,
+            &cancel,
+        )
+        .unwrap();
+        assert!(!raw.has_errors());
+        assert_eq!(observation.finish().local_file_opens, 3);
+        let op = partitioned_native::PartitionedNativeOperation::new(
+            &declaration,
+            policy,
+            &uris,
+            &sources,
+            &cancel,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let observation = native_relational_observation::Session::start();
+            let mut result = Vec::new();
+            let execution = op
+                .for_each_batch(&cancel, |batch, context| {
+                    let mut ctx = context.native_session().create_execution_ctx();
+                    let column = logical_field_from_native_array(&batch, "rows")?;
+                    result.extend(row_export_values_from_vortex_array(
+                        "rows", &column, &mut ctx,
+                    )?);
+                    Ok(())
+                })
+                .unwrap();
+            let work = observation.finish();
+            assert_eq!(result, [StatValue::UInt64(if filtered { 9 } else { 15 })]);
+            assert_eq!(execution.report.arrays_read_count, raw.arrays_read_count);
+            assert!(execution.native_io_certificate.is_certified());
+            assert!(!execution.report.fallback_execution_allowed);
+            outcomes.push((work.local_file_opens, work.file_view_checkouts));
+        }
+    }
+    assert_eq!(session.snapshot().prepared_source_opens, 1);
+    drop(source);
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    // An exact footer answer needs no scan view at all. Only the
+    // filtered requests check one out, shared by all three occurrences.
+    assert_eq!(outcomes, [(0, 0), (0, 0), (0, 1), (0, 1)]);
+}
+
 #[test]
 fn partitioned_aggregate_rechecks_new_schemas_before_pruning_or_metadata_completion() {
     let primitive = fixture().with_file_name("metadata_footer_u64_20000.vortex");
@@ -197,8 +274,8 @@ fn partitioned_aggregate_rechecks_new_schemas_before_pruning_or_metadata_complet
         path,
     });
     let execute = |request: &VortexQueryPrimitiveRequest| {
-        read_local_vortex_simple_aggregate_partitioned_scan(
-            &sources,
+        aggregate_partitions::read(
+            sources.iter().map(partition_file::Input::from),
             request,
             byte_policy(32 << 20),
             None,

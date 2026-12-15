@@ -291,11 +291,8 @@ impl ExecutedVortexRelational {
     // I/O scope and detach the completed scan evidence.
     #[allow(clippy::used_underscore_binding)] // Install the retained credit only after terminal completion.
     fn finish_file_evidence(mut self, context: &NativeExecutionContext<'_>) -> Result<Self> {
-        let (file_scans, metadata) = context.take_native_file_scan_evidence()?;
-        self.native_io_certificate.file_scans = file_scans;
-        self._file_scan_metadata = metadata;
-        context.append_encoded_compare_certificate(&mut self.native_io_certificate);
-        context.append_fsst_matcher_certificate(&mut self.native_io_certificate);
+        self._file_scan_metadata =
+            context.finish_file_certificate(&mut self.native_io_certificate)?;
         Ok(self)
     }
 }
