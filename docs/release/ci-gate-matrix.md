@@ -61,8 +61,11 @@ boundary; a step or comment cannot satisfy it. See GitHub's
 - Linux builds one abi3 wheel plus a separate observation product. Python 3.10 and 3.13 proof jobs
   consume and identify the same Linux wheel artifact. On macOS one runner builds the wheel and
   separate observation extension, then verifies the manifest and installs that wheel in an isolated
-  Python 3.13 environment. The build and proof retain separate evidence. Windows compatibility,
-  bundled native CLI and native resource-admission checks remain active.
+  Python 3.13 environment. The same runner switches to Python 3.11 for the separate compatibility
+  build. Either check can fail the job. The 3.11 check still runs after a native failure if checkout
+  succeeded and the workflow is active. The three evidence products remain separate. The Python
+  matrix retains the Linux versions and Windows compatibility, bundled CLI and admission checks.
+  Selecting the matrix requires the macOS job at both planning and final acceptance.
 - The native-wheel aggregate verifies all three platform/interpreter proofs and identical Linux
   wheel identity across Python 3.10 and 3.13.
 - Evidence producers run independently; the always-running `release-readiness` job aggregates
@@ -227,7 +230,14 @@ merging reports. Cancellation still stops the job.
 - Commands: `python -m compileall -q python/src scripts examples benchmarks/traditional_analytics`; `python -m build python`; `cargo build --release -p shardloom-cli --bin shardloom --features release-user-surfaces`; `./target/release/shardloom.exe --version`; `cargo test --release -p shardloom-cli --test non_unix_resource_admission --features release-user-surfaces`; `python scripts/write_release_compatibility_lane_report.py --lane ${{ matrix.lane }} --surface python --python-version ${{ matrix.python-version }} --os-name ${{ matrix.os }}`
 - Artifacts: `target/release-compatibility/${{ matrix.lane }}.json`; `release-compatibility-${{ matrix.lane }}`
 - Release blockers: `Python 3.10 through 3.13 compatibility`; `OS matrix`; `Windows bundled native CLI compilation`; `Windows native resource-admission refusal`
-- Workflow markers: `fail-fast: false`; `python-version: "3.10"`; `python-version: "3.11"`; `python-version: "3.12"`; `python-version: "3.13"`; `ubuntu-latest`; `macos-latest`; `windows-latest`; `if: ${{ matrix.os == 'windows-latest' }}`; `key: windows-release-user-surfaces`; `retention-days: 14`
+- Workflow markers: `fail-fast: false`; `python-version: "3.10"`; `python-version: "3.11"`; `python-version: "3.12"`; `python-version: "3.13"`; `ubuntu-latest`; `windows-latest`; `if: ${{ matrix.os == 'windows-latest' }}`; `key: windows-release-user-surfaces`; `retention-days: 14`
+
+### python_compatibility_macos — python-native-wheel-macos
+
+- Commands: `python -m pip install --require-hashes -r .github/requirements/ci-python-build.txt`; `python -m compileall -q python/src scripts examples benchmarks/traditional_analytics`; `python -m build python --outdir "$RUNNER_TEMP/compatibility-py311"`; `python scripts/write_release_compatibility_lane_report.py --lane py311_macos --surface python --python-version 3.11 --os-name macos-latest`
+- Artifacts: `target/release-compatibility/py311_macos.json`; `release-compatibility-py311_macos`
+- Release blockers: `macOS Python 3.11 compatibility`
+- Workflow markers: `runs-on: macos-latest`; `python-version: "3.11"`; `if: ${{ !cancelled() && steps.mac_source.outcome == 'success' }}`; `if: ${{ !cancelled() && steps.compat_python.outcome == 'success' }}`; `if: ${{ !cancelled() && steps.compat_report.outcome == 'success' }}`; `if-no-files-found: error`; `retention-days: 14`
 
 ### native_package_build_linux — native-package-build-linux
 

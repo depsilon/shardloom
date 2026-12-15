@@ -43,6 +43,13 @@ def resolve(repo_root: Path, path: Path) -> Path:
 
 def main() -> int:
     args = parse_args()
+    if args.surface == "python":
+        running = ".".join(platform.python_version_tuple()[:2])
+        if args.python_version and args.python_version != running:
+            raise SystemExit(f"expected Python {args.python_version}, running {running}")
+        hosts = {"ubuntu-latest": "Linux", "windows-latest": "Windows", "macos-latest": "Darwin"}
+        if args.os_name in hosts and hosts[args.os_name] != platform.system():
+            raise SystemExit(f"expected {args.os_name}, running {platform.system()}")
     repo_root = args.repo_root.resolve()
     output_dir = resolve(repo_root, args.output_dir)
     output = output_dir / f"{args.lane}.json"

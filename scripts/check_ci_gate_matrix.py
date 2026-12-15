@@ -333,10 +333,35 @@ REQUIRED_LANES: tuple[CiLane, ...] = (
             "python-version: \"3.12\"",
             "python-version: \"3.13\"",
             "ubuntu-latest",
-            "macos-latest",
             "windows-latest",
             "if: ${{ matrix.os == 'windows-latest' }}",
             "key: windows-release-user-surfaces",
+            "retention-days: 14",
+        ),
+    ),
+    CiLane(
+        lane_id="python_compatibility_macos",
+        job_id="python-native-wheel-macos",
+        commands=(
+            "python -m pip install --require-hashes -r .github/requirements/ci-python-build.txt",
+            "python -m compileall -q python/src scripts examples benchmarks/traditional_analytics",
+            "python -m build python --outdir \"$RUNNER_TEMP/compatibility-py311\"",
+            "python scripts/write_release_compatibility_lane_report.py --lane py311_macos --surface python --python-version 3.11 --os-name macos-latest",
+        ),
+        artifact_refs=(
+            "target/release-compatibility/py311_macos.json",
+            "release-compatibility-py311_macos",
+        ),
+        release_blocker_refs=(
+            "macOS Python 3.11 compatibility",
+        ),
+        workflow_markers=(
+            "runs-on: macos-latest",
+            "python-version: \"3.11\"",
+            "if: ${{ !cancelled() && steps.mac_source.outcome == 'success' }}",
+            "if: ${{ !cancelled() && steps.compat_python.outcome == 'success' }}",
+            "if: ${{ !cancelled() && steps.compat_report.outcome == 'success' }}",
+            "if-no-files-found: error",
             "retention-days: 14",
         ),
     ),
@@ -877,7 +902,8 @@ def lane_status(lane: CiLane, workflow: str, doc: str) -> dict[str, Any]:
         blockers.extend(python_gate_blockers(lane, job_section))
     # Require each grouped check exactly once. A comment or a different
     # command with the same prefix cannot satisfy a missing check.
-    if lane.job_id in {"rust-baseline", "rust-feature-matrix", "python-test-shards", "python-tests"}:
+    if lane.job_id in {"rust-baseline", "rust-feature-matrix", "python-test-shards", "python-tests",
+                       "python-native-wheel-macos"}:
         commands = re.findall(r"(?m)^ +(?:run: )?((?:cargo|python|test) [^\n]+)$", job_section)
         if lane.job_id == "rust-feature-matrix" and not re.search(
             r"(?m)^        run: \$\{\{ matrix\.command \}\}$", job_section
