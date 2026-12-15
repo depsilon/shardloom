@@ -453,27 +453,42 @@ impl Metrics<'_> {
 }
 
 fn prepared_prefix_input(input: &Node, spec: &native_relational_sort::Spec) -> bool {
-    match input.before_column_projections().semantic_kind() {
-        // These non-spilling owners validate every emitted payload before the
-        // consumer sees it. Aggregate keys and join output share native gather;
-        // computed aggregate/window values use the checked result builders.
-        NodeKind::Window { .. } | NodeKind::Aggregate { .. } | NodeKind::Join { .. } => true,
-        // A direct file has not validated the payload yet. The shared prefix
-        // checks every incoming value (including rows it drops) before
-        // detaching candidates. Only admit keys whose validation cannot fail
-        // after a payload error and change the first ordering diagnostic.
+    let origin = input.before_column_projections().semantic_kind();
+    // The completed producers have validated every emitted payload.
+    if matches!(
+        origin,
+        NodeKind::Window { .. } | NodeKind::Aggregate { .. } | NodeKind::Join { .. }
+    ) {
+        return true;
+    }
+
+    // Leave all expressions and filters below the sort. A later input row
+    // can fail even when it cannot win. Only change payload validation order
+    // for a row-local file path when the output has no fallible conversions.
+    let direct = matches!(
+        origin,
         NodeKind::Scan {
             source: super::ScanSource::File(_),
             ..
-        } => spec.keys.iter().all(|key| {
-            spec.fields.iter().any(|(name, dtype)| {
-                name == key.column.as_str()
-                    && matches!(dtype, vortex::array::dtype::DType::Primitive(ptype, _) if ptype.is_int())
-                    && (key.nulls.is_some() || !dtype.is_nullable())
-            })
-        }),
-        _ => false,
+        }
+    );
+    let infallible = spec.fields.iter().all(|(_, dtype)| {
+        super::super::native_relational_probe_filter::is_infallible_key_dtype(dtype)
+    });
+    if !(direct || infallible && source_path::is_file_transform(input)) {
+        return false;
     }
+
+    // Direct integer ordering already checks the complete payload on input.
+    // In either case a later NULL cannot introduce a new ordering error.
+    spec.keys.iter().all(|key| {
+        spec.fields.iter().any(|(name, dtype)| {
+            name == key.column.as_str()
+                && (infallible
+                    || matches!(dtype, super::DType::Primitive(ptype, _) if ptype.is_int()))
+                && (key.nulls.is_some() || !dtype.is_nullable())
+        })
+    })
 }
 
 pub(super) fn apply_filter(

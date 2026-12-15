@@ -95,6 +95,55 @@ def check_reuse(test):
         test.assertEqual(test.table(reused).to_pylist(), expected)
 
 
+def check_projected_order(test):
+    """Order all projected values, retain a prefix and return only visible fields."""
+    import shardloom as sl
+
+    count = 16_391
+    rows = [dict(row_id=count - i - 1, label=None if i % 7 == 0 else ("δ", "β", "a")[i % 3],
+                 cost=i - 123, fee=i % 3 + 2, unused=i)
+            for i in range(count)]
+    rows[-1]["label"] = None
+    ordered = sorted(rows, key=lambda r: (r["label"] is None, r["label"], r["row_id"]))
+    expected = [dict(id=r["row_id"], value=r["cost"] + r["fee"]) for r in ordered[5:36]]
+    with tempfile.TemporaryDirectory() as directory, sl.context(
+            transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+        col = test.native.Expression.column
+        for overflow in (False, True):
+            path = Path(directory) / ("invalid.vortex" if overflow else "order.vortex")
+            if overflow:
+                rows[-1]["cost"] = (1 << 63) - 1
+            table = test.pa.Table.from_pylist(rows)
+            write_fixture(test, path, table, "vortex")
+            frame = (ctx.read_vortex(path)
+                     .select(sl.col("row_id").alias("id"), sl.col("label").alias("ordering"),
+                             (sl.col("cost") + sl.col("fee")).alias("value"))
+                     .sort("ordering", "id", nulls="last").limit(31, offset=5).select("id", "value"))
+            typed = (test.native.Relation.scan(str(path))
+                     .project([("id", col("row_id")), ("ordering", col("label")),
+                               ("value", col("cost") + col("fee"))])
+                     .sort([("ordering", False, "last"), ("id", False, "last")])
+                     .limit(31, offset=5).project([("id", col("id")), ("value", col("value"))]))
+            sql = ("SELECT id, value FROM (SELECT row_id AS id, label AS ordering, cost + fee AS value "
+                   f"FROM '{path}' ORDER BY ordering NULLS LAST, id NULLS LAST LIMIT 31 OFFSET 5) AS ranked")
+            if overflow:
+                test.refuse_all_surfaces(frame, typed, sql, "overflow", compare_first=True)
+                continue
+
+            def check(get):
+                assert_source_fields(test, get, "vortex", table, ["row_id", "label", "cost", "fee"])
+                proof = get("local_primitive_native_io_pushdown_proof_basis")
+                work = dict(part.split("=", 1) for part in proof.replace(";", " ").split() if "=" in part)
+                test.assertEqual(int(work["streaming_ordering_prefix_rows_validated"]), count)
+                test.assertGreater(int(work["streaming_ordering_prefix_batches"]), 1)
+                test.assertLess(int(work["streaming_ordering_rows_detached"]), count)
+
+            results = test.all_surfaces(frame, typed, sql, report_check=check)
+            for result in results:
+                test.assertEqual(result.to_pylist(), expected)
+                test.assertEqual(result.schema, results[0].schema)
+
+
 def check_lazy_selection(test):
     """Invalid text may only be cast on the branch that needs its row."""
     import shardloom as sl

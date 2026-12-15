@@ -474,6 +474,10 @@ Keep timing decisions separate from work counts.
       by the policy and consumer. Check ordered late winners, exact masks,
       counts, charged state, cancellation and metadata-only file operations
       (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Keep a [bounded ordering prefix after file projections](source-aware-execution-review-2026-12-13.md#keeping-a-bounded-prefix-after-computing-file-values)
+      with the existing expression order. Verify late failures, hidden keys,
+      reusable position storage, exact offsets and cancellation across the
+      native operator and public consumers (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

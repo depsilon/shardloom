@@ -182,6 +182,18 @@ fn walk<'a>(
     }
 }
 
+/// A row-local step can still fail. The caller must consume every
+/// output batch in order and must not move a limit across these steps.
+pub(super) fn is_file_transform(input: &Node) -> bool {
+    matches!(
+        walk(&input.kind, &input.fields, |_| Some(())).map(|source| source.kind),
+        Some(NodeKind::Scan {
+            source: ScanSource::File(_),
+            ..
+        })
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactProbeFilterTarget {
     ColumnarBatch,

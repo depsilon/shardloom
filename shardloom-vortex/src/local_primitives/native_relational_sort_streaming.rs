@@ -1,6 +1,9 @@
 //! A stable bounded prefix owns its payload before the next source batch.
 
-use super::{ArrayRef, CopyPolicy, NativeExecutionContext, Result, Sort, Spec, failed};
+use super::{
+    ArrayRef, CopyPolicy, NativeExecutionContext, ReservedVec, Result, Rows, Sort, Spec, failed,
+    output,
+};
 use crate::local_primitives::{native_order, native_payload};
 
 pub(in crate::local_primitives) struct CopyReport {
@@ -12,6 +15,7 @@ pub(in crate::local_primitives) struct CopyReport {
 pub(in crate::local_primitives) struct StreamingPrefix<'a> {
     cap: usize,
     sort: Sort<'a>,
+    positions: ReservedVec<usize>,
     retained_buffer_bytes: u64,
 }
 
@@ -30,6 +34,7 @@ impl<'a> StreamingPrefix<'a> {
         Ok(Some(Self {
             cap,
             sort: Sort::new(spec, context.memory())?,
+            positions: ReservedVec::new(context.memory())?,
             retained_buffer_bytes: 0,
         }))
     }
@@ -91,18 +96,17 @@ impl<'a> StreamingPrefix<'a> {
     }
 
     fn compact(&mut self, context: &NativeExecutionContext<'_>) -> Result<(usize, u64)> {
-        let ordinals = self.sort.ordered_prefix(context, self.cap)?;
+        self.sort
+            .select_prefix_into(context, self.cap, &mut self.positions)?;
+        let ordinals = &self.positions.values;
         // Payload and keys have already been validated, even for losers.
         // Drop the incoming owner before requesting the next batch.
-        if self.sort.table.retain_first_if_unchanged(&ordinals.values) {
+        if self.sort.table.retain_first_if_unchanged(ordinals) {
             return Ok((0, 0));
         }
-        let copied = ordinals.values.len();
+        let copied = ordinals.len();
         let retained = (copied != 0)
-            .then(|| {
-                self.sort
-                    .gather_rows(super::Rows::Positions(&ordinals.values), context)
-            })
+            .then(|| self.sort.gather_rows(Rows::Positions(ordinals), context))
             .transpose()?;
         let bytes = retained.as_ref().map_or(0, ArrayRef::nbytes);
         self.sort = Sort::new(self.sort.spec, context.memory())?;
@@ -114,12 +118,29 @@ impl<'a> StreamingPrefix<'a> {
     }
 
     pub(in crate::local_primitives) fn finish(
-        &self,
+        mut self,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        self.sort
-            .finish_prefix(context, batch_rows, Some(self.cap), true, consume)
+        if self.positions.values.is_empty() {
+            return self
+                .sort
+                .finish_prefix(context, batch_rows, Some(self.cap), true, consume);
+        }
+        if batch_rows == 0 {
+            return Err(failed("sort output batch rows must be positive"));
+        }
+        // A compaction leaves exactly K rows in stable order. Tiny later
+        // batches may still need comparison against that prefix. Finish in
+        // the same K slots even when the final table contains fewer than 4*K.
+        let rows = if self.sort.table.rows() == self.cap {
+            Rows::all(self.cap)
+        } else {
+            self.sort
+                .select_prefix_into(context, self.cap, &mut self.positions)?;
+            Rows::Positions(&self.positions.values)
+        };
+        output::finish(&self.sort, rows, batch_rows, context, consume)
     }
 }

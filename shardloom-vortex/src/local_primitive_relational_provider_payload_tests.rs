@@ -165,6 +165,251 @@ fn prepared_wide_prefix_keeps_earlier_ties_and_checks_the_last_loser() {
     }
 }
 
+fn projected_prefix_input(rows: usize, bad_last: bool) -> Fixture {
+    use vortex::array::arrays::VarBinViewArray;
+    let ids = (0..rows).rev().map(|i| i64::try_from(i).unwrap());
+    let costs = (0..rows).map(|i| {
+        if bad_last && i + 1 == rows {
+            i64::MAX
+        } else {
+            i64::try_from(i).unwrap() - 123
+        }
+    });
+    let names = (0..rows).map(|i| {
+        if i + 1 == rows || i % 7 == 0 {
+            None
+        } else {
+            Some(["pa", "a", "py", "é", "東京"][i % 5])
+        }
+    });
+    Fixture::new(
+        StructArray::new(
+            ["row", "rank", "cost", "fee"].into(),
+            vec![
+                PrimitiveArray::from_iter(ids).into_array(),
+                VarBinViewArray::from_iter_nullable_str(names).into_array(),
+                PrimitiveArray::from_iter(costs).into_array(),
+                PrimitiveArray::from_iter((0..rows).map(|i| 2 + i64::try_from(i % 3).unwrap()))
+                    .into_array(),
+            ],
+            rows,
+            Validity::NonNullable,
+        )
+        .into_array(),
+        2048,
+    )
+}
+
+fn projected_prefix_plan(fixture: &Fixture, skip: usize) -> VortexRelationalPlan {
+    let value = Expression::new(
+        ExprId::new("total").unwrap(),
+        ExpressionKind::Binary {
+            left: Box::new(column("cost")),
+            op: shardloom_core::BinaryOp::Add,
+            right: Box::new(column("fee")),
+        },
+    );
+    let input = project(
+        fixture.scan(),
+        vec![
+            ("id", column("row")),
+            ("ordering", column("rank")),
+            ("value", value),
+        ],
+    );
+    let ordered = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input,
+        keys: ["ordering", "id"]
+            .into_iter()
+            .map(|name| VortexRelationalOrderKey {
+                column: ColumnRef::new(name).unwrap(),
+                descending: false,
+                nulls: Some(crate::relational_query::VortexRelationalNullOrder::Last),
+            })
+            .collect(),
+    }));
+    project(
+        range(ordered, 31, skip),
+        vec![("id", column("id")), ("value", column("value"))],
+    )
+}
+
+#[test]
+fn prepared_projected_prefix_keeps_hidden_text_order_and_validates_late_arithmetic() {
+    const ROWS: usize = 16_391;
+    for bad_last in [true, false] {
+        let fixture = projected_prefix_input(ROWS, bad_last);
+        for skip in [0, 5] {
+            let plan = projected_prefix_plan(&fixture, skip);
+            // Every winning name is "a". Descending source positions are
+            // increasing ids, including winners from the final batch.
+            let expected = (0..ROWS-1).rev()
+                .filter(|i| i % 5 == 1 && i % 7 != 0)
+                .skip(skip).take(31)
+                .map(|i| {
+                    let cost = i64::try_from(i).unwrap() - 123;
+                    serde_json::json!({"id": ROWS-1-i, "value": cost + 2 + i64::try_from(i % 3).unwrap()})
+                })
+                .collect::<Vec<_>>();
+            for form in [plan.clone(), plan.compact_streaming()] {
+                let prepared = prepare_relational(&form, policy()).unwrap();
+                let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+                for pass in 1..=2 {
+                    #[cfg(debug_assertions)]
+                    let session =
+                        crate::local_primitives::native_relational_observation::Session::start();
+                    let result = prepared.collect_jsonl(&CancellationToken::default());
+                    #[cfg(debug_assertions)]
+                    let work = session.finish();
+                    if bad_last {
+                        assert!(result.err().unwrap().to_string().contains("overflow"));
+                        assert_eq!(prepared.snapshot().completed_executions, 0);
+                    } else {
+                        let result = result.unwrap();
+                        assert_eq!(json_rows(&result), expected);
+                        assert_eq!(result.execution.runtime.completed_executions, pass);
+                        assert!(result.execution.native_io_certificate.is_certified());
+                        let proof = &result
+                            .execution
+                            .native_io_certificate
+                            .source_pushdown_report
+                            .proof_basis;
+                        assert!(
+                            proof.split_whitespace().any(|fact| fact
+                                == format!("streaming_ordering_prefix_rows_validated={ROWS}")),
+                            "{proof}"
+                        );
+                        #[cfg(debug_assertions)]
+                        {
+                            assert_eq!(work.sort_streaming_prefix_rows_validated, ROWS as u64);
+                            assert!(work.sort_streaming_prefix_batches > 1);
+                            assert!(work.sort_streaming_prefix_peak_rows <= 4 * (31 + skip) as u64);
+                            assert_eq!(work.sort_output_rows_constructed, (31 + skip) as u64);
+                            assert_eq!(work.sort_retained_ordinals, (31 + skip) as u64);
+                        }
+                    }
+                    assert_eq!(
+                        prepared.snapshot().reserved_without_source_segment_cache(),
+                        baseline
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn projected_order_defers_to_full_validation_for_fallible_values_and_missing_null_policy() {
+    let nullable = projected_prefix_input(4097, false);
+    let floats = payload_fixture(2, 1);
+    for (fixture, key, output, expected) in [
+        (&nullable, "rank", "row", "NULLS FIRST"),
+        (&floats, "rank", "rank", "finite declared dtype"),
+    ] {
+        let mut columns = vec![("key", column(key)), ("value", subtract(output, 1))];
+        if output == "rank" {
+            columns.push(("payload", column("payload")));
+        }
+        let input = project(fixture.scan(), columns);
+        let plan = range(sort_without_null_order(input, "key"), 1, 0);
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let error = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .err()
+            .unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(observation.finish().sort_streaming_prefix_batches, 0);
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(prepared.snapshot().completed_executions, 0);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}
+
+#[test]
+fn projected_prefix_refunds_on_denial_or_consumer_cancellation_before_retry() {
+    const ROWS: usize = 16_391;
+    let fixture = projected_prefix_input(ROWS, false);
+    let plan = projected_prefix_plan(&fixture, 5).compact_streaming();
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let pressure = prepared
+        .session
+        .memory()
+        .reserve((32 << 20) - baseline - (32 << 10))
+        .unwrap();
+    let denied = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .unwrap();
+    assert!(denied.to_string().contains("memory"), "{denied}");
+    drop(pressure);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+
+    let token = CancellationToken::default();
+    let cancelled = prepared
+        .for_each_batch(&token, |_, _| {
+            token.cancel();
+            Ok(())
+        })
+        .err()
+        .unwrap();
+    assert_eq!(cancelled.to_diagnostic().code.as_str(), "SL_CANCELLED");
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result).len(), 31);
+    drop(result);
+    assert_eq!(prepared.snapshot().completed_executions, 1);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
+
+#[test]
+fn projected_order_sorts_even_when_the_initial_table_is_exactly_the_requested_prefix() {
+    // A full prefix can arrive in a single small batch without compaction.
+    let fixture = projected_prefix_input(36, false);
+    let prepared = prepare_relational(&projected_prefix_plan(&fixture, 5), policy()).unwrap();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let mut ordered = (0..36_i64)
+        .map(|i| {
+            let label = if i == 35 || i % 7 == 0 {
+                None
+            } else {
+                Some(["pa", "a", "py", "é", "東京"][usize::try_from(i % 5).unwrap()])
+            };
+            (label.is_none(), label, 35 - i)
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_unstable();
+    let expected = ordered
+        .into_iter()
+        .skip(5)
+        .map(|(_, _, id)| {
+            let i = 35 - id;
+            serde_json::json!({"id": id, "value": i - 123 + 2 + i % 3})
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(json_rows(&result), expected);
+}
+
 fn computed_order_fixture(bad_last: bool) -> (Fixture, Vec<serde_json::Value>) {
     use vortex::array::{
         arrays::{ExtensionArray, VarBinViewArray},

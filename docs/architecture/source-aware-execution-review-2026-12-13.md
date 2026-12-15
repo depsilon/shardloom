@@ -901,6 +901,44 @@ compare arithmetic, null replacement, UTF-8 byte counts and calendar
 extraction with independent results across five surfaces and three formats.
 The December 14 timing pass predates this change.
 
+### Keeping a bounded prefix after computing file values
+
+A file projection can produce an arithmetic result and a hidden text
+key before a sort. The [shared transform](../../shardloom-vortex/src/local_primitive_relational_transform.rs)
+can now pass these batches to the existing bounded sort when every
+result field is an integer, boolean, text or binary value. A nullable
+ordering key needs an explicit NULL placement. The [source walk](../../shardloom-vortex/src/local_primitive_relational_source_path.rs)
+accepts projections and filters in their original order. It cannot
+cross a range or a stateful operator. The operator still evaluates each
+expression and checks the record before deciding that a row loses.
+
+For a requested prefix of K rows, including any offset, the [sort](../../shardloom-vortex/src/local_primitives/native_relational_sort_streaming.rs)
+can retain up to 4K rows of small pending batches between callbacks.
+A compaction keeps K stable winners and releases the input. Every
+compaction, including a final comparison with a small trailing batch,
+uses the same reserved positions. An already compacted table is ordered.
+A first batch of exactly K rows may be unordered and still needs sorting.
+
+- The [native test](../../shardloom-vortex/src/local_primitive_relational_provider_payload_tests.rs)
+  orders 16,391 rows with repeated nullable text keys and a second
+  integer key. It checks plain and compact plans across repeated calls.
+  The former per-batch allocations requested a total of 286 ordering
+  positions for 31 rows and 338 for 31 after skipping five. The shared
+  reservation requests 31 and 36 respectively. These are cumulative
+  position counts, separate from live payload size.
+- The [public test](../../python/tests/native_lazy_expression_cases.py)
+  checks both values and work for the offset case. Only four physical
+  fields are required. SQL, DataFrame, typed, workflow and CLI each
+  validate every row and return just the two requested fields. Overflow
+  on the last, losing row must fail on every surface.
+- The native checks also cover a missing NULL policy, a non-finite
+  losing payload, insufficient credit and a cancelled consumer. No
+  failure can register a successful completion. Retrying a prepared
+  request uses fresh operator state.
+
+The full validation path remains necessary for fallible representations.
+The December 14 timings predate this change.
+
 ### Reusing exact keys during duplicate selection
 
 An ordinary DataFrame `distinct()` can enter the [relational unary

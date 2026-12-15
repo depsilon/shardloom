@@ -426,6 +426,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_lazy_expression_cases import check_reuse
         check_reuse(self)
 
+    def test_projected_order_keeps_the_hidden_text_order_on_all_five_surfaces(self):
+        if __package__:
+            from .native_lazy_expression_cases import check_projected_order
+        else:
+            from native_lazy_expression_cases import check_projected_order
+        check_projected_order(self)
+
     def test_lazy_selection_matches_all_surfaces_and_formats(self):
         if __package__:
             from .native_lazy_expression_cases import check_lazy_selection

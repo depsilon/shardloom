@@ -139,9 +139,24 @@ impl<'a> Sort<'a> {
         context: &NativeExecutionContext<'_>,
         limit: usize,
     ) -> Result<ReservedVec<usize>> {
-        let count = limit.min(self.table.rows());
         let mut ordinals = ReservedVec::new(context.memory())?;
-        ordinals.reserve(count)?;
+        self.select_prefix_into(context, limit, &mut ordinals)?;
+        Ok(ordinals)
+    }
+
+    /// Every pass uses ordinals local to the current table. Only the
+    /// reservation survives a compaction, never the previous row identities.
+    fn select_prefix_into(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        limit: usize,
+        ordinals: &mut ReservedVec<usize>,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        let count = limit.min(self.table.rows());
+        let additional = count.saturating_sub(ordinals.values.len());
+        ordinals.reserve(additional)?;
+        ordinals.values.clear();
         for row in 0..count {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -150,7 +165,7 @@ impl<'a> Sort<'a> {
         }
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
-            counts.sort_retained_ordinals += count as u64;
+            counts.sort_retained_ordinals += additional as u64;
         });
         if !numeric::try_prefix(self, &mut ordinals.values, context)? {
             native_relational_order::select_prefix(
@@ -160,7 +175,7 @@ impl<'a> Sort<'a> {
                 |left, right| self.compare_rows(left, right),
             )?;
         }
-        Ok(ordinals)
+        Ok(())
     }
 
     fn compare_rows(&self, left: usize, right: usize) -> Result<Ordering> {
