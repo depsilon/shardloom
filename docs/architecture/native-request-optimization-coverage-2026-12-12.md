@@ -364,7 +364,13 @@ advances both to `70e1d4f32`. Its complete totals declined even though
 
 The [later combined comparison](../benchmarks/native-requests-grouping-2026-12-15/README.md)
 moves only prepared Vortex to `3c26f9c29`. Keep `70e1d4f32` for matched
-inputs. Select future work from evidence at the affected operators.
+inputs. The [subsequent operator comparison](../benchmarks/native-requests-operators-2026-12-15/README.md)
+advances prepared Vortex to `6c52d0a85` while retaining the same
+matched reference. All 489 requests passed, including the separate
+interface checks. Both orders of the same-file star join again pushed
+two filters. The largest matched calls grew more expensive in aggregate
+despite unchanged reported work. Follow the [remaining operator work](phased-execution-plan.md#remaining-work-within-item-20)
+through the ordinary public requests.
 The [timing policy](../skills/benchmarking.md) requires separate
 authorization for another broad pass. For a full comparison use this procedure.
 

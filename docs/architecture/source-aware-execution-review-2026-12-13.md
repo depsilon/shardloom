@@ -24,6 +24,15 @@ Parquet also decoded more rows. IPC decoded the same number. Check the
 per-chain filter count and matches alongside the source-level count,
 which stayed unchanged. The two populations now have separate references.
 
+The [operator comparison](../benchmarks/native-requests-operators-2026-12-15/README.md)
+restored the second filter in both join orders on the checked Parquet
+and IPC inputs. Across 12 calls, 87,971 matches reached the same 43,980
+aggregate inputs. The six prepared Vortex calls kept one filter. Unread
+text on that source still requires a proof before skipping earlier matches.
+Across the 24 largest same-file calls, identical reported work coincided
+with higher total engine time. Use physical work counts to locate repeated
+processing and keep the full timing decision separate.
+
 ## Where a source fact belongs
 
 A source can prove something about its own data. The bound operator decides
