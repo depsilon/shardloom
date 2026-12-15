@@ -227,7 +227,7 @@ fn partitioned_aggregate_checks_out_the_held_generation_once_per_call() {
         )
         .unwrap();
         assert!(!raw.has_errors());
-        assert_eq!(observation.finish().local_file_opens, 3);
+        assert_eq!(observation.finish().local_file_opens, 1);
         let op = partitioned_native::PartitionedNativeOperation::new(
             &declaration,
             policy,
@@ -254,7 +254,11 @@ fn partitioned_aggregate_checks_out_the_held_generation_once_per_call() {
             assert_eq!(execution.report.arrays_read_count, raw.arrays_read_count);
             assert!(execution.native_io_certificate.is_certified());
             assert!(!execution.report.fallback_execution_allowed);
-            outcomes.push((work.local_file_opens, work.file_view_checkouts));
+            outcomes.push((
+                work.local_file_opens,
+                work.file_view_checkouts,
+                work.file_expression_bindings,
+            ));
         }
     }
     assert_eq!(session.snapshot().prepared_source_opens, 1);
@@ -263,7 +267,7 @@ fn partitioned_aggregate_checks_out_the_held_generation_once_per_call() {
     assert_eq!(memory.snapshot().reserved_bytes, 0);
     // An exact footer answer needs no scan view at all. Only the
     // filtered requests check one out, shared by all three occurrences.
-    assert_eq!(outcomes, [(0, 0), (0, 0), (0, 1), (0, 1)]);
+    assert_eq!(outcomes, [(0, 0, 1), (0, 0, 1), (0, 1, 2), (0, 1, 2)]);
 }
 
 #[test]

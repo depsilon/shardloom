@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
-// Modified by ShardLoom: defer unused V2 tables and preserve source-scoped cache lifetimes.
+// Modified by ShardLoom for lazy V2 tables, source-scoped caches and bound footer predicates.
 
 //! This module defines the [`VortexFile`] struct, which represents a Vortex file on disk or in memory.
 //!
@@ -15,9 +15,11 @@ use itertools::Itertools;
 use vortex_array::ArrayRef;
 use vortex_array::dtype::DType;
 use vortex_array::dtype::FieldMask;
+use vortex_array::expr::BoundExpression;
 use vortex_array::expr::Expression;
 use vortex_buffer::ByteBuffer;
 use vortex_error::VortexResult;
+use vortex_error::vortex_bail;
 use vortex_layout::LayoutReader;
 use vortex_layout::LayoutReaderContext;
 use vortex_layout::scan::layout::LayoutReaderDataSource;
@@ -327,12 +329,38 @@ impl VortexFile {
             return Ok(false);
         };
 
-        is_falsified_by_file_stats(
-            &filter.bind(self.footer.dtype())?,
-            self.footer.row_count(),
-            stats,
-            &self.session,
-        )
+        self.prune_with_stats(&filter.bind(self.footer.dtype())?, stats)
+    }
+
+    /// Test an already bound predicate against this file's footer.
+    ///
+    /// The predicate can be shared by files with the same physical dtype.
+    /// The proof always uses the current file's statistics and row count.
+    /// A missing statistics table leaves the file eligible for scanning.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a non-boolean predicate or a scope bound to another dtype,
+    /// including when the file has no statistics. Propagates proof errors.
+    pub fn can_prune_bound(&self, filter: &BoundExpression) -> VortexResult<bool> {
+        if !filter.dtype().is_boolean() {
+            vortex_bail!("file pruning requires a boolean predicate");
+        }
+        if !filter.is_root_bound_to(self.footer.dtype()) {
+            vortex_bail!("file pruning predicate is bound to another root dtype");
+        }
+        let Some(stats) = self.footer.statistics() else {
+            return Ok(false);
+        };
+        self.prune_with_stats(filter, stats)
+    }
+
+    fn prune_with_stats(
+        &self,
+        filter: &BoundExpression,
+        stats: &FileStatistics,
+    ) -> VortexResult<bool> {
+        is_falsified_by_file_stats(filter, self.footer.row_count(), stats, &self.session)
     }
 
     /// Return the file's natural row splits as root-coordinate ranges.

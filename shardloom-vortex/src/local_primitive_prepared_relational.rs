@@ -672,6 +672,9 @@ enum NodeKind {
         predicate: Option<shardloom_core::PredicateExpr>,
         // True only for typed predicates admitted using this held file's facts.
         finite_float_predicate: bool,
+        // Installed only by the physical compiler, after demand and
+        // predicate rewrites have settled on their final field order.
+        file_expressions: Option<std::sync::Arc<super::BoundScanExpressions>>,
         plan: LocalVortexScanPlan,
         columns: Vec<String>,
         residual: Option<MaterializedPredicateEvaluator>,

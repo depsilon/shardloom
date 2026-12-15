@@ -1,7 +1,8 @@
 //! One walk from a consumer to its source. Probe facts flow towards the
 //! source, and the same steps run in reverse order on the selected batches.
 
-use std::borrow::Cow;
+use super::super::BoundScanExpressions;
+use std::{borrow::Cow, sync::Arc};
 
 use super::{
     ArrayRef, BoundExpressions, BoundPredicate, DType, LocalVortexScanPlan,
@@ -16,7 +17,7 @@ type Probes<'a> = Cow<'a, [ProbeRuntimeFilter]>;
 
 #[derive(Clone, Copy)]
 pub(super) enum Step<'a> {
-    ProjectionKernel,
+    ProjectionKernel(Option<&'a Arc<BoundScanExpressions>>),
     Project(Fields<'a>, &'a BoundExpressions),
     Filter(Fields<'a>, &'a BoundPredicate),
 }
@@ -34,7 +35,7 @@ impl<'a> Step<'a> {
 
     fn permits_probes(self) -> bool {
         match self {
-            Self::ProjectionKernel => true,
+            Self::ProjectionKernel(_) => true,
             Self::Project(_, exprs) => transform::column_projection(exprs),
             Self::Filter(_, predicate) => predicate.is_infallible_for_join_pushdown(true),
         }
@@ -46,7 +47,7 @@ impl<'a> Step<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<ArrayRef>> {
         match self {
-            Self::ProjectionKernel => Ok(Some(array.clone())),
+            Self::ProjectionKernel(_) => Ok(Some(array.clone())),
             Self::Project(fields, exprs) => {
                 transform::project_array(fields, exprs, array, context).map(Some)
             }
@@ -151,7 +152,7 @@ fn walk<'a>(
     loop {
         let input = match kind {
             NodeKind::FileKernel(kernel) if kernel.operation.is_projection() => {
-                visit(Step::ProjectionKernel)?;
+                visit(Step::ProjectionKernel(kernel.operation.shared_projection()))?;
                 kind = &kernel.declaration;
                 continue;
             }
@@ -226,7 +227,7 @@ pub(super) fn apply<'n>(
     consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
 ) -> Result<()> {
     for step in steps {
-        if matches!(step, Step::ProjectionKernel) {
+        if matches!(step, Step::ProjectionKernel(_)) {
             continue;
         }
         context.check_cancelled()?;
@@ -250,6 +251,7 @@ pub(super) struct ScanPath<'n, 'p> {
     pub(super) steps: Vec<Step<'n>>,
     pub(super) probes: Probes<'p>,
     pub(super) file_probe: scan::FileProbe,
+    pub(super) file_expressions: Option<&'n Arc<BoundScanExpressions>>,
 }
 
 impl<'n, 'p> ScanPath<'n, 'p> {
@@ -273,6 +275,7 @@ impl<'n, 'p> ScanPath<'n, 'p> {
         let NodeKind::Scan {
             source: target,
             plan,
+            file_expressions,
             columns,
             residual,
             finite_float_predicate,
@@ -296,8 +299,15 @@ impl<'n, 'p> ScanPath<'n, 'p> {
             ),
             _ => scan::FileProbe::Unchanged,
         };
+        let file_expressions = file_expressions.as_ref().or_else(|| {
+            steps.iter().find_map(|step| match step {
+                Step::ProjectionKernel(shared) => *shared,
+                _ => None,
+            })
+        });
         Some(Self {
             source: target,
+            file_expressions,
             plan,
             columns,
             fields: source.fields,
@@ -314,7 +324,7 @@ impl<'n, 'p> ScanPath<'n, 'p> {
             add(&metrics.pipeline.finite_float_scans, 1)?;
         }
         for step in &self.steps {
-            if let Step::ProjectionKernel = step {
+            if let Step::ProjectionKernel(_) = step {
                 metrics.pipeline.record_projection_scan()?;
             }
         }
@@ -326,7 +336,7 @@ impl<'n, 'p> ScanPath<'n, 'p> {
             && (!self
                 .steps
                 .iter()
-                .any(|step| matches!(step, Step::ProjectionKernel))
+                .any(|step| matches!(step, Step::ProjectionKernel(_)))
                 || !matches!(self.file_probe, scan::FileProbe::Unchanged))
     }
 }

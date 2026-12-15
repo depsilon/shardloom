@@ -128,13 +128,13 @@ impl AggregateBinding {
         context: &NativeExecutionContext<'_>,
         result: &LocalVortexAggregateScan,
     ) -> Result<()> {
-        let mut observation = native_file_scan_evidence::Observation::plan(
-            source,
+        let observation = native_file_scan_evidence::Observation::file_bound_plan(
+            source.file(),
             &self.lowering.plan,
+            &self.lowering.expressions,
             shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
             context,
         )?;
-        observation.residual(self.lowering.plan.residual_predicate.as_ref())?;
         observation.aggregate(source, context, result, 0)
     }
 }

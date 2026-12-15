@@ -45,37 +45,20 @@ impl Observation {
         })
     }
 
-    pub(super) fn plan(
-        source: &PreparedVortexSource,
-        plan: &LocalVortexScanPlan,
-        route: NativeFileScanRoute,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Self> {
-        Self::file_plan(source.file(), plan, route, context)
-    }
-
-    pub(super) fn file_plan(
+    pub(super) fn file_bound_plan(
         file: &vortex::file::VortexFile,
         plan: &LocalVortexScanPlan,
+        expressions: &BoundScanExpressions,
         route: NativeFileScanRoute,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
-        // Admit expression binding and dependency/name scratch before invoking
-        // the provider analysis. Retained contract storage is credited separately.
-        let mut metadata = reserve_metadata(file.dtype(), context)?;
-        for expression in [&plan.projection, &plan.filter].into_iter().flatten() {
-            reserve_expression(expression, &mut metadata, context)?;
-        }
-        let BoundScanExpressions { projection, filter } = BoundScanExpressions::bind(file, plan)?;
-        let mut result = Self::from_bound(
-            file.dtype(),
-            file.row_count(),
-            projection.as_ref(),
-            filter.as_ref(),
+        let mut result = Self::file_bound(
+            file,
+            expressions.projection.as_ref(),
+            expressions.filter.as_ref(),
             route,
-            metadata,
+            context,
         )?;
-        drop((projection, filter));
         result.residual(plan.residual_predicate.as_ref())?;
         if let Some(output) = &plan.output_columns {
             result.output_columns(output)?;
@@ -309,19 +292,6 @@ fn reserve_metadata(dtype: &DType, context: &NativeExecutionContext<'_>) -> Resu
         reserve_names(fields.names().iter().map(AsRef::as_ref), &mut metadata)?;
     }
     Ok(metadata)
-}
-
-fn reserve_expression(
-    expression: &vortex::expr::Expression,
-    metadata: &mut MemoryLease,
-    context: &NativeExecutionContext<'_>,
-) -> Result<()> {
-    context.check_cancelled()?;
-    add_metadata(metadata, 1024)?;
-    for child in expression.children() {
-        reserve_expression(child, metadata, context)?;
-    }
-    Ok(())
 }
 
 fn reserve_predicate(predicate: &super::PredicateExpr, metadata: &mut MemoryLease) -> Result<()> {

@@ -788,6 +788,7 @@ impl<'a> Binder<'a> {
                 source_uri: scan.source_uri.clone(),
                 predicate: scan.predicate.clone(),
                 finite_float_predicate: false,
+                file_expressions: None,
                 plan,
                 columns,
                 residual,

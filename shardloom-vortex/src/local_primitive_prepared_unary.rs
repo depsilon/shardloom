@@ -498,7 +498,7 @@ fn bind_unary(
     scope: crate::native_payload_schema::Scope<'_>,
 ) -> Result<PreparedVortexUnary> {
     let bound = BoundUnary::bind(request, source.dtype(), &mut plan, scope, metadata)?;
-    let expressions = super::scan_plan::BoundScanExpressions::bind(source.file(), &plan)?;
+    let expressions = super::scan_plan::BoundScanExpressions::bind(source.dtype(), &plan, scope)?;
     plan.projection = None;
     let session = source.retained_session();
     Ok(PreparedVortexUnary {
@@ -1059,22 +1059,16 @@ impl PreparedVortexUnary {
             context,
         )?;
         let file = self.source.file();
-        let filter = self.plan.filter.as_ref();
+        let filter = self.expressions.footer_filter();
         let mut embedded = super::VortexLocalPrimitiveEmbeddedLayoutReport::from_file(
             file,
             self.bound.request.kind,
             filter.is_some(),
             self.expressions.projection.is_some(),
         );
-        let pruned = filter
-            .map(|filter| {
-                crate::local_primitives::file_pruning::can_prune_file_with_predicate(
-                    file,
-                    filter,
-                    self.plan.pushdown_predicate.as_ref(),
-                )
-            })
-            .transpose()?
+        let pruned = self
+            .expressions
+            .exclusion(file, &self.plan)?
             .unwrap_or(false);
         if filter.is_some() {
             embedded.mark_pruning_consulted(pruned)?;

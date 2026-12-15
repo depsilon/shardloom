@@ -252,7 +252,8 @@ fn exact_distinct_finalized_counts_fail_retained_source_generation_validation() 
                 file,
                 session,
                 runtime,
-                Some(resident.memory()),
+                resident.memory(),
+                true,
                 None,
             )?;
             let values: serde_json::Value = serde_json::from_str(&result.result_summary).unwrap();

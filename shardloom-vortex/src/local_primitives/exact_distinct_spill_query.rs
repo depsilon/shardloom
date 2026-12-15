@@ -94,7 +94,12 @@ fn execute(
     memory: &LiveMemoryPool,
 ) -> Result<(LocalVortexAggregateScan, Arc<OwnedSpillResult>)> {
     let contract = Contract::bind(request, file.dtype(), policy.resource_envelope())?;
-    let lowering = AggregateLowering::new(request, file.dtype(), policy.resource_envelope())?;
+    let lowering = AggregateLowering::bind(
+        request,
+        file.dtype(),
+        policy.resource_envelope(),
+        memory.into(),
+    )?;
     execute_with_output(
         source_uri,
         request,
@@ -147,7 +152,7 @@ pub(in super::super) fn execute_with_output(
     }
     let filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
-    let embedded_layout = file.plan_layout(request.kind, plan)?;
+    let embedded_layout = file.plan_layout(request.kind, plan, &lowering.expressions)?;
     let mut states = GroupedAggregateStates::new_with_resource_envelope(
         aggregate,
         Some(limit),
@@ -162,12 +167,13 @@ pub(in super::super) fn execute_with_output(
     let mut rows = 0_usize;
     let mut max_chunk_rows = 0;
     if !embedded_layout.metadata_pruned_entire_input {
-        let scan = file.configure_scan(
+        let scan = AggregateScanSource::configure_scan(
             file.scan(session).map_err(vortex_error)?,
             plan,
+            &lowering.expressions,
             None,
             policy.scan_concurrency_per_worker(),
-        )?;
+        );
         for chunk in scan.into_array_iter(runtime).map_err(vortex_error)? {
             if let Some(token) = cancellation {
                 token.check()?;

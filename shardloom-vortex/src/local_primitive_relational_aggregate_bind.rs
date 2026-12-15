@@ -116,6 +116,7 @@ impl Binder<'_> {
                 source_uri: scan.source_uri.clone(),
                 predicate: None,
                 finite_float_predicate: false,
+                file_expressions: None,
                 plan: LocalVortexScanPlan::passthrough(),
                 columns: Vec::new(),
                 residual: None,

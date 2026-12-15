@@ -7,12 +7,14 @@ use super::super::{
     native_relational_join::Join,
     native_relational_probe_filter::ProbeRuntimeFilter,
 };
+#[cfg(feature = "vortex-write")]
+use super::LocalVortexScanPlan;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 use super::batch_input::parallel as parquet;
 use super::{
-    ArrayRef, DType, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
-    NativeExecutionContext, Node, PipelineKind, PipelineStage, PreparedVortexRelational,
-    PreparedVortexSource, Result, ScanSource, failed, ranges, scan,
+    ArrayRef, DType, MaterializedPredicateEvaluator, Metrics, NativeExecutionContext, Node,
+    PipelineKind, PipelineStage, PreparedVortexRelational, PreparedVortexSource, Result,
+    ScanSource, failed, ranges, scan,
     source_path::{self, ScanPath, Step},
 };
 use std::{ops::Range, sync::Arc};
@@ -27,7 +29,7 @@ impl ScanPath<'_, '_> {
         let mut transforms = Vec::new();
         for step in self.steps.iter().rev() {
             let (fields, kind) = match *step {
-                Step::ProjectionKernel => continue,
+                Step::ProjectionKernel(_) => continue,
                 Step::Project(fields, expressions) => {
                     (fields, PipelineKind::Project(Arc::clone(expressions)))
                 }
@@ -136,7 +138,10 @@ struct WorkerScan {
 }
 
 enum Reader {
-    File(vortex::file::VortexFile, Box<LocalVortexScanPlan>),
+    File(
+        vortex::file::VortexFile,
+        Arc<super::super::BoundScanExpressions>,
+    ),
     #[cfg(feature = "vortex-write")]
     Owned(
         crate::owned_array_source::OwnedArraySource,
@@ -225,10 +230,10 @@ impl WorkerScan {
         };
         let mut accept = |array| delivery.accept(&array, context, &mut read.counts, &mut apply);
         match reader {
-            Reader::File(file, plan) => {
+            Reader::File(file, expressions) => {
                 read.delivered = scan::read_file_range(
                     file,
-                    plan,
+                    expressions,
                     &self.fields,
                     row_range(units, file.row_count()),
                     context,
@@ -405,12 +410,11 @@ impl Admitted<'_> {
             Target::File(source) => {
                 scan::with_file(
                     source,
-                    chain.plan,
-                    &chain.file_probe,
+                    chain,
                     context,
                     metrics,
-                    |file, plan, ctx| {
-                        Ok(run(Reader::File(file.clone(), Box::new(plan.clone())), ctx)?.delivered)
+                    |file, expressions, _, ctx| {
+                        Ok(run(Reader::File(file.clone(), expressions), ctx)?.delivered)
                     },
                 )?;
             }

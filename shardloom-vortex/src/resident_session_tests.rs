@@ -593,11 +593,12 @@ fn invalid_projection_and_memory_limits_fail_explicitly() {
     let session = ResidentVortexSession::new(8 * 1024 * 1024, 1).unwrap();
     let source = session.prepare_file(fixture.input()).unwrap();
     assert!(source.prepare_projection(&["missing"], 5, 1024).is_err());
-    assert!(source.prepare_projection_expr(root, 5, 1024).is_err());
+    assert!(source.prepare_projection_expr(root, None, 5, 1024).is_err());
     assert!(
         source
             .prepare_projection_expr(
                 || select(vec!["value"], vortex::expr::get_item("value", root())),
+                None,
                 5,
                 1024
             )

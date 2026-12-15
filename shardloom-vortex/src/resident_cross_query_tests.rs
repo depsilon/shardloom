@@ -44,9 +44,12 @@ fn source_segment_cache_cross_call_reads_are_avoided_with_complete_values_and_sc
     assert_eq!(work.segment_reuse.cross_call_hits, work.segment_requests);
     assert!(work.segment_reuse.cross_call_hit_segment_bytes > 0);
     let filtered = source
-        .prepare_projection(&["value"], 5, 65536)
-        .unwrap()
-        .with_filter(Some(gt(get_item("metric", root()), lit(0_i64))))
+        .prepare_filtered_projection(
+            &["value"],
+            Some(gt(get_item("metric", root()), lit(0_i64))),
+            5,
+            65536,
+        )
         .unwrap()
         .execute()
         .unwrap();

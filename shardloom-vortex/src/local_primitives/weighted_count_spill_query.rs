@@ -64,7 +64,12 @@ pub(super) fn execute(
     allow_workers: bool,
 ) -> Result<(LocalVortexAggregateScan, Arc<OwnedResult>)> {
     let contract = weighted_count_spill_admission::admit(request, file.dtype())?;
-    let lowering = AggregateLowering::new(request, file.dtype(), policy.resource_envelope())?;
+    let lowering = AggregateLowering::bind(
+        request,
+        file.dtype(),
+        policy.resource_envelope(),
+        memory.into(),
+    )?;
     execute_with_output_and_pool(
         source_uri,
         request,
@@ -114,7 +119,7 @@ pub(super) fn execute_with_output_and_pool(
     }
     let filter_pushdown_applied = plan.filter.is_some();
     let projection_pushdown_applied = plan.projection.is_some();
-    let embedded_layout = file.plan_layout(request.kind, plan)?;
+    let embedded_layout = file.plan_layout(request.kind, plan, &lowering.expressions)?;
     let caller_only = allow_workers && worker_request_admitted(request);
     let mut workers = if caller_only && !embedded_layout.metadata_pruned_entire_input {
         Workers::try_new_with_pool(
@@ -157,12 +162,13 @@ pub(super) fn execute_with_output_and_pool(
     let mut rows = 0_usize;
     let mut max_chunk_rows = 0;
     if !embedded_layout.metadata_pruned_entire_input {
-        let scan = file.configure_scan(
+        let scan = AggregateScanSource::configure_scan(
             file.scan(session).map_err(vortex_error)?,
             plan,
+            &lowering.expressions,
             None,
             policy.scan_concurrency_per_worker(),
-        )?;
+        );
         let mut scan = scan.into_array_iter(runtime).map_err(vortex_error)?;
         loop {
             if let Some(active) = workers.as_mut() {

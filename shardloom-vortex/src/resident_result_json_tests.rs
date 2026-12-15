@@ -86,9 +86,12 @@ fn empty_retained_projection_keeps_schema_and_rejects_unknown_json_fields() {
     let memory = session.memory().clone();
     let source = session.prepare_file(source).unwrap();
     let projection = source
-        .prepare_projection(&["metric", "value"], 5, 4096)
-        .unwrap()
-        .with_filter(Some(vortex::expr::lit(false)))
+        .prepare_filtered_projection(
+            &["metric", "value"],
+            Some(vortex::expr::lit(false)),
+            5,
+            4096,
+        )
         .unwrap();
     let expected_dtype = vortex::expr::select(["metric", "value"], vortex::expr::root())
         .bind(source.dtype())

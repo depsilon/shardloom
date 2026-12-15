@@ -381,23 +381,17 @@ pub(super) fn prepare(
         || source.dtype().clone(),
         |projection| projection.dtype().clone(),
     );
-    let filter = scan_plan
-        .filter
-        .as_ref()
-        .map(|filter| bind_vortex_scan_expr(source.file(), filter))
-        .transpose()?;
-    let metadata_pruned = scan_plan
-        .filter
-        .as_ref()
-        .map(|filter| {
-            crate::local_primitives::file_pruning::can_prune_file_with_predicate(
-                source.file(),
-                filter,
-                scan_plan.pushdown_predicate.as_ref(),
-            )
-        })
-        .transpose()?
+    let filters = super::BoundScanExpressions::bind_parts(
+        source.dtype(),
+        None,
+        scan_plan.filter.as_ref(),
+        session.memory().into(),
+        vortex_error,
+    )?;
+    let metadata_pruned = filters
+        .exclusion(source.file(), &scan_plan)?
         .unwrap_or(false);
+    let filter = filters.filter;
     let row_count = source.file().row_count();
     Ok(Some(NativeSinkPlan {
         session,

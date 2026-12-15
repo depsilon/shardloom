@@ -70,11 +70,18 @@ struct FileOperation {
     policy: VortexLocalPrimitiveExecutionPolicy,
 }
 
+struct Projection {
+    operation: PreparedVortexProjection,
+    // Only an exact match in physical field order and predicate may
+    // supply the declaration's expressions to range and probe scans.
+    matches_scan: bool,
+}
+
 enum Strategy {
     Files(Box<FileOperation>),
     CountWhere(Box<native::prepared_count::PreparedVortexCountWhere>),
     Aggregate(Box<native::prepared_aggregate::PreparedVortexAggregate>),
-    Projection(Box<PreparedVortexProjection>),
+    Projection(Box<Projection>),
 }
 
 pub(super) struct Executed {
@@ -178,11 +185,7 @@ pub(super) fn prepare(
         ));
     }
     let mut metadata = memory.reserve(bytes)?;
-    let names = root
-        .fields
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect::<Vec<_>>();
+    let names: Vec<_> = root.fields.iter().map(|(name, _)| name.clone()).collect();
     let Some(mut lowered) = plan::lower(root, source.dtype(), &names) else {
         return Ok(Selection::declined(
             "bound_semantics_have_no_equivalent_file_provider",
@@ -217,13 +220,16 @@ pub(super) fn prepare(
                 "projection_residual_requires_relational_execution",
             ));
         }
-        Some(plan) => Some(Box::new(prepare_projection(&source, &request, &plan)?)),
+        Some(plan) => Some(Box::new(Projection {
+            operation: prepare_projection(&source, &request, &plan)?,
+            matches_scan: matches!(plan, std::borrow::Cow::Borrowed(_)),
+        })),
         None => None,
     };
     if let Some(reason) = result_requirement(
         &source,
         &request,
-        projection.as_deref(),
+        projection.as_deref().map(|prepared| &prepared.operation),
         &lowered.output,
         &root.fields,
     )? {
@@ -289,9 +295,7 @@ fn prepare_projection(
         || source.file().row_count().max(1),
         |count| u64::try_from(count).unwrap_or(u64::MAX),
     );
-    source
-        .prepare_projection_expr(|| selection.clone(), max_rows, u64::MAX)?
-        .with_filter(plan.filter.clone())
+    source.prepare_projection_expr(|| selection, &plan.filter, max_rows, u64::MAX)
 }
 
 fn result_requirement(
@@ -344,7 +348,7 @@ fn prepare_strategy(
     source: &PreparedVortexSource,
     policy: VortexLocalPrimitiveExecutionPolicy,
     context: Option<&NativeExecutionContext<'_>>,
-    projection: Option<Box<PreparedVortexProjection>>,
+    projection: Option<Box<Projection>>,
 ) -> Result<Strategy> {
     Ok(match request.kind {
         Kind::CountAll | Kind::SortRows => Strategy::Files(Box::new(FileOperation {
@@ -543,6 +547,17 @@ impl Prepared {
         matches!(&self.strategy, Strategy::Files(op) if op.request.kind == Kind::CountAll)
     }
 
+    pub(super) fn shared_projection(
+        &self,
+    ) -> Option<&std::sync::Arc<native::BoundScanExpressions>> {
+        match &self.strategy {
+            Strategy::Projection(prepared) if prepared.matches_scan => {
+                Some(prepared.operation.expressions())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn is_projection(&self) -> bool {
         matches!(self.strategy, Strategy::Projection(_))
     }
@@ -564,7 +579,8 @@ impl Prepared {
                 .set(metrics.operator_workers.get().max(operators));
         };
         let (report, mut certificate) = match &self.strategy {
-            Strategy::Projection(operation) => {
+            Strategy::Projection(prepared) => {
+                let operation = &prepared.operation;
                 add(&metrics.scans_started, 1)?;
                 let (_, _, pruned) = operation.consume_in_context(context, &mut |array| {
                     add(&metrics.scan_rows, array.len() as u64)?;

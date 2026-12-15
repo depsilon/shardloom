@@ -35,27 +35,25 @@ pub(super) fn read<'a>(
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
     let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
-    #[cfg(not(unix))]
-    let _credit = control_memory;
-    let mut inputs = sources.enumerate().map(|(index, input)| {
-        check_local_vortex_context(context)?;
-        input.open(&session, &runtime, context).map_err(|error| {
+    #[cfg(unix)]
+    let count = sources.len();
+    let mut inputs =
+        super::partition_file::opened(sources, &session, &runtime, context, |index, error| {
             let first = if index == 0 { "first " } else { "" };
             ShardLoomError::InvalidOperation(format!(
                 "failed to open {first}partitioned local Vortex target for {}: {error}",
                 request.kind.as_str()
             ))
-        })
-    });
+        });
     let first = inputs.next().transpose()?.ok_or_else(|| {
         ShardLoomError::InvalidOperation(
             "missing aggregate source partition; no fallback execution was attempted".into(),
         )
     })?;
-    let plan = Bound::new(request, first.uri, policy, first.file.dtype())?;
+    let scope = context.map_or_else(|| control_memory.pool().into(), Into::into);
+    let plan = Bound::new(request, first.uri, policy, first.file.dtype(), scope)?;
     #[cfg(unix)]
     if plan.can_answer_from_metadata() {
-        let count = inputs.len() + 1;
         let _credit = control_memory
             .pool()
             .reserve((count as u64).saturating_mul(std::mem::size_of::<Source<'_>>() as u64))?;
@@ -117,7 +115,7 @@ pub(super) fn read_held(
         Demand::Partitions(_) => return Err(unavailable("source declarations and owners differ")),
     }
     .ok_or_else(|| unavailable("aggregate URI is absent"))?;
-    let plan = Bound::new(request, uri, policy, first.dtype())?;
+    let plan = Bound::new(request, uri, policy, first.dtype(), context.into())?;
     if plan.can_answer_from_metadata()
         && let Some(answer) = plan.try_footer(
             sources.iter().map(Footer::Held),
@@ -177,6 +175,7 @@ struct Bound<'a> {
     request: &'a VortexQueryPrimitiveRequest,
     first_uri: &'a DatasetUri,
     first_schema: DType,
+    scope: crate::native_payload_schema::Scope<'a>,
     lowering: aggregate_lowering::AggregateLowering,
     policy: VortexLocalPrimitiveExecutionPolicy,
     physical_policy: VortexLocalPrimitivePhysicalPolicyReport,
@@ -188,15 +187,21 @@ impl<'a> Bound<'a> {
         first_uri: &'a DatasetUri,
         policy: VortexLocalPrimitiveExecutionPolicy,
         dtype: &DType,
+        scope: crate::native_payload_schema::Scope<'a>,
     ) -> Result<Self> {
         let (policy, physical_policy) =
             policy.with_physical_policy_for_request_and_dtype(request, Some(dtype));
-        let lowering =
-            aggregate_lowering::AggregateLowering::new(request, dtype, policy.resource_envelope())?;
+        let lowering = aggregate_lowering::AggregateLowering::bind(
+            request,
+            dtype,
+            policy.resource_envelope(),
+            scope,
+        )?;
         Ok(Self {
             request,
             first_uri,
             first_schema: dtype.clone(),
+            scope,
             lowering,
             policy,
             physical_policy,
@@ -251,9 +256,25 @@ impl<'a> Bound<'a> {
                 false,
             ))?;
             if let Some(context) = context {
-                let observation = native_file_scan_evidence::Observation::file_plan(
+                let plan = self.lowering.partition_plan(
+                    &self.first_schema,
+                    file.dtype(),
+                    self.request.kind,
+                )?;
+                let expressions = match &plan {
+                    std::borrow::Cow::Borrowed(_) => &self.lowering.expressions,
+                    std::borrow::Cow::Owned(other) => {
+                        &super::scan_plan::BoundScanExpressions::bind(
+                            file.dtype(),
+                            other,
+                            self.scope,
+                        )?
+                    }
+                };
+                let observation = native_file_scan_evidence::Observation::file_bound_plan(
                     file,
-                    &self.lowering.plan,
+                    &plan,
+                    expressions,
                     shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
                     context,
                 )?;
@@ -333,16 +354,23 @@ impl<'a> Bound<'a> {
                         )
                     })?;
             let plan = lowering.partition_plan(first_schema, file.dtype(), request.kind)?;
+            let expressions = match &plan {
+                std::borrow::Cow::Borrowed(_) => &lowering.expressions,
+                std::borrow::Cow::Owned(other) => {
+                    &super::scan_plan::BoundScanExpressions::bind(file.dtype(), other, self.scope)?
+                }
+            };
             let input = aggregate_scan_source::AggregateScanSource::File(file);
             filter_pushdown_applied |= plan.filter.is_some();
             projection_pushdown_applied |= plan.projection.is_some();
-            let partition_layout = input.plan_layout(request.kind, &plan)?;
+            let partition_layout = input.plan_layout(request.kind, &plan, expressions)?;
             #[cfg(unix)]
             let scan_observation = context
                 .map(|context| {
-                    native_file_scan_evidence::Observation::file_plan(
+                    native_file_scan_evidence::Observation::file_bound_plan(
                         file,
                         &plan,
+                        expressions,
                         shardloom_core::native_file_scan::NativeFileScanRoute::Aggregate,
                         context,
                     )
@@ -358,12 +386,13 @@ impl<'a> Bound<'a> {
                 }
                 continue;
             }
-            let scan = input.configure_scan(
+            let scan = aggregate_scan_source::AggregateScanSource::configure_scan(
                 input.scan(session).map_err(vortex_error)?,
                 &plan,
+                expressions,
                 None,
                 policy.scan_concurrency_per_worker(),
-            )?;
+            );
             for chunk in scan.into_array_iter(runtime).map_err(vortex_error)? {
                 check_local_vortex_context(context)?;
                 let chunk = chunk.map_err(vortex_error)?;

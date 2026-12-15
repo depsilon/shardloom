@@ -31,7 +31,7 @@ use vortex::{
     },
     buffer::Alignment,
     error::{VortexResult, vortex_err},
-    expr::{BoundExpression, root, select},
+    expr::{root, select},
     file::{OpenOptionsSessionExt as _, VortexFile},
     io::{
         CoalesceConfig, VortexReadAt,
@@ -500,7 +500,6 @@ impl ResidentVortexSession {
         Ok(result)
     }
 
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn with_admitted_sources_execution<T>(
         &self,
         sources: &[PreparedVortexSource],
@@ -513,7 +512,6 @@ impl ResidentVortexSession {
         Ok(result)
     }
 
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     fn validate_sources(
         &self,
         sources: &[PreparedVortexSource],
@@ -605,7 +603,6 @@ impl ResidentVortexSession {
     }
 
     /// Reject a borrowed grant from another session before construction or I/O.
-    #[cfg(unix)]
     pub(crate) fn validate_execution_context(
         &self,
         context: &NativeExecutionContext<'_>,
@@ -954,15 +951,29 @@ impl ResidentVortexSession {
         cancellation.check()?;
         let context = self.0.enter(CallClass::General, cancellation.clone())?;
         let identity = Arc::new(SourceIdentity::capture(path.as_ref())?);
+        self.prepare_admitted_file(identity, &context, None)
+    }
+
+    // Only an independent preparation owns the end of its I/O scope. A
+    // running scan keeps that grant open until the final consumer returns.
+    fn prepare_admitted_file(
+        &self,
+        identity: Arc<SourceIdentity>,
+        context: &NativeExecutionContext<'_>,
+        scan_reader: Option<Arc<io_ownership::ReaderOwner>>,
+    ) -> Result<PreparedVortexSource> {
+        let cancellation = context.cancellation();
         cancellation.check()?;
+        let retained = scan_reader.is_none();
         let input = identity.reader_scoped(
             self.0.session.host_allocator(),
             self.0.runtime.handle(),
             context.cpu_lanes(),
             context.io_scope(),
+            scan_reader,
         );
         #[cfg(all(feature = "native-binary-objects", unix))]
-        let footer = crate::binary_object::catalog::read_footer(Arc::clone(&identity), &context)?;
+        let footer = crate::binary_object::catalog::read_footer(Arc::clone(&identity), context)?;
         let options = self
             .0
             .session
@@ -977,8 +988,10 @@ impl ResidentVortexSession {
             .block_on(options.open(input))
             .map_err(native_error)?;
         #[cfg(all(feature = "native-binary-objects", unix))]
-        let objects = crate::binary_object::catalog::prepare(&file, &identity, &context)?;
-        context.drain_io();
+        let objects = crate::binary_object::catalog::prepare(&file, &identity, context)?;
+        if retained {
+            context.drain_io();
+        }
         context.check_cancelled()?;
         identity.validate()?;
         cancellation.check()?;
@@ -1151,7 +1164,6 @@ impl PreparedVortexSource {
     }
 
     /// Retain the source's existing owner without creating a second runtime.
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn retained_session(&self) -> ResidentVortexSession {
         ResidentVortexSession(Arc::clone(&self.0.runtime))
     }
@@ -1408,10 +1420,6 @@ impl PreparedVortexSource {
 
     /// Compose another source/operator under the current operation grant.
     /// This neither reacquires admission nor reports a second completed call.
-    #[cfg(all(
-        any(feature = "vortex-write", feature = "vortex-local-primitives"),
-        unix
-    ))]
     pub(crate) fn with_admitted_native_execution<T>(
         &self,
         context: &NativeExecutionContext<'_>,
@@ -1795,28 +1803,40 @@ impl PreparedVortexSource {
         max_rows: u64,
         max_output_bytes: u64,
     ) -> Result<PreparedVortexProjection> {
+        self.prepare_filtered_projection(columns, None, max_rows, max_output_bytes)
+    }
+
+    pub(crate) fn prepare_filtered_projection(
+        &self,
+        columns: &[&str],
+        filter: Option<vortex::expr::Expression>,
+        max_rows: u64,
+        max_output_bytes: u64,
+    ) -> Result<PreparedVortexProjection> {
         self.prepare_projection_expr(
             || {
                 #[cfg(all(test, debug_assertions, unix, feature = "vortex-local-primitives"))]
                 crate::local_primitives::native_relational_observation::record_projection_expression();
                 select(columns.to_vec(), root())
             },
-            max_rows, max_output_bytes,
+            filter, max_rows, max_output_bytes,
         )
     }
 
     /// A source validates and binds only a named selection over its own root.
     /// The relational binder can hand over the existing Vortex expression.
-    pub(crate) fn prepare_projection_expr(
+    pub(crate) fn prepare_projection_expr<P: std::borrow::Borrow<vortex::expr::Expression>>(
         &self,
-        projection: impl FnOnce() -> vortex::expr::Expression,
+        projection: impl FnOnce() -> P,
+        filter: impl std::borrow::Borrow<Option<vortex::expr::Expression>>,
         max_rows: u64,
         max_output_bytes: u64,
     ) -> Result<PreparedVortexProjection> {
         use vortex::array::scalar_fn::fns::select::{FieldSelection, Select};
 
         self.validate_generation()?;
-        let expression = projection();
+        let projection = projection();
+        let expression = projection.borrow();
         let Some(FieldSelection::Include(columns)) = expression.as_opt::<Select>() else {
             return Err(resident_error("expected a named projection"));
         };
@@ -1832,12 +1852,25 @@ impl PreparedVortexSource {
         if columns.iter().any(|column| !seen.insert(column.as_ref())) {
             return Err(resident_error("duplicate projection fields"));
         }
-        let projection = expression.bind(self.dtype()).map_err(native_error)?;
+        let expressions = crate::local_primitives::BoundScanExpressions::bind_parts(
+            self.dtype(),
+            Some(expression),
+            filter.borrow().as_ref(),
+            (&self.0.runtime.memory).into(),
+            native_error,
+        )?;
+        if expressions
+            .filter
+            .as_ref()
+            .is_some_and(|expr| !matches!(expr.dtype(), DType::Bool(_)))
+        {
+            return Err(resident_error(
+                "projection filter must return boolean values",
+            ));
+        }
         Ok(PreparedVortexProjection {
             source: self.clone(),
-            projection,
-            filter: None,
-            pruning_filter: None,
+            expressions: Arc::new(expressions),
             row_range: None,
             max_rows,
             max_output_bytes,
@@ -1924,9 +1957,7 @@ impl PreparedVortexCount {
 
 pub struct PreparedVortexProjection {
     source: PreparedVortexSource,
-    projection: BoundExpression,
-    filter: Option<BoundExpression>,
-    pruning_filter: Option<vortex::expr::Expression>,
+    expressions: Arc<crate::local_primitives::BoundScanExpressions>,
     row_range: Option<std::ops::Range<u64>>,
     max_rows: u64,
     max_output_bytes: u64,
@@ -2101,9 +2132,17 @@ impl OwnedVortexResultBatch {
 }
 
 impl PreparedVortexProjection {
-    #[cfg(all(feature = "vortex-local-primitives", unix))]
     pub(crate) fn output_dtype(&self) -> &DType {
-        self.projection.dtype()
+        self.expressions
+            .projection
+            .as_ref()
+            .expect("named projection admitted")
+            .dtype()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn expressions(&self) -> &Arc<crate::local_primitives::BoundScanExpressions> {
+        &self.expressions
     }
 
     #[cfg(all(feature = "vortex-local-primitives", unix))]
@@ -2121,28 +2160,7 @@ impl PreparedVortexProjection {
         self.row_range = Some(range);
         Ok(self)
     }
-    pub(crate) fn with_filter(mut self, filter: Option<vortex::expr::Expression>) -> Result<Self> {
-        self.filter = filter
-            .as_ref()
-            .map(|expression| {
-                expression
-                    .bind(self.source.dtype())
-                    .and_then(|bound| bound.optimize_recursive())
-                    .map_err(native_error)
-            })
-            .transpose()?;
-        if self
-            .filter
-            .as_ref()
-            .is_some_and(|expression| !matches!(expression.dtype(), DType::Bool(_)))
-        {
-            return Err(resident_error(
-                "projection filter must return boolean values",
-            ));
-        }
-        self.pruning_filter = filter;
-        Ok(self)
-    }
+
     /// Execute the native scan and return actual arrays, without rendering rows.
     ///
     /// # Errors
@@ -2179,17 +2197,9 @@ impl PreparedVortexProjection {
         } else {
             0
         };
-        let workers =
-            ResidentWorkerGroup::new(&runtime.runtime, additional).map_err(native_error)?;
-        self.source.validate_generation()?;
-        let mut slot_lease = context.checkout_file_view(
-            &source.layout_slots,
-            &source.file,
-            source.identity.as_ref(),
-        )?;
         let mut arrays = Vec::new();
         let mut lease = runtime.memory.reserve(0)?;
-        let scan_result = self.consume_scan(slot_lease.file(), &context, &mut |array| {
+        let scan_result = self.consume_projection(&context, additional, &mut |array| {
             if arrays.len() == arrays.capacity() {
                 let capacity = arrays.capacity().saturating_mul(2).max(4);
                 let bytes = capacity
@@ -2204,20 +2214,10 @@ impl PreparedVortexProjection {
             arrays.push(array);
             Ok(())
         });
-        slot_lease.detach_operation();
-        drop(workers);
         context.drain_io();
-        let cancelled = context.check_cancelled();
-        let validated = self.source.validate_generation();
-        if scan_result.is_ok() && cancelled.is_ok() && validated.is_ok() {
-            slot_lease.mark_completed();
-        } else if cancelled.is_ok() && validated.is_ok() {
-            slot_lease.preserve_if_previously_completed_and_healthy();
-        }
-        drop(slot_lease);
         let (rows, logical_bytes, _) = scan_result?;
-        cancelled?;
-        validated?;
+        context.check_cancelled()?;
+        self.source.validate_generation()?;
         #[cfg(all(feature = "vortex-local-primitives", unix))]
         let (file_scan_evidence, file_scan_metadata) = context.take_native_file_scan_evidence()?;
         #[cfg(not(all(feature = "vortex-local-primitives", unix)))]
@@ -2227,7 +2227,7 @@ impl PreparedVortexProjection {
         runtime.executions.fetch_add(1, Ordering::Relaxed);
         Ok((
             OwnedVortexResultBatch {
-                dtype: self.projection.dtype().clone(),
+                dtype: self.output_dtype().clone(),
                 arrays: Budgeted::new(arrays, lease),
                 runtime: Arc::clone(runtime),
                 rows,
@@ -2248,12 +2248,66 @@ impl PreparedVortexProjection {
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<(u64, u64, bool)> {
-        let result = self
-            .source
+        self.consume_projection(context, 0, consume)
+    }
+
+    fn consume_projection(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        additional_drivers: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<(u64, u64, bool)> {
+        context.check_general_execution()?;
+        let session = self.source.retained_session();
+        session.validate_execution_context(context)?;
+        #[cfg(unix)]
+        let observation = crate::local_primitives::native_file_scan_evidence::Observation::bound(
+            &self.source,
+            self.expressions.projection.as_ref(),
+            self.expressions.filter.as_ref(),
+            shardloom_core::native_file_scan::NativeFileScanRoute::Projection,
+            context,
+        )?;
+        context.check_cancelled()?;
+        let pruned = self
+            .expressions
+            .footer_filter()
+            .map(|filter| {
+                self.source
+                    .file()
+                    .can_prune_bound(filter)
+                    .map_err(native_error)
+            })
+            .transpose()?;
+        context.check_cancelled()?;
+        if pruned == Some(true) {
+            return session.with_admitted_sources_execution(
+                std::slice::from_ref(&self.source),
+                context,
+                |_| {
+                    #[cfg(unix)]
+                    observation.complete(&self.source, context, 0, 0, 1, 1)?;
+                    Ok((0, 0, true))
+                },
+            );
+        }
+        self.source
             .with_admitted_native_execution(context, |file, context| {
-                self.consume_scan(file, context, consume)
-            })?;
-        Ok(result)
+                let _workers =
+                    ResidentWorkerGroup::new(&self.source.0.runtime.runtime, additional_drivers)
+                        .map_err(native_error)?;
+                let (rows, logical_bytes) = self.consume_scan(file, context, consume)?;
+                #[cfg(unix)]
+                observation.complete(
+                    &self.source,
+                    context,
+                    rows,
+                    1,
+                    u64::from(pruned.is_some()),
+                    0,
+                )?;
+                Ok((rows, logical_bytes, false))
+            })
     }
 
     fn consume_scan(
@@ -2261,32 +2315,10 @@ impl PreparedVortexProjection {
         file: &VortexFile,
         context: &NativeExecutionContext<'_>,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
-    ) -> Result<(u64, u64, bool)> {
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
-        let observation = crate::local_primitives::native_file_scan_evidence::Observation::bound(
-            &self.source,
-            Some(&self.projection),
-            self.filter.as_ref(),
-            shardloom_core::native_file_scan::NativeFileScanRoute::Projection,
-            context,
-        )?;
-        context.check_cancelled()?;
-        let pruned = self
-            .pruning_filter
-            .as_ref()
-            .map(|filter| file.can_prune(filter).map_err(native_error))
-            .transpose()?;
-        context.check_cancelled()?;
-        if pruned == Some(true) {
-            #[cfg(all(feature = "vortex-local-primitives", unix))]
-            observation.complete(&self.source, context, 0, 0, 1, 1)?;
-            return Ok((0, 0, true));
-        }
-        let scan = file
-            .scan()
-            .map_err(native_error)?
-            .with_projection(self.projection.clone())
-            .with_some_filter(self.filter.clone())
+    ) -> Result<(u64, u64)> {
+        let scan = self
+            .expressions
+            .apply(file.scan().map_err(native_error)?)
             .with_ordered(true)
             .with_concurrency(context.cpu_lanes());
         let scan = if let Some(range) = &self.row_range {
@@ -2296,7 +2328,7 @@ impl PreparedVortexProjection {
         };
         // Filtered inputs apply their source-order limit to returned array
         // slices below; unfiltered scans also cap provider row production.
-        let scan = if self.filter.is_none() {
+        let scan = if self.expressions.filter.is_none() {
             scan.with_limit(self.max_rows)
         } else {
             scan
@@ -2331,16 +2363,7 @@ impl PreparedVortexProjection {
         }
         drop(scan);
         context.check_cancelled()?;
-        #[cfg(all(feature = "vortex-local-primitives", unix))]
-        observation.complete(
-            &self.source,
-            context,
-            rows,
-            1,
-            u64::from(pruned.is_some()),
-            0,
-        )?;
-        Ok((rows, logical_bytes, false))
+        Ok((rows, logical_bytes))
     }
 }
 
@@ -2419,7 +2442,7 @@ impl SourceIdentity {
         handle: Handle,
         concurrency: usize,
     ) -> Arc<dyn VortexReadAt> {
-        self.reader_scoped(allocator, handle, concurrency, None)
+        self.reader_scoped(allocator, handle, concurrency, None, None)
     }
 
     fn reader_scoped(
@@ -2428,6 +2451,7 @@ impl SourceIdentity {
         handle: Handle,
         concurrency: usize,
         scope: Option<Arc<io_ownership::IoScope>>,
+        reader_owner: Option<Arc<io_ownership::ReaderOwner>>,
     ) -> Arc<dyn VortexReadAt> {
         Arc::new(ResidentFileReadAt {
             identity: Arc::clone(self),
@@ -2435,7 +2459,7 @@ impl SourceIdentity {
             handle,
             concurrency,
             scope,
-            reader_owner: None,
+            reader_owner,
             #[cfg(all(feature = "vortex-local-primitives", unix))]
             evidence: None,
         })

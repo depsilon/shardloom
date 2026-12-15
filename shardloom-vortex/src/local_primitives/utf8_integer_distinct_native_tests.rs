@@ -208,7 +208,8 @@ fn utf8_integer_distinct_native_admission_pressure_and_late_generation_release_e
                     file,
                     session,
                     runtime,
-                    Some(resident.memory()),
+                    resident.memory(),
+                    true,
                     None,
                 )
             })
@@ -245,7 +246,8 @@ fn utf8_integer_distinct_native_admission_pressure_and_late_generation_release_e
             file,
             session,
             runtime,
-            Some(resident.memory()),
+            resident.memory(),
+            true,
             None,
         )?;
         let work: serde_json::Value = serde_json::from_str(&scan.result_summary).unwrap();

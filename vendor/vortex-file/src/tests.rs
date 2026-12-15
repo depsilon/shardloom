@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
-// ShardLoom modification: verify the admitted nullable-root layout contract.
+// Modified by ShardLoom to check nullable roots and bound footer predicates.
 
 #![expect(clippy::cast_possible_truncation)]
 use std::fs;
@@ -3414,6 +3414,56 @@ async fn test_segment_ordering_zonemaps_after_data(
 
 #[tokio::test]
 #[cfg_attr(miri, ignore)]
+async fn bound_predicates_check_each_file_and_reject_invalid_scopes() -> VortexResult<()> {
+    async fn input(values: [i32; 3], with_stats: bool) -> VortexResult<VortexFile> {
+        let array =
+            StructArray::from_fields(&[("key", PrimitiveArray::from_iter(values).into_array())])?;
+        let mut writer = SESSION.write_options();
+        if !with_stats {
+            writer = writer.exclude_legacy_statistics();
+        }
+        let mut buf = ByteBufferMut::empty();
+        writer
+            .write(&mut buf, array.into_array().to_array_stream())
+            .await?;
+        SESSION.open_options().open_buffer(buf)
+    }
+
+    let low = input([1, 2, 3], true).await?;
+    let high = input([10, 11, 12], true).await?;
+    let unknown = input([1, 2, 3], false).await?;
+    let predicate = gt(col("key"), lit(9_i32));
+    let bound = predicate.bind(low.dtype())?;
+    assert!(low.can_prune_bound(&bound)?);
+    assert!(!high.can_prune_bound(&bound)?);
+    assert!(unknown.file_stats().is_none());
+    assert!(!unknown.can_prune_bound(&bound)?);
+
+    let invalid_root = root().bind(&DType::Bool(Nullability::NonNullable))?;
+    for file in [&low, &high, &unknown] {
+        for filter in [
+            predicate.clone(),
+            or(lt(col("key"), lit(0_i32)), eq(col("key"), lit(2_i32))),
+            and(gt(col("key"), lit(1_i32)), lt(col("key"), lit(4_i32))),
+            lit(false),
+            lit(true),
+        ] {
+            assert_eq!(
+                file.can_prune_bound(&filter.bind(low.dtype())?)?,
+                file.can_prune(&filter)?
+            );
+        }
+        assert!(file.can_prune_bound(&invalid_root).is_err());
+        assert!(
+            file.can_prune_bound(&col("key").bind(file.dtype())?)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg_attr(miri, ignore)]
 async fn test_can_prune_composite_predicates() -> VortexResult<()> {
     // Regression test for `can_prune` after `ScalarFnConstantRule` was removed
     // (#7575): composite falsification trees no longer constant-fold during
@@ -3470,6 +3520,7 @@ async fn test_can_prune_nested_struct_field() -> VortexResult<()> {
     let file = SESSION.open_options().open_buffer(buf)?;
 
     let age = get_item("age", col("person"));
+    assert!(file.can_prune_bound(&gt(age.clone(), lit(30)).bind(file.dtype())?)?);
     assert!(file.can_prune(&gt(age.clone(), lit(30)))?);
     assert!(!file.can_prune(&gt(age, lit(20)))?);
 

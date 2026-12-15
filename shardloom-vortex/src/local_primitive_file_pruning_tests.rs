@@ -447,6 +447,7 @@ fn partitioned_scan_prunes_f64_inlist_and_constant_noteq_while_preserving_exact_
         VortexQueryPrimitiveKind::CountWhere,
     )
     .unwrap();
+    let expr = expr.bind(f0_stats.dtype()).unwrap();
     assert!(can_prune_file_with_predicate(&f0_stats, &expr, Some(&pred)).unwrap());
     assert!(!can_prune_file_with_predicate(&f0_nostats, &expr, Some(&pred)).unwrap());
 
@@ -544,9 +545,9 @@ fn runtime_predicate_selectivity_guard_rejects_unselective_integer_range_hints()
             value: StatValue::Int64(99),
         },
     ]);
-    assert!(
-        !runtime_predicate_is_selective_on_file(&file, &broad_range),
-        "range covering >= 50% of [0, 100] should decline optional runtime scan filter"
+    assert_eq!(
+        runtime_predicate_use(&file, &broad_range),
+        RuntimePredicateUse::Decline,
     );
 
     let narrow_range = PredicateExpr::And(vec![
@@ -561,9 +562,9 @@ fn runtime_predicate_selectivity_guard_rejects_unselective_integer_range_hints()
             value: StatValue::Int64(10),
         },
     ]);
-    assert!(
-        runtime_predicate_is_selective_on_file(&file, &narrow_range),
-        "range covering < 50% of [0, 100] should stay enabled"
+    assert_eq!(
+        runtime_predicate_use(&file, &narrow_range),
+        RuntimePredicateUse::Filter,
     );
 
     let disjoint_range = PredicateExpr::And(vec![
@@ -578,8 +579,8 @@ fn runtime_predicate_selectivity_guard_rejects_unselective_integer_range_hints()
             value: StatValue::Int64(600),
         },
     ]);
-    assert!(
-        runtime_predicate_is_selective_on_file(&file, &disjoint_range),
-        "disjoint range should remain enabled so file pruning fires"
+    assert_eq!(
+        runtime_predicate_use(&file, &disjoint_range),
+        RuntimePredicateUse::Exclude,
     );
 }

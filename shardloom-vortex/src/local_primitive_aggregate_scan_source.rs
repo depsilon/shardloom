@@ -70,9 +70,7 @@ impl<'a> AggregateScanSource<'a> {
     }
 
     pub(super) fn bind(self, expr: &Expression) -> Result<BoundExpression> {
-        expr.bind(self.dtype())
-            .and_then(|expr| expr.optimize_recursive())
-            .map_err(vortex_error)
+        super::scan_plan::bind_expression(self.dtype(), expr).map_err(vortex_error)
     }
 
     /// Reopen the same projection for exact verification. Retained keys
@@ -81,11 +79,12 @@ impl<'a> AggregateScanSource<'a> {
     pub(super) fn rescan(
         self,
         session: &VortexSession,
-        plan: &'a super::LocalVortexScanPlan,
+        lowering: &'a super::aggregate_lowering::AggregateLowering,
         kind: VortexQueryPrimitiveKind,
         concurrency: usize,
         retained: Option<super::PredicateExpr>,
     ) -> Result<Scan<'a>> {
+        let plan = &lowering.plan;
         let scan = self.scan(session).map_err(vortex_error)?;
         let narrowed = retained.and_then(|keys| {
             let key_expr = super::predicate_to_vortex_expr(&keys, self.dtype(), kind).ok()?;
@@ -101,27 +100,32 @@ impl<'a> AggregateScanSource<'a> {
             };
             self.bind(&expr).ok()
         });
-        self.configure_scan(scan, plan, narrowed, concurrency)
+        Ok(Self::configure_scan(
+            scan,
+            plan,
+            &lowering.expressions,
+            narrowed,
+            concurrency,
+        ))
     }
 
     pub(super) fn configure_scan(
-        self,
         mut scan: Scan<'a>,
         plan: &'a super::LocalVortexScanPlan,
+        expressions: &super::scan_plan::BoundScanExpressions,
         selected: Option<BoundExpression>,
         concurrency: usize,
-    ) -> Result<Scan<'a>> {
-        if let Some(filter) = selected {
+    ) -> Scan<'a> {
+        // A changed runtime predicate belongs to its own pass. The
+        // ordinary predicate and projection belong to the admitted schema.
+        if let Some(filter) = selected.or_else(|| expressions.filter.clone()) {
             scan = scan.with_filter(filter);
-        } else if let Some(filter) = &plan.filter {
-            scan = scan.with_filter(self.bind(filter)?);
         }
-        if let Some(projection) = &plan.projection {
-            scan = scan.with_projection(self.bind(projection)?);
+        if let Some(projection) = &expressions.projection {
+            scan = scan.with_projection(projection.clone());
         }
-        Ok(scan
-            .with_residual_evidence(plan.residual_predicate.as_ref())
-            .with_concurrency(concurrency))
+        scan.with_residual_evidence(plan.residual_predicate.as_ref())
+            .with_concurrency(concurrency)
     }
 
     pub(super) fn scan_reusing_text(
@@ -161,7 +165,7 @@ impl<'a> AggregateScanSource<'a> {
 
     pub(super) fn can_prune(
         self,
-        expr: &Expression,
+        expr: &BoundExpression,
         predicate: Option<&crate::local_primitives::PredicateExpr>,
     ) -> Result<Option<bool>> {
         match self {
@@ -189,10 +193,14 @@ impl<'a> AggregateScanSource<'a> {
         self,
         kind: VortexQueryPrimitiveKind,
         plan: &super::LocalVortexScanPlan,
+        expressions: &super::BoundScanExpressions,
     ) -> Result<VortexLocalPrimitiveEmbeddedLayoutReport> {
-        let mut layout =
-            self.embedded_layout(kind, plan.filter.is_some(), plan.projection.is_some());
-        if let Some(filter) = &plan.filter
+        let mut layout = self.embedded_layout(
+            kind,
+            expressions.filter.is_some(),
+            expressions.projection.is_some(),
+        );
+        if let Some(filter) = expressions.footer_filter()
             && let Some(excluded) = self.can_prune(filter, plan.pushdown_predicate.as_ref())?
         {
             layout.mark_pruning_consulted(excluded)?;

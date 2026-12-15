@@ -455,7 +455,8 @@ fn selected_small_count_preserves_prepared_cancellation_generation_and_cleanup()
                     file,
                     context.native_session(),
                     context.runtime(),
-                    Some(resident.memory()),
+                    resident.memory(),
+                    true,
                     None,
                 )?;
                 late_cancel.cancel();
@@ -472,7 +473,8 @@ fn selected_small_count_preserves_prepared_cancellation_generation_and_cleanup()
                 file,
                 session,
                 runtime,
-                Some(resident.memory()),
+                resident.memory(),
+                true,
                 None,
             )?;
             let payload: serde_json::Value = serde_json::from_str(&result.result_summary).unwrap();

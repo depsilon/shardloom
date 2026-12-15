@@ -549,6 +549,136 @@ predicate, delivered rows and pruning checks.
 These controls do not measure a speedup. The December 14 comparison
 predates the changes.
 
+### Keeping the physical scan expressions with their owner
+
+An ordinary query can name a column once and use it in several places.
+The file scan, the downstream consumer and the file evidence need the
+same physical types, field order and predicate. The [scan plan](../../shardloom-vortex/src/local_primitives/scan_plan.rs)
+now binds those expressions together under a memory grant. The lease
+lasts through the last reader. A prepared count or scalar aggregate
+keeps the binding between calls. It still inspects the current file and
+executes each request. Changing a field order, combining predicates or
+meeting another physical schema requires a matching binding.
+
+The [operator compiler](../../shardloom-vortex/src/local_primitive_native_pipeline.rs)
+uses the final field demand. Range workers receive the immutable expressions.
+A [projection](../../shardloom-vortex/src/local_primitive_relational_provider.rs)
+can supply them to a scan below the operator only when it borrowed the
+exact declaration. A new join predicate can reuse the projection. If
+the [runtime key proof](../../shardloom-vortex/src/local_primitive_file_pruning.rs)
+rules out a file, the reader records an exclusion and submits no new
+filter. A broad range can decline pushdown, and missing statistics
+cannot establish an exclusion.
+
+A [session request](../../shardloom-vortex/src/local_primitive_execution_tests.rs)
+for a filtered count, predicate, projection or combined filter and
+projection now prepares its file inside the caller's grant. This removes
+the independent immediate scan. The caller keeps the source identity
+through its final I/O drain and validation, even after the scan releases
+its view. Independent file preparation still owns its own drain.
+Direct and borrowed projections both skip reader checkout when the
+footer proves an empty answer. In the [no-statistics control](../../shardloom-vortex/src/resident_file_pruning_tests.rs)
+the same two operations still check out two readers.
+
+These checks count explicit ShardLoom expression bindings on the
+calling thread. They exclude work inside Vortex, including the original
+footer API's extra binding addressed below. They measure neither
+elapsed time nor bytes saved. Each column below covers one invocation.
+
+| Request | Before | After |
+| --- | ---: | ---: |
+| [Aggregate over three occurrences](../../shardloom-vortex/src/local_primitive_aggregate_resource_tests.rs), exact footer | 3 | 1 |
+| Same input with a predicate | 12 | 2 |
+| [Ordering](../../shardloom-vortex/src/local_primitive_sort_scan_tests.rs), report only | 2 | 1 |
+| Ordering with streamed, retained or collected payload | 4 | 2 |
+| [Ordered union](../../shardloom-vortex/src/local_primitive_relational_provider_normalization_tests.rs) with three references to one file | 8 | 2 |
+| Ordered union with a hidden filter across two files | 11 | 3 |
+| [Inner join](../../shardloom-vortex/src/local_primitive_relational_source_demand_join_tests.rs) after preparation, with a disjoint file and a matching file | 6 | 1 |
+
+The join still produces the independently expected key and value.
+Its build and matching probe use two file views. The disjoint input
+records zero provider scans and zero delivered rows. The matching
+input records the pushed key, one provider scan and one delivered row.
+The sort still visits all required inputs before gathering winners.
+The tests check each payload window independently, including 8,193
+rows split across provider batches.
+
+The first parallel validation of these changes caught two calls
+returning with 144 bytes of I/O metadata still held. Vortex can drop
+the driver that opened the file after its last blocking read finishes.
+The [operation](../../shardloom-vortex/src/resident_execution_context.rs)
+now holds a reader reservation until the driver releases it. The
+[ownership check](../../shardloom-vortex/src/resident_io_ownership.rs)
+requires the opening reader to be registered while the footer is in
+use. It checks the final zero balance on success, failure and reuse.
+Independent retained files can still outlive their preparation.
+
+### Checking each footer with the bound scan predicate
+
+The [file reader](../../vendor/vortex-file/src/file.rs) used to bind
+a logical predicate again for a statistics check. A prepared projection
+also kept another copy of the logical filter for that check. Both the
+file proof and scan now start from the same typed expression. The
+[scan plan](../../shardloom-vortex/src/local_primitives/scan_plan.rs)
+keeps a second tree only when optimization rewrites the original. It
+charges that tree to the same grant. The scan takes the optimized form
+while the footer uses the original form to preserve the existing proof.
+
+The [Vortex extension](../../vendor/vortex-file/README.shardloom.md)
+checks that the result is boolean and every root has the file's dtype.
+A constant needs no root. The two entry points share the same statistics
+proof. Only the predicate travels between files. For example, the
+[provider test](../../vendor/vortex-file/src/tests.rs) binds
+`key > 9` once. It can exclude the file containing 1, 2 and 3. It
+keeps the file containing 10, 11 and 12, and also keeps a file with
+1, 2 and 3 whose statistics are missing. A wrong root or nonboolean
+predicate fails even on a file without statistics.
+
+The [resident projection](../../shardloom-vortex/src/resident_session.rs),
+[aggregate](../../shardloom-vortex/src/local_primitive_aggregate_scan_source.rs),
+[ordered reads](../../shardloom-vortex/src/local_primitives/sort_scan.rs)
+and ordinary readers now use the bound check. Physical bindings can
+retain a footer through their root dtype. The [admission test](../../shardloom-vortex/src/local_primitives/compound_admission_driver_tests.rs)
+checks the independent probe's credit before and after release, then
+executes with and without worker pressure and checks that dropping
+the last source returns all credit. No timing result covers this change.
+
+### Reading one file and ordered partitions in the same loop
+
+[Count, filter and projection](../../shardloom-vortex/src/local_primitives/scan_report.rs)
+now share one loop for a held file, an immediate call and ordered
+partitions. Each file keeps its own exclusion proof and split evidence.
+On a matching physical schema the next file uses the current binding.
+A changed schema requires new expressions and a check of both the
+input fields and the declared outputs. The running count applies a
+source-order limit across the entire sequence. Once the prefix is full,
+the reader stops before requesting another array or opening another file.
+
+On hosts that support retained file generations, an immediate multi-file
+request uses the caller's session or creates one under the same resource
+policy. [File intake](../../shardloom-vortex/src/local_primitives/partition_file.rs)
+also serves footer counts, aggregates and ordering. It holds one extra
+view only when the next path has exactly the same spelling. It validates
+that file's identity before reuse and the operation checks it again
+after draining. For a declaration of A, A, B, B, A, the final A therefore
+opens again. A held input can instead identify a repeated owner across
+the whole declaration. Each occurrence contributes its own rows. An
+ordered payload can share the physical read after ranking has assigned
+logical positions.
+
+The [session control](../../shardloom-vortex/src/local_primitive_execution_tests.rs)
+uses that five-entry sequence for a count, a filtered projection and a
+bounded sort. A fourth call fills its prefix from the first two occurrences
+before a malformed file. Together they went from 17 file opens and 15
+expression bindings to 10 opens and five bindings on the calling thread.
+The results still include all 25 input rows for the count, 15 filtered
+rows, seven ranked values including ties and four prefix rows. Removing
+the limit makes the malformed input fail. Replacing a file between two
+occurrences also fails, even when the new file has identical contents.
+The [three-occurrence aggregate](../../shardloom-vortex/src/local_primitive_aggregate_resource_tests.rs)
+went from three raw opens to one. Its retained control still requires
+zero opens. These observations count work in correctness tests.
+
 ### Reading ordered Vortex rows through one provider
 
 The [bound operator](../../shardloom-vortex/src/local_primitive_relational_provider.rs)

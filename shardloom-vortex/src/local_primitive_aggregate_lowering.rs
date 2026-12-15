@@ -1,5 +1,5 @@
 //! Immutable aggregate rewrite/projection lowering, independent of a runtime.
-//! Fresh scans still bind provider expressions and consult file statistics.
+//! Reuse bound expressions for a matching dtype and check each file's statistics.
 
 use super::{
     AggregateEmbeddedDerivedRewrite, LocalVortexScanPlan, Result, VortexQueryPrimitiveRequest,
@@ -12,6 +12,7 @@ use vortex::array::dtype::DType;
 pub(super) struct AggregateLowering {
     pub(super) aggregate: VortexSimpleAggregateRequest,
     pub(super) plan: LocalVortexScanPlan,
+    pub(super) expressions: super::scan_plan::BoundScanExpressions,
 }
 
 impl AggregateLowering {
@@ -78,10 +79,23 @@ impl AggregateLowering {
         });
     }
 
+    /// Isolated lowering fixtures have no session or file owner.
+    #[cfg(test)]
     pub(super) fn new(
         request: &VortexQueryPrimitiveRequest,
         dtype: &DType,
         envelope: super::VortexLocalPrimitiveResourceEnvelope,
+    ) -> Result<Self> {
+        let memory =
+            shardloom_exec::live_memory::LiveMemoryPool::new(envelope.memory_budget_bytes)?;
+        Self::bind(request, dtype, envelope, (&memory).into())
+    }
+
+    pub(super) fn bind(
+        request: &VortexQueryPrimitiveRequest,
+        dtype: &DType,
+        envelope: super::VortexLocalPrimitiveResourceEnvelope,
+        scope: crate::native_payload_schema::Scope<'_>,
     ) -> Result<Self> {
         let rewrite =
             if super::triple_count_workers::preserve_raw_minute_input(request, dtype, envelope) {
@@ -101,7 +115,9 @@ impl AggregateLowering {
         let mut plan = projection_scan_plan(dtype, &projection, request.kind)?;
         plan.bind_file_predicate(rewrite.predicate, dtype, request.kind)?;
         plan.embedded_derived_column_rewrites = rewrite.rewritten_columns;
+        let expressions = super::scan_plan::BoundScanExpressions::bind(dtype, &plan, scope)?;
         Ok(Self {
+            expressions,
             aggregate: rewrite.aggregate,
             plan,
         })
