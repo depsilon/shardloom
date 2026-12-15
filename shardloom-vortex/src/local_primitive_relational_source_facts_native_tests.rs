@@ -94,13 +94,11 @@ fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
     ];
     let expected = cases.each_ref().map(|plan| aggregate_result(plan, false));
     for result in &expected {
+        let error = result.as_ref().unwrap_err();
+        assert!(error.contains("invalid utf-8:"), "{error}");
         assert!(
-            result
-                .as_ref()
-                .unwrap_err()
-                .to_ascii_lowercase()
-                .contains("utf"),
-            "{result:?}"
+            error.contains("no fallback execution was attempted"),
+            "{error}"
         );
     }
     assert_eq!(

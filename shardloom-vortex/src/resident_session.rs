@@ -2548,7 +2548,9 @@ fn resident_error(message: &str) -> ShardLoomError {
     ShardLoomError::InvalidOperation(format!("{message}; no fallback execution was attempted"))
 }
 
-fn native_error(error: impl std::fmt::Display) -> ShardLoomError {
+// Both ordered projections and bounded relational reads expose the same
+// source error, independent of the operation admitted for this file.
+pub(crate) fn native_error(error: impl std::fmt::Display) -> ShardLoomError {
     resident_error(&error.to_string())
 }
 
