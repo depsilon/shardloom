@@ -426,6 +426,131 @@ fn session_scan_reports_share_the_prepared_owner_and_only_read_when_needed() {
 }
 
 #[test]
+fn a_repeated_partition_rechecks_its_generation_before_reusing_the_reader() {
+    use crate::local_primitives::{partition_file, vortex_error};
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let uri = Fixture::uri(&path);
+    let session = ResidentVortexSession::new(SESSION_BYTES, 2).unwrap();
+    let token = CancellationToken::default();
+    let failed = session.with_native_execution_context(&token, |context| {
+        let inputs = (0..2).map(|_| partition_file::Input::Path(&uri, &path));
+        let mut files = partition_file::opened(
+            inputs,
+            context.native_session(),
+            context.runtime(),
+            Some(context),
+            |_, e| vortex_error(e),
+        );
+        assert_eq!(files.next().unwrap()?.file.row_count(), 5);
+        let replacement = fixture.0.join("replacement.vortex");
+        std::fs::copy(&path, &replacement).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        // Detect the stale input on the next use, before the outer drain.
+        let error = files.next().unwrap().err().expect("stale reader");
+        assert!(
+            error.to_string().contains("prepare the source again"),
+            "{error}"
+        );
+        Err::<(), _>(error)
+    });
+    assert!(failed.is_err());
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+    let next = execution::execute_partitioned_in_session(
+        &fixture.count_request(),
+        &[uri.clone(), uri],
+        policy(SESSION_BYTES, 2),
+        &session,
+        &token,
+    )
+    .unwrap();
+    assert_count(&next, 10);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
+fn partitioned_session_keeps_occurrences_and_late_source_errors_in_order() {
+    let fixture = Fixture::new();
+    let policy = policy(SESSION_BYTES, 2);
+    let [a, b] = fixture.two_sources();
+    let paths = [a.clone(), a.clone(), b.clone(), b, a.clone()];
+    let session = ResidentVortexSession::new(SESSION_BYTES, 2).unwrap();
+    let token = CancellationToken::default();
+    let call = |request: &VortexQueryPrimitiveRequest, paths: &[DatasetUri]| {
+        let report =
+            execution::execute_partitioned_in_session(request, paths, policy, &session, &token)
+                .unwrap();
+        assert!(!report.has_errors());
+        assert!(!report.fallback_execution_allowed);
+        assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+        report
+    };
+    #[cfg(debug_assertions)]
+    let observed = crate::local_primitives::native_relational_observation::Session::start();
+    assert_count(&call(&fixture.count_request(), &paths), 25);
+    let mut query = fixture.filter_project_request();
+    let projected = call(&query, &paths);
+    assert_eq!(projected.rows_selected, Some(15));
+    assert_eq!(projected.rows_projected, Some(15));
+    assert_eq!(projected.projected_columns, ["metric"]);
+    let order = VortexQueryPrimitiveRequest::sort_rows(
+        a.clone(),
+        ProjectionRequest::columns(vec![ColumnRef::new("value").unwrap()]),
+        None,
+        crate::VortexSortRowsRequest::new(vec![crate::VortexAggregateOrderExpr::new(
+            "value", true,
+        )]),
+        7,
+    );
+    let ranked = call(&order, &paths);
+    let summary = ranked.result_summary.as_deref().unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(&summary[summary.find('{').unwrap()..]).unwrap();
+    let values: Vec<_> = payload["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["value"].as_u64().unwrap())
+        .collect();
+    assert_eq!(values, [5, 5, 5, 5, 5, 4, 4]);
+
+    // A malformed later file is outside this prefix. No provider should
+    // attempt to open it just because it appears in the declaration.
+    let malformed = fixture.0.join("late.vortex");
+    std::fs::write(&malformed, b"not a Vortex file").unwrap();
+    let later = [a.clone(), a, Fixture::uri(&malformed)];
+    query.source_order_limit = Some(4);
+    let prefix = call(&query, &later);
+    assert_eq!(prefix.rows_selected, Some(4));
+    #[cfg(debug_assertions)]
+    {
+        let work = observed.finish();
+        // Three distinct runs per complete request and one for the prefix.
+        // Both projections use a selection and predicate, sorting a key.
+        assert_eq!(
+            (work.local_file_opens, work.file_expression_bindings),
+            (10, 5)
+        );
+    }
+    // The policy-only entry point owns a fresh session for this invocation.
+    #[cfg(debug_assertions)]
+    let raw = crate::local_primitives::native_relational_observation::Session::start();
+    let direct = crate::local_primitives::execute_vortex_local_partitioned_primitive_with_policy(
+        &query, &later, policy,
+    )
+    .unwrap();
+    assert_eq!(direct.rows_selected, prefix.rows_selected);
+    assert_eq!(direct.result_summary, prefix.result_summary);
+    #[cfg(debug_assertions)]
+    assert_eq!(raw.finish().local_file_opens, 1);
+    query.source_order_limit = None;
+    let failed =
+        execution::execute_partitioned_in_session(&query, &later, policy, &session, &token);
+    assert!(failed.is_err() || failed.unwrap().has_errors());
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[test]
 fn filter_project_report_and_native_collect_cover_single_and_partitioned_results() {
     let fixture = Fixture::new();
     let policy = policy(SESSION_BYTES, 2);

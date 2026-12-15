@@ -35,16 +35,16 @@ pub(super) fn read<'a>(
     check_local_vortex_context(context)?;
     let runtime = local_vortex_runtime_in_context(policy, context);
     let (session, control_memory) = local_vortex_session_in_context(policy, &runtime, context)?;
-    let mut inputs = sources.enumerate().map(|(index, input)| {
-        check_local_vortex_context(context)?;
-        input.open(&session, &runtime, context).map_err(|error| {
+    #[cfg(unix)]
+    let count = sources.len();
+    let mut inputs =
+        super::partition_file::opened(sources, &session, &runtime, context, |index, error| {
             let first = if index == 0 { "first " } else { "" };
             ShardLoomError::InvalidOperation(format!(
                 "failed to open {first}partitioned local Vortex target for {}: {error}",
                 request.kind.as_str()
             ))
-        })
-    });
+        });
     let first = inputs.next().transpose()?.ok_or_else(|| {
         ShardLoomError::InvalidOperation(
             "missing aggregate source partition; no fallback execution was attempted".into(),
@@ -54,7 +54,6 @@ pub(super) fn read<'a>(
     let plan = Bound::new(request, first.uri, policy, first.file.dtype(), scope)?;
     #[cfg(unix)]
     if plan.can_answer_from_metadata() {
-        let count = inputs.len() + 1;
         let _credit = control_memory
             .pool()
             .reserve((count as u64).saturating_mul(std::mem::size_of::<Source<'_>>() as u64))?;

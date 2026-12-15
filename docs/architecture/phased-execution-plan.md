@@ -487,6 +487,11 @@ Keep timing decisions separate from work counts.
       with the bound predicate. Preserve pre-rewrite statistics proofs,
       caller memory ownership, missing-statistics behavior and provider
       provenance (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Use [one scan loop](source-aware-execution-review-2026-12-13.md#reading-one-file-and-ordered-partitions-in-the-same-loop)
+      for immediate reads, prepared files and partition sequences.
+      Check repeated inputs, cross-file prefixes, physical schema changes,
+      generation replacement, ranking and cancellation under the caller's
+      grant (CG-1, CG-2, CG-5, CG-20, CG-21).
   - Acceptance follows the [design review's exit tests](native-execution-design-review-2026-12-11.md#acceptance-and-retirement)
     and the existing common acceptance contract. Require
     `fallback_attempted=false` and `external_engine_invoked=false`.

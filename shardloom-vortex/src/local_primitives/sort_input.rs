@@ -84,14 +84,14 @@ pub(super) fn partitioned<'a>(
                 .saturating_mul(512)
                 .saturating_add(4096),
         )?;
-        let sources = paths
-            .map(|input| {
-                context.check_cancelled()?;
-                input
-                    .open(context.native_session(), context.runtime(), Some(context))
-                    .map_err(vortex_error)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let sources = super::partition_file::opened(
+            paths,
+            context.native_session(),
+            context.runtime(),
+            Some(context),
+            |_, error| vortex_error(error),
+        )
+        .collect::<Result<Vec<_>>>()?;
         let first = sources
             .first()
             .ok_or_else(|| failed("missing source partition"))?;

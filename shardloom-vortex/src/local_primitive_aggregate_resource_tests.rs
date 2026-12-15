@@ -227,7 +227,7 @@ fn partitioned_aggregate_checks_out_the_held_generation_once_per_call() {
         )
         .unwrap();
         assert!(!raw.has_errors());
-        assert_eq!(observation.finish().local_file_opens, 3);
+        assert_eq!(observation.finish().local_file_opens, 1);
         let op = partitioned_native::PartitionedNativeOperation::new(
             &declaration,
             policy,

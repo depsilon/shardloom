@@ -627,6 +627,42 @@ checks the independent probe's credit before and after release, then
 executes with and without worker pressure and checks that dropping
 the last source returns all credit. No timing result covers this change.
 
+### Reading one file and ordered partitions in the same loop
+
+[Count, filter and projection](../../shardloom-vortex/src/local_primitives/scan_report.rs)
+now share one loop for a held file, an immediate call and ordered
+partitions. Each file keeps its own exclusion proof and split evidence.
+On a matching physical schema the next file uses the current binding.
+A changed schema requires new expressions and a check of both the
+input fields and the declared outputs. The running count applies a
+source-order limit across the entire sequence. Once the prefix is full,
+the reader stops before requesting another array or opening another file.
+
+On hosts that support retained file generations, an immediate multi-file
+request uses the caller's session or creates one under the same resource
+policy. [File intake](../../shardloom-vortex/src/local_primitives/partition_file.rs)
+also serves footer counts, aggregates and ordering. It holds one extra
+view only when the next path has exactly the same spelling. It validates
+that file's identity before reuse and the operation checks it again
+after draining. For a declaration of A, A, B, B, A, the final A therefore
+opens again. A held input can instead identify a repeated owner across
+the whole declaration. Each occurrence contributes its own rows. An
+ordered payload can share the physical read after ranking has assigned
+logical positions.
+
+The [session control](../../shardloom-vortex/src/local_primitive_execution_tests.rs)
+uses that five-entry sequence for a count, a filtered projection and a
+bounded sort. A fourth call fills its prefix from the first two occurrences
+before a malformed file. Together they went from 17 file opens and 15
+expression bindings to 10 opens and five bindings on the calling thread.
+The results still include all 25 input rows for the count, 15 filtered
+rows, seven ranked values including ties and four prefix rows. Removing
+the limit makes the malformed input fail. Replacing a file between two
+occurrences also fails, even when the new file has identical contents.
+The [three-occurrence aggregate](../../shardloom-vortex/src/local_primitive_aggregate_resource_tests.rs)
+went from three raw opens to one. Its retained control still requires
+zero opens. These observations count work in correctness tests.
+
 ### Reading ordered Vortex rows through one provider
 
 The [bound operator](../../shardloom-vortex/src/local_primitive_relational_provider.rs)

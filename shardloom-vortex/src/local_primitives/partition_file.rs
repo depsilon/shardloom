@@ -1,9 +1,10 @@
 //! A logical file occurrence may arrive by path or with a checked-out
 //! resident view. Resolve that distinction before reading the footer or data.
 
-use crate::resident_session::NativeExecutionContext;
+use super::{Result, ShardLoomError};
+use crate::{resident_session::NativeExecutionContext, source_identity::SourceIdentity};
 use shardloom_core::DatasetUri;
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, path::Path, sync::Arc};
 use vortex::{file::VortexFile, io::runtime::BlockingRuntime, session::VortexSession};
 
 pub(super) enum Input<'a> {
@@ -37,26 +38,57 @@ impl<'a> Source<'a> {
     }
 }
 
-impl<'a> Input<'a> {
-    pub(super) fn open(
-        self,
-        session: &VortexSession,
-        runtime: &impl BlockingRuntime,
-        context: Option<&NativeExecutionContext<'_>>,
-    ) -> vortex::error::VortexResult<Source<'a>> {
-        match self {
-            Self::Path(uri, path) => Ok(Source {
+/// Resolve only the next requested input. A repeated path can share a
+/// checked file within a consecutive run. Release the extra view before
+/// switching paths so streaming scans never retain the whole input list.
+/// Each occurrence still contributes its own rows and ordering coordinates.
+pub(super) fn opened<'a>(
+    inputs: impl Iterator<Item = Input<'a>>,
+    session: &VortexSession,
+    runtime: &impl BlockingRuntime,
+    context: Option<&NativeExecutionContext<'_>>,
+    on_error: impl Fn(usize, vortex::error::VortexError) -> ShardLoomError,
+) -> impl Iterator<Item = Result<Source<'a>>> {
+    let mut inputs = inputs.enumerate().peekable();
+    let mut next: Option<(usize, VortexFile, Arc<SourceIdentity>)> = None;
+    std::iter::from_fn(move || {
+        let (index, input) = inputs.next()?;
+        Some(super::check_local_vortex_context(context).and_then(|()| {
+            let (uri, path) = match input {
+                Input::Path(uri, path) => (uri, path),
+                #[cfg(unix)]
+                Input::Held(uri, view) => return Ok(Source::held(uri, view)),
+            };
+            let (file, payload_partition) = if let Some(context) = context {
+                let (first, file, identity) = if let Some(shared) = next.take() {
+                    shared.2.validate()?;
+                    shared
+                } else {
+                    let (file, identity) = runtime
+                        .block_on(context.open_local_file_with_identity(path))
+                        .map_err(|error| on_error(index, error))?;
+                    (index, file, identity)
+                };
+                if matches!(inputs.peek(), Some((_, Input::Path(_, following)))
+                    if path.as_os_str() == following.as_os_str())
+                {
+                    next = Some((first, file.clone(), identity));
+                }
+                (file, Some(first))
+            } else {
+                let file = runtime
+                    .block_on(super::open_local_vortex_file(session, path, None))
+                    .map_err(|error| on_error(index, error))?;
+                (file, None)
+            };
+            Ok(Source {
                 uri,
                 path,
-                file: Cow::Owned(
-                    runtime.block_on(super::open_local_vortex_file(session, path, context))?,
-                ),
-                payload_partition: None,
-            }),
-            #[cfg(unix)]
-            Self::Held(uri, view) => Ok(Source::held(uri, view)),
-        }
-    }
+                file: Cow::Owned(file),
+                payload_partition,
+            })
+        }))
+    })
 }
 
 impl<'a> From<&'a super::LocalVortexPartitionSource> for Input<'a> {

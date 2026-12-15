@@ -813,6 +813,17 @@ impl NativeExecutionContext<'_> {
         &self,
         path: &std::path::Path,
     ) -> vortex::error::VortexResult<VortexFile> {
+        self.open_local_file_with_identity(path)
+            .await
+            .map(|(file, _)| file)
+    }
+
+    /// The context owns the final generation check. A partition reader can
+    /// also check that same handle before another occurrence uses the view.
+    pub(crate) async fn open_local_file_with_identity(
+        &self,
+        path: &std::path::Path,
+    ) -> vortex::error::VortexResult<(VortexFile, Arc<SourceIdentity>)> {
         #[cfg(all(test, debug_assertions, feature = "vortex-local-primitives", unix))]
         crate::local_primitives::native_relational_observation::record_local_file_open();
         let identity = self
@@ -876,7 +887,7 @@ impl NativeExecutionContext<'_> {
                 .and_then(|arena| arena.insert_batch(objects.value(), self.cancellation()))
                 .map_err(|error| vortex_err!("{error}"))?;
         }
-        Ok(view)
+        Ok((view, identity))
     }
 
     pub(crate) fn finish_opened_sources(&self) -> Result<()> {
