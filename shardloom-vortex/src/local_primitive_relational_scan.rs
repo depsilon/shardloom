@@ -2,7 +2,7 @@
 
 use super::super::BoundScanExpressions;
 use super::super::native_relational_probe_filter::{
-    ProbeRuntimeFilter, apply_membership_mask, is_infallible_key_dtype,
+    ProbeRuntimeFilter, apply_membership_mask, is_infallible_payload_dtype,
 };
 use super::{
     ArrayRef, DType, LocalSelection, LocalVortexScanPlan, MaterializedPredicateEvaluator, Metrics,
@@ -177,10 +177,9 @@ pub(super) fn has_infallible_empty_build(
     probe_filters.iter().any(|filter| {
         filter.empty_build
             && !filter.probe_columns.is_empty()
-            && filter
-                .probe_columns
-                .iter()
-                .all(|name| field_dtype(name).is_some_and(|dtype| is_infallible_key_dtype(&dtype)))
+            && filter.probe_columns.iter().all(|name| {
+                field_dtype(name).is_some_and(|dtype| is_infallible_payload_dtype(&dtype))
+            })
     })
 }
 

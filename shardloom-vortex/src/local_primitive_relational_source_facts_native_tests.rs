@@ -62,8 +62,7 @@ fn payload_fixture(column: ArrayRef, statistics: bool) -> Fixture {
     )
 }
 
-#[test]
-fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
+fn invalid_text_fixture() -> Fixture {
     use vortex::array::{
         ArrayParts,
         arrays::{VarBin, VarBinArray},
@@ -78,7 +77,13 @@ fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
         slots,
     ))
     .unwrap();
-    let invalid = payload_fixture(text.into_array(), false);
+    payload_fixture(text.into_array(), false)
+}
+
+#[test]
+fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
+    use vortex::array::arrays::VarBinArray;
+    let invalid = invalid_text_fixture();
     let valid = payload_fixture(
         VarBinArray::from(vec!["good", "also good", "last"]).into_array(),
         false,
@@ -251,32 +256,172 @@ fn source_facts_count_star_needs_no_float_values_and_exact_bounds_keep_footer_ag
     }
 }
 
+fn attach_payload(input: VortexRelationalPlan, dimension: &Fixture) -> VortexRelationalPlan {
+    join_payload(input, dimension, "id", Side::Left)
+}
+
+fn join_payload(
+    input: VortexRelationalPlan,
+    dimension: &Fixture,
+    key: &str,
+    payload: Side,
+) -> VortexRelationalPlan {
+    VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: input,
+        right: dimension.scan(),
+        kind: JoinKind::Inner,
+        condition: None,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("row_id").unwrap(),
+            right: ColumnRef::new(key).unwrap(),
+        }],
+        columns: [(Side::Left, "row_id"), (payload, "value")]
+            .into_iter()
+            .map(|(side, name)| VortexRelationalJoinColumn {
+                side,
+                column: ColumnRef::new(name).unwrap(),
+                output_column: name.into(),
+            })
+            .collect(),
+    }))
+}
+
+#[test]
+fn source_facts_later_empty_build_cannot_skip_an_earlier_text_key() {
+    use vortex::array::arrays::VarBinArray;
+    let fact = invalid_text_fixture();
+    let labels = Fixture::new(
+        single("id", VarBinArray::from(vec!["ok", "last"]).into_array()),
+        2,
+    );
+    let counts = |input| aggregate(input, &[], vec![measure("count", None, "n")]);
+    // The first join checks text as a key. It returns only a numeric ID,
+    // so its output validation cannot establish the earlier key obligation.
+    let join_id = |input, build: &Fixture, key: &str| {
+        let VortexRelationalPlan::Join(mut join) = attach_payload(input, build) else {
+            unreachable!();
+        };
+        join.keys[0].left = ColumnRef::new(key).unwrap();
+        join.columns.truncate(1);
+        VortexRelationalPlan::Join(join)
+    };
+    let first = join_id(fact.scan(), &labels, "value");
+    let reference = aggregate_result(&counts(first.clone()), false);
+    assert!(
+        reference.as_ref().unwrap_err().contains("invalid utf-8:"),
+        "{reference:?}"
+    );
+    for keys in [vec![], vec![0_i64], vec![100_i64]] {
+        let build = Fixture::new(
+            single("id", PrimitiveArray::from_iter(keys.clone()).into_array()),
+            2,
+        );
+        let second = join_id(first.clone(), &build, "row_id");
+        assert_eq!(
+            aggregate_result(&counts(second), true),
+            reference,
+            "later build {keys:?}"
+        );
+    }
+}
+
+#[test]
+fn source_facts_empty_build_preserves_text_probe_validation() {
+    use vortex::array::arrays::VarBinArray;
+    let bad = invalid_text_fixture();
+    let valid = payload_fixture(
+        VarBinArray::from(vec!["ok", "middle", "last"]).into_array(),
+        false,
+    );
+    let dimension = |values: Vec<Option<&str>>| {
+        Fixture::new(single("id", VarBinArray::from(values).into_array()), 2)
+    };
+    let matching = dimension(vec![Some("ok")]);
+    for kind in [JoinKind::Inner, JoinKind::LeftSemi, JoinKind::Right] {
+        let query = |probe: &Fixture, build: &Fixture| {
+            let VortexRelationalPlan::Join(mut join) = attach_payload(probe.scan(), build) else {
+                unreachable!();
+            };
+            join.keys[0].left = ColumnRef::new("value").unwrap();
+            join.kind = kind;
+            aggregate(
+                VortexRelationalPlan::Join(join),
+                &[],
+                vec![measure("count", None, "n")],
+            )
+        };
+        let reference = aggregate_result(&query(&bad, &matching), false);
+        assert!(
+            reference.as_ref().unwrap_err().contains("invalid utf-8:"),
+            "{reference:?}"
+        );
+        for values in [vec![], vec![None, None]] {
+            let rows = if kind == JoinKind::Right {
+                values.len()
+            } else {
+                0
+            };
+            let build = dimension(values);
+            let control = query(&valid, &build);
+            assert_eq!(
+                aggregate_result(&control, true).unwrap(),
+                [serde_json::json!({"n":rows})]
+            );
+            let plan = query(&bad, &build);
+            for shape in [plan.clone(), plan.compact_streaming()] {
+                let prepared = prepare_relational(&shape, policy()).unwrap();
+                let before = prepared.snapshot().reserved_without_source_segment_cache();
+                let result = prepared.collect_jsonl(&CancellationToken::default());
+                let actual = result.as_ref().map(json_rows).map_err(ToString::to_string);
+                assert_eq!(actual, reference, "{kind:?}");
+                assert_eq!(prepared.snapshot().completed_executions, 0);
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn source_facts_later_join_pruning_preserves_an_earlier_text_error() {
+    let invalid = invalid_text_fixture();
+    let dimension =
+        |ids: Vec<i64>| Fixture::new(single("id", PrimitiveArray::from_iter(ids).into_array()), 2);
+    let broad = dimension(vec![0, 1, 2]);
+    let count = |input| aggregate(input, &[], vec![measure("count", None, "n")]);
+    let facts = Fixture::new(
+        single("row_id", PrimitiveArray::from_iter(0i64..3).into_array()),
+        2,
+    );
+    for input in [
+        attach_payload(invalid.scan(), &broad),
+        join_payload(facts.scan(), &invalid, "row_id", Side::Right),
+    ] {
+        let reference = aggregate_result(&count(input.clone()), false);
+        assert!(
+            reference.as_ref().unwrap_err().contains("invalid utf-8:"),
+            "{reference:?}"
+        );
+        for subset in [vec![2], vec![100], vec![]] {
+            let later = dimension(subset.clone());
+            let joined = attach_payload(input.clone(), &later);
+            assert_eq!(
+                aggregate_result(&count(joined), true),
+                reference,
+                "later keys {subset:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn source_facts_join_pruning_requires_exact_finite_earlier_payload() {
     let dimension =
         |ids: Vec<i64>| Fixture::new(single("id", PrimitiveArray::from_iter(ids).into_array()), 2);
     let broad = dimension((0..8).collect());
     let selective = dimension(vec![3]);
-    let attach = |input, dimension: &Fixture| {
-        VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
-            left: input,
-            right: dimension.scan(),
-            kind: JoinKind::Inner,
-            condition: None,
-            keys: vec![VortexRelationalJoinKey {
-                left: ColumnRef::new("row_id").unwrap(),
-                right: ColumnRef::new("id").unwrap(),
-            }],
-            columns: ["row_id", "value"]
-                .into_iter()
-                .map(|name| VortexRelationalJoinColumn {
-                    side: Side::Left,
-                    column: ColumnRef::new(name).unwrap(),
-                    output_column: name.into(),
-                })
-                .collect(),
-        }))
-    };
     for ptype in [PType::F32, PType::F64] {
         for (stats, invalid) in [
             (true, None),
@@ -286,7 +431,7 @@ fn source_facts_join_pruning_requires_exact_finite_earlier_payload() {
             (true, Some(f64::NEG_INFINITY)),
         ] {
             let fact = float_fixture(ptype, stats, invalid);
-            let joined = attach(attach(fact.scan(), &broad), &selective);
+            let joined = attach_payload(attach_payload(fact.scan(), &broad), &selective);
             let plan = aggregate(joined, &[], vec![measure("sum", Some("value"), "total")]);
             let prepared = prepare_relational(&plan, policy()).unwrap();
             let before = prepared.snapshot().reserved_without_source_segment_cache();
@@ -779,4 +924,51 @@ fn fallible_integer_conversion_cannot_hide_an_error_on_a_rejected_row() {
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
     assert_eq!(json_rows(&result), vec![serde_json::json!({"n": 2})]);
+}
+
+#[test]
+fn source_facts_partitioned_decimal_alignment_requires_each_held_file() {
+    use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
+    let file = |statistics: bool, last: i128| {
+        payload_fixture(
+            DecimalArray::from_option_iter(
+                [Some(-9999_i128), None, Some(last)],
+                DecimalDType::new(4, 2),
+            )
+            .into_array(),
+            statistics,
+        )
+    };
+    let first = file(true, 9999);
+    let count = |right: &Fixture| {
+        aggregate(
+            union(first.scan(), right.scan()),
+            &[],
+            vec![measure("count", None, "n")],
+        )
+    };
+    for statistics in [false, true] {
+        let second = file(statistics, 1234);
+        let plan = count(&second);
+        let expected = aggregate_result(&plan, false).unwrap();
+        let prepared = prepare_relational(&plan, policy()).unwrap();
+        assert_eq!(prepared.root_has_file_kernel(), statistics);
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        assert_eq!(expected, [serde_json::json!({"n":6})]);
+        let certificate = &result.execution.native_io_certificate;
+        assert!(certificate.is_certified());
+        assert_eq!(certificate.side_effects.data_read, !statistics);
+        assert!(!certificate.fallback_attempted);
+    }
+    let invalid = file(false, 10000);
+    let plan = count(&invalid);
+    let expected = aggregate_result(&plan, false);
+    assert!(
+        expected.as_ref().unwrap_err().contains("precision"),
+        "{expected:?}"
+    );
+    assert_eq!(aggregate_result(&plan, true), expected);
 }

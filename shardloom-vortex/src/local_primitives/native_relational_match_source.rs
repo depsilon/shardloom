@@ -6,7 +6,7 @@ use super::{
     KeyColumn, NativeExecutionContext, ReservedVec, Result, failed,
     logical_field_from_native_array, vortex_error,
 };
-use crate::local_primitives::native_relational_keys::{KeySegment, KeyView};
+use crate::local_primitives::native_relational_keys::{KeyView, SegmentedKeys};
 use crate::native_array_storage::VortexEncodedChunkDescriptor;
 use shardloom_exec::live_memory::MemoryLease;
 use vortex::array::{
@@ -17,7 +17,7 @@ use vortex::array::{
 use vortex::encodings::decimal_byte_parts::DecimalByteParts;
 
 enum Access {
-    Borrowed(ReservedVec<KeySegment>),
+    Borrowed(SegmentedKeys),
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
@@ -35,7 +35,7 @@ impl Column {
             return Err(failed("match source requires a selected value owner"));
         };
         Ok(KeyView::Matched {
-            segments: &segments.values,
+            segments,
             positions,
         })
     }
@@ -72,7 +72,7 @@ impl Source {
                 None
             } else {
                 let Some(segments) =
-                    ReservedVec::try_with_capacity(context.memory(), batches.len())?
+                    SegmentedKeys::try_with_capacity(context.memory(), batches.len())?
                 else {
                     return Ok(None);
                 };
@@ -88,10 +88,7 @@ impl Source {
                 }
                 if let Some(borrowed) = &mut segments {
                     if let Some(values) = KeyColumn::try_borrow(&column, context)? {
-                        borrowed.values.push(KeySegment {
-                            start: rows,
-                            values,
-                        });
+                        borrowed.push(rows, values)?;
                     } else {
                         segments = None;
                     }
@@ -128,12 +125,7 @@ impl Source {
             // This source and its segment boundaries stay immutable through
             // every flush. Bind the extent proof once, including empty segments.
             let validated_rows = match &access {
-                Access::Borrowed(parts)
-                    if parts
-                        .values
-                        .iter()
-                        .all(|part| part.values.validated_storage()) =>
-                {
+                Access::Borrowed(parts) if parts.columns().all(KeyColumn::validated_storage) => {
                     Some(rows)
                 }
                 _ => None,
@@ -144,6 +136,44 @@ impl Source {
             });
         }
         Ok(Some(Self { columns }))
+    }
+
+    /// A later filter can skip the earlier matches that ordinarily validate
+    /// this build field. Inspect only resident text, with the same logical
+    /// coordinates and null rules as a match. Failed proof leaves the column
+    /// untouched, since the bad value might never be selected.
+    pub(in crate::local_primitives) fn prove_text(
+        &mut self,
+        index: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        let Some(column) = self.columns.values.get_mut(index) else {
+            return Ok(false);
+        };
+        if column.validated_rows.is_some() {
+            return Ok(true);
+        }
+        let Access::Borrowed(parts) = &column.access else {
+            return Ok(false);
+        };
+        let mut rows = 0;
+        for values in parts.columns() {
+            if !matches!(values, KeyColumn::Variable(values) if values.is_utf8()) {
+                return Ok(false);
+            }
+            for row in 0..values.len() {
+                if row.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                if values.validate_at(row).is_err() {
+                    return Ok(false);
+                }
+            }
+            // Source binding already checked the sum for this immutable set.
+            rows += values.len();
+        }
+        column.validated_rows = Some(rows);
+        Ok(true)
     }
 
     pub(in crate::local_primitives) fn column(&self, column: usize) -> Result<&Column> {

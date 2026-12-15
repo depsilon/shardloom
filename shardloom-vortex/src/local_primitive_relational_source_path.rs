@@ -197,7 +197,7 @@ pub(super) fn is_file_transform(input: &Node) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactProbeFilterTarget {
-    ColumnarBatch,
+    ColumnarBatch(usize),
     FileOrRetained,
     UnsupportedOrMemory,
 }
@@ -213,9 +213,9 @@ pub(super) fn fact_probe_filter_target(input: &Node) -> FactProbeFilterTarget {
         })
         | None => FactProbeFilterTarget::UnsupportedOrMemory,
         Some(NodeKind::Scan {
-            source: ScanSource::Batch { .. },
+            source: ScanSource::Batch { index, .. },
             ..
-        }) => FactProbeFilterTarget::ColumnarBatch,
+        }) => FactProbeFilterTarget::ColumnarBatch(*index),
         Some(_) => FactProbeFilterTarget::FileOrRetained,
     }
 }

@@ -2,28 +2,85 @@
 //! Multiple columns can share the matched positions without copying values.
 
 use super::{KeyColumn, Result, failed};
+use crate::local_primitives::{
+    native_capacity::ReservedVec, native_relational_batch::SegmentStride,
+};
+use shardloom_exec::live_memory::LiveMemoryPool;
 
-pub(in crate::local_primitives) struct KeySegment {
-    pub(in crate::local_primitives) start: usize,
-    pub(in crate::local_primitives) values: KeyColumn,
+struct KeySegment {
+    start: usize,
+    values: KeyColumn,
 }
 
-impl KeySegment {
-    pub(in crate::local_primitives) fn locate(
-        segments: &[Self],
-        row: usize,
-    ) -> Result<(&KeyColumn, usize)> {
-        let segment = match segments {
-            [single] => single,
-            _ => segments[..segments.partition_point(|segment| segment.start <= row)]
-                .last()
-                .ok_or_else(|| failed("match source ordinal exceeds its native column"))?,
+/// Immutable once exposed to a match frame. Bind the coordinate proof
+/// at the same time as the credited native column, once per source.
+pub(in crate::local_primitives) struct SegmentedKeys {
+    segments: ReservedVec<KeySegment>,
+    stride: SegmentStride,
+}
+
+impl SegmentedKeys {
+    pub(in crate::local_primitives) fn try_with_capacity(
+        memory: &LiveMemoryPool,
+        capacity: usize,
+    ) -> Result<Option<Self>> {
+        Ok(
+            ReservedVec::try_with_capacity(memory, capacity)?.map(|segments| Self {
+                segments,
+                stride: SegmentStride::default(),
+            }),
+        )
+    }
+
+    pub(in crate::local_primitives) fn push(
+        &mut self,
+        start: usize,
+        values: KeyColumn,
+    ) -> Result<()> {
+        let index = self.segments.values.len();
+        let length = values.len();
+        self.segments.push(KeySegment { start, values })?;
+        self.stride.observe(index, start, length);
+        Ok(())
+    }
+
+    pub(in crate::local_primitives) fn columns(&self) -> impl Iterator<Item = &KeyColumn> {
+        self.segments.values.iter().map(|part| &part.values)
+    }
+
+    pub(in crate::local_primitives) fn single(&self) -> Option<&KeyColumn> {
+        match &self.segments.values[..] {
+            [segment] if segment.start == 0 => Some(&segment.values),
+            _ => None,
+        }
+    }
+
+    fn locate(&self, row: usize) -> Result<(&KeyColumn, usize)> {
+        let segments = self.segments.values.as_slice();
+        let outside = || failed("match source ordinal exceeds its native column");
+        #[cfg(all(test, debug_assertions))]
+        if segments.len() > 1 {
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.matched_key_segment_lookups += 1;
+            });
+        }
+        let (segment, offset) = if let Some((index, local)) = self.stride.locate(row) {
+            (segments.get(index).ok_or_else(outside)?, local)
+        } else {
+            #[cfg(all(test, debug_assertions))]
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.matched_key_binary_searches += 1;
+            });
+            let end = segments.partition_point(|segment| segment.start <= row);
+            let segment = segments[..end].last().ok_or_else(outside)?;
+            (segment, row - segment.start)
         };
-        let index = row
-            .checked_sub(segment.start)
-            .filter(|&index| index < segment.values.len())
-            .ok_or_else(|| failed("match source ordinal exceeds its native column"))?;
-        Ok((&segment.values, index))
+        // A regular final segment can be shorter. Never manufacture a
+        // coordinate in its unused suffix, even for an untrusted position.
+        if offset >= segment.values.len() {
+            return Err(outside());
+        }
+        Ok((&segment.values, offset))
     }
 }
 
@@ -31,7 +88,7 @@ impl KeySegment {
 pub(in crate::local_primitives) enum KeyView<'a> {
     Direct(&'a KeyColumn),
     Matched {
-        segments: &'a [KeySegment],
+        segments: &'a SegmentedKeys,
         positions: &'a [usize],
     },
 }
@@ -54,8 +111,59 @@ impl<'a> KeyView<'a> {
                 let &position = positions
                     .get(row)
                     .ok_or_else(|| failed("match row exceeds its selection"))?;
-                KeySegment::locate(segments, position)
+                segments.locate(position)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matched_segment_locations_follow_the_original_coordinate_walk() {
+        let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        for lengths in [
+            &[][..],
+            &[0],
+            &[1],
+            &[4, 4],
+            &[8, 8, 2],
+            &[2, 2, 1, 2],
+            &[1, 7, 3],
+            &[0, 4, 4],
+            &[4, 0, 4],
+            &[4, 4, 0],
+            &[0, 0, 0],
+        ] {
+            let mut segments = SegmentedKeys::try_with_capacity(&memory, lengths.len())
+                .unwrap()
+                .unwrap();
+            let mut walk = Vec::new();
+            for (part, &length) in lengths.iter().enumerate() {
+                segments.push(walk.len(), KeyColumn::Null(length)).unwrap();
+                walk.extend((0..length).map(|offset| (part, offset)));
+                // Appending can change a formerly short last segment into
+                // an interior one. Check every prefix in both directions.
+                for row in (0..walk.len()).chain((0..walk.len()).rev()) {
+                    let (values, offset) = segments.locate(row).unwrap();
+                    assert_eq!(offset, walk[row].1);
+                    let expected = &segments.segments.values[walk[row].0].values;
+                    assert!(std::ptr::eq(values, expected));
+                }
+                assert!(segments.locate(walk.len()).is_err());
+                assert!(segments.locate(usize::MAX).is_err());
+            }
+            assert!(segments.locate(walk.len()).is_err());
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        let tiny = LiveMemoryPool::new(1).unwrap();
+        assert!(
+            SegmentedKeys::try_with_capacity(&tiny, 2)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(tiny.snapshot().reserved_bytes, 0);
     }
 }

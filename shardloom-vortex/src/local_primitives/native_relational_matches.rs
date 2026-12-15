@@ -183,10 +183,12 @@ impl<'a> Input<'a> {
         match self.view(origin)? {
             KeyView::Direct(key) => Ok((key, None)),
             KeyView::Matched {
-                segments: [single],
+                segments,
                 positions,
-            } => Ok((&single.values, Some(positions))),
-            KeyView::Matched { .. } => Err(failed("matched column requires one native owner")),
+            } => segments
+                .single()
+                .map(|key| (key, Some(positions)))
+                .ok_or_else(|| failed("matched column requires one native owner")),
         }
     }
 
@@ -605,6 +607,40 @@ mod tests {
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
+                // A failed whole-build proof must not publish an extent or
+                // expose an unmatched invalid codebook value. The same
+                // coordinates stay observable at the ordinary match barrier.
+                let fields = [("label".to_owned(), dictionary.dtype().clone())];
+                let batch = |array: ArrayRef| {
+                    let len = array.len();
+                    StructArray::new(["label"].into(), vec![array], len, Validity::NonNullable)
+                        .into_array()
+                };
+                let good = batch(dictionary.slice(1..3).unwrap());
+                let bad = batch(dictionary.clone());
+                let bind = |second: &ArrayRef| {
+                    Source::try_new(&fields, &[&good, second].into_iter(), context, |_| false)
+                        .map(Option::unwrap)
+                };
+                let mut source = bind(&good)?;
+                assert!(source.prove_text(0, context)?);
+                assert_eq!(source.column(0)?.validated_rows, Some(4));
+                let mut source = bind(&bad)?;
+                assert!(!source.prove_text(0, context)?);
+                assert_eq!(source.column(0)?.validated_rows, None);
+                let validate = |positions: &[usize]| -> Result<()> {
+                    let frame = Frame::extend(None, positions, positions, context)?;
+                    Input::new(&source, &[], &frame, &[], context)?.validate(
+                        &[Origin {
+                            source: 0,
+                            column: 0,
+                        }],
+                        &[],
+                        context,
+                    )
+                };
+                validate(&[4, 1, 3, 0])?;
+                assert!(validate(&[2]).is_err());
                 let indices = PrimitiveArray::from_iter([2_u64, 1]).into_array();
                 let selected = selected_values(&dictionary, Some(&indices), context)?;
                 for row in 0..2 {

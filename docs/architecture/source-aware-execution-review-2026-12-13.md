@@ -292,6 +292,109 @@ executes a 4,097-row request through all five interfaces on Parquet,
 Arrow IPC and Vortex, checking the file projection and complete typed
 answer. Work counts have a separate scope from the December 14 timings.
 
+### Validating hidden fields on their own file
+
+The earlier 489-request record for revision `70e1d4f32` shows why
+field demand matters. Request 791 selected 13 fact fields, including
+a decimal amount, and three dimension fields. Its direct aggregate
+covered 68,615,918 field validations over 4,901,137 matches. A
+validation count represents covered obligations. It does not count
+physical reads.
+
+[Join demand](../../shardloom-vortex/src/local_primitive_relational_join_demand.rs)
+and [partitioned reads](../../shardloom-vortex/src/local_primitive_relational_provider_partitions.rs)
+now share [validation of held files](../../shardloom-vortex/src/local_primitive_relational_source_facts.rs)
+for decimal and floating payload evidence. A decimal requires the
+original field identity, precision, scale, nullability and consistent
+statistics on that file. For a populated domain, both exact signed
+bounds must fit the declared precision in the original scale.
+Contradictions, missing bounds, a nullable parent or an unsupported
+type preserve the ordinary validation. An empty or proven all-NULL
+domain needs no extrema. Only the existing finite float checks can
+admit float predicate conversion or certify the corresponding join
+filter.
+
+[Join controls](../../shardloom-vortex/src/local_primitive_relational_source_demand_join_lifecycle_tests.rs)
+hold the three matches and all four aggregate outputs fixed while
+changing each file's evidence independently. With both proofs, the
+scans project two fact columns and one build column. Each missing
+proof keeps that file's hidden field. An out-of-range coefficient on
+either side still fails, and the prepared owner releases its credit.
+
+[Partition controls](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
+cover two files and a bad value in the later file. A count can use
+only the footers when each decimal field is proven. A UTF-8 type
+alone cannot establish payload validity. The count, a numeric sum
+and an ordered prefix must all preserve the earlier text failure.
+Bounded scans and resident projections report the same Vortex cause
+and explicit no-fallback status.
+
+The [same rule](../../shardloom-vortex/src/local_primitives/native_relational_probe_filter.rs)
+separates byte-wise key comparisons from payload validity. A later
+inner join with no build rows used to reduce the final count to zero
+even when a match from the first join had invalid text. The
+[direct aggregate](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+keeps that validation ahead of the filter. The test covers invalid
+fact and build text with selective, disjoint and empty later builds.
+
+A streamed build already validates each complete batch when it detaches.
+For other [resident build columns](../../shardloom-vortex/src/local_primitives/native_relational_match_source.rs),
+the same match owner can establish UTF-8 validity once, across all its
+segments. A failed proof leaves the original selection in charge of
+errors. The [dictionary control](../../shardloom-vortex/src/local_primitives/native_relational_matches.rs)
+leaves a bad entry unobserved until a match selects it. Deferred columns
+and unread fact fields cannot borrow a build proof.
+
+The [public controls](../../python/tests/native_join_selection_cases.py)
+check both join orders. An unproved fact field allows the first filter.
+Selecting only the required numeric fields before the join allows both
+filters. A computed predicate that could fail before either join allows
+neither. Arrow IPC, Parquet and Vortex return the same groups.
+
+An empty or all-NULL build can also bypass a probe key that the join
+would have checked even if its output omits the key. The same coverage
+test now includes earlier probe keys before moving another filter. The
+[scan](../../shardloom-vortex/src/local_primitive_relational_scan.rs)
+can skip the probe for an empty build only if the key type proves the required
+validation. Invalid text remains observable with inner, left semi and
+right joins.
+
+The [source walk](../../shardloom-vortex/src/local_primitive_relational_source_path.rs)
+retains the bound batch index through direct aliases and safe predicates.
+Only the matching private reader can supply its checked text boundary.
+Its own projection, row selection and schema checks still apply. Neither
+an external producer nor an unread Vortex field acquires that guarantee.
+This keeps the second filter when a required text grouping field comes
+from the fact table. The control checks one match at each join for every
+surviving aggregate input, in both orders. Corrupting the final selected
+text in either local format still fails with no fallback.
+
+### Reusing exact join coordinates
+
+An [index probe](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
+can return the first vacant bucket to its exclusive insertion owner.
+A bucket survives growth of the entry vector. Rebuilding the directory
+changes the mask, so the insertion locates a new vacancy after growth.
+The preparation callback still has to succeed before the position can
+be published. [Collision controls](../../shardloom-vortex/src/local_primitives/native_relational_index_metadata_tests.rs)
+exercise wraparound, equality order, a failed admission and retry.
+In the scalar collision case the earlier lookup walked eight slots again
+to find the vacancy. The same test now requires zero repeated reads.
+The control-byte case checks the same invariant.
+
+The [retained table](../../shardloom-vortex/src/local_primitives/native_relational_batch.rs)
+and the [matched key view](../../shardloom-vortex/src/local_primitives/native_relational_key_view.rs)
+share one rule for regularly spaced segments. Each admitted segment
+must begin at its ordinal times the width. A shorter last segment is
+valid. Appending after it, an empty interior, an irregular start or
+a multiplication overflow invalidates that calculation. A direct
+lookup still checks the final position against the actual segment.
+Other layouts keep the ordered search. The
+[control with two rows per dimension chunk](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
+previously required 11,009 binary searches for matched keys. It now
+requires zero while preserving all match coordinates and group values.
+These are work counts from correctness checks. They carry no timing claim.
+
 ### Applying field demand to Arrow IPC files
 
 The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)

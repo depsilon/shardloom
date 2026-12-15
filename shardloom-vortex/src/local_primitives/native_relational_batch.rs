@@ -380,12 +380,36 @@ struct Segment {
     batch: Batch,
 }
 
+/// A nonzero width proves that every segment starts at its ordinal
+/// times that width. Only the last segment may be short. The owner
+/// separately checks that the requested position exists.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SegmentStride(usize);
+
+impl SegmentStride {
+    pub(super) fn observe(&mut self, index: usize, start: usize, length: usize) {
+        if index == 0 && start == 0 {
+            self.0 = length;
+        } else if length == 0 || length > self.0 || index.checked_mul(self.0) != Some(start) {
+            // Empty segments can share an offset, and a later append can
+            // turn a formerly short tail into an irregular interior.
+            self.0 = 0;
+        }
+    }
+
+    pub(super) fn locate(self, row: usize) -> Option<(usize, usize)> {
+        if row < self.0 {
+            return Some((0, row));
+        }
+        row.checked_div(self.0)
+            .map(|segment| (segment, row % self.0))
+    }
+}
+
 pub(super) struct Table {
     segments: ReservedVec<Segment>,
     rows: usize,
-    // Nonzero only when every segment but the last has exactly this width
-    // and the last is at most this wide. No per-row location array.
-    stride: usize,
+    stride: SegmentStride,
 }
 
 impl Table {
@@ -393,7 +417,7 @@ impl Table {
         Ok(Self {
             segments: ReservedVec::new(memory)?,
             rows: 0,
-            stride: 0,
+            stride: SegmentStride::default(),
         })
     }
 
@@ -456,15 +480,9 @@ impl Table {
         if end != start {
             let length = end - start;
             self.segments.push(Segment { start, batch })?;
-            // Update only after admission. Appending after a short tail makes
-            // it an interior segment, invalidating the arithmetic proof.
-            if start == 0 {
-                self.stride = length;
-            } else if self.stride != 0
-                && (length > self.stride || !start.is_multiple_of(self.stride))
-            {
-                self.stride = 0;
-            }
+            // Only a successfully retained batch changes coordinate admission.
+            self.stride
+                .observe(self.segments.values.len() - 1, start, length);
             self.rows = end;
         }
         Ok(start..end)
@@ -480,7 +498,7 @@ impl Table {
             return false;
         }
         self.rows = incoming.start;
-        self.stride = self.rows;
+        self.stride.observe(0, 0, self.rows);
         self.segments.values.pop();
         true
     }
@@ -491,11 +509,8 @@ impl Table {
         if row >= self.rows {
             return Err(failed("row ordinal exceeds retained native input"));
         }
-        if row < self.stride {
-            return Ok((0, row));
-        }
-        if let Some(segment) = row.checked_div(self.stride) {
-            return Ok((segment, row % self.stride));
+        if let Some(location) = self.stride.locate(row) {
+            return Ok(location);
         }
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {

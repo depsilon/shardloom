@@ -218,6 +218,13 @@ fn direct_join_aggregate_reuses_only_proved_pairs_in_match_order() {
             assert_eq!(work.join_output_rows, 0);
             assert_eq!(work.key_inline_cache_hits + work.key_exact_lookups, matches);
             assert!(work.join_validated_storage_cells >= matches);
+            if chunks == 2 {
+                assert!(work.matched_key_segment_lookups >= matches);
+            }
+            assert_eq!(
+                work.matched_key_binary_searches, 0,
+                "dimension chunk size {chunks}"
+            );
             // Large text requires exact lookup. A hit must be scoped to its
             // batch, even after every group has been seen in prior batches.
             assert!(work.key_exact_lookups >= matches / 5);

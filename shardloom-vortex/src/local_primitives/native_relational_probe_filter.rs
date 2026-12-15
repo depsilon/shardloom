@@ -22,10 +22,16 @@ use vortex::{
 };
 
 pub(crate) fn is_infallible_key_dtype(dtype: &DType) -> bool {
+    // Equality and hashing can use the text bytes directly.
+    matches!(dtype, DType::Utf8(_)) || is_infallible_payload_dtype(dtype)
+}
+
+/// A later filter or footer shortcut must preserve validation performed
+/// by an earlier operator. A text declaration cannot prove UTF-8 validity.
+pub(crate) fn is_infallible_payload_dtype(dtype: &DType) -> bool {
     matches!(
         dtype,
         DType::Bool(_)
-            | DType::Utf8(_)
             | DType::Binary(_)
             | DType::Primitive(
                 PType::I8

@@ -240,3 +240,93 @@ fn metadata_lookup_errors_and_final_cancellation_do_not_publish_rows() {
     drop(index);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
+
+#[test]
+fn insert_probes_keep_only_vacancies_from_the_current_directory() {
+    let active = CancellationToken::default();
+    // Both the scalar and control-byte owners cross the last bucket.
+    // A full hash collision must visit the same keys in the same order.
+    for size in [7, 40] {
+        let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        let mut index = RowIndex::new(&memory).unwrap();
+        for row in 0..size {
+            index.insert(u64::MAX, row, &active, |_| Ok(false)).unwrap();
+        }
+        assert_eq!(index.controls.is_some(), size == 40);
+        let capacity = index.buckets.values.len();
+        let mut visited = Vec::new();
+        #[cfg(debug_assertions)]
+        let observation = super::super::native_relational_observation::Session::start();
+        let inserted = index
+            .prepare_insert(u64::MAX, &active, |old| {
+                visited.push(old);
+                Ok(false)
+            })
+            .unwrap()
+            .insert_unique(size, |_| Ok(()))
+            .unwrap();
+        #[cfg(debug_assertions)]
+        let counts = observation.finish();
+        assert_eq!(inserted, (size, true));
+        assert_eq!(visited, (0..size).collect::<Vec<_>>());
+        assert_eq!(index.buckets.values.len(), capacity);
+        assert_eq!(index.buckets.values[size - 1], size);
+        assert_eq!(
+            index
+                .find(u64::MAX, &active, |old| Ok(old == size))
+                .unwrap(),
+            Some(size)
+        );
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(counts.row_index_probe_slots, size as u64 + 1);
+            assert_eq!(counts.row_index_vacancy_reads, 0);
+        }
+        drop(index);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn insert_growth_recomputes_a_miss_before_publishing_a_coordinate() {
+    let active = CancellationToken::default();
+    for (size, deny) in [(8, false), (32, false), (64, false), (64, true)] {
+        let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        let mut index = RowIndex::new(&memory).unwrap();
+        for row in 0..size {
+            index
+                .insert(row as u64, row, &active, |_| Ok(false))
+                .unwrap();
+        }
+        let before = index.buckets.values.len();
+        assert_eq!(before, 2 * size);
+        // Probe in the old last bucket, then grow into a different bucket.
+        let hash = (2 * before - 1) as u64;
+        let insert = index.prepare_insert(hash, &active, |_| Ok(false)).unwrap();
+        if deny {
+            assert!(insert.insert_unique(size, |_| Err(failed())).is_err());
+            assert_eq!(index.unique_rows(), size);
+            assert_eq!(index.buckets.values[before - 1], EMPTY);
+            assert_eq!(index.buckets.values[2 * before - 1], EMPTY);
+            assert!(index.find(hash, &active, |_| Ok(true)).unwrap().is_none());
+            assert_eq!(
+                index.insert(hash, size, &active, |_| Ok(false)).unwrap(),
+                size
+            );
+        } else {
+            assert_eq!(
+                insert.insert_unique(size, |_| Ok(())).unwrap(),
+                (size, true)
+            );
+        }
+        assert_eq!(index.buckets.values.len(), 2 * before);
+        assert_eq!(index.buckets.values[before - 1], EMPTY);
+        assert_eq!(index.buckets.values[2 * before - 1], size);
+        assert_eq!(
+            index.find(hash, &active, |old| Ok(old == size)).unwrap(),
+            Some(size)
+        );
+        drop(index);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}

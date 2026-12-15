@@ -123,6 +123,8 @@ pub(crate) struct Counts {
     // Total location requests includes both arithmetic and searched coordinates.
     pub(crate) row_location_searches: u64,
     pub(crate) row_location_binary_searches: u64,
+    pub(crate) matched_key_segment_lookups: u64,
+    pub(crate) matched_key_binary_searches: u64,
     pub(crate) order_domain_checks: u64,
     pub(crate) order_checks: u64,
     pub(crate) order_check_comparisons: u64,
