@@ -194,8 +194,8 @@ class ClassificationTests(unittest.TestCase):
         plan = fixture.plan()
         self.assertFalse(plan["full_validation"], plan["reason"])
         self.assertTrue({"website-docs", "rust-baseline", "rust-feature-matrix", "python-test-shards",
-                         "python-tests", "python-compatibility-matrix", "python-package",
-                         "dependency-security"} <= set(plan["selected_jobs"]))
+                         "python-tests", "python-compatibility-matrix", "python-native-wheel-macos",
+                         "python-package", "dependency-security"} <= set(plan["selected_jobs"]))
 
     def test_selected_security_checks_keep_their_package_and_aggregate(self) -> None:
         for requested in ("dependency-security", "release-package-governance"):
@@ -336,8 +336,9 @@ class SummaryTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 execution.verify_summary(self.fixture.root, plan, needs)
 
-    def test_summary_rejects_an_omitted_package_producer_or_security_gate(self) -> None:
-        for omitted in ("dependency-security", "python-package", "release-package-governance"):
+    def test_summary_rejects_omitted_package_security_or_macos_producers(self) -> None:
+        for omitted in ("dependency-security", "python-package", "release-package-governance",
+                        "python-native-wheel-macos"):
             with self.subTest(omitted=omitted):
                 plan = dict(self.plan, full_validation=False, classified_paths={"README.md": "wording"},
                             omitted_jobs={omitted: "removed"},
@@ -432,6 +433,78 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(shards.count(command), 1, command)
                 self.assertNotIn(command, jobs["python-tests"])
 
+    def test_macos_compatibility_preserves_both_proofs_on_one_runner(self) -> None:
+        jobs = self.workflow_jobs()
+        scheduled = [name for name, job in jobs.items()
+                     if re.search(r"(?m)^ +(?:os|runs-on): macos-latest$", job)]
+        self.assertEqual(scheduled, ["python-native-wheel-macos"])
+        matrix = jobs["python-compatibility-matrix"]
+        self.assertEqual(re.findall(r"(?m)^ +- lane: (.+)$", matrix), [
+            "py310_ubuntu", "py311_ubuntu", "py312_ubuntu", "py313_ubuntu", "py311_windows",
+        ])
+        mac = jobs["python-native-wheel-macos"]
+        self.assertNotIn("continue-on-error:", mac)
+        self.assertEqual(re.findall(r'(?m)^ +python-version: "(.+)"$', mac), ["3.13", "3.11"])
+        self.assertEqual(mac.count("id: mac_source"), 1)
+        native, compat = mac.split("        id: compat_python\n")
+        self.assertIn("name: native-python-wheel-py313_macos", native)
+        self.assertIn("name: native-package-macos", native)
+        self.assertEqual(re.findall(r"(?m)^ +if: (.+)$", compat), [
+            "${{ !cancelled() && steps." + step + ".outcome == 'success' }}"
+            for step in ("mac_source", "compat_python", "compat_report")
+        ])
+        self.assertEqual(re.findall(r"(?m)^          (python .+)$", compat), [
+            "python -m pip install --require-hashes -r .github/requirements/ci-python-build.txt",
+            "python -m compileall -q python/src scripts examples benchmarks/traditional_analytics",
+            'python -m build python --outdir "$RUNNER_TEMP/compatibility-py311"',
+            "python scripts/write_release_compatibility_lane_report.py --lane py311_macos "
+            "--surface python --python-version 3.11 --os-name macos-latest",
+        ])
+        self.assertIn("name: release-compatibility-py311_macos\n", compat)
+        self.assertIn("path: target/release-compatibility/py311_macos.json\n", compat)
+        self.assertIn("if-no-files-found: error", compat)
+
+    def test_compatibility_report_requires_the_requested_interpreter_and_host(self) -> None:
+        writer = execution.ROOT / "scripts/write_release_compatibility_lane_report.py"
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        host = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                "win32": "windows-latest"}.get(sys.platform, sys.platform)
+        wrong = "windows-latest" if sys.platform != "win32" else "macos-latest"
+        with tempfile.TemporaryDirectory() as directory:
+            for lane, release, system in (("ok", version, host), ("version", "0.0", host),
+                                          ("host", version, wrong)):
+                command = [sys.executable, str(writer), "--repo-root", directory,
+                           "--surface", "python", "--lane", lane, "--python-version", release,
+                           "--os-name", system]
+                result = subprocess.run(command, capture_output=True, text=True)
+                report = Path(directory) / f"target/release-compatibility/{lane}.json"
+                if lane == "ok":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    data = json.loads(report.read_text())
+                    self.assertEqual(data["status"], "passed")
+                    self.assertTrue(data["runtime_python_version"].startswith(version + "."))
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("expected", result.stderr)
+                    self.assertFalse(report.exists())
+
+    def test_macos_compatibility_cannot_be_omitted_from_release_evidence(self) -> None:
+        import check_ci_gate_matrix as gates
+        import check_v1_security_ci_hardening as hardening
+
+        workflow = (execution.ROOT / ".github/workflows/ci.yml").read_text()
+        doc = (execution.ROOT / "docs/release/ci-gate-matrix.md").read_text()
+        lane = next(row for row in gates.REQUIRED_LANES if row.lane_id == "python_compatibility_macos")
+        self.assertEqual(gates.lane_status(lane, workflow, doc)["blockers"], [])
+        for command in lane.commands:
+            stale = workflow.replace("          " + command + "\n", "          # " + command + "\n")
+            with self.subTest(command=command):
+                self.assertIn("must run command exactly once", str(gates.lane_status(lane, stale, doc)["blockers"]))
+        incomplete = {"schema_version": gates.SCHEMA_VERSION, "status": "passed",
+                      "lanes": [{"lane_id": row.lane_id} for row in gates.REQUIRED_LANES if row != lane]}
+        self.assertIn("CI matrix missing lanes: python_compatibility_macos",
+                      hardening.check_ci_matrix(incomplete)["blockers"])
+
     def test_macos_proves_the_same_package_on_its_build_runner(self) -> None:
         jobs = self.workflow_jobs()
         mac = jobs["python-native-wheel-macos"]
@@ -439,7 +512,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs: [ci-work-shaping]", mac)
         self.assertNotIn("actions/download-artifact@", mac)
         self.assertEqual(mac.count("- uses: actions/checkout@"), 1)
-        self.assertEqual(mac.count("- uses: actions/setup-python@"), 1)
+        self.assertEqual(mac.count("- uses: actions/setup-python@"), 2)
         self.assertEqual(mac.count("/ci-native-python-build.txt"), 1)
         build = 'run: python scripts/ci_native_package.py build --output "$RUNNER_TEMP/native-package"'
         proof = 'run: python scripts/ci_native_package.py test --package "$RUNNER_TEMP/native-package"'

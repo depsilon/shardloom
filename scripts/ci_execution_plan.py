@@ -19,10 +19,14 @@ SUMMARY = "release-readiness"
 SECURITY_JOBS = {"dependency-security", "release-package-governance"}
 
 
-def with_security_inputs(selected: set[str]) -> set[str]:
-    # The audit and tested package now meet at the release security gate.
+def with_required_producers(selected: set[str]) -> set[str]:
+    # The audit and tested package meet at the release security gate.
     if selected & SECURITY_JOBS:
-        return selected | SECURITY_JOBS | {"python-package"}
+        selected = selected | SECURITY_JOBS | {"python-package"}
+    # The macOS runner also owns the 3.11 compatibility result. Selecting
+    # the matrix must cover all six interpreters, even in a narrow plan.
+    if "python-compatibility-matrix" in selected:
+        selected = selected | {"python-native-wheel-macos"}
     return selected
 
 
@@ -154,7 +158,7 @@ def make_plan(root: Path, planner: Path, base: str, revision: str, mode: str) ->
             if classification is None:
                 raise ValueError(f"unclassified or executable change: {path}")
             result["classified_paths"][path] = classification
-        selected = with_security_inputs(ALWAYS | set(recommended))
+        selected = with_required_producers(ALWAYS | set(recommended))
         result.update(full_validation=False, selected_jobs=[job for job in jobs if job in selected],
                       omitted_jobs={job: "all changed paths are verified wording or website implementation"
                                     for job in jobs if job not in selected},
@@ -178,7 +182,7 @@ def verify_summary(root: Path, plan: dict, needs: dict) -> dict:
     if (len(selected) != len(set(selected)) or set(selected) & set(omitted)
             or not isinstance(plan.get("full_validation"), bool)
             or set(selected) | set(omitted) != set(jobs) or not ALWAYS <= set(selected)
-            or with_security_inputs(set(selected)) != set(selected)
+            or with_required_producers(set(selected)) != set(selected)
             or not all(isinstance(reason, str) and reason for reason in omitted.values())
             or (plan["full_validation"] and omitted)
             or (not plan["full_validation"] and not plan["classified_paths"])

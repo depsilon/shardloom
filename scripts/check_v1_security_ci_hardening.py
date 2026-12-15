@@ -251,6 +251,7 @@ def check_ci_matrix(payload: dict[str, Any] | None) -> dict[str, Any]:
         "rust_feature_matrix",
         "rust_msrv_validation",
         "python_compatibility_matrix",
+        "python_compatibility_macos",
         "python_test_shards",
         "python_tests",
         "python_package_smoke",
@@ -297,6 +298,8 @@ def check_docs_and_workflow(
     blockers: list[str] = []
     workflow_markers = (
         "python-compatibility-matrix:",
+        "python-native-wheel-macos:",
+        "release-compatibility-py311_macos",
         "rust-msrv:",
         'python-version: "3.10"',
         'python-version: "3.11"',
@@ -316,6 +319,7 @@ def check_docs_and_workflow(
     )
     matrix_doc_markers = (
         "python_compatibility_matrix",
+        "python_compatibility_macos",
         "rust_msrv_validation",
         "Python 3.10 through 3.13",
         "ubuntu-latest",
