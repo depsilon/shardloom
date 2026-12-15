@@ -17,6 +17,15 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Shared scan and operator comparison, December 15**
+  — The [verified integration `70e1d4f32`](../benchmarks/native-requests-scans-2026-12-15/README.md)
+  passed 489 native calls. Engine time fell from 40.107093 s to
+  28.974586 s on 318 matched inputs and from 49.532997 s to 34.534558 s
+  on 159 prepared inputs. The record retains all 170 and 54 individual
+  increases and keeps 12 interface controls separate. It reports changes
+  in projected fact fields, validation and completed reads. All 318
+  external comparisons use saved public collection times only.
+
 - [x] **Source-aware public request comparison, December 14**
   — All 489 requests passed on [local integration `a8aa9697b`](../benchmarks/native-requests-source-2026-12-14/README.md).
   Compared with #1745, engine time fell from 43.081628 s to 40.107093 s

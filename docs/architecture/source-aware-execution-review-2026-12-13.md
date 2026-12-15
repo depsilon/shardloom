@@ -9,6 +9,11 @@ measures the changes through #1745. It predates the shared join filter in
 #1746 and subsequent Arrow IPC intake changes. The [December 14 comparison](../benchmarks/native-requests-source-2026-12-14/README.md)
 measures their combined effect with the later changes in the recorded tree.
 It distinguishes reader bytes, intake copies, retained rows and engine time.
+The [December 15 comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
+covers subsequent changes through ordered partition scans. All 34 prepared
+joins kept their result rows while requesting two fewer fact fields apiece.
+The later changes to columnar admission and table control records are
+outside that measured tree.
 
 ## Where a source fact belongs
 

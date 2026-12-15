@@ -280,29 +280,41 @@ The [source-aware follow-up](source-aware-execution-review-2026-12-13.md)
 traces the same item through SQL declaration, bound demand, native source
 admission, worker state and result delivery. It records the controls that
 force a full read and the history and test cleanup. The [December 14 comparison](../benchmarks/native-requests-source-2026-12-14/README.md)
-advances both complete references to local integration `a8aa9697b`.
+advanced both complete references to local integration `a8aa9697b`.
 Arrow IPC requested fewer bytes through more reads. Three IPC counts used
 checked headers. The Parquet key and payload totals now reconcile.
 These checks establish source activation at the measured tree.
 
-Prioritize the following work within item 20. Keep typed answers, error
-order, memory grants and decline cases across formats. Use ordinary
-requests to prove activation before seeking a separate timing decision.
+The [December 15 comparison](../benchmarks/native-requests-scans-2026-12-15/README.md)
+advances both complete references to local integration `70e1d4f32`.
+All 489 native requests passed. The distinct and window families account
+for 93.39% of the same-file engine time reduction. Many individual calls
+still took longer. Keep those observations in the record.
 
-1. **Windows.** Check the order within each partition before allocating
-   or sorting a permutation. Distinguish retained partition state from
-   fields carried only for final delivery. Verify nulls, tied order,
-   shuffled partitions, late failures and results restored to source order.
-2. **Distinct and grouping.** Trace every key observation to its equality
-   owner. Reuse an identity only after exact comparison within its source
-   domain. Cover dictionary changes, signed zero, a long value after a
-   repeated prefix and first, last and all-duplicate policies.
-3. **Joins and selections.** Follow residual matches, aggregate filters,
-   ordering and sparse source coordinates through the original rows.
-   Bound fragmented selections, avoid repeated gathers and account for
-   lookup and payload work separately. Recheck outer, duplicate, empty
-   and spill cases. Preserve complete reads when prior validation,
-   order or coverage obligations require them.
+Prioritize the following work within item 20. Check the physical work an
+ordinary request performs before changing its owner. Preserve public
+semantics, late errors, resource grants, cancellation and decline cases
+on every representation. A new broad comparison needs its own approval.
+
+1. **Join inputs and matches.** Trace the probe, exact match, group
+   identity and reduction on the same rows. The 34 prepared joins took
+   19.994194 s of 34.534558 s. Narrower input fields left match counts
+   unchanged. Look for repeated validation, decoding and key work before
+   expanding the set of admissible plans. Keep duplicate, outer, residual,
+   null, empty and spill controls.
+2. **Windows and grouping.** Trace each comparison, permutation and
+   retained group through its last consumer. Check the two larger
+   multi-key increases against low and high cardinalities, shuffled
+   input, nulls, signed zero and ties. Preserve source order and
+   dictionary identity. Reconcile these owners on matched and prepared
+   inputs before drawing conclusions from either representation.
+3. **Projected values and reader ownership.** Follow text byte lengths,
+   ordered keys and hidden payloads through bounded selection. A discarded
+   row can still owe an observable error. Verify that source inspection,
+   preparation and reads use the same generation and charged metadata.
+   Keep payload selection subordinate to visibility, coverage and
+   validation. Revisit scheduling or layout feedback only when the
+   evidence required for Orders 6 and 7 exists.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the
