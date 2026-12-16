@@ -2,7 +2,7 @@
 //! A hidden build field still owes each newly matched value in its original order.
 use super::*;
 use crate::{
-    local_primitives::native_relational_observation::Session,
+    local_primitives::native_relational_observation::{Counts, Session},
     resident_session::ResidentVortexSession,
 };
 use shardloom_exec::compute_pool::CancellationToken;
@@ -32,12 +32,25 @@ fn validate(
     keep: bool,
     context: &NativeExecutionContext<'_>,
 ) -> Result<u64> {
+    Ok(
+        validate_observed(build, positions, use_build, keep, context)?
+            .payload_validation_view_gather_rows,
+    )
+}
+
+fn validate_observed(
+    build: &Source,
+    positions: &[usize],
+    use_build: bool,
+    keep: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<Counts> {
     let origin = Origin {
         source: usize::from(use_build),
         column: 0,
     };
     let key = [origin];
-    let frame = Frame::extend(None, positions, positions, context)?;
+    let frame = Frame::extend(None, positions, Some(positions), context)?;
     let mut input = Input::new(
         build,
         std::slice::from_ref(build),
@@ -46,7 +59,7 @@ fn validate(
         context,
     )?;
     let work = Session::start();
-    let outcome = input.validate(&key, &[], context);
+    let outcome = input.validate(&key, &[], None, context);
     let observed = work.finish();
     outcome?;
     if keep {
@@ -55,7 +68,7 @@ fn validate(
             assert!(input.hash(i, true)?.is_some());
         }
     }
-    Ok(observed.payload_validation_view_gather_rows)
+    Ok(observed)
 }
 
 fn encoded(context: &NativeExecutionContext<'_>) -> ArrayRef {
@@ -107,6 +120,41 @@ fn checked_build_text_reuses_only_covered_suffixes_and_keeps_lookup_coordinates(
         })
         .unwrap();
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn selected_dictionary_matches_visit_codes_before_discarded_text() {
+    use vortex::{
+        array::arrays::{DictArray, PrimitiveArray},
+        encodings::fastlanes::BitPackedData,
+        layout::arrays::shared::Shared,
+    };
+
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let values = Shared::new(encoded(context)).into_array();
+            let codes = PrimitiveArray::from_iter((0_u16..8192).map(|i| i % 129)).into_array();
+            let mut execution = context.native_session().create_execution_ctx();
+            let packed = BitPackedData::encode(&codes, 8, &mut execution)
+                .unwrap()
+                .into_array();
+            let dictionary = DictArray::try_new(packed, values).unwrap().into_array();
+            let batch = record(dictionary);
+            let input = source(&[batch], context)?;
+            let mut positions = (0..8192).filter(|i| i % 53 != 0).collect::<Vec<_>>();
+            for _ in 0..2 {
+                let counts = validate_observed(&input, &positions, false, false, context)?;
+                assert_eq!(counts.payload_validation_view_gather_rows, 0);
+                assert_eq!(counts.payload_validation_dictionary_rows, 8037);
+                assert!(counts.payload_validation_utf8_checks <= 129);
+                positions.reverse();
+            }
+            validate(&input, &[1, 64, 128, 128, 0], false, true, context)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
 #[test]

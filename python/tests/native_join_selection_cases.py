@@ -63,8 +63,16 @@ def _population(test, left, right, shape):
     ]
 
 
+def _direct_work(test, get):
+    report = json.loads(get("local_primitive_native_io_join_work_json"))
+    test.assertEqual(report["schema_version"], "shardloom.native_join_work.v1")
+    work = report["direct_aggregate"]
+    test.assertEqual(work["strategy"], "exact_join_positions_in_original_update_order")
+    return work
+
+
 def _check_work(test, get, probe, build, shape, frame, hits):
-    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+    work = _direct_work(test, get)
     duplicate = shape == "duplicates"
     test.assertEqual(work["chains_considered"], 1)
     test.assertEqual(work["chains_declined_duplicates"], int(duplicate))
@@ -148,7 +156,7 @@ def _star_result(test, ctx, path, order, mode, amounts, keys):
     test.assertFalse(result.fallback_attempted)
     test.assertEqual(result.to_arrow().to_pylist(), expected)
     get = result.envelope.field
-    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+    work = _direct_work(test, get)
     test.assertEqual(work["chains_considered"], 1)
     test.assertGreater(work["source_batches_direct"], 0)
     test.assertEqual(work["source_batches_declined"], 0)
@@ -275,7 +283,7 @@ def check_wrapped_probe(test):
                     test.assertEqual(len(scans), 1)
                     test.assertCountEqual(scans[0]["projected_columns"], required | operands)
                     test.assertEqual(int(get("native_source_demand_projected_columns")), 1)
-                    work = json.loads(get("local_primitive_native_io_join_work_json"))["direct_aggregate"]
+                    work = _direct_work(test, get)
                     test.assertEqual(work["chains_declined_representation"], 0)
                     test.assertEqual(work["aggregate_rows"], sum(row["hits"] for row in expected))
 
@@ -356,6 +364,135 @@ def check_residual_join(test):
                     for result in test.all_surfaces(frame, typed, sql, report_check=check):
                         test.assertEqual(result.schema, pa.schema([(name, pa.int64()) for name in order]))
                         test.assertEqual(result.to_pylist(), expected)
+
+
+def check_membership_groups(test):
+    """A build duplicate is a second witness, never a second contribution."""
+    import shardloom as sl
+    relation = test.native.Relation
+    keys = [None, 1, 2, 3, 4, 5, 7] * 257
+    buckets = [i % 5 for i in range(len(keys))]
+    amounts = [None if i % 13 == 0 else i % 31 - 7 for i in range(len(keys))]
+    witnesses = [1, 3, None, 3, 5]
+    live = {key for key in witnesses if key is not None}
+    for probe, build in (("vortex", "vortex"), ("parquet", "parquet"),
+                         ("arrow", "arrow"), ("vortex", "parquet")):
+        with test.subTest(probe=probe, build=build), tempfile.TemporaryDirectory() as root, \
+                sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            left, right = Path(root) / f"f.{probe}", Path(root) / f"d.{build}"
+            _write(test, left, test.pa.table({"k": keys, "bucket": buckets, "amount": amounts}))
+            _write(test, right, test.pa.table({"k": witnesses}))
+            for kind in ("semi", "anti"):
+                with test.subTest(kind=kind):
+                    groups = {}
+                    for key, bucket, amount in zip(keys, buckets, amounts):
+                        if (key in live) == (kind == "semi"):
+                            groups.setdefault(bucket, []).append(amount)
+                    expected = [
+                        dict(bucket=bucket, hits=len(group), total=float(sum(x for x in group if x is not None)))
+                        for bucket, group in sorted(groups.items())
+                    ]
+                    hits = sum(row["hits"] for row in expected)
+                    frame = (ctx.read(left).join(ctx.read(right), on="k", how=kind)
+                             .select("bucket", "amount").group_by("bucket")
+                             .agg("COUNT(*) AS hits", "SUM(amount) AS total").sort("bucket", nulls="last"))
+                    typed = (relation.scan(str(left)).join(
+                        relation.scan(str(right)), [("k", "k")],
+                        [("left", "bucket", "bucket"), ("left", "amount", "amount")], kind=f"left_{kind}",
+                    ).aggregate(["bucket"], [("count", None, "hits"), ("sum", "amount", "total")])
+                        .sort([("bucket", False, "last")]))
+                    sql = (f"SELECT f.bucket AS bucket, COUNT(*) AS hits, SUM(f.amount) AS total "
+                           f"FROM '{left}' AS f LEFT {kind.upper()} JOIN '{right}' AS d ON f.k=d.k "
+                           "GROUP BY f.bucket ORDER BY bucket NULLS LAST")
+
+                    def check(get):
+                        work = _direct_work(test, get)
+                        test.assertEqual(work["chains_considered"], 1)
+                        test.assertEqual(work["chains_declined_duplicates"], 0)
+                        test.assertGreater(work["source_batches_direct"], 0)
+                        test.assertEqual(work["source_batches_declined"], 0)
+                        test.assertEqual(work["aggregate_rows"], hits)
+                        test.assertEqual(work["match_rows"], hits)
+                        if kind == "anti":
+                            test.assertEqual(work["probe_filters_pushed"], 0)
+
+                    tables = test.all_surfaces(frame, typed, sql, report_check=check)
+                    test.assertEqual(len(tables), 5)
+                    for table in tables:
+                        test.assertEqual(table.to_pylist(), expected)
+
+
+def check_outer_groups(test):
+    """Probe hits and preserved build rows reach one state in SQL, frame and typed plans."""
+    import shardloom as sl
+    relation = test.native.Relation
+    keys = [None, 1, 2, 3, 4, 5, 7] * 257
+    buckets = [None if i % 11 == 0 else i % 5 for i in range(len(keys))]
+    amounts = [None if i % 13 == 0 else i % 31 - 7 for i in range(len(keys))]
+    regions = [(1, "east"), (None, "unknown"), (5, "east"), (7, "west"), (21, "south")]
+    for probe, build in (("vortex", "vortex"), ("parquet", "parquet"),
+                         ("arrow", "arrow"), ("vortex", "parquet")):
+        with test.subTest(probe=probe, build=build), tempfile.TemporaryDirectory() as root, \
+                sl.context(transport="native", memory_bytes=128 << 20, max_parallelism=2) as ctx:
+            left, right = Path(root) / f"f.{probe}", Path(root) / f"d.{build}"
+            _write(test, left, test.pa.table({"k": keys, "bucket": buckets, "amount": amounts}))
+            _write(test, right, test.pa.table({"k": [k for k, _ in regions], "region": [r for _, r in regions]}))
+            for kind in ("left", "right", "full"):
+                with test.subTest(kind=kind):
+                    seen, groups = set(), {}
+                    direct = 0
+                    for key, bucket, amount in zip(keys, buckets, amounts):
+                        for build_key, region in regions:
+                            if key is not None and key == build_key:
+                                seen.add(key)
+                                break
+                        else:
+                            if kind == "right":
+                                continue
+                            region = None
+                        groups.setdefault((bucket, region), []).append(amount)
+                        direct += 1
+                    if kind != "left":
+                        for key, region in regions:
+                            if key not in seen:
+                                groups.setdefault((None, region), []).append(None)
+                    expected = []
+                    for bucket, region in sorted(groups, key=lambda pair: tuple((v is None, v) for v in pair)):
+                        rows = groups[bucket, region]
+                        values = [x for x in rows if x is not None]
+                        expected.append(dict(bucket=bucket, region=region, hits=len(rows), present=len(values),
+                                             total=float(sum(values)) if values else None))
+                    frame = (ctx.read(left).join(ctx.read(right), on="k", how=kind)
+                             .select("bucket", "region", "amount").group_by("bucket", "region")
+                             .agg("COUNT(*) AS hits", "COUNT(amount) AS present", "SUM(amount) AS total")
+                             .sort("bucket", "region", nulls="last"))
+                    typed = (relation.scan(str(left)).join(
+                        relation.scan(str(right)), [("k", "k")],
+                        [("left", "bucket", "bucket"), ("right", "region", "region"),
+                         ("left", "amount", "amount")], kind=kind,
+                    ).aggregate(["bucket", "region"], [("count", None, "hits"), ("count", "amount", "present"),
+                                                       ("sum", "amount", "total")])
+                        .sort([("bucket", False, "last"), ("region", False, "last")]))
+                    sql = (f"SELECT f.bucket AS bucket, d.region AS region, COUNT(*) AS hits, "
+                           f"COUNT(f.amount) AS present, SUM(f.amount) AS total "
+                           f"FROM '{left}' AS f {kind.upper()} JOIN '{right}' AS d ON f.k=d.k "
+                           "GROUP BY f.bucket,d.region ORDER BY bucket NULLS LAST, region NULLS LAST")
+
+                    def check(get):
+                        work = _direct_work(test, get)
+                        test.assertEqual(work["chains_considered"], 1)
+                        test.assertEqual(work["chains_declined_duplicates"], 0)
+                        test.assertEqual(work["chains_declined_representation"], 0)
+                        test.assertEqual(work["source_batches_declined"], 0)
+                        test.assertEqual(work["aggregate_rows"], direct)
+                        test.assertEqual(work["match_rows"], direct)
+                        if kind != "right":
+                            test.assertEqual(work["probe_filters_pushed"], 0)
+
+                    tables = test.all_surfaces(frame, typed, sql, report_check=check)
+                    test.assertEqual(len(tables), 5)
+                    for table in tables:
+                        test.assertEqual(table.to_pylist(), expected)
 
 
 def check_surfaces(test):

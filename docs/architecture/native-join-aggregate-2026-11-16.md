@@ -20,6 +20,31 @@ the ordinary native execution of other shapes and representations. Runtime
 uniqueness comes from completed exact indexes, including duplicates across build
 batches, rather than schema declarations or benchmark identities.
 
+## Reading the completed join report
+
+The December 15 update keeps the `shardloom.native_join_work.v1` object,
+its field names, types and counters. The `direct_aggregate.strategy` string
+now reads `exact_join_positions_in_original_update_order`. Readers that
+compare the string should also accept the historical value
+`exact_unique_inner_matches_in_original_update_order`. Earlier builds
+printed that value even for non-inner joins and for no activity at all.
+The corresponding scope description now refers to exact positions.
+
+Both labels describe the same update order. Neither establishes a join
+kind or proves that a request used direct aggregation. Use the bound
+request for the join kind. Check `chains_considered` and the decline
+counters for admission. `source_batches_direct` counts actual input
+batches presented to the shared consumer. `match_rows` counts positions
+over every stage, including preserved probes with a null build value.
+`aggregate_rows` counts final positions delivered directly to grouping.
+An unmatched build row produced by the join's finish operation contributes
+to the result through a normal batch. It does not increment either direct
+row count. A successfully probed batch can deliver zero positions.
+
+This clarification applies to [the shared join renderer](../../shardloom-cli/src/native_join_work_evidence.rs)
+and the [grouped join controls](../../python/tests/native_join_selection_cases.py).
+Archived reports retain their original strings and counters.
+
 ## Semantic and ownership contract
 
 - Admit resident unconditioned inner equijoins with nonempty keys, direct column
@@ -158,3 +183,29 @@ Exact duplicate multiplicities may later feed COUNT when group dependencies and
 validation permit collapsing pairs. Extrema require their own proof. General
 SUM/AVG multiplicity transformations, vector-neighbor composition, source-demand
 pruning and adaptive scheduling are separate work; none is implied by stage one.
+
+## Membership as a source of probe positions
+
+A left semi or left anti equijoin asks whether a probe has a witness.
+It contributes at most one row per probe even if many build keys agree.
+The completed native membership set can therefore supply probe positions
+to the same grouped consumer as a unique inner join. Apply this only to
+an unconditional equality on bound fact columns with no build value to
+return or validate. A null probe key has no witness. A left anti join
+keeps it, including when the build has a null. SQL null-aware subqueries
+retain their independent three-valued semantics.
+
+Keep the existing build order, index, lookup and runtime-filter policy.
+In particular, a positive membership filter cannot prune an anti join.
+Use one equijoin loop for materialized rows and for borrowed positions.
+A membership stage adds no build coordinate. Later stages can only select
+the original probe or an actual earlier dimension. A slice can remain
+borrowed. A gather reserves space only for sources that have coordinates.
+
+Validate declared output in stage order before any subsequent probe.
+No earlier check can disappear because a later stage drops the row.
+A duplicate inner dimension still expands every pair on its existing
+owner. A residual condition, outer join or unsupported physical input
+keeps ordinary native processing. Preserve exact result order, cancellation,
+charged memory, deterministic errors and the existing work certificate.
+The November timings apply only to their original scope.

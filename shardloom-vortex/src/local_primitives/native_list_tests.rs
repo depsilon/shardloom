@@ -96,10 +96,68 @@ fn resident_list_views_read_all_integer_widths_in_place() {
 }
 
 #[test]
+fn resident_list_offsets_use_checked_adjacent_boundaries_at_every_width() {
+    use vortex::array::arrays::ListArray;
+    let mut ctx = VortexSession::default().create_execution_ctx();
+    macro_rules! offsets {
+        ($t:ty) => {{
+            let elements = PrimitiveArray::from_iter(0i32..9).into_array();
+            let list = ListArray::try_new(
+                elements,
+                PrimitiveArray::from_iter([1 as $t, 3, 4, 6, 6, 9]).into_array(),
+                Validity::from_iter([true, false, true, true, true]),
+                &mut ctx,
+            )
+            .unwrap()
+            .into_array();
+            let expected = [Some((1, 2)), None, Some((4, 2)), Some((6, 0)), Some((6, 3))];
+            assert!(Column::resident(&list).is_some());
+            check(list, &expected, 0);
+        }};
+    }
+    offsets!(u8);
+    offsets!(u16);
+    offsets!(u32);
+    offsets!(u64);
+    offsets!(i8);
+    offsets!(i16);
+    offsets!(i32);
+    offsets!(i64);
+}
+
+#[test]
+fn adjacent_list_offsets_reject_reversal_overflow_and_invalid_tail() {
+    let layout = Layout::Offsets([4, 2, 2, 9]);
+    let read = |values: &[usize; 4], row: usize| Ok(values[row]);
+    assert!(
+        layout
+            .extent(0, 10, read)
+            .unwrap_err()
+            .to_string()
+            .contains("decrease")
+    );
+    assert_eq!(layout.extent(1, 2, read).unwrap(), (2, 0));
+    assert!(
+        layout
+            .extent(2, 8, read)
+            .unwrap_err()
+            .to_string()
+            .contains("exceed")
+    );
+    assert!(
+        layout
+            .extent(usize::MAX, 8, |_, _| Ok(0))
+            .unwrap_err()
+            .to_string()
+            .contains("overflow")
+    );
+}
+
+#[test]
 fn extents_reject_overflow_and_allow_an_empty_suffix() {
     let fixed = Layout::<usize>::Fixed(4);
     let view = |offsets, sizes| Layout::View { offsets, sizes };
-    let read = |index: &usize| Ok(*index);
+    let read = |index: &usize, _: usize| Ok(*index);
     for layout in [view(2, 3), view(5, 0), view(usize::MAX, 1), fixed] {
         let error = layout.extent(1, 4, read).unwrap_err();
         assert!(

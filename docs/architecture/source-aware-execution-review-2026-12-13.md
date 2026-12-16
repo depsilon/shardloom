@@ -292,6 +292,83 @@ executes a 4,097-row request through all five interfaces on Parquet,
 Arrow IPC and Vortex, checking the file projection and complete typed
 answer. Work counts have a separate scope from the December 14 timings.
 
+### Keeping membership as probe positions
+
+For a left semi or anti equijoin, the completed native membership set
+answers one question per probe. A key found twice still selects the
+probe once. A null probe finds no witness. The
+[ordinary join loop](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+can send these positions to the [grouped consumer](../../shardloom-vortex/src/local_primitive_relational_join_aggregate.rs)
+without writing a joined batch. The same loop handles unique inner
+matches. A membership stage contributes no addressable dimension row.
+Later gathers preserve that absence, including through mixed chains.
+
+A positive runtime filter cannot discard an anti result. An earlier join
+still validates its declared output before the next match can reject it.
+The [admission rules](native-join-aggregate-2026-11-16.md#membership-as-a-source-of-probe-positions)
+preserve the existing treatment of outer joins, duplicate inner keys,
+residual conditions and null-aware subqueries.
+
+The [native controls](../../shardloom-vortex/src/local_primitive_relational_join_membership_aggregate_tests.rs)
+use duplicate witnesses, both join orders and three batch sizes. Across
+18 cases the original wrote 90 intermediate rows and 210 cells. The
+position consumer writes none. These counts measure intermediate copies.
+Stage-level row counts can differ when a filter moves. The
+[public checks](../../python/tests/native_join_selection_cases.py)
+verify the final contributions and work certificate on five interfaces.
+The December 15 benchmark predates this change.
+
+### Checking fields before moving a later join filter
+
+An ordinary two-join request could drop a row before the first join
+reported its invalid value. The same request with a grouped result
+reported the error. Both consumers now use the [same field checks](../../shardloom-vortex/src/local_primitive_relational_join_probe.rs)
+before forwarding a later filter. The earlier join still owns its key
+preparation, residual condition and every declared value, including
+fields used only for validation. Resolve aliases against visible outputs
+only after proving those obligations safe.
+
+[Regression controls](../../shardloom-vortex/src/local_primitive_relational_source_facts_native_tests.rs)
+cover invalid probe and build text, a discarded key, an empty later
+dimension, division by zero in four join kinds and both floating widths.
+A finite held column still permits the filter when the exact generation
+and footer prove its domain. Unproved fields retain earlier validation.
+The [two-join control](../../shardloom-vortex/src/local_primitive_relational_join_aggregate_tests.rs)
+also distinguishes an invalid row matched by the first join from a row
+the first join itself legitimately rejected, with and without duplicates.
+These checks postdate the December 15 comparison.
+
+### Completing grouped outer joins
+
+The December 15 large right and full joins both produced intermediate
+records before grouping. A final equijoin with a unique build can lend
+its probe positions to the same grouping owner as an inner join. Preserve
+the join's original build index and its accepted-match bitmap. A missing
+build value is an explicit null position, even for a nonnullable source.
+Keep any unmatched build tail with the join's existing finish operation
+and run the same bound column projections on those rows before grouping.
+
+Only a terminal outer join can lend these positions. An earlier outer
+join, a residual condition, a duplicate build or a physical decline keeps
+the ordinary join's multiplicity, ordered validation and null extension.
+No earlier filter can remove a preserved row. Vortex 0.93.0 owns selected
+arrays and nullable indices. The Vortex-first decision is
+`implement_shardloom_kernel` for the connection between existing match
+evidence and grouped state. A Vortex take alone cannot represent the
+unmatched build tail. Keep the same execution and native I/O certificates.
+
+The [independent row calculation](../../shardloom-vortex/src/local_primitive_relational_join_outer_aggregate_tests.rs)
+agrees for left, right and full joins across seven input pairs, two
+projection plans and three batch sizes. Before this change all 42
+original cases built payload rows. The same cases now send each eligible
+probe result directly to grouping. The payload counters account for
+every remaining row, including build-only rows and duplicate matches.
+Additional checks cover a prior outer join, a preceding inner join, a
+missing build payload, rejected nonfinite values, cancellation and retry.
+The [public controls](../../python/tests/native_join_selection_cases.py)
+exercise the same grouping over IPC, Parquet, Vortex and mixed inputs.
+These are work and result checks. The December 15 timing predates them.
+
 ### Validating hidden fields on their own file
 
 The earlier 489-request record for revision `70e1d4f32` shows why
@@ -451,6 +528,26 @@ previously required 11,009 binary searches for matched keys. It now
 requires zero while preserving all match coordinates and group values.
 These are work counts from correctness checks. They carry no timing claim.
 
+### Looking up irregular segment boundaries
+
+For an uneven run of batches the same
+[position owner](../../shardloom-vortex/src/local_primitives/native_relational_segment_positions.rs)
+narrows the ordered search to the starts that can affect the answer.
+It records the first segment starting at or after each of up to fifteen
+evenly spaced boundaries. Doubling the spacing preserves every second
+boundary. A row can belong to a long segment that starts before the
+narrowed interval, including when the interval contains no starts.
+Equal starts from empty chunks keep their original order.
+
+The boundaries cost 32 inline bytes per retained table or segmented key.
+Owners with up to 16 segments or more than 65,536 use their full slice
+for an irregular search. Regular owners keep the direct coordinate check.
+A [reference walk](../../shardloom-vortex/src/local_primitives/native_relational_segment_position_tests.rs)
+checked all 53,749 positions across 611 unequal segments. It compared
+374,740 starts with the boundaries and 591,239 across the full slice.
+These are comparisons on a synthetic fixture. The frozen runs through
+`b11de4c1d` exclude this experiment.
+
 ### Reusing validation for a hidden build field
 
 A unique inner join can select the same dimension row in many match
@@ -464,7 +561,7 @@ Every batch still checks its full source extent and coordinates. Only
 a suffix of previously validated rows can be removed. A newly matched
 row keeps every earlier position, so a malformed value retains its
 original place in the validator's input. A dropped column releases its
-[charged bitmap](../../shardloom-vortex/src/local_primitives/native_relational_join_matched_rows.rs).
+[charged bitmap](../../shardloom-vortex/src/local_primitives/native_row_coverage.rs).
 A 500,000-row build needs 62,504 bytes per admitted field. Without
 headroom the same validator checks every gather.
 
@@ -2064,6 +2161,35 @@ the original views with zero gathered values. The
 covers 2,053 repeated positions, gaps, a changed source length, detached
 copies and invalid text. These are work counts from correctness tests.
 
+### Validating dictionary codes before discarded text
+
+The same [selection validator](../../shardloom-vortex/src/local_primitives/native_payload_validation_dictionary.rs)
+can read the selected integer codes of a native text or binary dictionary.
+It checks each present code against the original value domain. Plain
+host codes and unpatched, single-width bit-packed codes use the native
+Vortex selection. A definitely null code array leaves the values unopened.
+Otherwise Vortex owns canonicalization of a shared dictionary, including
+any compressed values. This can still decode the **dictionary**.
+
+For a smaller value domain, the validator checks only the referenced,
+non-null text. An optional [charged bitmap](../../shardloom-vortex/src/local_primitives/native_row_coverage.rs)
+remembers verified ordinals for this selection alone. A tight grant can
+decline that bitmap and validate each reference. An invalid selected
+code fails before the provider can index a value. A failed text check
+leaves the original gather responsible for the first invalid byte in
+output order. Sparse selections, missing rows, pending masks and other
+layouts keep their existing checks. A retained key or result still owns
+the values it needs.
+
+The [join control](../../shardloom-vortex/src/local_primitives/native_relational_match_coverage_tests.rs)
+uses 8,192 fact rows with bit-packed codes and 129 shared FSST labels.
+In each direction the same 8,037 selected positions now require zero
+gathered text rows and at most 129 text checks. The original gathered
+all 8,037 rows. [Differential tests](../../shardloom-vortex/src/local_primitives/native_payload_validation_dictionary_tests.rs)
+cover nullable codes and labels, binary values, repeated positions,
+pressure, cancellation and invalid text. These checks measure work.
+The December 15 comparison predates this change.
+
 ### Checking selected records and lists in place
 
 A join can owe validation of a field that does not reach its result.
@@ -2092,6 +2218,36 @@ values and failures. The admitted examples each check 2,053 positions
 without gathering discarded children. Another checks 65,537 list parents
 with 64 KiB left after reserving the input and selection. These checks
 establish work and ownership, with no timing claim.
+
+### Checking native offsets on discarded fields
+
+The large prepared join in the December 15 comparison reads a list with
+an offset child and a record containing offset-backed text. Validation
+of selected positions used to gather both fields, even where the next
+operator needed neither value. Keep these obligations at the existing
+selection boundary. Vortex 0.93.0 owns the offset arrays,
+validity, elements and bytes. A Vortex take alone cannot establish
+ShardLoom’s selected-value validation and failure order. The Vortex-first
+decision is `implement_shardloom_kernel` for that check in the existing
+native payload owner. Source admission and certificates stay unchanged.
+
+[List coordinates](../../shardloom-vortex/src/local_primitives/native_list.rs)
+use the same checked extent for adjacent offsets and explicit sizes.
+Resident, non-null integer offsets require a matching parent extent.
+[Selected byte checks](../../shardloom-vortex/src/local_primitives/native_payload_validation_typed.rs)
+borrow the existing variable-width key domain, behind both parent and
+child validity. The original traversal owns diagnostics for uncertain
+bounds and invalid values. Retained values have independent storage.
+
+[Selection controls](../../shardloom-vortex/src/local_primitives/native_payload_nested_selection_tests.rs)
+previously gathered 8,053 rows for each discarded field. Both gather
+counts are now zero. With 65,537 repeated positions the validator checks
+two visible text values. A null parent hides one value and the other
+label is null. Under pressure the optional proof can decline and retry.
+[Offset tests](../../shardloom-vortex/src/local_primitives/native_list_tests.rs)
+cover all eight integer widths, nonzero starts, decreasing boundaries,
+empty lists and invalid tails. These are work and correctness checks.
+The December 15 timing pass predates them.
 
 ### Copying selected values into owned records
 

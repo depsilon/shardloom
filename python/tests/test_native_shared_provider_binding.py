@@ -2555,6 +2555,20 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             from native_join_selection_cases import check_star
         check_star(self)
 
+    def test_selected_membership_groups_share_exact_positions_across_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_membership_groups
+        else:
+            from native_join_selection_cases import check_membership_groups
+        check_membership_groups(self)
+
+    def test_selected_outer_groups_keep_nulls_and_build_tail_across_all_five_surfaces(self):
+        if __package__:
+            from .native_join_selection_cases import check_outer_groups
+        else:
+            from native_join_selection_cases import check_outer_groups
+        check_outer_groups(self)
+
     def test_selected_join_work_and_hidden_demand_on_all_five_surfaces(self):
         if __package__:
             from .native_join_selection_cases import check_surfaces

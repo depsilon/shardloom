@@ -2,10 +2,12 @@
 
 use shardloom_core::native_join_work::NativeJoinWork;
 
+// Strategy describes the shared consumer. Only the counters below
+// establish whether any position reached it during this request.
 pub(super) fn append(fields: &mut Vec<(String, String)>, prefix: &str, work: &NativeJoinWork) {
     let report = serde_json::json!({
         "schema_version": "shardloom.native_join_work.v1",
-        "scope": "completed_native_join_work;runtime_filters_after_key_validation;rejected_rows_avoid_index_lookups_not_source_io;skew_counts_actual_contiguous_range_use;cyclic_counts_actual_witness_search;direct_aggregate_counts_exact_matches_consumed_without_joined_payloads",
+        "scope": "completed_native_join_work;runtime_filters_after_key_validation;rejected_rows_avoid_index_lookups_not_source_io;skew_counts_actual_contiguous_range_use;cyclic_counts_actual_witness_search;direct_aggregate_counts_exact_positions_consumed_without_joined_payloads",
         "runtime_filter": {
             "strategy": "three_bit_bloom_membership",
             "build_provenance": "completed_native_exact_key_index",
@@ -45,7 +47,7 @@ pub(super) fn append(fields: &mut Vec<(String, String)>, prefix: &str, work: &Na
             "payload_cells_validated": work.cyclic.payload_cells_validated,
         },
         "direct_aggregate": {
-            "strategy": "exact_unique_inner_matches_in_original_update_order",
+            "strategy": "exact_join_positions_in_original_update_order",
             "chains_considered": work.direct_aggregate.chains_considered,
             "chains_declined_duplicates": work.direct_aggregate.chains_declined_duplicates,
             "chains_declined_representation": work.direct_aggregate.chains_declined_representation,
@@ -130,7 +132,7 @@ mod tests {
             value,
             serde_json::json!({
                 "schema_version": "shardloom.native_join_work.v1",
-                "scope": "completed_native_join_work;runtime_filters_after_key_validation;rejected_rows_avoid_index_lookups_not_source_io;skew_counts_actual_contiguous_range_use;cyclic_counts_actual_witness_search;direct_aggregate_counts_exact_matches_consumed_without_joined_payloads",
+                "scope": "completed_native_join_work;runtime_filters_after_key_validation;rejected_rows_avoid_index_lookups_not_source_io;skew_counts_actual_contiguous_range_use;cyclic_counts_actual_witness_search;direct_aggregate_counts_exact_positions_consumed_without_joined_payloads",
                 "runtime_filter": {
                     "strategy": "three_bit_bloom_membership",
                     "build_provenance": "completed_native_exact_key_index",
@@ -170,7 +172,7 @@ mod tests {
                     "payload_cells_validated": 28,
                 },
                 "direct_aggregate": {
-                    "strategy": "exact_unique_inner_matches_in_original_update_order",
+                    "strategy": "exact_join_positions_in_original_update_order",
                     "chains_considered": 29,
                     "chains_declined_duplicates": 30,
                     "chains_declined_representation": 31,

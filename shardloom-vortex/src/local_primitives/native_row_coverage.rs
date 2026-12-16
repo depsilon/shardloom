@@ -1,16 +1,19 @@
-//! Exact, monotone row membership in an immutable join build. Outer matches
-//! and validation receipts each own their own charged set of build ordinals.
+//! Exact monotone membership in a bounded native row or dictionary domain.
+//! Each owner keeps its own charged coverage for one immutable set of ordinals.
 
-use super::{LiveMemoryPool, NativeExecutionContext, ReservedVec, Result, failed};
+use super::{native_capacity::ReservedVec, native_relational_batch::failed};
+use crate::resident_session::NativeExecutionContext;
+use shardloom_core::Result;
+use shardloom_exec::live_memory::LiveMemoryPool;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BITS: usize = u64::BITS as usize;
 
-pub(in crate::local_primitives) struct MatchedRows {
+pub(super) struct RowCoverage {
     words: ReservedVec<AtomicU64>,
 }
 
-impl MatchedRows {
+impl RowCoverage {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             words: ReservedVec::new(memory)?,
@@ -29,7 +32,7 @@ impl MatchedRows {
 
     /// Optional membership has an immutable extent. Declining credit must
     /// leave the caller able to complete its ordinary validation.
-    pub(in crate::local_primitives) fn try_for_build(
+    pub(super) fn try_for_domain(
         rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
@@ -55,12 +58,12 @@ impl MatchedRows {
     /// Membership conveys no payload. A concurrent reader may miss a new
     /// bit and validate a value again, but can never infer an unset bit.
     #[inline]
-    pub(in crate::local_primitives) fn contains(&self, row: usize) -> bool {
+    pub(super) fn contains(&self, row: usize) -> bool {
         self.words.values[row / BITS].load(Ordering::Relaxed) & (1_u64 << (row % BITS)) != 0
     }
 
     #[inline]
-    pub(in crate::local_primitives) fn mark(&self, row: usize) {
+    pub(super) fn mark(&self, row: usize) {
         let word = &self.words.values[row / BITS];
         let bit = 1_u64 << (row % BITS);
         // Repeated keys need only a read once the bit is set. Concurrent
@@ -107,7 +110,7 @@ mod tests {
     use shardloom_exec::compute_pool::CancellationToken;
 
     #[test]
-    fn optional_build_receipt_reserves_the_exact_bitmap_or_declines_without_a_denial() {
+    fn optional_domain_receipt_reserves_the_exact_bitmap_or_declines_without_a_denial() {
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         let memory = session.shared_memory_pool();
         let token = CancellationToken::default();
@@ -116,16 +119,16 @@ mod tests {
                 let before = memory.snapshot();
                 let rows = 500_000;
                 let charge = 62_504;
-                assert!(MatchedRows::try_for_build(0, context)?.is_none());
+                assert!(RowCoverage::try_for_domain(0, context)?.is_none());
                 let held =
                     memory.reserve(before.limit_bytes - before.reserved_bytes - charge * 16 + 1)?;
-                assert!(MatchedRows::try_for_build(rows, context)?.is_none());
+                assert!(RowCoverage::try_for_domain(rows, context)?.is_none());
                 assert_eq!(
                     memory.snapshot().denied_reservations,
                     before.denied_reservations
                 );
                 drop(held);
-                let receipt = MatchedRows::try_for_build(rows, context)?.unwrap();
+                let receipt = RowCoverage::try_for_domain(rows, context)?.unwrap();
                 assert_eq!(
                     memory.snapshot().reserved_bytes,
                     before.reserved_bytes + charge
@@ -138,7 +141,7 @@ mod tests {
                 assert!(!receipt.contains(rows - 2));
                 drop(receipt);
                 token.cancel();
-                assert!(MatchedRows::try_for_build(rows, context).is_err());
+                assert!(RowCoverage::try_for_domain(rows, context).is_err());
                 assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
                 Ok(())
             })
@@ -154,7 +157,7 @@ mod tests {
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {
                 for rows in [0, 1, 63, 64, 65, 127, 128, 129, 4097] {
-                    let mut matches = MatchedRows::new(&memory)?;
+                    let mut matches = RowCoverage::new(&memory)?;
                     matches.grow(rows / 2)?;
                     matches.grow(rows)?;
                     let credit = memory.snapshot().reserved_bytes;

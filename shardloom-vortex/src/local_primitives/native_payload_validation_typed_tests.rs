@@ -384,6 +384,10 @@ fn selected_views_keep_checked_bounds_masks_and_ownership() {
                     .into_array();
             let columns = [
                 verified,
+                VarBinArray::from(vec![Some("短"), None, Some("a long 東京 value"), Some("")])
+                    .into_array(),
+                VarBinArray::from(vec![Some(&b"\xfe"[..]), None, Some(&[0xff; 31]), Some(b"")])
+                    .into_array(),
                 VarBinViewArray::from_iter_nullable_str([
                     Some("短"),
                     None,

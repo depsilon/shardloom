@@ -12,6 +12,12 @@ use shardloom_core::{ExprId, Expression, ExpressionKind};
 #[path = "local_primitive_relational_join_selected_tests.rs"]
 mod selected_tests;
 
+#[path = "local_primitive_relational_join_membership_aggregate_tests.rs"]
+mod membership_tests;
+
+#[path = "local_primitive_relational_join_outer_aggregate_tests.rs"]
+mod outer_tests;
+
 fn uri(name: &str) -> DatasetUri {
     DatasetUri::new(format!("memory://join-aggregate/{name}")).unwrap()
 }
@@ -402,6 +408,23 @@ fn file_star_aggregate(
     function: &str,
     scalar: bool,
 ) -> (PreparedVortexRelational, [Fixture; 3]) {
+    let (mut plan, fixtures) = file_star_plan(a, b, values, duplicate, function);
+    if scalar {
+        let VortexRelationalPlan::Aggregate(aggregate) = &mut plan else {
+            unreachable!();
+        };
+        aggregate.group_by.clear();
+    }
+    (prepare_relational(&plan, policy()).unwrap(), fixtures)
+}
+
+fn file_star_plan(
+    a: &[i64],
+    b: &[i64],
+    values: &[f64],
+    duplicate: bool,
+    function: &str,
+) -> (VortexRelationalPlan, [Fixture; 3]) {
     let fact = Fixture::new(
         StructArray::new(
             FieldNames::from(["a", "b", "value"]),
@@ -433,19 +456,13 @@ fn file_star_aggregate(
     };
     let a = dimension(10, if duplicate { 2 } else { 1 });
     let b = dimension(20, 1);
-    let mut plan = star_sources(false, false, function, &|name| match name {
+    let plan = star_sources(false, false, function, &|name| match name {
         "fact" => fact.scan(),
         "a" => a.scan(),
         "b" => b.scan(),
         _ => unreachable!(),
     });
-    if scalar {
-        let VortexRelationalPlan::Aggregate(aggregate) = &mut plan else {
-            unreachable!();
-        };
-        aggregate.group_by.clear();
-    }
-    (prepare_relational(&plan, policy()).unwrap(), [fact, a, b])
+    (plan, [fact, a, b])
 }
 
 #[test]
@@ -579,6 +596,47 @@ fn direct_join_aggregate_pressure_and_cancel_refund_then_allow_fresh_execution()
     );
     drop(result);
     assert_eq!(memory.snapshot().reserved_bytes, initial);
+}
+
+#[test]
+fn join_filter_preserves_earlier_payload_errors_before_later_rejection() {
+    for duplicate in [false, true] {
+        for rejected_earlier in [false, true] {
+            let (plan, _fixtures) = file_star_plan(
+                &[if rejected_earlier { 8 } else { 1 }, 1],
+                &[8, 1],
+                &[f64::NAN, 2.0],
+                duplicate,
+                "sum",
+            );
+            let VortexRelationalPlan::Aggregate(aggregate) = plan else {
+                unreachable!();
+            };
+            let prepared = prepare_relational(&aggregate.input, policy()).unwrap();
+            let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+            let result = prepared.collect_jsonl(&CancellationToken::default());
+            if rejected_earlier {
+                assert_eq!(
+                    json_rows(&result.unwrap()),
+                    vec![
+                        json!({"a":1,"b":1,"value":2.0,"ga":10,"gb":20});
+                        if duplicate { 2 } else { 1 }
+                    ]
+                );
+            } else {
+                assert_eq!(
+                    result.err().map(|err| err.to_string()).as_deref(),
+                    Some(
+                        "native result batch: numeric value differs from its finite declared dtype; no fallback execution was attempted"
+                    )
+                );
+            }
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                baseline
+            );
+        }
+    }
 }
 
 #[test]

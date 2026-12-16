@@ -112,6 +112,10 @@ mod nested_selection_tests;
 mod validation_tests;
 
 #[cfg(all(test, feature = "vortex-write"))]
+#[path = "native_payload_validation_dictionary_tests.rs"]
+mod dictionary_validation_tests;
+
+#[cfg(all(test, feature = "vortex-write"))]
 #[path = "native_payload_validation_typed_tests.rs"]
 mod typed_validation_tests;
 

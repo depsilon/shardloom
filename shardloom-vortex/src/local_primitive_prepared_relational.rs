@@ -53,6 +53,8 @@ mod bind;
 mod grouping;
 #[path = "local_primitive_relational_join_aggregate.rs"]
 mod join_aggregate;
+#[path = "local_primitive_relational_join_probe.rs"]
+mod join_probe;
 #[path = "local_primitive_relational_batch_replay.rs"]
 mod replay;
 #[path = "local_primitive_relational_request_plan.rs"]
@@ -2587,28 +2589,15 @@ impl PreparedVortexRelational {
         #[cfg(test)]
         drop(seal_cost);
         let mut left_filters = join.probe_runtime_filters(context)?;
-        if !probe_filters.is_empty()
-            && matches!(
-                spec.kind,
-                crate::relational_query::VortexRelationalJoinKind::Inner
-                    | crate::relational_query::VortexRelationalJoinKind::LeftSemi
-                    | crate::relational_query::VortexRelationalJoinKind::Left
-                    | crate::relational_query::VortexRelationalJoinKind::LeftAnti
-            )
-        {
-            for filter in probe_filters {
-                if let Some(remapped) = filter.remap(|name| {
-                    spec.visible_columns()
-                        .find_map(|(output, side, input_col)| {
-                            (side == crate::relational_query::VortexRelationalSide::Left
-                                && output == name)
-                                .then(|| input_col.to_owned())
-                        })
-                }) {
-                    left_filters.push(remapped);
-                }
-            }
-        }
+        join_probe::extend_probe_filters(
+            self,
+            metrics,
+            left,
+            right,
+            spec,
+            probe_filters,
+            &mut left_filters,
+        );
         #[cfg(test)]
         let join_cost_active = join_cost::is_active();
         #[cfg(not(test))]

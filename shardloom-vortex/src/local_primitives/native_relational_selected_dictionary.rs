@@ -91,15 +91,7 @@ pub(super) fn plain_codes(
         return Ok(None);
     }
     let codes = NativeNumericOwner::new(codes.into_owned(), context)?;
-    // Dispatch width and validity once per buffer. The returned interval is
-    // exact, with (0, 0) for an all-null selection.
-    let Some((first, span)) = codes.bounded_integer_range(domain, cancellation)? else {
-        return Ok(None);
-    };
-    if first < 0 || first + span as i128 > domain as i128 {
-        return Ok(None);
-    }
-    Ok(Some(codes))
+    Ok(codes.valid_ordinals(domain, cancellation)?.then_some(codes))
 }
 
 fn copy_codes<T: NativePType + HostBufferElement + Copy>(

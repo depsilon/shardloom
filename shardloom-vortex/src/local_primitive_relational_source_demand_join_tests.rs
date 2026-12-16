@@ -211,16 +211,26 @@ fn parquet_join_count_and_mixed_measures_construct_only_consumed_columns() {
                 vec![expected],
                 "kind={kind:?}, mixed={mixed}"
             );
-            let direct = kind == JoinKind::Inner;
+            // All build keys are unique and every probe matches. Only the
+            // cross product needs a joined batch. The anti join has no rows
+            // but must still prove that it consumed the probe directly.
+            let direct = kind != JoinKind::Cross;
             let work = result
                 .execution
                 .native_io_certificate
                 .join_work
                 .direct_aggregate;
-            assert_eq!(work.aggregate_rows, if direct { rows } else { 0 });
+            assert_eq!(work.chains_considered, u64::from(direct), "{kind:?}");
+            assert_eq!(work.source_batches_direct > 0, direct, "{kind:?}");
+            assert_eq!(work.source_batches_declined, 0, "{kind:?}");
+            assert_eq!(
+                work.aggregate_rows,
+                if direct { rows } else { 0 },
+                "{kind:?}"
+            );
             if direct {
                 // Owned-source demand already removed unused fields. The one
-                // declared match column is validated without a joined copy.
+                // declared output column is validated without a joined copy.
                 assert_eq!((work.match_rows, work.validated_cells), (rows, rows));
             }
             #[cfg(debug_assertions)]

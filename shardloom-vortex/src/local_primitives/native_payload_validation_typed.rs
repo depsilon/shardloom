@@ -4,16 +4,24 @@ use super::super::{
     CHECK_INTERVAL, bounded_view_bytes as bounded_bytes, native_list, resident_validity,
 };
 use super::{NativeExecutionContext, Result, Rows, check, result_batch, vortex_error};
+use crate::local_primitives::{
+    native_relational_keys::KeyColumn, native_row_coverage::RowCoverage,
+};
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
     arrays::{
-        Bool, ListView, Primitive, Struct, VarBinView, bool::BoolArrayExt,
-        listview::ListViewArrayExt as _, struct_::StructArrayExt as _,
+        Bool, Dict, Primitive, Struct, VarBin, VarBinView,
+        bool::BoolArrayExt,
+        struct_::StructArrayExt as _,
+        varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
     },
     dtype::DType,
     validity::Validity,
 };
+
+#[path = "native_payload_validation_dictionary.rs"]
+mod dictionary;
 
 /// A host mask can be consulted at one checked ordinal without executing
 /// the provider for any other value. Leave contradictory masks to the
@@ -47,6 +55,105 @@ fn complete_leaf(column: &ArrayRef, rows: usize) -> Result<bool> {
     Ok(storage && admitted(column, &column.validity().map_err(vortex_error)?))
 }
 
+/// Visit only valid selected values. An optional bitmap remembers a proved
+/// source ordinal for this immutable domain only. Keep the first failing
+/// value with the ordinary traversal and its selected output coordinates.
+fn check_selected(
+    column: &ArrayRef,
+    validity: &Validity,
+    count: usize,
+    context: &NativeExecutionContext<'_>,
+    position: impl Fn(usize) -> Result<Option<usize>>,
+    valid: impl Fn(usize) -> bool,
+) -> Result<bool> {
+    if matches!(validity, Validity::AllInvalid) {
+        check_blocks(count, context)?;
+        return Ok(true);
+    }
+    let mask = match validity {
+        Validity::Array(mask) => Some(mask.as_::<Bool>()),
+        _ => None,
+    };
+    let bits = mask.as_ref().map(BoolArrayExt::bit_buffer_view);
+    let covered = if column.len() < count {
+        RowCoverage::try_for_domain(column.len(), context)?
+    } else {
+        None
+    };
+    for row in 0..count {
+        check(row, context)?;
+        let Some(index) = position(row)? else {
+            continue;
+        };
+        if bits.as_ref().is_some_and(|mask| !mask.value(index))
+            || covered.as_ref().is_some_and(|seen| seen.contains(index))
+        {
+            continue;
+        }
+        #[cfg(all(test, debug_assertions))]
+        if matches!(column.dtype(), DType::Utf8(_)) {
+            super::super::super::native_relational_observation::record(|counts| {
+                counts.payload_validation_utf8_checks += 1;
+            });
+        }
+        if !valid(index) {
+            return Ok(false);
+        }
+        if let Some(seen) = &covered {
+            seen.mark(index);
+        }
+    }
+    Ok(true)
+}
+
+/// Adjacent offsets do not carry a complete UTF-8 proof. Borrow the same
+/// checked byte domain as a key and bound the length of every selected view.
+fn prove_offsets(
+    column: &ArrayRef,
+    rows: Rows<'_>,
+    parent: &Validity,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    let Some(values) = column.as_opt::<VarBin>() else {
+        return Ok(false);
+    };
+    let validity = values.varbin_validity();
+    if !admitted(column, &validity)
+        || !bounded_bytes(rows.len())
+        || column.len().checked_add(1) != Some(values.offsets().len())
+        || values
+            .bytes_handle()
+            .as_host_opt()
+            .is_none_or(|bytes| u32::try_from(bytes.len()).is_err())
+    {
+        return Ok(false);
+    }
+    let Some(domain) = KeyColumn::try_borrow(column, context)? else {
+        return Ok(false);
+    };
+    let parent_bits = match parent {
+        Validity::Array(mask) => Some(mask.as_::<Bool>()),
+        Validity::AllInvalid => {
+            check_blocks(rows.len(), context)?;
+            return Ok(true);
+        }
+        _ => None,
+    };
+    let bits = parent_bits.as_ref().map(BoolArrayExt::bit_buffer_view);
+    check_selected(
+        column,
+        &validity,
+        rows.len(),
+        context,
+        |row| {
+            Ok(rows
+                .at(row)
+                .filter(|&at| bits.as_ref().is_none_or(|mask| mask.value(at))))
+        },
+        |at| domain.validate_at(at).is_ok(),
+    )
+}
+
 /// Inspect at most the immediate physical children. Deeper, deferred or
 /// value-dependent inputs stay with the ordered payload traversal. No
 /// selected child vector is needed when every reachable leaf is total.
@@ -56,7 +163,8 @@ fn prove_nested(
     context: &NativeExecutionContext<'_>,
 ) -> Result<bool> {
     if let Some(record) = column.as_opt::<Struct>() {
-        if !admitted(column, &record.struct_validity()) {
+        let parent = record.struct_validity();
+        if !admitted(column, &parent) {
             return Ok(false);
         }
         let fields = column.dtype().as_struct_fields();
@@ -68,18 +176,18 @@ fn prove_nested(
             check(i, context)?;
             if child.len() != column.len()
                 || fields.field_by_index(i).as_ref() != Some(child.dtype())
-                || !complete_leaf(child, rows.len())?
+                || !(complete_leaf(child, rows.len())?
+                    || prove_offsets(child, rows, &parent, context)?)
             {
                 return Ok(false);
             }
         }
         check_blocks(rows.len(), context)?;
-    } else if let Some(list) = column.as_opt::<ListView>() {
-        if !admitted(column, &list.listview_validity()) {
+    } else if let Some(lists) = native_list::Column::resident(column) {
+        if !admitted(column, lists.validity()) {
             return Ok(false);
         }
         let mut execution = context.native_session().create_execution_ctx();
-        let lists = native_list::Column::new(column.clone(), &mut execution)?;
         // A list view can overlap or reorder every interval. The product is
         // only an upper bound for byte arithmetic. Check the selected extents
         // themselves in order, with no assumption of monotonic offsets.
@@ -89,10 +197,7 @@ fn prove_nested(
         let DType::List(element, _) = column.dtype() else {
             return Ok(false);
         };
-        if element.as_ref() != lists.elements.dtype()
-            || !lists.has_resident_coordinates()
-            || !complete_leaf(&lists.elements, bound)?
-        {
+        if element.as_ref() != lists.elements.dtype() || !complete_leaf(&lists.elements, bound)? {
             return Ok(false);
         }
         for (i, row) in rows.iter().enumerate() {
@@ -123,6 +228,29 @@ pub(in super::super) fn prove_selection(
     if matches!(column.dtype(), DType::List(..) | DType::Struct(..)) {
         return prove_nested(column, rows, context);
     }
+    if column.is::<VarBin>() {
+        let proved = prove_offsets(column, rows, &Validity::NonNullable, context)?;
+        #[cfg(all(test, debug_assertions))]
+        if proved {
+            record_selection(column, rows.len());
+        }
+        return Ok(proved);
+    }
+    if column.is::<Dict>() {
+        return dictionary::prove(column, rows, context);
+    }
+    prove_views(column, rows.len(), context, |i| Ok(rows.at(i)))
+}
+
+/// Both raw positions and dictionary codes must be in bounds before this
+/// call. Null codes do not observe a value. Positions can repeat, but no
+/// proof survives its immutable view or moves to a later selection.
+fn prove_views(
+    column: &ArrayRef,
+    count: usize,
+    context: &NativeExecutionContext<'_>,
+    position: impl Fn(usize) -> Result<Option<usize>>,
+) -> Result<bool> {
     if !(column.is::<Bool>() || column.is::<VarBinView>()) || !column.is_host() {
         return Ok(false);
     }
@@ -131,39 +259,32 @@ pub(in super::super) fn prove_selection(
         return Ok(false);
     }
     let views = column.as_opt::<VarBinView>();
-    if views.is_some() && !bounded_bytes(rows.len()) {
+    if views.is_some() && !bounded_bytes(count) {
         return Ok(false);
     }
     if let Some(values) = views
         && matches!(column.dtype(), DType::Utf8(_))
         && !values.has_validated_utf8()
-        && !matches!(validity, Validity::AllInvalid)
     {
-        let mask = match &validity {
-            Validity::Array(mask) => Some(mask.as_::<Bool>()),
-            _ => None,
-        };
-        let bits = mask.as_ref().map(BoolArrayExt::bit_buffer_view);
-        for (row, index) in rows.iter().enumerate() {
-            check(row, context)?;
-            let index = index.expect("all coordinates are present");
-            if bits.as_ref().is_none_or(|mask| mask.value(index))
-                && values.utf8_slice_at(index).is_err()
-            {
-                return Ok(false);
-            }
+        if !check_selected(column, &validity, count, context, position, |at| {
+            values.utf8_slice_at(at).is_ok()
+        })? {
+            return Ok(false);
         }
     } else {
-        check_blocks(rows.len(), context)?;
+        check_blocks(count, context)?;
     }
     #[cfg(all(test, debug_assertions))]
-    {
-        record(column, rows.len());
-        super::super::super::native_relational_observation::record(|counts| {
-            counts.payload_validation_view_proved_rows += rows.len() as u64;
-        });
-    }
+    record_selection(column, count);
     Ok(true)
+}
+
+#[cfg(all(test, debug_assertions))]
+fn record_selection(column: &ArrayRef, count: usize) {
+    record(column, count);
+    super::super::super::native_relational_observation::record(|counts| {
+        counts.payload_validation_view_proved_rows += count as u64;
+    });
 }
 
 fn check_blocks(rows: usize, context: &NativeExecutionContext<'_>) -> Result<()> {

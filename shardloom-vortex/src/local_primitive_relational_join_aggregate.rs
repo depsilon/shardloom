@@ -1,6 +1,9 @@
-//! A pure inner dimension chain can feed exact matches to its existing
-//! aggregate. Physical or uniqueness declines reuse every completed build.
+//! A chain of exact matches can feed its existing aggregate. A unique
+//! build lends both sides, including nullable positions at the last stage.
+//! A semi or anti join lends only probe rows.
+//! Physical or uniqueness declines reuse every completed build.
 
+use super::join_probe::ProbeValidation;
 use super::source_path::{FactProbeFilterTarget, fact_probe_filter_target};
 use super::{Metrics, Node, NodeKind, PipelineKind, PreparedVortexRelational, transform};
 use crate::{
@@ -9,10 +12,10 @@ use crate::{
         native_relational_aggregate::{Aggregate, Spec as AggregateSpec},
         native_relational_batch::{Batch, failed},
         native_relational_expression::Kind as ExpressionKind,
-        native_relational_join::{Join, Spec},
+        native_relational_join::{BuildRows, Join, Spec},
         native_relational_matches::{Frame, Input, Origin, ProbeRows, Source},
     },
-    relational_query::{VortexRelationalJoinKind as Kind, VortexRelationalSide as Side},
+    relational_query::VortexRelationalSide as Side,
     resident_session::NativeExecutionContext,
 };
 use shardloom_core::{
@@ -23,12 +26,6 @@ use vortex::array::{
     ArrayRef,
     dtype::{DType, Nullability, PType},
 };
-
-struct ProbeValidation {
-    detached_build: bool,
-    typed_fact: bool,
-    used_footer: bool,
-}
 
 struct Stage<'a> {
     node: &'a Node,
@@ -60,7 +57,7 @@ impl<'a> Plan<'a> {
             return Ok(None);
         }
         let mut stages = ReservedVec::new(context.memory())?;
-        let Some((fact, origins)) = bind(input, &mut stages, context)? else {
+        let Some((fact, origins)) = bind(input, &mut stages, true, context)? else {
             return Ok(None);
         };
         if stages.values.is_empty() {
@@ -126,66 +123,33 @@ impl<'a> Plan<'a> {
         &self,
         stage: &Stage<'_>,
         dimensions: &mut [Source],
-        prepared: &PreparedVortexRelational,
         context: &NativeExecutionContext<'_>,
-        proof: &mut ProbeValidation,
+        proof: &mut ProbeValidation<'_>,
     ) -> Result<bool> {
-        // Probe keys are prepared even when a projection drops them. A
-        // later filter must preserve that work as well as the values the
-        // first join would have emitted or checked at its match barrier.
+        // The same proof covers ordinary output and matched positions.
+        // A resident dimension may also validate its own held text once.
         for origin in stage.probe.values.iter().chain(&stage.validation.values) {
-            let source = if origin.source == 0 {
-                self.fact
-            } else {
-                let Some(dim) = self.stages.values.get(origin.source - 1) else {
+            if origin.source == 0 {
+                if !proof.probe(origin.column) {
                     return Ok(false);
-                };
-                dim.right
-            };
-            let Some((name, dtype)) = source.fields.get(origin.column) else {
-                return Ok(false);
-            };
-            if super::super::native_relational_probe_filter::is_infallible_payload_dtype(dtype) {
-                continue;
-            }
-            // A detached build has already passed complete payload validation.
-            // A resident dimension may prove its own text. The fact input has
-            // not been read yet and cannot borrow either proof.
-            if origin.source != 0 {
-                if matches!(dtype, DType::Utf8(_)) {
-                    if proof.detached_build {
-                        continue;
-                    }
-                    if let Some(dim) = dimensions.get_mut(origin.source - 1)
-                        && dim.prove_text(origin.column, context)?
-                    {
-                        continue;
-                    }
                 }
-                return Ok(false);
-            }
-            // Only the bound private reader supplies validated text batches.
-            // Its physical projection and sparse reads remain subject to the
-            // reader's own schema and payload checks. A caller or a held
-            // native file can still contain unchecked text.
-            if proof.typed_fact && matches!(dtype, DType::Utf8(_)) {
                 continue;
             }
-            // A later membership filter can omit earlier matches. Preserve
-            // their validation unless the exact fact file proves every
-            // non-null value finite.
-            if matches!(dtype, DType::Primitive(PType::F32 | PType::F64, _))
-                && let NodeKind::Scan {
-                    source: super::ScanSource::File(index),
-                    columns,
-                    residual: None,
-                    ..
-                } = source.semantic_kind()
-                && columns.get(origin.column) == Some(name)
-                && let Some(file) = prepared.sources.get(*index)
-                && super::provider::validated_payload(file.file(), name, dtype)
+            let Some((_, dtype)) = self
+                .stages
+                .values
+                .get(origin.source - 1)
+                .and_then(|stage| stage.right.fields.get(origin.column))
+            else {
+                return Ok(false);
+            };
+            if proof.build(dtype) {
+                continue;
+            }
+            if matches!(dtype, DType::Utf8(_))
+                && let Some(dim) = dimensions.get_mut(origin.source - 1)
+                && dim.prove_text(origin.column, context)?
             {
-                proof.used_footer = true;
                 continue;
             }
             return Ok(false);
@@ -210,21 +174,26 @@ impl<'a> Plan<'a> {
         let mut joins = self.build_joins(prepared, context, metrics, batch_rows)?;
         let mut dimensions = ReservedVec::new(context.memory())?;
         dimensions.reserve(joins.values.len())?;
-        let mut direct = joins.values.iter().all(Join::unique_inner);
+        let mut direct = joins.values.iter().all(Join::supplies_positions);
         work.chains_declined_duplicates = u64::from(!direct);
         if direct {
             for (index, (join, stage)) in joins.values.iter().zip(&self.stages.values).enumerate() {
-                if let Some(source) = Source::try_new(
-                    &stage.right.fields,
-                    &join.right_table().batches().map(|(_, batch)| &batch.array),
-                    context,
-                    |column| {
-                        self.measures.values.contains(&Some(Origin {
-                            source: index + 1,
-                            column,
-                        }))
-                    },
-                )? {
+                // An unobserved build contributes no source or validation
+                // fields. Preserve its stage number for any later mappings.
+                let fields = if stage.spec.needs_build_columns() {
+                    stage.right.fields.as_slice()
+                } else {
+                    &[]
+                };
+                let batches = join.right_table().batches().map(|(_, batch)| &batch.array);
+                if let Some(source) = Source::try_new(fields, &batches, context, |column| {
+                    stage.spec.null_extends_build()
+                        || (batches.len() > 1
+                            && self.measures.values.contains(&Some(Origin {
+                                source: index + 1,
+                                column,
+                            })))
+                })? {
                     dimensions.values.push(source);
                 } else {
                     direct = false;
@@ -239,12 +208,7 @@ impl<'a> Plan<'a> {
         let mut fact_probe_filters = Vec::new();
         let target = fact_probe_filter_target(self.fact);
         if target != FactProbeFilterTarget::UnsupportedOrMemory {
-            let mut proof = ProbeValidation {
-                detached_build: metrics.detaches_join_build(),
-                typed_fact: matches!(target, FactProbeFilterTarget::ColumnarBatch(index)
-                    if prepared.batch_sources.get(index).is_some_and(|source| !source.external())),
-                used_footer: false,
-            };
+            let mut proof = ProbeValidation::new(prepared, self.fact, target, metrics);
             for (stage_idx, (join, stage)) in
                 joins.values.iter().zip(&self.stages.values).enumerate()
             {
@@ -253,7 +217,6 @@ impl<'a> Plan<'a> {
                     && !self.stage_validation_infallible(
                         &self.stages.values[stage_idx - 1],
                         &mut dimensions.values,
-                        prepared,
                         context,
                         &mut proof,
                     )?
@@ -267,8 +230,8 @@ impl<'a> Plan<'a> {
                     .map(|origin| &self.fact.fields[origin.column].0);
                 let need_membership = !direct || target != FactProbeFilterTarget::FileOrRetained;
                 let filters = join.probe_filters_for(keys, need_membership, context)?;
-                if proof.used_footer && !filters.is_empty() {
-                    metrics.pipeline.finite_join_filter.set(true);
+                if !filters.is_empty() {
+                    proof.record(metrics);
                 }
                 fact_probe_filters.extend(filters);
             }
@@ -324,7 +287,7 @@ impl<'a> Plan<'a> {
                     self.ordinary(
                         self.input,
                         &mut joins.values,
-                        array,
+                        (self.fact, array),
                         context,
                         batch_rows,
                         &mut |array| {
@@ -334,6 +297,23 @@ impl<'a> Plan<'a> {
                 }
             },
         )?;
+        // Only the terminal join can preserve unmatched build rows. Finish
+        // even without a probe batch and on a uniqueness or storage decline.
+        // Its array has crossed the join barrier. Replay only the projections.
+        if let (Some(last), Some(join)) = (self.stages.values.last(), joins.values.last()) {
+            join.finish(context, batch_rows, &mut |array| {
+                self.ordinary(
+                    self.input,
+                    &mut [],
+                    (last.node, array),
+                    context,
+                    batch_rows,
+                    &mut |array| {
+                        aggregate.consume_batch(&array, context, batch_rows, count_partial)
+                    },
+                )
+            })?;
+        }
         for join in &joins.values {
             context.record_native_join_work(&join.join_work()?)?;
         }
@@ -397,7 +377,11 @@ impl<'a> Plan<'a> {
         let (join, tail) = joins
             .split_first_mut()
             .ok_or_else(|| failed("direct join stage is absent"))?;
-        join.match_unique(keys, context, batch_rows, &mut |parents, right| {
+        join.match_positions(keys, context, batch_rows, &mut |parents, right| {
+            let (right, nullable) = match right {
+                BuildRows::Borrowed(rows) => (rows, None),
+                BuildRows::Nullable(rows) => (None, Some((index + 1, rows))),
+            };
             let frame = Frame::extend(parent, parents, right, context)?;
             let mut input = Input::new(
                 fact,
@@ -417,6 +401,7 @@ impl<'a> Plan<'a> {
                 } else {
                     &[]
                 },
+                nullable,
                 context,
             )?;
             let rows =
@@ -456,12 +441,12 @@ impl<'a> Plan<'a> {
         &self,
         node: &Node,
         joins: &mut [Join<'_>],
-        array: ArrayRef,
+        (source, array): (&Node, ArrayRef),
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        if std::ptr::eq(node, self.fact) {
+        if std::ptr::eq(node, source) {
             return consume(array);
         }
         match &node.kind {
@@ -473,26 +458,38 @@ impl<'a> Plan<'a> {
                     .position(|stage| std::ptr::eq(stage.node, node))
                     .ok_or_else(|| failed("prepared join stage is absent"))?;
                 let (before, rest) = joins.split_at_mut(index);
-                self.ordinary(left, before, array, context, batch_rows, &mut |array| {
-                    rest[0]
-                        .consume(array, context, batch_rows, consume)
-                        .map(|_| ())
-                })
+                self.ordinary(
+                    left,
+                    before,
+                    (source, array),
+                    context,
+                    batch_rows,
+                    &mut |array| {
+                        rest[0]
+                            .consume(array, context, batch_rows, consume)
+                            .map(|_| ())
+                    },
+                )
             }
-            NodeKind::Project { input, expressions } => {
-                self.ordinary(input, joins, array, context, batch_rows, &mut |array| {
+            NodeKind::Project { input, expressions } => self.ordinary(
+                input,
+                joins,
+                (source, array),
+                context,
+                batch_rows,
+                &mut |array| {
                     consume(transform::project_array(
                         &node.fields,
                         expressions,
                         &array,
                         context,
                     )?)
-                })
-            }
+                },
+            ),
             NodeKind::Pipeline { input, stages } => self.ordinary(
                 input,
                 joins,
-                array,
+                (source, array),
                 context,
                 batch_rows,
                 &mut |mut array| {
@@ -516,14 +513,17 @@ type Binding<'a> = Option<(&'a Node, ReservedVec<Origin>)>;
 fn bind<'a>(
     node: &'a Node,
     stages: &mut ReservedVec<Stage<'a>>,
+    terminal: bool,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Binding<'a>> {
     match &node.kind {
-        NodeKind::Join { left, right, spec } if plain_inner(spec) => {
+        NodeKind::Join { left, right, spec }
+            if spec.admits_positions() && (terminal || !spec.outer()) =>
+        {
             bind_join(node, left, right, spec, stages, context)
         }
         NodeKind::Project { input, expressions } if transform::column_projection(expressions) => {
-            let Some((fact, origins)) = bind(input, stages, context)? else {
+            let Some((fact, origins)) = bind(input, stages, terminal, context)? else {
                 return Ok(None);
             };
             Ok(
@@ -535,7 +535,7 @@ fn bind<'a>(
             input,
             stages: pipeline,
         } if plain_projections(pipeline) => {
-            let Some((fact, mut origins)) = bind(input, stages, context)? else {
+            let Some((fact, mut origins)) = bind(input, stages, terminal, context)? else {
                 return Ok(None);
             };
             let mut fields = &input.fields;
@@ -563,13 +563,6 @@ fn bind<'a>(
     }
 }
 
-fn plain_inner(spec: &Spec) -> bool {
-    spec.kind == Kind::Inner
-        && spec.asof.is_none()
-        && spec.condition.is_none()
-        && !spec.left_keys.is_empty()
-}
-
 fn plain_projections(stages: &[super::PipelineStage]) -> bool {
     stages.iter().all(|stage| {
         matches!(&stage.kind, PipelineKind::Project(expressions)
@@ -585,7 +578,7 @@ fn bind_join<'a>(
     stages: &mut ReservedVec<Stage<'a>>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Binding<'a>> {
-    let Some((fact, origins)) = bind(left, stages, context)? else {
+    let Some((fact, origins)) = bind(left, stages, false, context)? else {
         return Ok(None);
     };
     let mut probe = ReservedVec::new(context.memory())?;

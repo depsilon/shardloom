@@ -487,6 +487,18 @@ the negative cases where the engine must retain work.
       only after checking the requested expressions. Carry selected
       positions into [typed output](source-aware-execution-review-2026-12-13.md#copying-selected-values-into-owned-records)
       with validity, precision, cancellation and memory limits intact.
+    - [x] Keep [semi and anti membership as probe positions](source-aware-execution-review-2026-12-13.md#keeping-membership-as-probe-positions)
+      through grouped consumption. Check duplicate witnesses, null keys,
+      mixed chains, hidden errors, pressure and the five public interfaces
+      (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Share [earlier join validation](source-aware-execution-review-2026-12-13.md#checking-fields-before-moving-a-later-join-filter)
+      across ordinary output and grouped positions. Test hidden probe
+      keys, both payloads, residual errors and retained finite-file
+      pruning (CG-1, CG-2, CG-5, CG-20).
+    - [x] Keep [terminal outer joins](source-aware-execution-review-2026-12-13.md#completing-grouped-outer-joins)
+      in the same grouped consumer. Verify preserved probes, explicit
+      nulls, unmatched build tails, duplicate multiplicity, hidden
+      errors and earlier joins (CG-1, CG-2, CG-5, CG-20, CG-21).
     - [x] Preserve [exact match positions](source-aware-execution-review-2026-12-13.md#keeping-exact-matches-through-grouping)
       through joined grouping. Reuse only verified coverage and exact
       groups. Exercise unmatched and repeated keys and hidden fields.
@@ -611,6 +623,14 @@ the negative cases where the engine must retain work.
       only while the original directory or segment proof holds. Check
       both star orders, malformed text, collisions, resize and denial
       before publication (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Validate [selected dictionary codes](source-aware-execution-review-2026-12-13.md#validating-dictionary-codes-before-discarded-text)
+      before gathering discarded text. Check the original domain,
+      independent nulls, validity of referenced values, cancellation,
+      release and error order (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] [Check native offsets on discarded fields](source-aware-execution-review-2026-12-13.md#checking-native-offsets-on-discarded-fields)
+      through the existing list and variable-width owners. Preserve
+      both parent and child nulls, errors in selected order, pressure
+      and cancellation (CG-1, CG-2, CG-5, CG-20, CG-21).
     - [x] [Check selected records and lists in place](source-aware-execution-review-2026-12-13.md#checking-selected-records-and-lists-in-place)
       using the same checked list extents for streamed and indexed
       values. Preserve nulls, failure order, release and owned output

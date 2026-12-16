@@ -227,7 +227,9 @@ fn row_coordinates_follow_real_extents_through_partial_and_irregular_batches() {
     let memory = session.memory().clone();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
+            let irregular: Vec<_> = (0..77).map(|i| i * 11 % 17).collect();
             for sizes in [
+                &irregular[..],
                 &[0, 0][..],
                 &[0, 1, 0, 1, 1, 0],
                 &[3, 3, 0, 3, 2],
@@ -297,7 +299,7 @@ fn retained_prefix_restarts_coordinate_proof_after_dropping_a_larger_batch() {
 
 #[test]
 fn retained_stride_rejects_wrapped_or_missing_interiors() {
-    let mut stride = SegmentStride::default();
+    let mut stride = SegmentPositions::default();
     assert!(stride.locate(0).is_none());
     let width = usize::MAX / 2 + 1;
     stride.observe(0, 0, width);

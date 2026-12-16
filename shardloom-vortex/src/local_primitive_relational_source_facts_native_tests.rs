@@ -97,7 +97,7 @@ fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
             vec![("id", column("row_id"))],
         ),
     ];
-    let expected = cases.each_ref().map(|plan| aggregate_result(plan, false));
+    let expected = cases.each_ref().map(|plan| plan_result(plan, false));
     for result in &expected {
         let error = result.as_ref().unwrap_err();
         assert!(error.contains("invalid utf-8:"), "{error}");
@@ -107,7 +107,7 @@ fn source_facts_partitioned_alignment_respects_hidden_utf8_validation() {
         );
     }
     assert_eq!(
-        cases.each_ref().map(|plan| aggregate_result(plan, true)),
+        cases.each_ref().map(|plan| plan_result(plan, true)),
         expected
     );
 }
@@ -153,8 +153,8 @@ fn source_facts_footer_aggregate_preserves_strict_float_validation() {
                 ] {
                     let plan =
                         aggregate(input, &[], vec![measure(function, Some("value"), "result")]);
-                    let actual = aggregate_result(&plan, true);
-                    let reference = aggregate_result(&plan, false);
+                    let actual = plan_result(&plan, true);
+                    let reference = plan_result(&plan, false);
                     assert_eq!(
                         actual, reference,
                         "{ptype:?} {function} {value} stats={stats}"
@@ -170,7 +170,7 @@ fn source_facts_footer_aggregate_preserves_strict_float_validation() {
     }
 }
 
-fn aggregate_result(
+fn plan_result(
     plan: &VortexRelationalPlan,
     kernels: bool,
 ) -> std::result::Result<Vec<serde_json::Value>, String> {
@@ -200,8 +200,8 @@ fn source_facts_partitioned_alignment_retains_hidden_float_validation() {
                 &[],
                 vec![measure(function, column, "n")],
             );
-            let actual = aggregate_result(&plan, true);
-            let expected = aggregate_result(&plan, false);
+            let actual = plan_result(&plan, true);
+            let expected = plan_result(&plan, false);
             assert_eq!(actual, expected, "{function} {column:?} stats={stats}");
             assert!(actual.unwrap_err().contains("finite"));
         }
@@ -306,7 +306,7 @@ fn source_facts_later_empty_build_cannot_skip_an_earlier_text_key() {
         VortexRelationalPlan::Join(join)
     };
     let first = join_id(fact.scan(), &labels, "value");
-    let reference = aggregate_result(&counts(first.clone()), false);
+    let reference = plan_result(&counts(first.clone()), false);
     assert!(
         reference.as_ref().unwrap_err().contains("invalid utf-8:"),
         "{reference:?}"
@@ -318,7 +318,12 @@ fn source_facts_later_empty_build_cannot_skip_an_earlier_text_key() {
         );
         let second = join_id(first.clone(), &build, "row_id");
         assert_eq!(
-            aggregate_result(&counts(second), true),
+            plan_result(&second, true),
+            reference,
+            "ordinary build {keys:?}"
+        );
+        assert_eq!(
+            plan_result(&counts(second), true),
             reference,
             "later build {keys:?}"
         );
@@ -350,7 +355,7 @@ fn source_facts_empty_build_preserves_text_probe_validation() {
                 vec![measure("count", None, "n")],
             )
         };
-        let reference = aggregate_result(&query(&bad, &matching), false);
+        let reference = plan_result(&query(&bad, &matching), false);
         assert!(
             reference.as_ref().unwrap_err().contains("invalid utf-8:"),
             "{reference:?}"
@@ -364,7 +369,7 @@ fn source_facts_empty_build_preserves_text_probe_validation() {
             let build = dimension(values);
             let control = query(&valid, &build);
             assert_eq!(
-                aggregate_result(&control, true).unwrap(),
+                plan_result(&control, true).unwrap(),
                 [serde_json::json!({"n":rows})]
             );
             let plan = query(&bad, &build);
@@ -399,7 +404,7 @@ fn source_facts_later_join_pruning_preserves_an_earlier_text_error() {
         attach_payload(invalid.scan(), &broad),
         join_payload(facts.scan(), &invalid, "row_id", Side::Right),
     ] {
-        let reference = aggregate_result(&count(input.clone()), false);
+        let reference = plan_result(&count(input.clone()), false);
         assert!(
             reference.as_ref().unwrap_err().contains("invalid utf-8:"),
             "{reference:?}"
@@ -408,11 +413,81 @@ fn source_facts_later_join_pruning_preserves_an_earlier_text_error() {
             let later = dimension(subset.clone());
             let joined = attach_payload(input.clone(), &later);
             assert_eq!(
-                aggregate_result(&count(joined), true),
+                plan_result(&joined, true),
+                reference,
+                "ordinary keys {subset:?}"
+            );
+            let VortexRelationalPlan::Join(mut id_only) = joined.clone() else {
+                unreachable!()
+            };
+            id_only.columns.truncate(1);
+            assert_eq!(
+                plan_result(&VortexRelationalPlan::Join(id_only), true),
+                reference,
+                "validation-only payload {subset:?}"
+            );
+            assert_eq!(
+                plan_result(&count(joined), true),
                 reference,
                 "later keys {subset:?}"
             );
         }
+    }
+}
+
+#[test]
+fn source_facts_later_join_cannot_bypass_an_earlier_condition() {
+    let dimension =
+        |ids: Vec<i64>| Fixture::new(single("id", PrimitiveArray::from_iter(ids).into_array()), 2);
+    let fact = Fixture::new(
+        single("row_id", PrimitiveArray::from_iter(0_i64..2).into_array()),
+        2,
+    );
+    let broad = dimension(vec![0, 1]);
+    let later = dimension(vec![1]);
+    let attach_id = |input, dim: &Fixture| {
+        let VortexRelationalPlan::Join(mut join) = attach_payload(input, dim) else {
+            unreachable!();
+        };
+        join.columns.truncate(1);
+        join
+    };
+    for kind in [
+        JoinKind::Inner,
+        JoinKind::Left,
+        JoinKind::LeftSemi,
+        JoinKind::LeftAnti,
+    ] {
+        let mut first = attach_id(fact.scan(), &broad);
+        first.kind = kind;
+        let one = Expression::new(
+            ExprId::new("one").unwrap(),
+            ExpressionKind::Literal(ScalarValue::Int64(1)),
+        );
+        let divided = Expression::new(
+            ExprId::new("quotient").unwrap(),
+            ExpressionKind::Binary {
+                left: Box::new(one.clone()),
+                op: shardloom_core::BinaryOp::Divide,
+                right: Box::new(column("left.row_id")),
+            },
+        );
+        first.condition = Some(Expression::new(
+            ExprId::new("check").unwrap(),
+            ExpressionKind::Compare {
+                left: Box::new(divided),
+                op: ComparisonOp::Eq,
+                right: Box::new(one),
+            },
+        ));
+        let input = VortexRelationalPlan::Join(first);
+        let reference = plan_result(&input, false);
+        assert!(
+            reference.as_ref().unwrap_err().contains("division by zero"),
+            "{kind:?} {reference:?}"
+        );
+        let joined = VortexRelationalPlan::Join(attach_id(input, &later));
+        assert_eq!(plan_result(&joined, true), reference, "{kind:?}");
     }
 }
 
@@ -432,6 +507,45 @@ fn source_facts_join_pruning_requires_exact_finite_earlier_payload() {
         ] {
             let fact = float_fixture(ptype, stats, invalid);
             let joined = attach_payload(attach_payload(fact.scan(), &broad), &selective);
+            // Ordinary join output and a grouped consumer must agree about
+            // which earlier probes a later dimension may eliminate.
+            {
+                let prepared = prepare_relational(&joined, policy()).unwrap();
+                let before = prepared.snapshot().reserved_without_source_segment_cache();
+                #[cfg(debug_assertions)]
+                let observation =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let actual = prepared.collect_jsonl(&CancellationToken::default());
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    observation.finish().source_probe_remaps,
+                    u64::from(stats && invalid.is_none())
+                );
+                if invalid.is_some() {
+                    assert!(actual.is_err(), "earlier invalid payload was skipped");
+                    assert_eq!(prepared.snapshot().completed_executions, 0);
+                } else {
+                    let result = actual.unwrap();
+                    assert_eq!(
+                        json_rows(&result),
+                        [serde_json::json!({"row_id":3,"value":0.5})]
+                    );
+                    assert_eq!(
+                        result
+                            .execution
+                            .native_io_certificate
+                            .source_pushdown_report
+                            .accepted_operations
+                            .iter()
+                            .any(|op| op == "source_footer_finite_float_join_probe"),
+                        stats
+                    );
+                }
+                assert_eq!(
+                    prepared.snapshot().reserved_without_source_segment_cache(),
+                    before
+                );
+            }
             let plan = aggregate(joined, &[], vec![measure("sum", Some("value"), "total")]);
             let prepared = prepare_relational(&plan, policy()).unwrap();
             let before = prepared.snapshot().reserved_without_source_segment_cache();
@@ -950,7 +1064,7 @@ fn source_facts_partitioned_decimal_alignment_requires_each_held_file() {
     for statistics in [false, true] {
         let second = file(statistics, 1234);
         let plan = count(&second);
-        let expected = aggregate_result(&plan, false).unwrap();
+        let expected = plan_result(&plan, false).unwrap();
         let prepared = prepare_relational(&plan, policy()).unwrap();
         assert_eq!(prepared.root_has_file_kernel(), statistics);
         let result = prepared
@@ -965,10 +1079,10 @@ fn source_facts_partitioned_decimal_alignment_requires_each_held_file() {
     }
     let invalid = file(false, 10000);
     let plan = count(&invalid);
-    let expected = aggregate_result(&plan, false);
+    let expected = plan_result(&plan, false);
     assert!(
         expected.as_ref().unwrap_err().contains("precision"),
         "{expected:?}"
     );
-    assert_eq!(aggregate_result(&plan, true), expected);
+    assert_eq!(plan_result(&plan, true), expected);
 }
