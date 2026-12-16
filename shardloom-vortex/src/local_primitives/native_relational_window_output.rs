@@ -21,6 +21,9 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[path = "native_relational_window_prefix.rs"]
+mod prefix;
+
 impl Window<'_> {
     fn collection_output(
         &self,
@@ -52,16 +55,20 @@ impl Window<'_> {
 
     pub(super) fn output(
         &self,
-        range: std::ops::Range<usize>,
+        rows: native_relational_order::Rows<'_>,
         values: &[Values],
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
+        let full_range = || match rows {
+            native_relational_order::Rows::Range { first, len } => Ok(first..first + len),
+            _ => Err(failed("window source output requires a contiguous range")),
+        };
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.spec.fields.len())?;
         if !self.spec.columns.is_empty() {
             // Window calculations use partition order, but the carried input
             // fields are always delivered in their original row order.
-            let input = self.table.source_range(range.clone())?;
+            let input = self.table.gather_ordered(rows, context)?;
             for (name, (_, dtype)) in self.spec.columns.iter().zip(&self.spec.fields) {
                 columns.values.push(input.column(name, dtype, context)?);
             }
@@ -71,7 +78,7 @@ impl Window<'_> {
             let dtype = &self.spec.fields[self.spec.columns.len() + index].1;
             columns.values.push(match (function, values) {
                 (_, Values::Sources(source)) => {
-                    self.collection_output(index, source, range.clone(), context)?
+                    self.collection_output(index, source, full_range()?, context)?
                 }
                 (_, Values::Source(source)) => {
                     let column = match function {
@@ -85,34 +92,30 @@ impl Window<'_> {
                         _ => return Err(failed("window selection storage has no source function")),
                     };
                     self.table
-                        .gather(&source.values[range.clone()], true, context)?
+                        .gather(&source.values[full_range()?], true, context)?
                         .column(column, dtype, context)?
                 }
                 (_, Values::Integer(values)) => result_batch::build_numeric_column::<i64>(
                     dtype,
-                    range.len(),
+                    rows.len(),
                     &context.native_session().host_allocator(),
                     |row| {
-                        i64::try_from(values.values[range.start + row])
+                        i64::try_from(values.values[rows.at(row)])
                             .map(Some)
                             .map_err(vortex_error)
                     },
                 )?,
                 (_, Values::Count(values)) => result_batch::build_numeric_column::<u64>(
                     dtype,
-                    range.len(),
+                    rows.len(),
                     &context.native_session().host_allocator(),
-                    |row| Ok(Some(values.values[range.start + row])),
+                    |row| Ok(Some(values.values[rows.at(row)])),
                 )?,
-                (_, Values::Fraction(values)) => {
-                    float_column(dtype, range.len(), context, |row| {
-                        Some(values.values[range.start + row])
-                    })?
-                }
+                (_, Values::Fraction(values)) => float_column(dtype, rows.len(), context, |row| {
+                    Some(values.values[rows.at(row)])
+                })?,
                 (_, Values::NullableFraction(values)) => {
-                    float_column(dtype, range.len(), context, |row| {
-                        values.get(range.start + row)
-                    })?
+                    float_column(dtype, rows.len(), context, |row| values.get(rows.at(row)))?
                 }
                 (_, Values::Decimal(values)) => {
                     let DType::Decimal(decimal, _) = dtype else {
@@ -120,12 +123,12 @@ impl Window<'_> {
                     };
                     result_batch::build_column_with_float_policy(
                         dtype,
-                        range.len(),
+                        rows.len(),
                         &context.native_session().host_allocator(),
                         context.float_policy(),
                         |row| {
                             Ok(values
-                                .get(range.start + row)
+                                .get(rows.at(row))
                                 .map_or(result_batch::Value::Null, |value| {
                                     result_batch::Value::Decimal(value, *decimal)
                                 }))
@@ -142,7 +145,7 @@ impl Window<'_> {
                 .map(|(name, _)| name.as_str())
                 .collect::<FieldNames>(),
             columns,
-            range.len(),
+            rows.len(),
             Validity::NonNullable,
         )
         .map_err(vortex_error)

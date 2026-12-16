@@ -62,12 +62,16 @@ pub(super) struct CountColumn<'a> {
 }
 
 impl CountColumn<'_> {
+    pub(super) fn at(&self, group: usize) -> u64 {
+        self.pages[group * self.stride + self.offset]
+    }
+
     pub(super) fn copy_into(&self, first: usize, output: &mut [u64]) {
         if self.stride == 1 {
             self.pages.copy_into(first, output);
         } else {
             for (row, value) in output.iter_mut().enumerate() {
-                *value = self.pages[(first + row) * self.stride + self.offset];
+                *value = self.at(first + row);
             }
         }
     }

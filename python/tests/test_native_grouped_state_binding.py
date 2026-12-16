@@ -144,6 +144,16 @@ class NativeGroupedStateTests(unittest.TestCase):
                 for surface in SURFACES:
                     with self.subTest(format=extension, surface=surface):
                         fields = self.check_query(item, wanted, sources, extension, surface)
+                        # Every group is complete, but only the bounded output reaches Sort.
+                        if extension == "vortex":
+                            proof = fields["local_primitive_native_io_pushdown_proof_basis"]
+                            work = dict(pair.split("=", 1) for pair in proof.replace(";", " ").split() if "=" in pair)
+                            prefix = "streaming_ordering_"
+                        else:
+                            work = fields
+                            prefix = "native_input_ordering_"
+                        self.assertEqual(int(work[prefix + "prefix_rows_validated"]), len(wanted.rows))
+                        self.assertEqual(int(work[prefix + "rows_detached"]), len(wanted.rows))
                         if extension == "parquet":
                             self.assertGreaterEqual(int(fields["native_input_parquet_persistent_aggregate_states"]), 2)
                             self.assertGreater(int(fields["native_input_parquet_aggregate_partial_groups_emitted"]), groups)

@@ -69,6 +69,7 @@ fn window_spec(
         frames: vec![None],
         fills: vec![None],
         ordering_keys: 2,
+        prefix: None,
     }
 }
 

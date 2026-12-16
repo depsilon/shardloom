@@ -483,6 +483,14 @@ the negative cases where the engine must retain work.
       Size membership and gather positions from the source extent.
       Preserve ties, descending order, late inversions, missing values,
       grant refusal and global ordinals (CG-1, CG-5, CG-20, CG-21).
+    - [x] Share [bounded publication with completed windows](source-aware-execution-review-2026-12-13.md#sharing-bounded-output-with-completed-windows).
+      Visit every frame and preserve finalizer diagnostics. Compare
+      against full stable output for multiple functions and both null
+      placements (CG-1, CG-2, CG-5, CG-20, CG-21).
+    - [x] Carry [bounded order into completed groups](source-aware-execution-review-2026-12-13.md#carrying-a-bounded-order-into-completed-groups)
+      after the final merge. Require safe count outputs and integer keys.
+      Preserve stable ties, offsets, null placement and full publication
+      under optional memory pressure (CG-1, CG-2, CG-5, CG-20, CG-21).
     - [x] Apply [bounded ordering](source-aware-execution-review-2026-12-13.md#applying-a-limit-after-evaluating-a-projection)
       only after checking the requested expressions. Carry selected
       positions into [typed output](source-aware-execution-review-2026-12-13.md#copying-selected-values-into-owned-records)
@@ -613,6 +621,10 @@ the negative cases where the engine must retain work.
       check departing observations against their exact positions and
       charge nullable output through final delivery (CG-1, CG-2, CG-5,
       CG-20, CG-21).
+    - [x] [Finalize exact window totals](source-aware-execution-review-2026-12-13.md#finalizing-exact-window-totals)
+      from populated intervals. Retain full-width cancellation and
+      nearest-even floating results through departures, exclusions and
+      merges. Check both public plan forms (CG-1, CG-2, CG-5, CG-20).
     - [x] Keep [payload validation with the file that supplied it](source-aware-execution-review-2026-12-13.md#validating-hidden-fields-on-their-own-file)
       through joins and partitioned reads. Prove exact decimal
       coefficients for each generation and retain unproved text and

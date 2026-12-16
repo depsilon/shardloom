@@ -2334,7 +2334,12 @@ impl PreparedVortexRelational {
                     batch_rows,
                     count_partial,
                 )?;
-                return aggregate.finish(context, batch_rows, consume);
+                return aggregate.finish_with_prefix(
+                    spec.prefix.as_ref(),
+                    context,
+                    batch_rows,
+                    consume,
+                );
             }
             if let Some(aggregate) = scan_parallel::run_parallel_aggregate(
                 self,
@@ -2345,12 +2350,17 @@ impl PreparedVortexRelational {
                 metrics,
                 batch_rows,
             )? {
-                return aggregate.finish(context, batch_rows, consume);
+                return aggregate.finish_with_prefix(
+                    spec.prefix.as_ref(),
+                    context,
+                    batch_rows,
+                    consume,
+                );
             }
         }
         let mut aggregate = spec.start(context.memory())?;
         produce(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial))?;
-        aggregate.finish(context, batch_rows, consume)
+        aggregate.finish_with_prefix(spec.prefix.as_ref(), context, batch_rows, consume)
     }
 
     #[inline(never)]

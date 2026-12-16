@@ -275,21 +275,21 @@ impl State {
                 let average =
                     matches!(spec.function, Function::Aggregate(function) if function.is_average());
                 if let Some(dtype) = spec.decimal {
-                    let mut total = native_decimal_reduce::Total::default();
-                    for part in &self.decimals {
-                        total.merge(part)?;
-                    }
-                    Ok(Value::Decimal(total.finish_with(
-                        dtype,
-                        average,
-                        spec.decimal_output,
-                    )?))
+                    finish_parts(
+                        &self.decimals,
+                        native_decimal_reduce::Total::count,
+                        native_decimal_reduce::Total::merge,
+                        |total| total.finish_with(dtype, average, spec.decimal_output),
+                    )
+                    .map(Value::Decimal)
                 } else {
-                    let mut total = native_float_total::Total::default();
-                    for part in &self.floats {
-                        total.merge(part)?;
-                    }
-                    Ok(Value::Float(total.finish(average)?))
+                    finish_parts(
+                        &self.floats,
+                        native_float_total::Total::count,
+                        native_float_total::Total::merge,
+                        |total| total.finish(average),
+                    )
+                    .map(Value::Float)
                 }
             }
             _ => Err(failed("window state does not match its bound function")),
@@ -487,6 +487,28 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// Single-interval frames can finish directly on the live accumulator.
+/// Exclusions can leave several populated intervals. Combine those in
+/// source order without modifying any state needed by the next frame.
+fn finish_parts<T: Copy, R>(
+    parts: &[T; 3],
+    count: impl Fn(&T) -> u64,
+    merge: impl Fn(&mut T, &T) -> Result<()>,
+    finish: impl FnOnce(&T) -> Result<R>,
+) -> Result<R> {
+    let mut populated = parts.iter().filter(|part| count(part) != 0);
+    let first = populated.next().unwrap_or(&parts[0]);
+    let Some(second) = populated.next() else {
+        return finish(first);
+    };
+    let mut total = *first;
+    merge(&mut total, second)?;
+    for next in populated {
+        merge(&mut total, next)?;
+    }
+    finish(&total)
 }
 
 fn select(ranges: &[Range<usize>; 3], function: Function) -> Result<Option<usize>> {

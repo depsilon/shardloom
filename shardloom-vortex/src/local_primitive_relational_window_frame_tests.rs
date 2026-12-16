@@ -11,6 +11,9 @@ use serde_json::{Value, json};
 use shardloom_core::ScalarValue;
 use vortex::array::arrays::{DictArray, VarBinViewArray};
 
+#[path = "local_primitive_relational_window_prefix_tests.rs"]
+mod prefix_tests;
+
 const DATA: [(u8, Option<i64>, Option<i64>); 10] = [
     (0, Some(3), Some(7)),
     (1, Some(1), Some(4)),
@@ -308,6 +311,36 @@ fn prepared_window_output_admits_bounded_ordering_with_offset() {
     );
 }
 
+#[cfg(debug_assertions)]
+fn check_rolling_sum_work(
+    counts: &crate::local_primitives::native_relational_observation::Counts,
+    population: i32,
+    partitions: i32,
+    value: impl Fn(i32) -> Option<i32>,
+) {
+    let rows = u64::try_from(population).unwrap();
+    assert_eq!(counts.window_add_observation_attempts, rows);
+    assert_eq!(
+        counts.window_remove_observation_attempts,
+        u64::try_from(population - 4 * partitions).unwrap()
+    );
+    assert_eq!(counts.window_frame_row_borrows, rows);
+    assert_eq!(counts.window_state_finalizers, rows);
+    assert_eq!(counts.window_total_merges, 0);
+    assert_eq!(counts.window_wide_divisions, 0);
+    // Each nonzero integer update here touches a single 64-bit
+    // word, including departures and exact cancellation.
+    let updates = (0..population)
+        .chain(0..population - 4 * partitions)
+        .filter_map(value)
+        .filter(|v| *v != 0)
+        .count();
+    assert_eq!(counts.window_coefficient_words, updates as u64);
+    assert_eq!(counts.window_resident_frame_writes, rows);
+    assert_eq!(counts.sort_streaming_prefix_rows_validated, 31);
+    assert_eq!(counts.sort_streaming_prefix_peak_rows, 31);
+}
+
 #[test]
 fn rolling_sum_reuses_departing_values_before_bounded_order() {
     use crate::relational_query::{VortexRelationalLimit, VortexRelationalSort};
@@ -391,17 +424,7 @@ fn rolling_sum_reuses_departing_values_before_bounded_order() {
         assert!(!result.execution.native_io_certificate.fallback_attempted);
         #[cfg(debug_assertions)]
         {
-            let counts = observation.finish();
-            let rows = u64::try_from(ROWS).unwrap();
-            assert_eq!(counts.window_add_observation_attempts, rows);
-            assert_eq!(
-                counts.window_remove_observation_attempts,
-                u64::try_from(ROWS - 4 * PARTITIONS).unwrap()
-            );
-            assert_eq!(counts.window_frame_row_borrows, rows);
-            assert_eq!(counts.window_resident_frame_writes, rows);
-            assert_eq!(counts.sort_streaming_prefix_rows_validated, rows);
-            assert!(counts.sort_streaming_prefix_peak_rows <= 4 * 31);
+            check_rolling_sum_work(&observation.finish(), ROWS, PARTITIONS, value);
         }
         drop(result);
         assert_eq!(

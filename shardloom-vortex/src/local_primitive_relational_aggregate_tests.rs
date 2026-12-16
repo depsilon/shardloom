@@ -150,9 +150,17 @@ fn compact_index_grouped_nullable_count_preserves_every_first_seen_key_across_gr
         }));
     let prepared = prepare_relational(&ranked, policy()).unwrap();
     assert!(!prepared.root_has_file_kernel());
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
     let collected = prepared
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
+    #[cfg(debug_assertions)]
+    {
+        let counts = observation.finish();
+        assert_eq!(counts.aggregate_typed_count_outputs, 31);
+        assert_eq!(counts.sort_streaming_prefix_rows_validated, 31);
+    }
     assert_eq!(
         json_rows(&collected),
         (0..GROUPS)
