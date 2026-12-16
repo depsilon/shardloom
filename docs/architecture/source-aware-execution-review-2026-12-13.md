@@ -507,6 +507,57 @@ file kernel. A [larger control](../../shardloom-vortex/src/local_primitive_relat
 publishes 31 counts from 32,769 groups. These are work counts from
 correctness tests. The December 15 timing pass predates this change.
 
+### Checking numeric window output as each result is written
+
+A window can finish five million frames and pass only 31 winners to
+the final sort. Reading all five million completed results again to
+prove that the other rows can be published is a separate cost.
+
+All resident rank, fraction and optional floating values pass through
+the same result writer. Keep the count of occupied slots outside the
+representable rank range or with a nonfinite value. An ordinary finite
+write needs no prior result read while the count is zero. Update the
+count on replacement, including replacement by a null. Keep the current
+output conversion and error order when the count is nonzero or the type
+is unproved. Never raise a late conversion error in partition order.
+
+This changes only how the bounded selector obtains its proof. Every
+frame still observes the full population. Ordinary publication, spill,
+the final ordering and the no-fallback contract remain unchanged.
+
+### Retaining bounded numeric window results during evaluation
+
+A final order by a rolling sum cannot drop a partition because its rows
+occur late in the file. Any completed value may win. The frame cursor
+still advances over every row and reports its original errors.
+
+When one numeric result is written once per row, give the existing
+order selector the original row ordinal and a reusable value slot. Bind
+the same validated input columns, direction, NULL policy and source
+tie breaker as the complete selection. The first K positions fill the
+heap. Every subsequent write needs just one candidate slot. Reuse the
+loser only after comparison. K includes the outer offset.
+
+Validate losing conversions as well as winners. Preserve the first
+invalid source coordinate through the rest of evaluation so an earlier
+frame failure keeps priority. Deliver survivors in source order using
+separate source and value positions. The public sort and range still own
+final order and pagination. Multiple results, selection-valued outputs,
+unproved domains and refused optional reservations keep the ordinary
+result buffers. Count the heap, both publication maps, the order keys
+and the minimum vector capacity against the value storage saved.
+
+The [range tests](../../shardloom-vortex/src/local_primitive_relational_window_prefix_tests.rs)
+evaluate all 523 rows and compare the selected range with a complete
+sort. An offset of seven and a count of twelve require twenty value
+slots. A split delivery test cancels after one batch and retries with
+the same memory grant. These counts describe result storage. The
+partition input remains resident.
+
+The Vortex-first decision is `implement_shardloom_kernel` for retention
+in the existing order selector. Native arrays, masks and gathering
+remain with the original window input and output owners.
+
 ### Sharing bounded output with completed windows
 
 In the December 15 large rolling sum, the outer ordering received all
@@ -611,6 +662,30 @@ checked all 53,749 positions across 611 unequal segments. It compared
 374,740 starts with the boundaries and 591,239 across the full slice.
 These are comparisons on a synthetic fixture. The frozen runs through
 `b11de4c1d` exclude this experiment.
+
+### Resolving a group in an irregular table
+
+Keep the same position owner and its 32 inline bytes. When two exact
+cuts bracket many starts, try the row's proportional position inside
+the interval. Check actual starts on either side before narrowing the
+remaining search. A prediction never supplies a row. Short intervals,
+the unbounded tail and arithmetic overflow keep the ordinary search.
+Compare every result with the full ordered slice, including repeated
+starts and severely skewed segment sizes.
+
+During a [row index](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
+resize, entries have already passed exact equality. The replacement
+must still install them in insertion order. Use its existing eight-byte
+control groups to locate the first empty slot even across wraparound.
+No equality call, extra directory or read of the wide slot is needed
+to locate that empty position. Without admitted controls inspect the
+slots directly. Keep the old directory charged until replacement,
+check cancellation within long clusters and across the rebuild, and
+check again before publishing. Only full key comparisons establish
+membership on an ordinary lookup.
+
+These are post-comparison candidates. The checks count visited starts,
+control groups and slot reads without timing the tests.
 
 ### Reusing validation for a hidden build field
 
@@ -1860,6 +1935,45 @@ table had no extra misses on this input. Separate [boundary tests](../../shardlo
 exercise signed extremes, changes after the sample, NULLs, allocation
 denial and cancellation. These are work and correctness checks.
 
+### Keeping the group index in the integer key space
+
+A high-cardinality count needs an accumulator for every distinct key.
+It does not need a second copy of each key as a hash. Use one
+membership index and one first-seen ordinal sequence throughout
+grouping, partial merge and distinct set operations.
+
+For one or two integer columns, use the Vortex physical values and
+validity of retained batches to bound the space of exact keys. Reserve
+a separate position for each nullable field's NULL, independently of
+all signed and unsigned values. The product of the bounds must fit
+both the live grant and a limit relative to the number of distinct
+groups. A multi-column slot compares the complete key by construction.
+Only complete integer keys with NULL equality can use this storage.
+
+Change representation only between batches. Build the replacement
+with both generations charged, check all retained keys against their
+first-seen positions, and drop the old storage only on success. Expand
+a growing edge geometrically if the new bounds still fit. A sparse
+outlier or incompatible storage requires rebuilding ordinary membership
+from the unique retained rows before processing that batch.
+Never replay aggregates or inputs. Keep the existing selection,
+publication and merge loops. A hash required by a sparse merge can be
+derived from its original typed key in place.
+
+The Vortex-first decision is `implement_shardloom_kernel` for the
+mapping of validated integer coordinates to stable aggregate ordinals.
+Vortex owns the arrays and their masks. The mapping is private to one
+operator and cannot establish source-wide absence or eliminate an
+unseen group. No request syntax, file format or query name selects it.
+
+[The membership controls](../../shardloom-vortex/src/local_primitives/native_relational_set_integer_tests.rs)
+check the complete ordinal sequence over 8,194 new or repeated keys
+after the first population. The hash representation needed 8,194
+lookups on that batch. The integer directory needed none. The tests
+also check signed and unsigned limits, nullable pairs, refused growth,
+an extreme later key, partial remapping and sparse domains. These
+counts describe work and do not measure elapsed time.
+
 ### Grouping on plain fields and dictionary pairs
 
 The file compiler used to replace a plain grouped sum on Vortex with
@@ -2379,6 +2493,33 @@ values and failures. The admitted examples each check 2,053 positions
 without gathering discarded children. Another checks 65,537 list parents
 with 64 KiB left after reserving the input and selection. These checks
 establish work and ownership, with no timing claim.
+
+### Carrying only the validation state the result needs
+
+A direct join counts the selected rows times its outstanding fields.
+That logical count stays the same when one check covers several cells.
+Count actual scalar visits separately in test observations. Keep those
+observations out of the public request and its timing contract.
+
+For a discarded decimal, list or record, no row validity leaves the
+validator. Preserve the original parent and child masks that determine
+which values to visit. Accumulate only whether a required field saw a
+null and report that error at the original completion boundary. Only a
+retained nullable result needs a new validity vector.
+
+The pinned Vortex scalar validator tests a present decimal with
+[the declared precision](../../vendor/vortex-array/src/scalar/validate_walk.rs).
+Use that same typed check at the value boundary. Retain the scalar error
+for a bad coefficient or forbidden null and preserve the original scale,
+wide representation and selected order. The raw unobserved copy policy
+continues to preserve values without validating them.
+
+A hidden build text value can be borrowed directly or require a native
+take. Both use coverage belonging to the same immutable column. For
+borrowed storage skip an already checked ordinal in place. For a take,
+only the covered suffix can disappear without changing later diagnostic
+positions. Keep unselected bad values hidden. Never carry a failed
+selection's partial proof to another match, source, probe or query.
 
 ### Checking native offsets on discarded fields
 

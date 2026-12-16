@@ -146,6 +146,59 @@ fn wrapped_tables_keep_exact_equality_order_and_duplicate_links() {
 }
 
 #[test]
+fn replacement_uses_the_first_empty_control_even_across_a_wraparound_cluster() {
+    let token = CancellationToken::default();
+    for compact in [false, true] {
+        let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        let mut index = if compact {
+            RowIndex::for_set(&memory)
+        } else {
+            RowIndex::new(&memory)
+        }
+        .unwrap();
+        for row in 0..64 {
+            index
+                .insert_unique(u64::MAX, row, &token, |_| Ok(false))
+                .unwrap();
+        }
+        assert_eq!(index.buckets.len(), 128);
+        #[cfg(debug_assertions)]
+        let session = super::super::native_relational_observation::Session::start();
+        assert_eq!(
+            index
+                .insert_unique(u64::MAX, 64, &token, |_| Ok(false))
+                .unwrap(),
+            (64, true)
+        );
+        #[cfg(debug_assertions)]
+        {
+            let work = session.finish();
+            assert_eq!(work.row_index_rehash_entries, 64);
+            assert_eq!(work.row_index_vacancy_reads, 0);
+            // Every eighth position needs one more eight-byte read.
+            assert_eq!(
+                work.row_index_vacancy_groups,
+                (0..=64u64).map(|i| 1 + i / 8).sum::<u64>()
+            );
+        }
+        assert_eq!(index.buckets.len(), 256);
+        for row in 0..=64 {
+            assert_eq!(index.buckets.position((row + 255) % 256), row);
+            let found = index.find(u64::MAX, &token, |old| Ok(old == row)).unwrap();
+            assert_eq!(found, Some(row));
+        }
+        assert!(
+            index
+                .find(u64::MAX, &token, |_| Ok(false))
+                .unwrap()
+                .is_none()
+        );
+        drop(index);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn growth_admits_or_declines_metadata_at_the_frozen_credit_boundary() {
     const GRANT: u64 = 1 << 20;
     let active = CancellationToken::default();

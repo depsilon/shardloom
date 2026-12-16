@@ -1,8 +1,8 @@
 //! Ordered payload copying with flat, admitted parent and coordinate owners.
 
 use super::{
-    Coordinates, CopyPolicy, CopyState, ReservedVec, Rows, Value, check, failed, native_list,
-    result_batch, storage, tensor, validity, variant, vector, vortex_error,
+    Coordinates, CopyPolicy, CopyState, OutputValidity, ReservedVec, Rows, Value, check, failed,
+    native_list, result_batch, storage, tensor, variant, vector, vortex_error,
 };
 use crate::local_primitives::native_capacity::ReservedStack;
 use crate::resident_session::NativeExecutionContext;
@@ -133,13 +133,13 @@ pub(super) enum State {
     Extension(Option<ExtensionArray>),
     Struct {
         children: ReservedVec<ArrayRef>,
-        valid: ReservedVec<bool>,
+        valid: OutputValidity,
         selected: Option<StructArray>,
         inner_execution: ExecutionCtx,
         active: RowOwner,
     },
     List {
-        valid: ReservedVec<bool>,
+        valid: OutputValidity,
         offsets: ReservedVec<usize>,
         selected: Option<native_list::Column>,
         inner_execution: ExecutionCtx,
@@ -390,9 +390,9 @@ fn enter_struct<'a, const RETAIN: bool>(
     // Children of a selected struct are already in the selected domain.
     // Only mixed presence needs explicit child coordinates.
     let mut active = Coordinates::Missing(0);
-    let mut valid = ReservedVec::new(context.memory())?;
+    let mut valid = OutputValidity::new::<RETAIN>(&visit.dtype, rows.len(), context.memory())?;
     // Nonnullable records already prove every parent present. In this
-    // case validity() emits NonNullable without inspecting a per-row mask.
+    // case the output needs no validity mask.
     // Missing coordinates, nullable outputs and masked parents still use
     // the full parent/child masking rules below.
     let all_valid = !visit.dtype.is_nullable()
@@ -404,7 +404,6 @@ fn enter_struct<'a, const RETAIN: bool>(
         })
         && rows.all_present();
     if !all_valid {
-        valid.reserve(rows.len())?;
         for (row, original) in rows.iter().enumerate() {
             check(row, context)?;
             let present = if original.is_some() {
@@ -418,16 +417,13 @@ fn enter_struct<'a, const RETAIN: bool>(
                 false
             };
             active.append(present.then_some(row), 1, rows.len(), context)?;
-            valid
-                .values
-                .push(present || (original.is_none() && !visit.dtype.is_nullable()));
+            valid.push(present || (original.is_none() && !visit.dtype.is_nullable()));
         }
     }
     let mut children = ReservedVec::new(context.memory())?;
     children.reserve(fields.nfields())?;
     if fields.nfields() == 0 {
-        return finish_struct::<RETAIN>(&visit, children, &valid.values, rows.len())
-            .map(Start::Complete);
+        return finish_struct::<RETAIN>(&visit, children, &valid, rows.len()).map(Start::Complete);
     }
     let active = if all_valid {
         RowOwner::Selected(rows.len())
@@ -474,13 +470,13 @@ fn field<'a>(
 fn finish_struct<const RETAIN: bool>(
     visit: &Visit<'_>,
     children: ReservedVec<ArrayRef>,
-    valid: &[bool],
+    valid: &OutputValidity,
     rows: usize,
 ) -> Result<ArrayRef> {
     let DType::Struct(fields, _) = &visit.dtype else {
         unreachable!()
     };
-    let validity = validity::<RETAIN>(&visit.dtype, valid, &visit.allocator)?;
+    let validity = valid.finish(&visit.allocator)?;
     let (children, _ownership) = children.into_parts();
     StructArray::try_new(
         fields.names().clone(),
@@ -508,7 +504,7 @@ fn enter_list<'a, const RETAIN: bool>(
         .transpose()?;
     let mut children = Coordinates::Missing(0);
     let mut offsets = ReservedVec::new(context.memory())?;
-    let mut valid = ReservedVec::new(context.memory())?;
+    let mut valid = OutputValidity::new::<RETAIN>(&visit.dtype, rows.len(), context.memory())?;
     let variable = matches!(visit.dtype, DType::List(..));
     if variable {
         offsets.reserve(if RETAIN {
@@ -520,7 +516,6 @@ fn enter_list<'a, const RETAIN: bool>(
         })?;
         offsets.values.push(0usize);
     }
-    valid.reserve(rows.len())?;
     for (row, original) in rows.iter().enumerate() {
         check(row, context)?;
         let coordinates = if original.is_some() {
@@ -531,9 +526,7 @@ fn enter_list<'a, const RETAIN: bool>(
         } else {
             None
         };
-        valid
-            .values
-            .push(coordinates.is_some() || (original.is_none() && !visit.dtype.is_nullable()));
+        valid.push(coordinates.is_some() || (original.is_none() && !visit.dtype.is_nullable()));
         let count = match &visit.dtype {
             DType::FixedSizeList(_, size, _) => *size as usize,
             _ => coordinates.map_or(0, |(_, count)| count),
@@ -579,11 +572,11 @@ fn finish_list<const RETAIN: bool>(
     visit: &Visit<'_>,
     child: ArrayRef,
     offsets: &ReservedVec<usize>,
-    valid: &[bool],
+    valid: &OutputValidity,
     rows: usize,
     context: &NativeExecutionContext<'_>,
 ) -> Result<ArrayRef> {
-    let validity = validity::<RETAIN>(&visit.dtype, valid, &visit.allocator)?;
+    let validity = valid.finish(&visit.allocator)?;
     if let DType::FixedSizeList(_, size, _) = &visit.dtype {
         FixedSizeListArray::try_new(child, *size, validity, if RETAIN { rows } else { 0 })
             .map(IntoArray::into_array)
@@ -658,12 +651,8 @@ fn resume<'a, const RETAIN: bool>(
                     },
                 ));
             }
-            let output = finish_struct::<RETAIN>(
-                &visit,
-                children,
-                &valid.values,
-                inputs.get(visit.rows).len(),
-            );
+            let output =
+                finish_struct::<RETAIN>(&visit, children, &valid, inputs.get(visit.rows).len());
             drop(valid);
             inputs.release_child(active);
             drop(selected);
@@ -681,7 +670,7 @@ fn resume<'a, const RETAIN: bool>(
                 &visit,
                 complete,
                 &offsets,
-                &valid.values,
+                &valid,
                 inputs.get(visit.rows).len(),
                 context,
             );

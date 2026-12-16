@@ -54,7 +54,7 @@ impl<T> ReservedVec<T> {
         Self::from_admitted(lease, capacity).map(Some)
     }
 
-    fn initial_capacity(count: usize) -> Result<usize> {
+    pub(super) fn initial_capacity(count: usize) -> Result<usize> {
         if count == 0 {
             Ok(0)
         } else {

@@ -281,30 +281,78 @@ impl<'a> Input<'a> {
                     self.selected.push((origin, values))?;
                 }
             }
-            let view = self.view(origin)?;
-            if let KeyView::Direct(values) = view {
-                if values.len() != self.frame.len() {
-                    return Err(failed("native match selection changed type or cardinality"));
-                }
-                if values.validated_storage() {
-                    #[cfg(all(test, debug_assertions))]
-                    record_storage_proof(self.frame.len());
-                    continue;
-                }
+            self.validate_values(origin, measures, context)?;
+        }
+        Ok(())
+    }
+
+    fn validate_values(
+        &self,
+        origin: Origin,
+        measures: &[Option<Origin>],
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let view = self.view(origin)?;
+        if view.len() != self.frame.len() {
+            return Err(failed("native match selection changed type or cardinality"));
+        }
+        if let KeyView::Direct(values) = view
+            && values.validated_storage()
+        {
+            #[cfg(all(test, debug_assertions))]
+            record_storage_proof(self.frame.len());
+            return Ok(());
+        }
+        let reusable = if let KeyView::Matched { positions, .. } = view
+            && origin.source != 0
+            && !self.keys.contains(&origin)
+            && !measures.contains(&Some(origin))
+        {
+            let column = self.column(origin)?;
+            column.can_remember_text().then_some((column, positions))
+        } else {
+            None
+        };
+        let covered = reusable
+            .and_then(|(column, positions)| column.known_text().map(|known| (known, positions)));
+        let mut pending = 0;
+        for position in 0..view.len() {
+            if position.is_multiple_of(1024) {
+                context.check_cancelled()?;
             }
-            for position in 0..self.frame.len() {
-                if position.is_multiple_of(1024) {
-                    context.check_cancelled()?;
-                }
-                let (values, row) = view.at(position)?;
-                if let KeyColumn::Numeric(values) = values {
-                    if let Some(value) = values.numeric_value(row)? {
-                        result_batch::validate_numeric_output(value, context.float_policy())?;
-                    }
+            // Borrowed values retain their original position even when a
+            // previously checked row in the middle needs no second visit.
+            if let Some((known, positions)) = &covered
+                && known(positions[position])
+            {
+                #[cfg(all(test, debug_assertions))]
+                super::native_relational_observation::record(|counts| {
+                    counts.join_reused_text_rows += 1;
+                });
+                continue;
+            }
+            pending = position + 1;
+            let (values, row) = view.at(position)?;
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                if origin.source == 0 {
+                    counts.join_probe_value_visits += 1;
                 } else {
-                    values.validate_at(row)?;
+                    counts.join_build_value_visits += 1;
                 }
+            });
+            if let KeyColumn::Numeric(values) = values {
+                if let Some(value) = values.numeric_value(row)? {
+                    result_batch::validate_numeric_output(value, context.float_policy())?;
+                }
+            } else {
+                values.validate_at(row)?;
             }
+        }
+        if let Some((column, positions)) = reusable
+            && pending != 0
+        {
+            column.remember_text(positions[..pending].iter().copied(), context)?;
         }
         Ok(())
     }

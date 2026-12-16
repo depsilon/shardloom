@@ -28,13 +28,15 @@ enum Access {
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
-        coverage: OnceLock<Option<RowCoverage>>,
     },
 }
 
 pub(in crate::local_primitives) struct Column {
     access: Access,
     pub(super) validated_rows: Option<usize>,
+    // Tied to this immutable column, in the original source row space.
+    text_rows: usize,
+    coverage: OnceLock<Option<RowCoverage>>,
 }
 
 impl Column {
@@ -68,10 +70,7 @@ impl Column {
         build: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        let Access::Selected {
-            array, coverage, ..
-        } = &self.access
-        else {
+        let Access::Selected { array, .. } = &self.access else {
             return Err(failed("hidden match requires a selected value owner"));
         };
         let (source, input) = selection.parts(array, context)?;
@@ -88,9 +87,8 @@ impl Column {
             return ordinary();
         };
         if !build
-            || !matches!(source.dtype(), DType::Utf8(_))
+            || !self.can_remember_text()
             || !native_payload::bounded_view_bytes(selection.len())
-            || matches!(coverage.get(), Some(None))
         {
             return ordinary();
         }
@@ -101,10 +99,10 @@ impl Column {
         let rows = native_payload::Rows::Native(owner);
         let at = |i| rows.at(i).expect("checked non-null build coordinate");
         let mut pending = rows.len();
-        if let Some(Some(receipt)) = coverage.get() {
+        if let Some(known) = self.known_text() {
             // Removing arbitrary hits could renumber a later UTF-8 error.
             // Keep the original order through the final unproved ordinal.
-            while pending > 0 && receipt.contains(at(pending - 1)) {
+            while pending > 0 && known(at(pending - 1)) {
                 pending -= 1;
                 if pending.is_multiple_of(1024) {
                     context.check_cancelled()?;
@@ -124,17 +122,38 @@ impl Column {
             let prefix = indices.prefix(pending, context)?;
             native_payload::validate_selection(&source, &prefix, &dtype, context)?;
         }
-        // Never publish a failed selection, even its apparently valid prefix.
+        self.remember_text((0..pending).map(at), context)
+    }
+
+    pub(super) fn can_remember_text(&self) -> bool {
+        self.text_rows != 0 && !matches!(self.coverage.get(), Some(None))
+    }
+
+    pub(super) fn known_text(&self) -> Option<impl Fn(usize) -> bool + '_> {
+        let marks = self.coverage.get()?.as_ref()?;
+        Some(move |row| row < self.text_rows && marks.contains(row))
+    }
+
+    // Only publish coordinates after the complete selection has succeeded.
+    // A borrowed key locates each ordinal in the same source space as a take.
+    pub(super) fn remember_text(
+        &self,
+        rows: impl Iterator<Item = usize>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         context.check_cancelled()?;
-        if coverage.get().is_none() {
-            let _ = coverage.set(RowCoverage::try_for_domain(source.len(), context)?);
+        if self.coverage.get().is_none() {
+            let _ = self
+                .coverage
+                .set(RowCoverage::try_for_domain(self.text_rows, context)?);
         }
-        if let Some(Some(receipt)) = coverage.get() {
-            for i in 0..pending {
+        if let Some(Some(receipt)) = self.coverage.get() {
+            for (i, row) in rows.enumerate() {
                 if i.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                receipt.mark(at(i));
+                debug_assert!(row < self.text_rows);
+                receipt.mark(row);
             }
         }
         context.check_cancelled()
@@ -220,7 +239,6 @@ impl Source {
                 Access::Selected {
                     array,
                     _metadata: lease,
-                    coverage: OnceLock::new(),
                 }
             };
             // This source and its segment boundaries stay immutable through
@@ -234,6 +252,12 @@ impl Source {
             columns.values.push(Column {
                 access,
                 validated_rows,
+                text_rows: if matches!(dtype, DType::Utf8(_)) {
+                    rows
+                } else {
+                    0
+                },
+                coverage: OnceLock::new(),
             });
         }
         Ok(Some(Self { columns }))

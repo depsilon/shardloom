@@ -230,8 +230,7 @@ fn decimal_with<const RETAIN: bool>(
     let length = if RETAIN { rows.len() } else { 0 };
     let mut values = super::ReservedVec::new(work.memory)?;
     values.reserve(length)?;
-    let mut valid = super::ReservedVec::new(work.memory)?;
-    valid.reserve(rows.len())?;
+    let mut valid = super::OutputValidity::new::<RETAIN>(dtype, rows.len(), work.memory)?;
     let mut wide = false;
     for (row, original) in rows.enumerate() {
         if row.is_multiple_of(1024) {
@@ -246,17 +245,35 @@ fn decimal_with<const RETAIN: bool>(
             Some(DecimalValue::I128(0))
         };
         if policy == CopyPolicy::ValidateValues {
-            Scalar::try_new(dtype.clone(), value.map(ScalarValue::Decimal))
-                .map_err(vortex_error)?;
+            // A typed coefficient already proves the scalar kind. Preserve
+            // Vortex's precise error for invalid precision or nullability.
+            let fits = match value {
+                Some(coefficient) => {
+                    #[cfg(all(test, debug_assertions))]
+                    super::super::native_relational_observation::record(|counts| {
+                        counts.decimal_precision_checks += 1;
+                    });
+                    coefficient.fits_in_precision(*decimal)
+                }
+                None => dtype.is_nullable(),
+            };
+            if !fits {
+                #[cfg(all(test, debug_assertions))]
+                super::super::native_relational_observation::record(|counts| {
+                    counts.decimal_diagnostic_scalars += 1;
+                });
+                Scalar::try_new(dtype.clone(), value.map(ScalarValue::Decimal))
+                    .map_err(vortex_error)?;
+            }
         }
-        valid.values.push(value.is_some());
+        valid.push(value.is_some());
         if RETAIN {
             let value = value.unwrap_or(DecimalValue::I128(0));
             wide |= value.cast::<i128>().is_none();
             values.values.push(value);
         }
     }
-    let validity = super::validity::<RETAIN>(dtype, &valid.values, allocator)?;
+    let validity = valid.finish(allocator)?;
     let stride = if wide { 32 } else { 16 };
     let bytes = length
         .checked_mul(stride)

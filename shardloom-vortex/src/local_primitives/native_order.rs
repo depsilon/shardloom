@@ -38,6 +38,47 @@ fn sift<T: Copy>(
     Ok(())
 }
 
+/// Offer an already evaluated value to a bounded order. The evicted
+/// entry can lend its storage to the caller's next result.
+fn replace_worst<T: Copy>(
+    rows: &mut [T],
+    row: T,
+    compare: &mut impl FnMut(T, T) -> Result<Ordering>,
+) -> Result<T> {
+    if !compare(row, rows[0])?.is_lt() {
+        return Ok(row);
+    }
+    let old = std::mem::replace(&mut rows[0], row);
+    sift(rows, 0, compare)?;
+    Ok(old)
+}
+
+/// Incremental producers lend one candidate at a time. The caller has
+/// already reserved the entire heap. A single offer visits at most its
+/// height and the producer checks cancellation between bounded writes.
+pub(super) fn offer<T: Copy>(
+    rows: &mut Vec<T>,
+    limit: usize,
+    row: T,
+    mut compare: impl FnMut(T, T) -> Result<Ordering>,
+) -> Result<Option<T>> {
+    debug_assert!(limit != 0 && rows.capacity() >= limit && rows.len() <= limit);
+    if rows.len() == limit {
+        return replace_worst(rows, row, &mut compare).map(Some);
+    }
+    let mut child = rows.len();
+    rows.push(row);
+    while child != 0 {
+        let parent = (child - 1) / 2;
+        if !compare(rows[parent], rows[child])?.is_lt() {
+            break;
+        }
+        rows.swap(parent, child);
+        child = parent;
+    }
+    Ok(None)
+}
+
 /// The caller supplies the initial K entries and every remaining candidate in
 /// source order. Entries may carry borrowed row locations; the heap retains
 /// exactly K entries and uses the same comparison/cancellation order as ordinals.
@@ -64,10 +105,7 @@ pub(super) fn select<T: Copy>(
         sift(rows, root, &mut compare)?;
     }
     for row in candidates {
-        if compare(row, rows[0])?.is_lt() {
-            rows[0] = row;
-            sift(rows, 0, &mut compare)?;
-        }
+        replace_worst(rows, row, &mut compare)?;
     }
     if finish == Finish::Sort {
         // The retained positions already form a heap.

@@ -63,7 +63,33 @@ impl SegmentPositions {
         row: usize,
         mut start: impl FnMut(&T) -> usize,
     ) -> usize {
-        let search = self.bounds.interval(segments.len(), row);
+        let mut search = self.bounds.interval(segments.len(), row);
+        // The two cuts bracket a whole page. Try its proportional position
+        // once. Only actual starts may narrow the search, including at
+        // repeated starts and in a page spanned by one long segment.
+        if search.len() >= 16 && search.end < segments.len() {
+            let within = row & ((1usize << self.bounds.shift) - 1);
+            if let Some(product) = within.checked_mul(search.len()) {
+                let pivot = search.start + (product >> self.bounds.shift);
+                if start(&segments[pivot]) <= row {
+                    search.start = pivot + 1;
+                    for _ in 0..2 {
+                        if search.is_empty() || start(&segments[search.start]) > row {
+                            return search.start;
+                        }
+                        search.start += 1;
+                    }
+                } else {
+                    search.end = pivot;
+                    for _ in 0..2 {
+                        if search.is_empty() || start(&segments[search.end - 1]) <= row {
+                            return search.end;
+                        }
+                        search.end -= 1;
+                    }
+                }
+            }
+        }
         search.start + segments[search].partition_point(|part| start(part) <= row)
     }
 }

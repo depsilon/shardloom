@@ -67,6 +67,29 @@ impl CompletedPrefix {
             && native_order::bounded_prefix(self.limit, rows)
     }
 
+    /// Compare either retained positions or reusable output slots. Only
+    /// the original input ordinals decide a tie, regardless of visit order.
+    pub(in crate::local_primitives) fn compare<T>(
+        &self,
+        keys: &[CompletedKey<T>],
+        left: usize,
+        right: usize,
+        input: impl Fn(usize, &OrderColumn) -> Result<Ordering>,
+        result: impl Fn(&T, &OrderColumn) -> Result<Ordering>,
+    ) -> Result<Ordering> {
+        debug_assert_eq!(keys.len(), self.order.values.len());
+        for (key, column) in keys.iter().zip(&self.order.values) {
+            let compared = match key {
+                CompletedKey::Input(slot) => input(*slot, column)?,
+                CompletedKey::Value(value) => result(value, column)?,
+            };
+            if compared != Ordering::Equal {
+                return Ok(compared);
+            }
+        }
+        Ok(left.cmp(&right))
+    }
+
     /// Bind each value once and borrow its producer's original coordinates.
     /// A refused reservation leaves every row with the ordinary result owner.
     pub(in crate::local_primitives) fn select<T>(
@@ -109,22 +132,19 @@ impl CompletedPrefix {
             context.cancellation(),
             native_order::Finish::Retain,
             |left, right| {
-                for (key, column) in keys.values.iter().zip(order) {
-                    let compared =
-                        match key {
-                            CompletedKey::Input(slot) => {
-                                RowPair::new(left.batch, left.local, right.batch, right.local)
-                                    .ordered(*slot, column.descending, column.nulls)?
-                            }
-                            CompletedKey::Value(value) => {
-                                compare(value, column, left.ordinal, right.ordinal)?
-                            }
-                        };
-                    if compared != Ordering::Equal {
-                        return Ok(compared);
-                    }
-                }
-                Ok(left.ordinal.cmp(&right.ordinal))
+                self.compare(
+                    &keys.values,
+                    left.ordinal,
+                    right.ordinal,
+                    |slot, column| {
+                        RowPair::new(left.batch, left.local, right.batch, right.local).ordered(
+                            slot,
+                            column.descending,
+                            column.nulls,
+                        )
+                    },
+                    |value, column| compare(value, column, left.ordinal, right.ordinal),
+                )
             },
         )?;
         // Keep encounter order. This also preserves the original tie breaker

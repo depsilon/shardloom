@@ -124,7 +124,10 @@ fn compact_index_grouped_nullable_count_preserves_every_first_seen_key_across_gr
     {
         let counters = observation.finish();
         assert!(counters.row_index_large_lookups > 0);
-        assert!(counters.row_index_rehash_entries >= 32_768);
+        assert!(counters.row_index_rehash_entries < 32_768);
+        assert!(counters.integer_directory_input_rows >= u64::from(GROUPS));
+        assert!((1..=6).contains(&counters.integer_directory_builds));
+        assert!(counters.integer_directory_seed_rows < u64::from(GROUPS) * 2);
     }
     drop(report);
     assert_eq!(

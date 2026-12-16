@@ -9,9 +9,52 @@ use vortex::{
     array::{
         arrays::{DecimalArray, decimal::DecimalArrayExt as _},
         dtype::DecimalDType,
+        scalar::{DecimalValue, Scalar, ScalarValue},
     },
     encodings::decimal_byte_parts::DecimalByteParts,
 };
+
+#[test]
+fn discarded_decimal_checks_every_coefficient_without_a_result_validity_buffer() {
+    use vortex::buffer::Buffer;
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let rows = 131_077;
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let indices = index_array(rows, false, context, |row| Ok(Some(rows - row - 1)))?;
+            for valid in [Validity::NonNullable, Validity::AllValid] {
+                let source = DecimalArray::try_new(
+                    Buffer::from(vec![98_i128; rows]),
+                    DecimalDType::new(2, 0),
+                    valid,
+                )
+                .unwrap()
+                .into_array();
+                let memory = context.memory();
+                let before = memory.snapshot();
+                let pressure =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - (64 << 10))?;
+                #[cfg(debug_assertions)]
+                let work = crate::local_primitives::native_relational_observation::Session::start();
+                validate_selection(&source, &indices, source.dtype(), context)?;
+                #[cfg(debug_assertions)]
+                {
+                    let counts = work.finish();
+                    assert_eq!(counts.decimal_precision_checks, rows as u64);
+                    assert_eq!(counts.decimal_diagnostic_scalars, 0);
+                }
+                drop(pressure);
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
 
 #[test]
 fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
@@ -57,7 +100,18 @@ fn decimal_parts_selection_bounds_assembly_and_preserves_hidden_values() {
             drop(values);
             assert_eq!(context.memory().snapshot().reserved_bytes, before);
             let bad = index_array(1, false, context, |_| Ok(Some(7)))?;
-            assert!(validate_selection(&source, &bad, source.dtype(), context).is_err());
+            let expected = Scalar::try_new(
+                source.dtype().clone(),
+                Some(ScalarValue::Decimal(DecimalValue::I32(12_345))),
+            )
+            .map_err(vortex_error)
+            .unwrap_err();
+            #[cfg(debug_assertions)]
+            let work = crate::local_primitives::native_relational_observation::Session::start();
+            let error = validate_selection(&source, &bad, source.dtype(), context).unwrap_err();
+            assert_eq!(error.to_string(), expected.to_string());
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().decimal_diagnostic_scalars, 1);
             let raw = take_with_policy(
                 &source,
                 &bad,

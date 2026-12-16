@@ -28,7 +28,7 @@ use vortex::array::{
 
 #[path = "native_relational_window_output.rs"]
 mod output;
-use output::Values;
+use output::Writer;
 
 #[path = "native_relational_window_group_order.rs"]
 mod partition_order;
@@ -198,45 +198,20 @@ impl<'a> Window<'a> {
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        let mut values = ReservedVec::new(context.memory())?;
-        values.reserve(self.spec.functions.len())?;
-        for (index, function) in self.spec.functions.iter().enumerate() {
-            values.values.push(Values::new(
-                function,
-                self.spec.frames[index].as_ref(),
-                self.table.rows(),
-                context.memory(),
-            )?);
-        }
+        let mut values = Writer::new(self, context)?;
         let comparison_domains_prevalidated = self
             .table
             .has_uniform_order_domain(self.spec.ordering_keys, context)?;
         for group in &self.spec.groups {
-            self.evaluate_group(
-                group,
-                &mut values.values,
-                comparison_domains_prevalidated,
-                context,
-            )?;
+            self.evaluate_group(group, &mut values, comparison_domains_prevalidated, context)?;
         }
-        let selected = self.select_output(&values.values, context)?;
-        let rows = selected.as_ref().map_or_else(
-            || native_relational_order::Rows::all(self.table.rows()),
-            native_relational_order::Ordinals::rows,
-        );
-        for start in (0..rows.len()).step_by(batch_rows) {
-            context.check_cancelled()?;
-            let end = rows.len().min(start.saturating_add(batch_rows));
-            consume(self.output(rows.slice(start..end), &values.values, context)?)?;
-            context.check_cancelled()?;
-        }
-        Ok(())
+        values.publish(self, batch_rows, context, consume)
     }
 
     fn evaluate_group(
         &self,
         group: &Group,
-        values: &mut [Values],
+        values: &mut Writer<'_>,
         comparison_domains_prevalidated: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
@@ -305,7 +280,7 @@ impl<'a> Window<'a> {
         group: &Group,
         evaluation: peers::Evaluation,
         rows: native_relational_order::Rows<'_>,
-        values: &mut [Values],
+        values: &mut Writer<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let mut peers = ReservedVec::new(context.memory())?;
@@ -328,7 +303,7 @@ impl<'a> Window<'a> {
             |at| {
                 for &function in &group.functions {
                     if self.spec.frames[function].is_none() && self.spec.fills[function].is_none() {
-                        values[function].set(&self.spec.functions[function], at, rows, context)?;
+                        values.set(function, &self.spec.functions[function], at, rows, context)?;
                     }
                 }
                 Ok(())
@@ -349,7 +324,8 @@ impl<'a> Window<'a> {
             if let Some(spec) = &self.spec.fills[function] {
                 let mut input = frame::Resident::new(rows, &self.table);
                 fill::run(spec, rows.len(), &mut input, context, |position, value| {
-                    values[function].set_frame(
+                    values.set_frame(
+                        function,
                         rows.at(position),
                         value.map_source(
                             |selected| {

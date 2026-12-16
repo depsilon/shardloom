@@ -529,6 +529,60 @@ pub(super) fn default_value(dtype: &DType) -> Result<Value<'static>> {
     })
 }
 
+/// Output validity is distinct from the masks that govern input traversal.
+/// Finish the nullability check after the same children and in the same
+/// order as the retained copy, even when no output rows will escape.
+enum OutputValidity {
+    Required { all_present: bool },
+    Retained(ReservedVec<bool>),
+    Discarded,
+}
+
+impl OutputValidity {
+    fn new<const RETAIN: bool>(
+        dtype: &DType,
+        len: usize,
+        memory: &shardloom_exec::live_memory::LiveMemoryPool,
+    ) -> Result<Self> {
+        if !dtype.is_nullable() {
+            return Ok(Self::Required { all_present: true });
+        }
+        if !RETAIN {
+            return Ok(Self::Discarded);
+        }
+        let mut mask = ReservedVec::new(memory)?;
+        mask.reserve(len)?;
+        Ok(Self::Retained(mask))
+    }
+
+    fn push(&mut self, present: bool) {
+        match self {
+            Self::Required { all_present } => *all_present &= present,
+            Self::Retained(mask) => mask.values.push(present),
+            Self::Discarded => {}
+        }
+    }
+
+    fn finish(&self, allocator: &HostAllocatorRef) -> Result<Validity> {
+        let bits = match self {
+            Self::Required { all_present: false } => {
+                return Err(failed("null in a nonnullable nested payload"));
+            }
+            Self::Required { all_present: true } => return Ok(Validity::NonNullable),
+            Self::Retained(mask) => mask.values.as_slice(),
+            Self::Discarded => &[],
+        };
+        Ok(Validity::Array(result_batch::build_column(
+            &DType::Bool(Nullability::NonNullable),
+            bits.len(),
+            allocator,
+            |row| Ok(Value::Bool(bits[row])),
+        )?))
+    }
+}
+
+// The frozen recursive copier remains an independent test oracle.
+#[cfg(all(test, feature = "vortex-write"))]
 fn validity<const RETAIN: bool>(
     dtype: &DType,
     valid: &[bool],
