@@ -56,11 +56,9 @@ fn nullable_build_groups_coalesce_stored_nulls_and_missing_matches() {
                 assert_eq!(json_rows(&result), expected, "{kind:?} counted={counted}");
                 let proof = &result.execution.native_io_certificate;
                 assert!(proof.is_certified() && !proof.fallback_attempted);
-                assert_eq!(
-                    proof.join_work.direct_aggregate.match_rows,
-                    PROBES.len() as u64,
-                    "{kind:?} counted={counted} label={label}: {:?}",
-                    proof.join_work.direct_aggregate
+                assert!(
+                    proof.join_work.direct_aggregate.match_rows == PROBES.len() as u64,
+                    "wrong direct match count for {kind:?} counted={counted}"
                 );
                 drop(result);
                 assert_eq!(
