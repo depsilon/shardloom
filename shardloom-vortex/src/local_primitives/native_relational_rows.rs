@@ -25,6 +25,11 @@ use vortex::{
 };
 
 pub(super) trait Rows {
+    /// Exactly one physical key row per logical row, in the same order.
+    /// Derived measures and match frames cannot lend this identity.
+    fn key_batch(&self) -> Option<&Batch> {
+        None
+    }
     fn len(&self) -> usize;
     fn hash(&self, row: usize, nulls_equal: bool) -> Result<Option<u64>>;
     fn equal_batch(
@@ -49,6 +54,10 @@ pub(super) trait Rows {
 }
 
 impl Rows for Batch {
+    fn key_batch(&self) -> Option<&Batch> {
+        Some(self)
+    }
+
     fn len(&self) -> usize {
         self.array.len()
     }
@@ -93,9 +102,13 @@ impl Rows for Batch {
     }
 }
 
-// Merged batches already own exact key hashes. Membership, equality and
+// A partial can lend its hash when it owns one. Membership, equality and
 // publication still use the same loop as newly read batches.
 impl Rows for IndexedBatch<'_> {
+    fn key_batch(&self) -> Option<&Batch> {
+        Some(self.batch())
+    }
+
     fn len(&self) -> usize {
         self.batch().len()
     }

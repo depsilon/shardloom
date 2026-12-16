@@ -12,6 +12,23 @@ use std::cmp::Ordering;
 use vortex::array::dtype::PType;
 
 impl Spec {
+    pub(super) fn completed_key<T>(
+        &self,
+        slot: usize,
+        value: impl FnOnce(usize) -> T,
+    ) -> Result<CompletedKey<T>> {
+        if let Some(index) = slot.checked_sub(self.columns.len()) {
+            if index >= self.functions.len() {
+                return Err(failed("window order lost its result column"));
+            }
+            Ok(CompletedKey::Value(value(index)))
+        } else {
+            self.carried_key(slot)
+                .map(CompletedKey::Input)
+                .ok_or_else(|| failed("window order lost its carried key"))
+        }
+    }
+
     fn carried_key(&self, slot: usize) -> Option<usize> {
         let name = self.columns.get(slot)?;
         self.keys[..self.ordering_keys]
@@ -50,78 +67,54 @@ impl Window<'_> {
         };
         let width = self.spec.columns.len();
         for (value, (_, dtype)) in values.iter().zip(&self.spec.fields[width..]) {
-            if !value.can_publish_all(dtype, context)? {
+            context.check_cancelled()?;
+            if !value.can_publish_all(dtype) {
                 return Ok(None);
             }
         }
         prefix.select(
             &self.table,
             context,
-            |slot| {
-                if slot < width {
-                    self.spec
-                        .carried_key(slot)
-                        .map(CompletedKey::Input)
-                        .ok_or_else(|| failed("window order lost its carried key"))
-                } else {
-                    Ok(CompletedKey::Value(&values[slot - width]))
-                }
-            },
+            |slot| self.spec.completed_key(slot, |index| &values[index]),
             |value, column, left, right| value.ordered(column, left, right),
         )
     }
 }
 
-fn every<T>(
-    values: &[T],
-    context: &NativeExecutionContext<'_>,
-    valid: impl Fn(&T) -> bool,
-) -> Result<bool> {
-    for block in values.chunks(1024) {
-        context.check_cancelled()?;
-        if !block.iter().all(&valid) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 impl Values {
-    /// Losing rows still owe their output conversions. Unproved domains,
-    /// including nonfinite results under a permissive policy, retain the
-    /// normal batch traversal and its first diagnostic.
-    fn can_publish_all(&self, dtype: &DType, context: &NativeExecutionContext<'_>) -> Result<bool> {
+    /// A losing row still owes the same conversion as a winner. Use
+    /// the proof collected at the sole numeric write boundary. Unproved
+    /// results keep the normal traversal and its first diagnostic.
+    pub(super) fn can_publish_all(&self, dtype: &DType) -> bool {
         match (self, dtype) {
-            (Self::Count(_), DType::Primitive(PType::U64, _)) => Ok(true),
-            (Self::Integer(values), DType::Primitive(PType::I64, _)) => {
-                every(&values.values, context, |&v| i64::try_from(v).is_ok())
+            (Self::Count(_), DType::Primitive(PType::U64, _))
+            | (Self::Integer { outside_i64: 0, .. }, DType::Primitive(PType::I64, _))
+            | (Self::Fraction { nonfinite: 0, .. }, DType::Primitive(PType::F64, _)) => true,
+            (Self::NullableFraction { nonfinite: 0, .. }, DType::Primitive(PType::F64, _)) => {
+                dtype.is_nullable()
             }
-            (Self::Fraction(values), DType::Primitive(PType::F64, _)) => {
-                every(&values.values, context, |v| v.is_finite())
-            }
-            (Self::NullableFraction(values), DType::Primitive(PType::F64, _))
-                if dtype.is_nullable() =>
-            {
-                // Absent values are initialized and reset to zero.
-                every(&values.values.values, context, |v| v.is_finite())
-            }
-            _ => Ok(false),
+            _ => false,
         }
     }
 
-    fn ordered(&self, column: &OrderColumn, left: usize, right: usize) -> Result<Ordering> {
+    pub(super) fn ordered(
+        &self,
+        column: &OrderColumn,
+        left: usize,
+        right: usize,
+    ) -> Result<Ordering> {
         match self {
-            Self::Integer(values) | Self::Count(values) => column.compare(
+            Self::Integer { values, .. } | Self::Count(values) => column.compare(
                 Some(values.values[left]),
                 Some(values.values[right]),
                 |a, b| a.cmp(&b),
             ),
-            Self::Fraction(values) => column.compare(
+            Self::Fraction { values, .. } => column.compare(
                 Some(values.values[left]),
                 Some(values.values[right]),
                 compare_float_keys,
             ),
-            Self::NullableFraction(values) => {
+            Self::NullableFraction { values, .. } => {
                 column.compare(values.get(left), values.get(right), compare_float_keys)
             }
             _ => Err(failed("window order lost its validated result domain")),
@@ -131,6 +124,7 @@ impl Values {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::{Function, frame::Value};
     use super::*;
     use crate::resident_session::ResidentVortexSession;
     use shardloom_exec::compute_pool::CancellationToken;
@@ -144,19 +138,26 @@ mod tests {
             .with_native_execution_context(&token, |context| {
                 let integer = DType::Primitive(PType::I64, Nullability::NonNullable);
                 let float = DType::Primitive(PType::F64, Nullability::Nullable);
-                let mut ranks = super::super::filled(2053, 1_u64, context.memory())?;
-                ranks.values[2052] = u64::MAX;
-                let ranks = Values::Integer(ranks);
-                assert!(!ranks.can_publish_all(&integer, context)?);
-                let mut scores = super::super::Nullable::<f64>::new(2053, context.memory())?;
-                scores.set(0, Some(-0.0));
-                scores.set(1, Some(0.0));
-                scores.set(2052, Some(f64::INFINITY));
-                let mut scores = Values::NullableFraction(scores);
-                assert!(!scores.can_publish_all(&float, context)?);
-                assert!(!scores.can_publish_all(&integer, context)?);
-                scores.set_frame(2052, super::super::frame::Value::Float(None))?;
-                assert!(scores.can_publish_all(&float, context)?);
+                let mut ranks = Values::new(&Function::RowNumber, None, 2053, context.memory())?;
+                ranks.set_frame(2052, Value::Integer(u64::MAX))?;
+                assert!(!ranks.can_publish_all(&integer));
+                ranks.set_frame(2052, Value::Integer(i64::MAX as u64))?;
+                assert!(ranks.can_publish_all(&integer));
+                let mut scores = Values::NullableFraction {
+                    values: super::super::Nullable::<f64>::new(2053, context.memory())?,
+                    nonfinite: 0,
+                };
+                scores.set_frame(0, Value::Float(Some(-0.0)))?;
+                scores.set_frame(1, Value::Float(Some(0.0)))?;
+                scores.set_frame(2052, Value::Float(Some(f64::INFINITY)))?;
+                assert!(!scores.can_publish_all(&float));
+                assert!(!scores.can_publish_all(&integer));
+                scores.set_frame(2052, Value::Float(None))?;
+                assert!(scores.can_publish_all(&float));
+                assert!(
+                    !scores
+                        .can_publish_all(&DType::Primitive(PType::F64, Nullability::NonNullable))
+                );
                 let key = OrderColumn {
                     slot: 0,
                     descending: true,
@@ -164,6 +165,51 @@ mod tests {
                 };
                 assert_eq!(scores.ordered(&key, 0, 1)?, Ordering::Equal);
                 assert_eq!(scores.ordered(&key, 2052, 0)?, Ordering::Less);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn window_publication_checks_the_final_contents_of_every_numeric_slot() {
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        let token = CancellationToken::default();
+        session
+            .with_native_execution_context(&token, |context| {
+                let float = DType::Primitive(PType::F64, Nullability::Nullable);
+                let mut scores = [
+                    Values::new(&Function::CumeDist, None, 4099, context.memory())?,
+                    Values::NullableFraction {
+                        values: super::super::Nullable::<f64>::new(4099, context.memory())?,
+                        nonfinite: 0,
+                    },
+                ];
+                for values in &mut scores {
+                    for row in [4098, 0, 2061, 1] {
+                        values.set_frame(row, Value::Float(Some(0.25)))?;
+                    }
+                    assert!(values.can_publish_all(&float));
+                    values.set_frame(4098, Value::Float(Some(f64::NEG_INFINITY)))?;
+                    values.set_frame(0, Value::Float(Some(f64::NAN)))?;
+                    values.set_frame(4098, Value::Float(Some(f64::NAN)))?;
+                    values.set_frame(1, Value::Float(Some(f64::MAX)))?;
+                    assert!(!values.can_publish_all(&float));
+                    values.set_frame(0, Value::Float(Some(-0.0)))?;
+                    assert!(!values.can_publish_all(&float));
+                    values.set_frame(4098, Value::Float(Some(0.0)))?;
+                    assert!(values.can_publish_all(&float));
+                }
+                let integer = DType::Primitive(PType::I64, Nullability::NonNullable);
+                let mut ranks = Values::new(&Function::Rank, None, 4099, context.memory())?;
+                for row in [1, 4098, 4098] {
+                    ranks.set_frame(row, Value::Integer(u64::MAX))?;
+                }
+                ranks.set_frame(4098, Value::Integer(42))?;
+                assert!(!ranks.can_publish_all(&integer));
+                ranks.set_frame(1, Value::Integer(0))?;
+                assert!(ranks.can_publish_all(&integer));
+                assert!(!ranks.can_publish_all(&float));
                 Ok(())
             })
             .unwrap();

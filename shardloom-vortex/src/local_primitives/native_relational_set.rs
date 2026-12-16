@@ -16,6 +16,10 @@ use vortex::array::{ArrayRef, dtype::DType};
 mod dictionary;
 use dictionary::EpochDomainMap;
 
+#[path = "native_relational_set_integer.rs"]
+mod integer;
+use integer::{Columns, Index};
+
 #[cfg(test)]
 #[path = "native_relational_set_selection_tests.rs"]
 mod selection_tests;
@@ -31,6 +35,10 @@ mod inline_cache_tests;
 #[cfg(test)]
 #[path = "native_relational_set_retained_tests.rs"]
 mod retained_tests;
+
+#[cfg(test)]
+#[path = "native_relational_set_integer_tests.rs"]
+mod integer_tests;
 
 type PublishedBatch<'a> = &'a mut dyn FnMut(&Batch) -> Result<()>;
 
@@ -65,7 +73,7 @@ impl<T: ?Sized + 'static> std::ops::Deref for SharedRef<'_, T> {
 pub(super) struct IndexedBatch<'a> {
     batch: &'a Batch,
     start: usize,
-    index: &'a RowIndex,
+    index: &'a Index,
 }
 
 impl<'a> IndexedBatch<'a> {
@@ -78,13 +86,21 @@ impl<'a> IndexedBatch<'a> {
     }
 
     pub(super) fn retained_hash(&self, row: usize) -> Result<u64> {
+        let Index::Hash { index, .. } = self.index else {
+            // Only a consumer with a different physical representation
+            // needs a hash for these already unique group keys.
+            return self
+                .batch
+                .hash(row, true)?
+                .ok_or_else(|| failed("missing integer group hash"));
+        };
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
             counts.key_merged_hash_reuses += 1;
         });
         self.start
             .checked_add(row)
-            .and_then(|entry| self.index.entry_hash(entry))
+            .and_then(|entry| index.entry_hash(entry))
             .ok_or_else(|| failed("retained group key has no matching index entry"))
     }
 }
@@ -94,7 +110,7 @@ pub(super) struct RowSet<'a> {
     names: SharedRef<'a, [String]>,
     nulls_equal: bool,
     table: Table,
-    index: RowIndex,
+    index: Index,
     epoch_domain: Option<EpochDomainMap>,
 }
 
@@ -117,7 +133,7 @@ impl<'a> RowSet<'a> {
             names: SharedRef::Shared(names),
             nulls_equal: true,
             table: Table::new(memory)?,
-            index: RowIndex::for_set(memory)?,
+            index: Index::new(memory)?,
             epoch_domain: None,
         })
     }
@@ -133,7 +149,7 @@ impl<'a> RowSet<'a> {
             names: SharedRef::Borrowed(names),
             nulls_equal,
             table: Table::new(memory)?,
-            index: RowIndex::for_set(memory)?,
+            index: Index::new(memory)?,
             epoch_domain: None,
         })
     }
@@ -161,11 +177,21 @@ impl<'a> RowSet<'a> {
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
+        let index = match &self.index {
+            Index::Hash { index, .. } => index,
+            Index::Direct(directory) => {
+                let keys = batch
+                    .key_batch()
+                    .and_then(Columns::bind)
+                    .ok_or_else(|| failed("integer membership requires the bound key columns"))?;
+                context.check_cancelled()?;
+                return directory.contains(keys, row);
+            }
+        };
         let Some(hash) = batch.hash(row, self.nulls_equal)? else {
             return Ok(false);
         };
-        Ok(self
-            .index
+        Ok(index
             .find(hash, context.cancellation(), |old| {
                 let (old_batch, old_row) = self.table.locate_batch(old)?;
                 batch.equal_batch(row, old_batch, old_row, self.nulls_equal)
@@ -253,7 +279,10 @@ impl<'a> RowSet<'a> {
 
     pub(super) fn seal_join(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
         self.epoch_domain = None;
-        self.index.seal_join(
+        let Index::Hash { index, .. } = &mut self.index else {
+            return Err(failed("join keys cannot use null-equal integer groups"));
+        };
+        index.seal_join(
             super::native_relational_index::JoinKeys::Membership,
             context.cancellation(),
         )
@@ -320,9 +349,10 @@ impl<'a> RowSet<'a> {
             .ok_or_else(|| failed("set cardinality overflow"))?;
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.key_exact_lookups += 1);
-        let insertion = self
-            .index
-            .prepare_insert(hash, context.cancellation(), equal)?;
+        let Index::Hash { index, .. } = &mut self.index else {
+            return Err(failed("missing integer group coordinates"));
+        };
+        let insertion = index.prepare_insert(hash, context.cancellation(), equal)?;
         let (group, _) = insertion.insert_unique(ordinal, |group| {
             if group != ordinal {
                 return Err(failed(
@@ -335,7 +365,7 @@ impl<'a> RowSet<'a> {
     }
 
     pub(super) fn join_work(&self) -> Result<shardloom_core::native_join_work::NativeJoinWork> {
-        self.index.join_work()
+        self.index()?.join_work()
     }
 
     pub(super) fn source_range(&self, rows: std::ops::Range<usize>) -> Result<Gather<'_>> {
@@ -388,6 +418,12 @@ impl<'a> RowSet<'a> {
             return Err(failed("set output batch rows must be positive"));
         }
         let mut selected = OrderedSelection::admitted(batch.len(), context)?;
+        let integer = if self.nulls_equal {
+            self.index
+                .prepare(&self.table, batch.key_batch(), context)?
+        } else {
+            None
+        };
         if other.is_none()
             && self.fields.len() == 1
             && matches!(self.fields[0].1, DType::Utf8(_) | DType::Binary(_))
@@ -406,7 +442,7 @@ impl<'a> RowSet<'a> {
                 valid,
                 self.nulls_equal,
                 context,
-                |row| self.intern_row(batch, row, &mut selected, context),
+                |row| self.intern_row(batch, row, &mut selected, None, context),
                 mapping,
             )?;
             let next = slots.into_reusable();
@@ -421,7 +457,15 @@ impl<'a> RowSet<'a> {
             return Ok(result);
         }
         self.epoch_domain = None;
-        let mut cache = batch.key_cache(context)?;
+        let mut cache = if integer.is_some() {
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.integer_directory_input_rows += batch.len() as u64;
+            });
+            None
+        } else {
+            batch.key_cache(context)?
+        };
         for row in 0..batch.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
@@ -444,7 +488,7 @@ impl<'a> RowSet<'a> {
                 }
                 continue;
             }
-            let Some(group) = self.intern_row(batch, row, &mut selected, context)? else {
+            let Some(group) = self.intern_row(batch, row, &mut selected, integer, context)? else {
                 continue;
             };
             if let Some(mapping) = &mut mapping {
@@ -463,8 +507,21 @@ impl<'a> RowSet<'a> {
         batch: &impl Rows,
         row: usize,
         selected: &mut OrderedSelection,
+        integer: Option<Columns<'_>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<usize>> {
+        if let (Some(keys), Index::Direct(directory)) = (integer, &mut self.index) {
+            let ordinal = self
+                .table
+                .rows()
+                .checked_add(selected.rows().len())
+                .ok_or_else(|| failed("set cardinality overflow"))?;
+            return directory
+                .intern(keys, row, ordinal, || {
+                    selected.append(row, batch.len() - row, context)
+                })
+                .map(Some);
+        }
         let Some(hash) = batch.hash(row, self.nulls_equal)? else {
             return Ok(None);
         };
@@ -485,8 +542,8 @@ impl<'a> RowSet<'a> {
             let rows = selected.rows().slice(start..end);
             context.check_cancelled()?;
             let array = batch.gather(&self.fields, rows, context)?;
-            // The index already owns the full hash of every retained key.
-            // Remapping a DISTINCT group can still request a fresh value hash.
+            // Keep only the first native key for each published ordinal.
+            // Hash and integer directories share this exact table.
             let retained = if self.nulls_equal {
                 Batch::for_membership(array, &self.names, context)?
             } else {
@@ -512,7 +569,10 @@ impl<'a> RowSet<'a> {
         &self.table
     }
 
-    pub(super) fn index(&self) -> &RowIndex {
-        &self.index
+    pub(super) fn index(&self) -> Result<&RowIndex> {
+        match &self.index {
+            Index::Hash { index, .. } => Ok(index),
+            Index::Direct(_) => Err(failed("join keys cannot use null-equal integer groups")),
+        }
     }
 }

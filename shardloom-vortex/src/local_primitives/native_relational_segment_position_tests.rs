@@ -105,3 +105,83 @@ fn segment_bounds_shorten_irregular_searches_without_row_or_segment_storage() {
         "{total} positions, {bounded} bounded and {full} full comparisons"
     );
 }
+
+#[test]
+fn verified_segment_pivots_reduce_work_on_irregular_runs_and_bound_misses() {
+    for distribution in 0..4 {
+        let mut positions = SegmentPositions::default();
+        let mut starts = Vec::new();
+        let mut rows = 0;
+        for index in 0..2053 {
+            let width = match distribution {
+                0 => 97 + index % 11,
+                1 => 120 - index / 32,
+                2 => {
+                    if index % 19 == 0 {
+                        1403
+                    } else {
+                        0
+                    }
+                }
+                _ => {
+                    if index < 2000 {
+                        1
+                    } else {
+                        3041
+                    }
+                }
+            };
+            starts.push(rows);
+            positions.observe(index, rows, width);
+            rows += width;
+        }
+        let (mut previous, mut actual) = (0usize, 0usize);
+        for row in 0..rows {
+            let search = positions.bounds.interval(starts.len(), row);
+            let mut before = 0;
+            let expected = search.start
+                + starts[search].partition_point(|&start| {
+                    before += 1;
+                    start <= row
+                });
+            let mut reads = 0;
+            let found = positions.partition(&starts, row, |&start| {
+                reads += 1;
+                start
+            });
+            assert_eq!(found, starts.partition_point(|&start| start <= row));
+            assert_eq!(found, expected);
+            assert!(reads <= before + 3);
+            previous += before;
+            actual += reads;
+        }
+        if distribution < 2 {
+            assert!(
+                2 * actual < previous,
+                "distribution {distribution}: {actual} vs {previous}"
+            );
+        }
+    }
+}
+
+#[test]
+fn segment_pivot_keeps_the_search_when_the_scaled_offset_overflows() {
+    let mut positions = SegmentPositions::default();
+    let mut starts = Vec::new();
+    let step = usize::MAX >> 11;
+    for index in 0..2048 {
+        let start = index * step;
+        positions.observe(index, start, step);
+        starts.push(start);
+    }
+    let row = (1usize << positions.bounds.shift) - 1;
+    assert!(
+        row.checked_mul(positions.bounds.interval(starts.len(), row).len())
+            .is_none()
+    );
+    for delta in [0, 1, step / 2, step - 1] {
+        for &base in &starts {
+            check(&positions, &starts, base + delta);
+        }
+    }
+}

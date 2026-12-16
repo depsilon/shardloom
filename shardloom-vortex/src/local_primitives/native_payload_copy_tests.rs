@@ -769,6 +769,72 @@ fn nonnullable_record_validation_needs_no_row_sized_parent_mask() {
 }
 
 #[test]
+fn discarded_nullable_records_and_lists_keep_child_masks_without_output_validity() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cases = |count, validity: Validity| {
+        let mut execution = vortex::session::VortexSession::default().create_execution_ctx();
+        let data = PrimitiveArray::from_iter(0_u64..count as u64).into_array();
+        [
+            StructArray::new(["n"].into(), vec![data.clone()], count, validity.clone())
+                .into_array(),
+            ListArray::try_new(
+                data.clone(),
+                PrimitiveArray::from_iter(0_u64..=count as u64).into_array(),
+                validity.clone(),
+                &mut execution,
+            )
+            .unwrap()
+            .into_array(),
+            FixedSizeListArray::try_new(data, 1, validity, count)
+                .unwrap()
+                .into_array(),
+        ]
+    };
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for validity in [Validity::AllValid, Validity::AllInvalid] {
+                for array in cases(131_077, validity) {
+                    let before = memory.snapshot();
+                    // Keep the mandatory child expansion grant separate from
+                    // the row-sized mask this test excludes.
+                    let expansion = if matches!(array.dtype(), DType::FixedSizeList(..)) {
+                        24 * array.len() as u64
+                    } else {
+                        0
+                    };
+                    let hold = memory.reserve(
+                        before.limit_bytes - before.reserved_bytes - expansion - (64 << 10),
+                    )?;
+                    super::super::validate_selection(&array, None, array.dtype(), context)?;
+                    drop(hold);
+                    assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                    assert_eq!(
+                        memory.snapshot().denied_reservations,
+                        before.denied_reservations
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+
+    // A real null must fail at the original boundary even if an absent
+    // coordinate next to it is allowed to synthesize a required default.
+    for array in cases(3, Validity::from_iter([true, false, true])) {
+        let required = array.dtype().as_nonnullable();
+        let rows = [Some(2), None, Some(1), Some(0)];
+        for policy in [CopyPolicy::ValidateValues, CopyPolicy::PreserveUnobserved] {
+            assert!(!compare::<true>(Some(&array), &rows, &required, policy));
+            assert!(!compare::<false>(Some(&array), &rows, &required, policy));
+            assert!(compare::<true>(Some(&array), &rows, array.dtype(), policy));
+            assert!(compare::<false>(Some(&array), &rows, array.dtype(), policy));
+        }
+    }
+}
+
+#[test]
 fn payload_copy_continuations_refund_denial_and_preserve_cancellation() {
     let source = deep_array(2, 16, false);
     let session = ResidentVortexSession::new(1 << 20, 1).unwrap();

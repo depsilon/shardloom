@@ -87,6 +87,15 @@ fn calculated(input: VortexRelationalPlan, lag: bool) -> VortexRelationalPlan {
 }
 
 fn verify(input: VortexRelationalPlan, keys: Vec<OrderKey>, admitted: bool) {
+    verify_storage(input, keys, admitted, None);
+}
+
+fn verify_storage(
+    input: VortexRelationalPlan,
+    keys: Vec<OrderKey>,
+    admitted: bool,
+    slots: Option<u64>,
+) {
     let sort = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort { input, keys }));
     let complete = prepare_relational(&sort, policy())
         .unwrap()
@@ -111,17 +120,52 @@ fn verify(input: VortexRelationalPlan, keys: Vec<OrderKey>, admitted: bool) {
         assert!(result.execution.native_io_certificate.is_certified());
         assert!(!result.execution.native_io_certificate.fallback_attempted);
         #[cfg(debug_assertions)]
-        assert_eq!(
-            observation.finish().sort_streaming_prefix_rows_validated,
-            if admitted { 19 } else { ROWS as u64 }
-        );
+        {
+            let work = observation.finish();
+            assert_eq!(
+                work.sort_streaming_prefix_rows_validated,
+                if admitted { 19 } else { ROWS as u64 }
+            );
+            assert_eq!(work.window_rank_value_slots, slots.unwrap_or(0));
+            assert_eq!(
+                work.window_rank_candidates,
+                slots.map_or(0, |_| ROWS as u64)
+            );
+        }
         #[cfg(not(debug_assertions))]
-        let _ = admitted;
+        let _ = (admitted, slots);
         drop(result);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
             before
         );
+    }
+}
+
+#[test]
+fn numeric_window_prefix_retains_one_candidate_beyond_the_requested_range() {
+    let fixture = input();
+    for (slot, name) in ["rolling", "present", "place", "fraction"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut plan = calculated(fixture.scan(), false);
+        let VortexRelationalPlan::Window(window) = &mut plan else {
+            unreachable!()
+        };
+        window.expressions = vec![window.expressions.remove(slot)];
+        for (descending, nulls) in [(true, NullOrder::Last), (false, NullOrder::First)] {
+            for keys in [
+                vec![key(name, descending, nulls)],
+                vec![key(name, descending, nulls), key("id", !descending, nulls)],
+                vec![
+                    key("bucket", descending, nulls),
+                    key(name, !descending, nulls),
+                ],
+            ] {
+                verify_storage(plan.clone(), keys, true, Some(20));
+            }
+        }
     }
 }
 
@@ -179,5 +223,74 @@ fn window_prefix_leaves_source_valued_results_with_full_publication() {
         calculated(fixture.scan(), true),
         vec![key("place", false, NullOrder::Last)],
         false,
+    );
+}
+
+#[test]
+fn numeric_window_prefix_survives_split_delivery_and_releases_a_cancelled_attempt() {
+    let fixture = input();
+    let mut input = calculated(fixture.scan(), false);
+    let VortexRelationalPlan::Window(window) = &mut input else {
+        unreachable!()
+    };
+    window.expressions.truncate(1);
+    let sort = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input,
+        keys: vec![
+            key("rolling", true, NullOrder::Last),
+            key("id", false, NullOrder::First),
+        ],
+    }));
+    let expected = json_rows(
+        &prepare_relational(&sort, policy())
+            .unwrap()
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap(),
+    );
+    let plan = VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+        input: sort,
+        offset: 7,
+        count: 80,
+    }));
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let cancel = CancellationToken::default();
+    let mut batches = 0;
+    assert!(
+        prepared
+            .for_each_json_batch(&cancel, 3, 1 << 20, |_| {
+                batches += 1;
+                cancel.cancel();
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(batches, 1);
+    assert_eq!(prepared.snapshot().completed_executions, 0);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+    let mut actual = Vec::new();
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
+    let execution = prepared
+        .for_each_json_batch(&CancellationToken::default(), 3, 1 << 20, |batch| {
+            let rows =
+                serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value()).unwrap();
+            assert!(rows.len() <= 3);
+            actual.extend(rows);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(actual, expected[7..87]);
+    assert!(execution.native_io_certificate.is_certified());
+    assert!(!execution.native_io_certificate.fallback_attempted);
+    #[cfg(debug_assertions)]
+    assert_eq!(observation.finish().window_rank_value_slots, 88);
+    drop(execution);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
     );
 }

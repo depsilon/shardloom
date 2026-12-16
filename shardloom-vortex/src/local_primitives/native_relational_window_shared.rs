@@ -1,6 +1,6 @@
 //! One resident traversal for a single frame, compatible outputs and ordered error recovery.
 
-use super::{Values, Window, failed, frame, native_relational_order::Rows};
+use super::{Window, Writer, failed, frame, native_relational_order::Rows};
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
 
@@ -10,7 +10,7 @@ impl Window<'_> {
         functions: &[usize],
         rows: Rows<'_>,
         peers: &[usize],
-        values: &mut [Values],
+        values: &mut Writer<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let mut start = 0;
@@ -55,7 +55,7 @@ impl Window<'_> {
         functions: &[usize],
         rows: Rows<'_>,
         peers: &[usize],
-        values: &mut [Values],
+        values: &mut Writer<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<usize> {
         let shared = functions.len() > 1;
@@ -102,7 +102,7 @@ impl Window<'_> {
                 },
                 context,
             )?;
-            write(&mut values[functions[0]], rows.at(position), value)?;
+            write(values, functions[0], rows.at(position), value)?;
             for (member, &function) in functions.iter().enumerate().take(cutoff).skip(1) {
                 if companions_since_check == 1024 {
                     check_companion_cancelled(context)?;
@@ -112,7 +112,7 @@ impl Window<'_> {
                 let companion = self.bound_frame(function)?;
                 if state
                     .finish_shared(primary, companion, summary, context)
-                    .and_then(|value| write(&mut values[function], rows.at(position), value))
+                    .and_then(|value| write(values, function, rows.at(position), value))
                     .is_err()
                 {
                     // Retain only the earliest member index, not a diagnostic
@@ -140,8 +140,8 @@ fn check_companion_cancelled(context: &NativeExecutionContext<'_>) -> Result<()>
     context.check_cancelled()
 }
 
-fn write(values: &mut Values, row: usize, value: frame::Value) -> Result<()> {
-    values.set_frame(row, value)?;
+fn write(values: &mut Writer<'_>, index: usize, row: usize, value: frame::Value) -> Result<()> {
+    values.set_frame(index, row, value)?;
     #[cfg(all(test, debug_assertions))]
     crate::local_primitives::native_relational_observation::record(|counts| {
         counts.window_resident_frame_writes += 1;

@@ -85,6 +85,61 @@ fn encoded(context: &NativeExecutionContext<'_>) -> ArrayRef {
 }
 
 #[test]
+fn borrowed_build_text_reuses_checked_coordinates_in_place_only_after_success() {
+    use vortex::array::arrays::{DictArray, PrimitiveArray};
+    let binary = VarBinArray::from(vec![&b"valid"[..], &b"\xff"[..]]);
+    let slots = binary.slots().iter().cloned().collect();
+    let domain = VarBinArray::try_from_parts(ArrayParts::new(
+        VarBin,
+        DType::Utf8(Nullability::NonNullable),
+        2,
+        binary.into_data(),
+        slots,
+    ))
+    .unwrap()
+    .into_array();
+    let dictionary =
+        DictArray::try_new(PrimitiveArray::from_iter([1_u8, 0, 0]).into_array(), domain)
+            .unwrap()
+            .into_array();
+    let inputs = [record(dictionary.slice(1..3).unwrap()), record(dictionary)];
+    let fields = [("label".to_owned(), DType::Utf8(Nullability::NonNullable))];
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let bind =
+                || Source::try_new(&fields, &inputs.iter(), ctx, |_| false).map(Option::unwrap);
+            let build = bind()?;
+            assert!(build.column(0)?.selected().is_none());
+            let first = validate_observed(&build, &[3, 0, 3], true, false, ctx)?;
+            assert_eq!(first.join_build_value_visits, 3);
+            // Both valid positions before and after a covered coordinate retain
+            // their source offsets, even when the frame contains a later error.
+            let bad = [3, 1, 0, 2, 4];
+            let expected = validate(&build, &bad, false, false, ctx).unwrap_err();
+            let observed = validate(&build, &bad, true, false, ctx).unwrap_err();
+            assert_eq!(observed.to_string(), expected.to_string());
+            let next = [3, 1, 0, 4, 0];
+            let work = validate_observed(&build, &next, true, false, ctx)?;
+            assert_eq!(work.join_reused_text_rows, 3);
+            assert_eq!(work.join_build_value_visits, 2);
+            let hit = validate_observed(&build, &next, true, false, ctx)?;
+            assert_eq!(hit.join_reused_text_rows, 5);
+            assert_eq!(hit.join_build_value_visits, 0);
+            let probe = validate_observed(&build, &next, false, false, ctx)?;
+            assert_eq!(probe.join_probe_value_visits, 5);
+            assert_eq!(probe.join_reused_text_rows, 0);
+            let fresh = validate_observed(&bind()?, &next, true, false, ctx)?;
+            assert_eq!(fresh.join_build_value_visits, 5);
+            assert!(validate(&build, &[0, 5], true, false, ctx).is_err());
+            assert!(validate(&build, &[0, 2], true, false, ctx).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn checked_build_text_reuses_only_covered_suffixes_and_keeps_lookup_coordinates() {
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();

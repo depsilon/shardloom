@@ -23,6 +23,9 @@ use vortex::array::{
 
 #[path = "native_relational_window_prefix.rs"]
 mod prefix;
+#[path = "native_relational_window_retained.rs"]
+mod retained;
+pub(super) use retained::Writer;
 
 impl Window<'_> {
     fn collection_output(
@@ -56,6 +59,7 @@ impl Window<'_> {
     pub(super) fn output(
         &self,
         rows: native_relational_order::Rows<'_>,
+        slots: native_relational_order::Rows<'_>,
         values: &[Values],
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
@@ -95,12 +99,12 @@ impl Window<'_> {
                         .gather(&source.values[full_range()?], true, context)?
                         .column(column, dtype, context)?
                 }
-                (_, Values::Integer(values)) => result_batch::build_numeric_column::<i64>(
+                (_, Values::Integer { values, .. }) => result_batch::build_numeric_column::<i64>(
                     dtype,
                     rows.len(),
                     &context.native_session().host_allocator(),
                     |row| {
-                        i64::try_from(values.values[rows.at(row)])
+                        i64::try_from(values.values[slots.at(row)])
                             .map(Some)
                             .map_err(vortex_error)
                     },
@@ -109,13 +113,15 @@ impl Window<'_> {
                     dtype,
                     rows.len(),
                     &context.native_session().host_allocator(),
-                    |row| Ok(Some(values.values[rows.at(row)])),
+                    |row| Ok(Some(values.values[slots.at(row)])),
                 )?,
-                (_, Values::Fraction(values)) => float_column(dtype, rows.len(), context, |row| {
-                    Some(values.values[rows.at(row)])
-                })?,
-                (_, Values::NullableFraction(values)) => {
-                    float_column(dtype, rows.len(), context, |row| values.get(rows.at(row)))?
+                (_, Values::Fraction { values, .. }) => {
+                    float_column(dtype, rows.len(), context, |row| {
+                        Some(values.values[slots.at(row)])
+                    })?
+                }
+                (_, Values::NullableFraction { values, .. }) => {
+                    float_column(dtype, rows.len(), context, |row| values.get(slots.at(row)))?
                 }
                 (_, Values::Decimal(values)) => {
                     let DType::Decimal(decimal, _) = dtype else {
@@ -128,7 +134,7 @@ impl Window<'_> {
                         context.float_policy(),
                         |row| {
                             Ok(values
-                                .get(rows.at(row))
+                                .get(slots.at(row))
                                 .map_or(result_batch::Value::Null, |value| {
                                     result_batch::Value::Decimal(value, *decimal)
                                 }))
@@ -154,13 +160,34 @@ impl Window<'_> {
 }
 
 pub(super) enum Values {
-    Integer(ReservedVec<u64>),
-    Fraction(ReservedVec<f64>),
+    Integer {
+        values: ReservedVec<u64>,
+        outside_i64: usize,
+    },
+    Fraction {
+        values: ReservedVec<f64>,
+        nonfinite: usize,
+    },
     Source(ReservedVec<SourceRow>),
     Sources(native_collection_ordinals::Resident),
     Count(ReservedVec<u64>),
-    NullableFraction(Nullable<f64>),
+    NullableFraction {
+        values: Nullable<f64>,
+        nonfinite: usize,
+    },
     Decimal(Nullable<i128>),
+}
+
+// Every numeric buffer starts at zero. Keep the exact number of values
+// that prevent bounded publication. The normal case reads no old cell.
+// Remember exceptions without moving conversion errors to evaluation order.
+fn replace_exception(count: &mut usize, invalid: bool, was_invalid: impl FnOnce() -> bool) {
+    if *count != 0 && was_invalid() {
+        *count -= 1;
+    }
+    if invalid {
+        *count += 1;
+    }
 }
 
 impl Values {
@@ -178,7 +205,10 @@ impl Values {
                         Self::Sources(native_collection_ordinals::Resident::new(rows, memory)?)
                     }
                     frame::Function::Aggregate(function) if function.is_moment() => {
-                        Self::NullableFraction(Nullable::new(rows, memory)?)
+                        Self::NullableFraction {
+                            values: Nullable::new(rows, memory)?,
+                            nonfinite: 0,
+                        }
                     }
                     frame::Function::Aggregate(Aggregate::Count | Aggregate::CountDistinct) => {
                         Self::Count(filled(rows, 0, memory)?)
@@ -198,32 +228,61 @@ impl Values {
                         | Aggregate::AvgDistinct
                         | Aggregate::Median
                         | Aggregate::QuantileCont,
-                    ) => Self::NullableFraction(Nullable::new(rows, memory)?),
+                    ) => Self::NullableFraction {
+                        values: Nullable::new(rows, memory)?,
+                        nonfinite: 0,
+                    },
                     _ => Self::Source(filled(rows, SourceRow::default(), memory)?),
                 }
             }
             Function::Fill {
                 method: crate::relational_query::VortexRelationalFillMethod::Linear,
                 ..
-            } => Self::NullableFraction(Nullable::new(rows, memory)?),
+            } => Self::NullableFraction {
+                values: Nullable::new(rows, memory)?,
+                nonfinite: 0,
+            },
             Function::Lag { .. } | Function::Lead { .. } | Function::Fill { .. } => {
                 Self::Source(filled(rows, SourceRow::default(), memory)?)
             }
-            Function::PercentRank | Function::CumeDist => {
-                Self::Fraction(filled(rows, 0.0, memory)?)
-            }
-            _ => Self::Integer(filled(rows, 0, memory)?),
+            Function::PercentRank | Function::CumeDist => Self::Fraction {
+                values: filled(rows, 0.0, memory)?,
+                nonfinite: 0,
+            },
+            _ => Self::Integer {
+                values: filled(rows, 0, memory)?,
+                outside_i64: 0,
+            },
         })
     }
 
     pub(super) fn set_frame(&mut self, row: usize, value: frame::Value) -> Result<()> {
         match (self, value) {
-            (Self::Integer(values), frame::Value::Integer(value))
-            | (Self::Count(values), frame::Value::Count(value)) => values.values[row] = value,
-            (Self::Fraction(values), frame::Value::Float(Some(value))) => {
+            (
+                Self::Integer {
+                    values,
+                    outside_i64,
+                },
+                frame::Value::Integer(value),
+            ) => {
+                replace_exception(outside_i64, i64::try_from(value).is_err(), || {
+                    i64::try_from(values.values[row]).is_err()
+                });
                 values.values[row] = value;
             }
-            (Self::NullableFraction(values), frame::Value::Float(value)) => values.set(row, value),
+            (Self::Count(values), frame::Value::Count(value)) => values.values[row] = value,
+            (Self::Fraction { values, nonfinite }, frame::Value::Float(Some(value))) => {
+                replace_exception(nonfinite, !value.is_finite(), || {
+                    !values.values[row].is_finite()
+                });
+                values.values[row] = value;
+            }
+            (Self::NullableFraction { values, nonfinite }, frame::Value::Float(value)) => {
+                replace_exception(nonfinite, value.is_some_and(|v| !v.is_finite()), || {
+                    values.get(row).is_some_and(|v| !v.is_finite())
+                });
+                values.set(row, value);
+            }
             (Self::Decimal(values), frame::Value::Decimal(value)) => values.set(row, value),
             (Self::Source(values), frame::Value::Source(value)) => {
                 values.values[row] = SourceRow::new(value)?;
@@ -239,9 +298,11 @@ impl Values {
         }
         Ok(())
     }
-
+}
+impl Writer<'_> {
     pub(super) fn set(
         &mut self,
+        index: usize,
         function: &Function,
         at: PeerRow,
         rows: native_relational_order::Rows<'_>,
@@ -254,7 +315,7 @@ impl Values {
             },
             context,
         )?;
-        self.set_frame(rows.at(at.position), value)
+        self.set_frame(index, rows.at(at.position), value)
     }
 }
 

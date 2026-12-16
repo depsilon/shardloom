@@ -113,13 +113,13 @@ fn first_occurrence_small_domain_preserves_headroom_and_refunds_after_denial() {
                 .unwrap_err();
             assert!(denied.to_string().contains("memory reservation denied"));
             assert_eq!(set.rows(), 0);
-            assert_eq!(set.index().unique_rows(), 0);
+            assert_eq!(set.index()?.unique_rows(), 0);
             drop(pressure);
             let _pressure = grant(160 << 10)?;
             let new = set.insert_batch(source.clone(), None, context, 3, None)?;
             assert_eq!(new, 3);
             assert_eq!(set.rows(), 3);
-            assert_eq!(set.index().unique_rows(), 3);
+            assert_eq!(set.index()?.unique_rows(), 3);
             Ok(())
         })
         .unwrap();

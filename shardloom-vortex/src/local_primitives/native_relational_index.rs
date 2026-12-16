@@ -1,7 +1,10 @@
 //! Exact native row membership with an inline first row and ordered duplicates.
 //! Hashes select candidates; the caller's native key owners prove equality.
 
-use super::{compound_count_partial, native_capacity::ReservedVec};
+use super::{
+    compound_count_partial,
+    native_capacity::{ReservedVec, has_headroom},
+};
 use shardloom_core::{Result, ShardLoomError};
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 
@@ -95,7 +98,12 @@ impl Insertion<'_> {
         // Rebuilding the buckets changes its mask and can move every key.
         let bucket = match probe {
             Probe::Vacant(bucket) if !rebuilt => bucket,
-            _ => vacant_bucket(&index.buckets, hash, cancellation)?,
+            _ => vacant_bucket(
+                &index.buckets,
+                index.controls.as_ref().map(|v| v.values.as_slice()),
+                hash,
+                cancellation,
+            )?,
         };
         cancellation.check()?;
         let position = index.entries.len();
@@ -167,7 +175,7 @@ impl RowIndex {
         let mut bucket = compound_count_partial::bucket(hash, self.buckets.len());
         let mut visited = 0usize;
         loop {
-            if visited.is_multiple_of(1024) {
+            if visited != 0 && visited.is_multiple_of(1024) {
                 cancellation.check()?;
             }
             #[cfg(all(test, debug_assertions))]
@@ -214,7 +222,7 @@ impl RowIndex {
         let mut bucket = compound_count_partial::bucket(hash, self.buckets.len());
         let mut visited = 0usize;
         loop {
-            if visited.is_multiple_of(1024) {
+            if visited != 0 && visited.is_multiple_of(1024) {
                 cancellation.check()?;
             }
             let (mut matches, empty) = probe_group(controls, bucket, fingerprint);
@@ -320,7 +328,17 @@ impl RowIndex {
         });
         let mut next_controls = optional_controls(&self.memory, capacity)?;
         for (position, entry) in self.entries.iter().enumerate() {
-            let bucket = vacant_bucket(&next, entry.hash, cancellation)?;
+            // Poll across the rebuild as well as inside a long cluster.
+            // The completed replacement is checked again before publication.
+            if position.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+            let bucket = vacant_bucket(
+                &next,
+                next_controls.as_ref().map(|v| v.values.as_slice()),
+                entry.hash,
+                cancellation,
+            )?;
             next.publish(bucket, position, || Ok(()))?;
             if let Some(controls) = &mut next_controls {
                 publish_control(&mut controls.values, bucket, entry.hash);
@@ -394,9 +412,7 @@ fn optional_controls(memory: &LiveMemoryPool, capacity: usize) -> Result<Option<
         return Ok(None);
     }
     let bytes = capacity.checked_add(GROUP_BYTES - 1).ok_or_else(failed)?;
-    let snapshot = memory.snapshot();
-    let available = snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes);
-    if u64::try_from(bytes).map_err(|_| failed())? > available / 16 {
+    if !has_headroom(memory, u64::try_from(bytes).map_err(|_| failed())?) {
         return Ok(None);
     }
     // A fresh container reserves exactly capacity + 7 bytes. Once admitted,
@@ -425,15 +441,23 @@ fn matching_controls(word: u64, fingerprint: u8) -> u64 {
     !(different | ((different & 0x7f7f_7f7f_7f7f_7f7f) + 0x7f7f_7f7f_7f7f_7f7f)) & HIGH_BITS
 }
 
-fn probe_group(controls: &[u8], bucket: usize, fingerprint: u8) -> (u64, usize) {
+fn control_word(controls: &[u8], bucket: usize) -> u64 {
     // Seven mirrored controls preserve linear visitation for every wraparound
     // start. Little-endian conversion makes lane order independent of the host.
-    let word = u64::from_le_bytes(
+    u64::from_le_bytes(
         controls[bucket..bucket + GROUP_BYTES]
             .try_into()
             .expect("probe group and mirrored tail are present"),
-    );
-    let empty = (word & HIGH_BITS).trailing_zeros() as usize / 8;
+    )
+}
+
+fn first_empty(word: u64) -> usize {
+    (word & HIGH_BITS).trailing_zeros() as usize / 8
+}
+
+fn probe_group(controls: &[u8], bucket: usize, fingerprint: u8) -> (u64, usize) {
+    let word = control_word(controls, bucket);
+    let empty = first_empty(word);
     let mut matches = matching_controls(word, fingerprint);
     if empty < GROUP_BYTES {
         matches &= (1u64 << (8 * empty)) - 1;
@@ -484,22 +508,46 @@ impl Iterator for Rows<'_> {
     }
 }
 
-fn vacant_bucket(buckets: &Buckets, hash: u64, cancellation: &CancellationToken) -> Result<usize> {
+fn vacant_bucket(
+    buckets: &Buckets,
+    controls: Option<&[u8]>,
+    hash: u64,
+    cancellation: &CancellationToken,
+) -> Result<usize> {
+    let mask = buckets.len() - 1;
     let mut bucket = compound_count_partial::bucket(hash, buckets.len());
     let mut visited = 0usize;
-    while buckets.position(bucket) != EMPTY {
+    // A rebuild already knows every key is unique. The first empty
+    // control is the exact insertion point, including across the mirror.
+    if let Some(controls) = controls {
+        loop {
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.row_index_vacancy_groups += 1;
+            });
+            let offset = first_empty(control_word(controls, bucket));
+            if offset < GROUP_BYTES {
+                return Ok((bucket + offset) & mask);
+            }
+            bucket = (bucket + GROUP_BYTES) & mask;
+            visited += GROUP_BYTES;
+            if visited.is_multiple_of(1024) {
+                cancellation.check()?;
+            }
+        }
+    }
+    loop {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.row_index_vacancy_reads += 1);
+        if buckets.position(bucket) == EMPTY {
+            return Ok(bucket);
+        }
+        bucket = (bucket + 1) & mask;
+        visited += 1;
         if visited.is_multiple_of(1024) {
             cancellation.check()?;
         }
-        bucket = (bucket + 1) & (buckets.len() - 1);
-        visited += 1;
     }
-    #[cfg(all(test, debug_assertions))]
-    super::native_relational_observation::record(|counts| counts.row_index_vacancy_reads += 1);
-    cancellation.check()?;
-    Ok(bucket)
 }
 
 fn failed() -> ShardLoomError {

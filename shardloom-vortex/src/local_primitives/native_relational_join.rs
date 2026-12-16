@@ -232,7 +232,7 @@ impl<'a> Join<'a> {
             return Err(failed("probe filter key count differs from the bound join"));
         }
         let (table, index) = match &self.membership {
-            Some(membership) => (membership.table(), membership.index()),
+            Some(membership) => (membership.table(), membership.index()?),
             None => (&self.right, &self.index),
         };
         super::native_relational_probe_filter::build_probe_filters(
