@@ -132,6 +132,86 @@ fn stable_partition_order_uses_checked_source_runs_and_rejects_late_disorder() {
 }
 
 #[test]
+fn strict_reverse_subsequences_scatter_by_source_position_and_keep_ties_stable() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    for (descending, change) in [
+        (true, None),
+        (false, None),
+        (true, Some(1)),
+        (false, Some(1025)),
+        (true, Some(8192)),
+        (true, Some(4096)),
+        (false, Some(4097)),
+    ] {
+        let spec = window_spec(true, true, descending, Some(NullOrder::Last));
+        let source = (0_i64..8193).collect::<Vec<_>>();
+        let mut groups = source
+            .iter()
+            .map(|i| (i % 19 != 0).then_some(i % 11))
+            .collect::<Vec<_>>();
+        let mut keys = source
+            .iter()
+            .map(|&i| Some(if descending { i } else { -i }))
+            .collect::<Vec<_>>();
+        if let Some(row) = change {
+            match row {
+                // Even ties between distinct partitions decline the global proof.
+                4096 => keys[row] = keys[row - 1],
+                // A late inversion without a tie needs real partition ordering.
+                4097 => keys[row] = Some(i64::MAX),
+                _ => {
+                    groups[row] = groups[row - 1];
+                    keys[row] = keys[row - 1];
+                }
+            }
+        }
+        let mut reference = (0..source.len()).collect::<Vec<_>>();
+        reference.sort_by(|&a, &b| {
+            groups[a].cmp(&groups[b]).then_with(|| {
+                if descending {
+                    keys[b].cmp(&keys[a])
+                } else {
+                    keys[a].cmp(&keys[b])
+                }
+            })
+        });
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let mut window = Window::new(&spec, ctx.memory())?;
+                for span in [0..1, 1..1025, 1025..8192, 8192..8193] {
+                    window.build(
+                        nullable_input(&source[span.clone()], &groups[span.clone()], &keys[span]),
+                        ctx,
+                    )?;
+                }
+                let before = memory.snapshot();
+                let observed = native_relational_observation::Session::start();
+                let order = super::super::order(&window, &spec.groups[0], true, ctx)?;
+                let work = observed.finish();
+                assert!(order.rows().iter().eq(reference.iter().copied()));
+                assert_eq!(work.window_preserved_subsequence_rows, 0);
+                if change.is_none() {
+                    assert_eq!(work.window_reversed_subsequence_rows, 8193);
+                    assert_eq!(work.order_checks, 2);
+                } else {
+                    assert_eq!(work.window_reversed_subsequence_rows, 0);
+                    assert_eq!(work.order_checks, 14);
+                }
+                drop(order);
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
 fn reverse_window_positions_keep_only_endpoints_after_domain_validation() {
     let session = ResidentVortexSession::new(2 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();

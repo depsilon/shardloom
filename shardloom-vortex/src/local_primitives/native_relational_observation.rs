@@ -204,6 +204,7 @@ pub(crate) struct Counts {
     pub(crate) join_dictionary_borrowed_rows: u64,
     pub(crate) window_frame_row_borrows: u64,
     pub(crate) window_preserved_subsequence_rows: u64,
+    pub(crate) window_reversed_subsequence_rows: u64,
     pub(crate) window_peer_comparisons: u64,
     pub(crate) window_peer_records: u64,
     pub(crate) window_frame_bound_evaluations: u64,

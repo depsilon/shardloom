@@ -2322,6 +2322,14 @@ retains original row order. A stable subsequence of an ordered source is
 already ordered. The window records the same existing-order decision for
 each such partition without looking up each scattered pair again.
 
+If the full integer sequence runs strictly in the opposite direction,
+visit the membership coordinates backwards during the same scatter.
+A strict check at every block and batch boundary proves that no tie
+can change relative order. Each affected partition still records a
+decline for reuse of the original order. This evidence belongs to
+the current input and order key. A repeated value rules out the
+reverse traversal even at the last batch boundary.
+
 A missing value, inversion or unsupported domain leaves the ordinary
 partition comparisons in place. Validation and the NULL policy still
 precede the scatter. The [window tests](../../shardloom-vortex/src/local_primitives/native_relational_window_order_tests.rs)

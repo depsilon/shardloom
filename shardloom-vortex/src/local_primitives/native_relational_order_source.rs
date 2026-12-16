@@ -116,10 +116,14 @@ impl<'a> Rows<'a> {
     }
 }
 
-/// Stable scatter preserves the order of every subsequence, including ties.
+/// Every subsequence of a monotone input is monotone. Traverse a source
+/// backwards only when strict order proves there are no ties to reverse.
 /// Only a single fully present integer key can use this typed proof. The
 /// caller has already established the comparison domain and NULL policy.
-pub(in crate::local_primitives) struct OrderedSubsequences<'a>(&'a Table);
+pub(in crate::local_primitives) struct OrderedSubsequences<'a> {
+    table: &'a Table,
+    reversed: bool,
+}
 
 impl<'a> OrderedSubsequences<'a> {
     pub(in crate::local_primitives) fn prove(
@@ -131,7 +135,8 @@ impl<'a> OrderedSubsequences<'a> {
         use crate::local_primitives::native_relational_keys::KeyColumn;
         use vortex::array::match_each_integer_ptype;
 
-        let mut last = None;
+        let mut last: Option<i128> = None;
+        let mut reversed = None;
         for (_, batch) in table.batches() {
             context.check_cancelled()?;
             let Some(KeyColumn::Numeric(owner)) = batch.key_column(key) else {
@@ -146,10 +151,31 @@ impl<'a> OrderedSubsequences<'a> {
                 for block in owner.primitive().as_slice::<T>().chunks(1024) {
                     context.check_cancelled()?;
                     let first = i128::from(block[0]);
-                    let ordered = if descending {
-                        last.is_none_or(|prior| prior >= first) && block.is_sorted_by(|a, b| a >= b)
-                    } else {
-                        last.is_none_or(|prior| prior <= first) && block.is_sorted()
+                    // Choose a direction once, even if the first batch had
+                    // only one row. A tie can only choose forward traversal.
+                    if reversed.is_none() {
+                        reversed = last
+                            .map(|end| end.cmp(&first))
+                            .or_else(|| block.get(1).map(|next| block[0].cmp(next)))
+                            .map(|step| {
+                                if descending {
+                                    step.is_lt()
+                                } else {
+                                    step.is_gt()
+                                }
+                            });
+                    }
+                    let ordered = match (descending, reversed.unwrap_or(false)) {
+                        (false, false) => last.is_none_or(|end| end <= first) && block.is_sorted(),
+                        (true, false) => {
+                            last.is_none_or(|end| end >= first) && block.is_sorted_by(|a, b| a >= b)
+                        }
+                        (false, true) => {
+                            last.is_none_or(|end| end > first) && block.is_sorted_by(|a, b| a > b)
+                        }
+                        (true, true) => {
+                            last.is_none_or(|end| end < first) && block.is_sorted_by(|a, b| a < b)
+                        }
                     };
                     if !ordered {
                         return Ok(None);
@@ -159,7 +185,14 @@ impl<'a> OrderedSubsequences<'a> {
             });
         }
         context.check_cancelled()?;
-        Ok(Some(Self(table)))
+        Ok(Some(Self {
+            table,
+            reversed: reversed.unwrap_or(false),
+        }))
+    }
+
+    pub(in crate::local_primitives) fn reversed(&self) -> bool {
+        self.reversed
     }
 
     pub(in crate::local_primitives) fn record(
@@ -167,12 +200,21 @@ impl<'a> OrderedSubsequences<'a> {
         rows: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        debug_assert!(rows <= self.0.rows());
+        debug_assert!(rows <= self.table.rows());
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
-            counts.window_preserved_subsequence_rows += rows as u64;
+            if self.reversed {
+                counts.window_reversed_subsequence_rows += rows as u64;
+            } else {
+                counts.window_preserved_subsequence_rows += rows as u64;
+            }
         });
-        record_order(context, ExistingOrder::Preserved, rows)
+        let outcome = if self.reversed {
+            ExistingOrder::StrictReverse
+        } else {
+            ExistingOrder::Preserved
+        };
+        record_order(context, outcome, rows)
     }
 }
 

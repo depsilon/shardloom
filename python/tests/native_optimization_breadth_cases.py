@@ -152,9 +152,11 @@ def check_window_order(test):
     labels = [None if i % 23 == 0 else ("東" if i % 5 == 0 else f"long label {i % 173:04d}") for i in rows]
     data = pa.table({"id": rows, "region": groups, "priority": priorities, "label": labels,
                      "unused": ["unrequested" * 512] * total})
-    positions, ranks, previous, following = ([None] * total for _ in range(4))
+    positions, ranks, previous, following, older = ([None] * total for _ in range(5))
     for group in set(groups):
-        members = (i for i in rows if groups[i] == group)
+        members = [i for i in rows if groups[i] == group]
+        for position, row in enumerate(members[3:]):
+            older[row] = members[position]
         order = sorted(members, key=lambda i: (priorities[i] is None, -(priorities[i] or 0)))
         first = {}
         for position, row in enumerate(order, 1):
@@ -166,9 +168,10 @@ def check_window_order(test):
                 following[row] = order[position + 6]
     schema = pa.schema([data.schema.field("id"),
                         *[pa.field(k, pa.int64(), False) for k in ("backward", "position", "ranking")],
-                        pa.field("prev_label", pa.string()), pa.field("next_id", pa.int64())])
+                        pa.field("prev_label", pa.string()), pa.field("next_id", pa.int64()),
+                        pa.field("older", pa.int64())])
     expected = pa.Table.from_arrays(
-        [rows, list(range(total, 0, -1)), positions, ranks, previous, following], schema=schema)
+        [rows, list(range(total, 0, -1)), positions, ranks, previous, following, older], schema=schema)
     client = sl.ShardLoomClient(transport="native", memory_bytes=128 << 20, max_parallelism=2)
     test.addCleanup(client.close)
     with tempfile.TemporaryDirectory(prefix="shardloom-window-order-") as directory:
@@ -178,13 +181,15 @@ def check_window_order(test):
                 write_fixture(test, path, data, extension, row_group_size=517)
                 source = public_source(path, extension, client)
                 reverse = sl.Window.order_by("id", descending=True, nulls="last")
+                by_id = sl.Window.partition_by("region").order_by("id", descending=True, nulls="last")
                 by_region = sl.Window.partition_by("region").order_by(
                     "priority", descending=True, nulls="last")
                 frame = source.select(
                     "id", f.row_number().over(reverse).alias("backward"),
                     f.row_number().over(by_region).alias("position"), f.rank().over(by_region).alias("ranking"),
                     f.lag("label", 3).over(by_region).alias("prev_label"),
-                    f.lead("id", 7).over(by_region).alias("next_id"))
+                    f.lead("id", 7).over(by_region).alias("next_id"),
+                    f.lead("id", 3).over(by_id).alias("older"))
                 relation = native.Relation.scan(str(path)).window(["id"], [
                     native.WindowExpression("row_number", "backward", order_by=[("id", True, "last")]),
                     native.WindowExpression("row_number", "position", partition_by=["region"],
@@ -195,13 +200,17 @@ def check_window_order(test):
                                             partition_by=["region"], order_by=[("priority", True, "last")]),
                     native.WindowExpression("lead", "next_id", source_column="id", argument=7,
                                             partition_by=["region"], order_by=[("priority", True, "last")]),
+                    native.WindowExpression("lead", "older", source_column="id", argument=3,
+                                            partition_by=["region"], order_by=[("id", True, "last")]),
                 ])
                 clause = "PARTITION BY region ORDER BY priority DESC NULLS LAST"
                 statement = ("SELECT id, ROW_NUMBER() OVER (ORDER BY id DESC NULLS LAST) AS backward, "
                              f"ROW_NUMBER() OVER ({clause}) AS position, "
                              f"RANK() OVER ({clause}) AS ranking, "
                              f"LAG(label, 3) OVER ({clause}) AS prev_label, "
-                             f"LEAD(id, 7) OVER ({clause}) AS next_id FROM '{path}'")
+                             f"LEAD(id, 7) OVER ({clause}) AS next_id, "
+                             f"LEAD(id, 3) OVER (PARTITION BY region ORDER BY id DESC NULLS LAST) "
+                             f"AS older FROM '{path}'")
 
                 def check(get):
                     assert_source_fields(test, get, extension, data, ["id", "region", "priority", "label"])

@@ -134,19 +134,9 @@ fn reorder(
         base += count;
     }
     debug_assert_eq!(base, ordinals.values.len());
-    for (row, entry) in membership.iter().enumerate() {
-        if row.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let cursor = &mut offsets.values[entry];
-        ordinals.values[*cursor] = row;
-        *cursor += 1;
-    }
-    drop(membership);
-    // Every partition now contains a stable subsequence of the source.
-    // Ascending (or descending) values in the original batches therefore
-    // prove that same order inside every partition without random lookups.
-    let preserved = match &group.order[..] {
+    // A source in strictly opposite order can scatter backwards into the
+    // same destination. Every other input keeps its original tie breaker.
+    let proof = match &group.order[..] {
         [key] if groups.values.len() < ordinals.values.len() => {
             native_relational_order::OrderedSubsequences::prove(
                 &window.table,
@@ -157,13 +147,31 @@ fn reorder(
         }
         _ => None,
     };
+    let reverse = proof
+        .as_ref()
+        .is_some_and(native_relational_order::OrderedSubsequences::reversed);
+    let entries = membership.rows();
+    for position in 0..entries.len() {
+        if position.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        let row = if reverse {
+            entries.len() - 1 - position
+        } else {
+            position
+        };
+        let cursor = &mut offsets.values[entries.at(row)];
+        ordinals.values[*cursor] = row;
+        *cursor += 1;
+    }
+    drop(membership);
     let mut start = 0;
     for part in &groups.values {
         context.check_cancelled()?;
         // Each cursor now points one past its last member.
         let end = offsets.values[part.entry];
         if end - start > 1 {
-            if let Some(proof) = &preserved {
+            if let Some(proof) = &proof {
                 proof.record(end - start, context)?;
             } else {
                 native_relational_order::sort_with_order_evidence(
