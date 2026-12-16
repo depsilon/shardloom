@@ -2325,15 +2325,8 @@ impl PreparedVortexRelational {
         }
         if expansion.is_none() && parameter.is_none() {
             if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
-                let mut aggregate = spec.start(context.memory())?;
-                plan.run(
-                    self,
-                    &mut aggregate,
-                    context,
-                    metrics,
-                    batch_rows,
-                    count_partial,
-                )?;
+                let aggregate =
+                    plan.run(self, spec, context, metrics, batch_rows, count_partial)?;
                 return aggregate.finish_with_prefix(
                     spec.prefix.as_ref(),
                     context,

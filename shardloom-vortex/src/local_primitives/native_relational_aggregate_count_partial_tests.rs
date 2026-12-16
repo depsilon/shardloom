@@ -1,4 +1,4 @@
-use super::super::{Cell, State, compact_tests};
+use super::super::{Cell, CountValidity, State, compact_tests};
 use super::*;
 use crate::resident_session::ResidentVortexSession;
 use shardloom_exec::compute_pool::CancellationToken;
@@ -195,17 +195,23 @@ fn count_runs_select_source_validity_without_scratch_and_preserve_multiplicity()
             let rows = [7, 0, 7, 4, 3, 2, 1];
             let before = memory.snapshot();
             let mut writes = Vec::new();
-            groups.count_runs(true, Some(&validity), Some(&rows), context, |group, run| {
-                let mut count = 0;
-                run.apply(&mut count)?;
-                writes.push((group, count));
-                Ok(())
-            })?;
+            groups.count_runs(
+                true,
+                Some(CountValidity::Mask(&validity)),
+                Some(&rows),
+                context,
+                |group, run| {
+                    let mut count = 0;
+                    run.apply(&mut count)?;
+                    writes.push((group, count));
+                    Ok(())
+                },
+            )?;
             assert_eq!(writes, [(1, 2), (0, 1), (1, 1), (1, 1)]);
             let mut scalar = 0;
             GroupOrdinals::Scalar(rows.len()).count_runs(
                 true,
-                Some(&validity),
+                Some(CountValidity::Mask(&validity)),
                 Some(&rows),
                 context,
                 |_, run| run.apply(&mut scalar),
@@ -219,9 +225,13 @@ fn count_runs_select_source_validity_without_scratch_and_preserve_multiplicity()
 
             let mut prior = u64::MAX - 1;
             let error = groups
-                .count_runs(true, Some(&validity), Some(&rows), context, |_, count| {
-                    count.apply(&mut prior)
-                })
+                .count_runs(
+                    true,
+                    Some(CountValidity::Mask(&validity)),
+                    Some(&rows),
+                    context,
+                    |_, count| count.apply(&mut prior),
+                )
                 .unwrap_err();
             assert!(error.to_string().contains("aggregate count overflow"));
             assert_eq!(prior, u64::MAX);
@@ -233,9 +243,13 @@ fn count_runs_select_source_validity_without_scratch_and_preserve_multiplicity()
             ] {
                 assert!(
                     groups
-                        .count_runs(true, mask, selection, context, |_, _| {
-                            panic!("invalid domain cannot update the first run")
-                        })
+                        .count_runs(
+                            true,
+                            mask.map(CountValidity::Mask),
+                            selection,
+                            context,
+                            |_, _| { panic!("invalid domain cannot update the first run") }
+                        )
                         .is_err()
                 );
             }
@@ -257,9 +271,13 @@ fn count_runs_cancel_before_flush_even_on_an_all_null_or_empty_input() {
         let result = session.with_native_execution_context(&token, |context| {
             let mask = Mask::new_false(len);
             token.cancel();
-            GroupOrdinals::Scalar(len).count_runs(true, Some(&mask), None, context, |_, _| {
-                panic!("cancelled count cannot update")
-            })
+            GroupOrdinals::Scalar(len).count_runs(
+                true,
+                Some(CountValidity::Mask(&mask)),
+                None,
+                context,
+                |_, _| panic!("cancelled count cannot update"),
+            )
         });
         assert!(result.unwrap_err().to_string().contains("cancel"));
     }

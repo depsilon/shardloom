@@ -19,6 +19,8 @@ mod memory;
 #[cfg(test)]
 #[path = "ipc_tests.rs"]
 mod tests;
+#[path = "ipc_workspace.rs"]
+mod workspace;
 
 pub(super) struct Metadata {
     pub(super) schema: OwnedSchema,
@@ -307,6 +309,34 @@ pub(super) fn file_batch_count(files: &[super::generic::File]) -> Option<usize> 
     })
 }
 
+/// This wire estimate only screens out unproductive directory opens.
+/// The checked directory adds decoded buffer sizes before scheduling.
+pub(super) fn range_workspace(
+    files: &[super::generic::File],
+    context: &super::NativeExecutionContext<'_>,
+) -> Result<Option<u64>> {
+    let mut headers = 0;
+    let mut payload = 0;
+    let mut largest = 0;
+    for file in files {
+        context.check_cancelled()?;
+        let Layout::File { batches, .. } = &file.ipc_metadata()?.layout else {
+            return Ok(None);
+        };
+        for (index, block) in batches.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let header = u64::try_from(block.metaDataLength()).map_err(failed)?;
+            let body = u64::try_from(block.bodyLength()).map_err(failed)?;
+            headers = add(headers, header)?;
+            payload = add(payload, body)?;
+            largest = largest.max(add(header, body)?);
+        }
+    }
+    Ok((payload >= 64 * 1024 && payload > headers).then_some(largest))
+}
+
 /// A cheap impossibility proof can avoid even the directory walk. If F
 /// denotes the complete projected read, the largest k of n batches cost
 /// at least F*k/n. Ranking reads all headers twice before any payload.
@@ -350,15 +380,34 @@ pub(super) fn count_files(
             return Ok(None);
         }
     }
-    visit_directories(files, context, None, |_, _, _| Ok(())).map(Some)
+    visit_directories(files, context, Directory::Rows, |_, _, _| Ok(())).map(Some)
 }
 
-/// Counting needs the row extent alone. A consumer comparing projections
-/// lends one charged slot per physical field to the same directory walk.
+/// Only independent range admission inspects compression framing. Counting
+/// and ranking keep their header-only contracts.
+pub(super) enum Directory<'a> {
+    Rows,
+    Costs(&'a mut [u64]),
+    Ranges {
+        sizes: &'a mut [u64],
+        roots: &'a [usize],
+        workspace: &'a mut u64,
+    },
+}
+
+impl Directory<'_> {
+    fn sizes(&mut self) -> Option<&mut [u64]> {
+        match self {
+            Self::Rows => None,
+            Self::Costs(sizes) | Self::Ranges { sizes, .. } => Some(sizes),
+        }
+    }
+}
+
 pub(super) fn visit_directories(
     files: &[super::generic::File],
     context: &super::NativeExecutionContext<'_>,
-    mut sizes: Option<&mut [u64]>,
+    mut directory: Directory<'_>,
     mut visit: impl FnMut(super::SourceGroup, &Block, &[u64]) -> Result<()>,
 ) -> Result<(u64, u64)> {
     let memory = context.memory();
@@ -385,7 +434,7 @@ pub(super) fn visit_directories(
         )?;
         for (index, block) in batches.iter().enumerate() {
             let batch = reader
-                .next_with_sizes(sizes.as_deref_mut())?
+                .next_with_directory(&mut directory)?
                 .ok_or_else(|| failed("IPC directory ended before its batch index"))?;
             if batch.num_columns() != 0 {
                 return Err(failed("IPC metadata count returned a payload column"));
@@ -398,7 +447,7 @@ pub(super) fn visit_directories(
                 rows: length,
             };
             rows = super::metadata_count::add_rows(rows, length)?;
-            visit(group, block, sizes.as_deref().unwrap_or_default())?;
+            visit(group, block, directory.sizes().unwrap_or_default())?;
         }
         bytes = add(
             bytes,
@@ -507,14 +556,14 @@ impl Reader {
     }
 
     pub(super) fn next(&mut self) -> Result<Option<OwnedBatch>> {
-        self.next_with_sizes(None)
+        self.next_with_directory(&mut Directory::Rows)
     }
 
-    fn next_with_sizes(&mut self, sizes: Option<&mut [u64]>) -> Result<Option<OwnedBatch>> {
+    fn next_with_directory(&mut self, directory: &mut Directory<'_>) -> Result<Option<OwnedBatch>> {
         if self.decoder.is_none() || self.end_batch == Some(self.batch) {
             return Ok(None);
         }
-        let output = self.read_next(sizes);
+        let output = self.read_next(directory);
         if !matches!(output, Ok(Some(_))) {
             self.decoder.take();
         }
@@ -525,7 +574,7 @@ impl Reader {
         &self,
         block: &Block,
         boundary: u64,
-        sizes: Option<&mut [u64]>,
+        directory: &mut Directory<'_>,
         ranges: &mut Option<MemoryLease>,
     ) -> Result<OwnedRecordBatch> {
         let decoder = self
@@ -539,10 +588,20 @@ impl Reader {
         } else {
             let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
             let metadata = wire(&self.input, start, size, &self.memory)?;
-            if let Some(sizes) = sizes {
-                decoder
+            if let Some(sizes) = directory.sizes() {
+                let batch = decoder
                     .inspect_record_batch_directory(block, &metadata, sizes)
-                    .map(Some)
+                    .map_err(source_error)?;
+                if let Directory::Ranges {
+                    sizes,
+                    roots,
+                    workspace,
+                } = directory
+                {
+                    let extent = workspace::decoded_block(self, block, &metadata, sizes, roots)?;
+                    **workspace = (**workspace).max(extent);
+                }
+                Ok(Some(batch))
             } else {
                 let body = add(start, size as u64)?;
                 decoder.read_record_batch_ranges(block, &metadata, |offset, bytes, framed| {
@@ -567,7 +626,7 @@ impl Reader {
         .ok_or_else(|| failed("IPC record batch index contains a non-batch message"))
     }
 
-    fn read_next(&mut self, sizes: Option<&mut [u64]>) -> Result<Option<OwnedBatch>> {
+    fn read_next(&mut self, directory: &mut Directory<'_>) -> Result<Option<OwnedBatch>> {
         loop {
             self.cancellation.check()?;
             let mut ranges = self
@@ -596,7 +655,7 @@ impl Reader {
                     let Some(block) = batches.get(self.batch) else {
                         return Ok(None);
                     };
-                    let output = self.read_file_batch(block, *boundary, sizes, &mut ranges)?;
+                    let output = self.read_file_batch(block, *boundary, directory, &mut ranges)?;
                     self.batch += 1;
                     output
                 }

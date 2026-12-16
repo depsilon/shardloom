@@ -40,6 +40,7 @@ mod coverage_tests;
 mod decisions;
 mod early_filter;
 mod generic;
+mod independent;
 mod ipc;
 mod metadata_count;
 mod parquet_decoder;
@@ -222,7 +223,7 @@ pub(crate) struct PreparedColumnarSource {
     pub(crate) source: Arc<LocalColumnarSource>,
     projection: Vec<usize>,
     row_groups: Vec<SourceGroup>,
-    // Directory-backed IPC groups exist only while ranking. Keep the
+    // IPC coordinates belong to the admitted read. Keep the
     // original physical total even if selection retains no groups.
     indexed_file_batches: Option<usize>,
     max_rows: Option<u64>,
@@ -340,7 +341,13 @@ impl PreparedColumnarSource {
             active: None,
             rows: 0,
             ended: false,
-            import_reader: (!self.is_parquet()).then(generic::Reader::new),
+            import_reader: (!self.is_parquet()).then(|| {
+                if self.indexed_file_batches.is_some() {
+                    generic::Reader::for_groups(start..end)
+                } else {
+                    generic::Reader::new()
+                }
+            }),
             binding: generic::schema::Binding::default(),
             sizing: batch_work::Sizing::default(),
             key_sizing: batch_work::Sizing::default(),

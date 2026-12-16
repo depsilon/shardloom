@@ -290,6 +290,14 @@ impl Reader {
         }
     }
 
+    pub(super) fn for_groups(groups: std::ops::Range<usize>) -> Self {
+        Self {
+            next_group: groups.start,
+            group_end: groups.end,
+            ..Self::new()
+        }
+    }
+
     /// Only the sealed complete-ingest Parquet constructor selects this path.
     /// Its batch envelope retains input credits through the native conversion.
     pub(super) fn for_owned_parquet(batch_rows: usize) -> Self {
@@ -308,9 +316,9 @@ impl Reader {
         batch_rows: usize,
     ) -> Self {
         Self {
-            next_group: groups.start,
-            group_end: groups.end,
-            ..Self::for_owned_parquet(batch_rows)
+            owned_parquet_handoff: true,
+            batch_rows,
+            ..Self::for_groups(groups)
         }
     }
 
@@ -514,6 +522,7 @@ impl Reader {
                     && next.file == previous.file
                 {
                     reader.select_batch(next.index)?;
+                    self.row_groups_read += 1;
                     self.next_group += 1;
                     self.active_region = Some(next);
                     self.region_rows = 0;
@@ -618,6 +627,7 @@ impl Reader {
                     )?;
                     if let Some(region) = self.active_region {
                         reader.select_batch(region.index)?;
+                        self.row_groups_read += 1;
                     }
                     Decoder::Ipc(reader)
                 }
@@ -743,9 +753,7 @@ impl Reader {
             row_groups_total: prepared
                 .indexed_file_batches
                 .unwrap_or(source.row_groups_total),
-            row_groups_read: prepared
-                .indexed_file_batches
-                .map_or(self.row_groups_read, |_| self.next_group),
+            row_groups_read: self.row_groups_read,
             rows_decoded: self.decoded_rows,
             native_coverage_field_rows: 0,
             native_coverage_regions: 0,

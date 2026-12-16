@@ -25,7 +25,11 @@ impl Execution<'_, '_> {
             .batch_sources
             .get(index)
             .ok_or_else(|| failed("ranked input declaration is absent"))?;
-        if state.started.get() || !state.usage.get().admits_independent_read() || prefix > 16_384 {
+        if state.started.get()
+            || state.directory_read.get()
+            || !state.usage.get().admits_independent_read()
+            || prefix > 16_384
+        {
             return Ok(false);
         }
         let Some(source) = &declaration.local else {
@@ -35,10 +39,7 @@ impl Execution<'_, '_> {
         // bound prevents the second read. Charge it to this producer once.
         let mut directory_bytes = 0;
         let candidate = source.prepare_ranking(columns, prefix, context, &mut directory_bytes)?;
-        checked_add(
-            &mut self.report.borrow_mut().columnar_metadata_read_bytes,
-            directory_bytes,
-        )?;
+        self.record_directory(state, directory_bytes)?;
         let Some(mut rank) = candidate else {
             return Ok(false);
         };

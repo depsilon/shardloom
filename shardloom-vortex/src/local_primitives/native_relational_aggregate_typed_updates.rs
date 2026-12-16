@@ -2,7 +2,7 @@
 
 use super::super::super::{NativeNumericOwner, update_count};
 use super::{
-    Extreme, FloatPolicy, Function, GroupOrdinals, KeyColumn, Kind, Mask, Measure,
+    CountValidity, Extreme, FloatPolicy, Function, GroupOrdinals, KeyColumn, Kind, Measure,
     NativeExecutionContext, Result, Table, failed,
 };
 use crate::local_primitives::CompactI128;
@@ -17,7 +17,7 @@ pub(super) fn consume(
     measure: &Measure,
     ordinals: &GroupOrdinals,
     values: Option<&KeyColumn>,
-    validity: Option<&Mask>,
+    validity: Option<CountValidity<'_>>,
     rows: Option<&[usize]>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<()> {

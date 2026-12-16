@@ -2,8 +2,9 @@
 //! Key ordinals and each measure's ordered update semantics stay intact.
 
 use super::{
-    Function, GroupOrdinals, Measure, NumericAggregateSum, Spec, State, Value, failed,
-    numeric_reuse, update_count, update_integer_parts, update_numeric_parts, update_sum_parts,
+    CountValidity, Function, GroupOrdinals, Measure, NumericAggregateSum, Spec, State, Value,
+    failed, numeric_reuse, update_count, update_integer_parts, update_numeric_parts,
+    update_sum_parts,
 };
 use crate::{
     local_primitives::{
@@ -331,7 +332,15 @@ impl Table {
         validity: Option<&Mask>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        self.consume_selection(index, measure, ordinals, values, validity, None, context)
+        self.consume_selection(
+            index,
+            measure,
+            ordinals,
+            values,
+            validity.map(CountValidity::Mask),
+            None,
+            context,
+        )
     }
 
     #[allow(clippy::too_many_arguments)] // Same state update, with an optional original-row selection.
@@ -341,7 +350,7 @@ impl Table {
         measure: &Measure,
         ordinals: &GroupOrdinals,
         values: Option<&KeyColumn>,
-        validity: Option<&Mask>,
+        validity: Option<CountValidity<'_>>,
         rows: Option<&[usize]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {

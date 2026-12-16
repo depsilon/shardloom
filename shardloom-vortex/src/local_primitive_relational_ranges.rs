@@ -29,6 +29,17 @@ pub(super) struct Admission {
     ranges: Vec<Range<usize>>,
 }
 
+pub(super) fn worker_capacity(
+    units: usize,
+    workspace: u64,
+    context: &NativeExecutionContext<'_>,
+) -> usize {
+    let budget = context.memory().snapshot();
+    let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
+    let by_memory = usize::try_from(available / workspace.max(1)).unwrap_or(usize::MAX);
+    context.cpu_lanes().min(units).min(by_memory)
+}
+
 pub(super) fn admit(
     session: &ResidentVortexSession,
     rows: u64,
@@ -40,10 +51,7 @@ pub(super) fn admit(
     if units < 2 || rows < MIN_PARALLEL_ROWS || context.cpu_lanes() <= 1 {
         return Ok(None);
     }
-    let budget = context.memory().snapshot();
-    let available = budget.limit_bytes.saturating_sub(budget.reserved_bytes);
-    let by_memory = usize::try_from(available / workspace.max(1)).unwrap_or(usize::MAX);
-    let workers = context.cpu_lanes().min(units).min(by_memory);
+    let workers = worker_capacity(units, workspace, context);
     if workers < 2 {
         return Ok(None);
     }

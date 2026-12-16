@@ -1,80 +1,9 @@
 //! IPC supplies checked batch coordinates to the same stable native prefix.
+use super::super::indexed::Indexed;
 use super::*;
-use arrow_ipc::{
-    CompressionType,
-    writer::{FileWriter, IpcWriteOptions},
-};
-
-struct Indexed(PathBuf);
-
-impl Drop for Indexed {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use arrow_ipc::CompressionType;
 
 impl Indexed {
-    fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!(
-            "shardloom-ranked-ipc-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&directory).unwrap();
-        Self(directory)
-    }
-
-    fn write(
-        &self,
-        name: &str,
-        batches: &[RecordBatch],
-        compression: Option<CompressionType>,
-    ) -> u64 {
-        let mut bytes = Vec::new();
-        let options = IpcWriteOptions::default()
-            .try_with_compression(compression)
-            .unwrap();
-        let mut writer =
-            FileWriter::try_new_with_options(&mut bytes, &batches[0].schema(), options).unwrap();
-        for batch in batches {
-            writer.write(batch).unwrap();
-        }
-        writer.finish().unwrap();
-        drop(writer);
-        fs::write(self.0.join(name), &bytes).unwrap();
-        let end = bytes.len() - 10;
-        let size = arrow_ipc::reader::read_footer_length(bytes[end..].try_into().unwrap()).unwrap();
-        arrow_ipc::root_as_footer(&bytes[end - size..end])
-            .unwrap()
-            .recordBatches()
-            .unwrap()
-            .iter()
-            .map(|block| u64::try_from(block.metaDataLength()).unwrap())
-            .sum()
-    }
-
-    fn prepare(
-        &self,
-        plan: impl FnOnce(VortexRelationalPlan) -> VortexRelationalPlan,
-    ) -> PreparedVortexRelational {
-        prepare_relational_with_schema(policy(), |preparation| {
-            let source = LocalColumnarSource::admit(
-                &self.0,
-                "arrow-ipc",
-                &preparation.shared_memory_pool(),
-                &preparation.cancellation_token(),
-            )?;
-            let source_uri = DatasetUri::new(self.0.display().to_string())?;
-            preparation.register_local_source(source_uri.clone(), source)?;
-            Ok(plan(VortexRelationalPlan::Scan(VortexRelationalScan {
-                source_uri,
-                projection: ProjectionRequest::All,
-                predicate: None,
-            })))
-        })
-        .unwrap()
-    }
-
     fn first(&self, count: usize) -> PreparedVortexRelational {
         self.prepare(|scan| {
             limit(
@@ -240,6 +169,38 @@ fn ranked_ipc_counts_unsuccessful_directory_work_but_skips_impossible_probes() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn declined_rank_probe_does_not_read_the_same_ipc_directory_for_ranges() {
+    use super::super::indexed::plain;
+
+    let files = Indexed::new();
+    let equal_columns = [8192, 0].map(|start| plain(start, 8192).project(&[0, 1]).unwrap());
+    let headers = files.write("rows.arrow", &equal_columns, None);
+    let token = CancellationToken::default();
+    let serial = files.prepare(|scan| scan).collect_jsonl(&token).unwrap();
+    let full = serial.execution.input.as_ref().unwrap();
+    let parallel = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    let prepared = files.with_policy(parallel, |scan| {
+        limit(sorted(scan, vec![key("id", false, NullOrder::Last)]), 0, 1)
+    });
+    let baseline = prepared.snapshot().memory.reserved_bytes;
+    let result = prepared.collect_jsonl(&token).unwrap();
+    assert_eq!(json_rows(&result), vec![json!({"id":0, "g":0})]);
+    let input = result.execution.input.as_ref().unwrap();
+    assert_eq!(input.ranked_sources, 0);
+    assert_eq!(input.parallel_range_tasks, 0);
+    assert_eq!(
+        input.columnar_metadata_read_bytes,
+        full.columnar_metadata_read_bytes + headers
+    );
+    assert_eq!(
+        input.columnar_data_read_bytes,
+        full.columnar_data_read_bytes
+    );
+    drop(result);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, baseline);
 }
 
 #[test]

@@ -3,7 +3,8 @@
 
 use super::{KeyColumn, Result, failed};
 use crate::local_primitives::{
-    native_capacity::ReservedVec, native_relational_batch::SegmentPositions,
+    native_capacity::ReservedVec,
+    native_relational_batch::{SegmentPositions, SourceRow},
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
 
@@ -93,19 +94,51 @@ pub(in crate::local_primitives) enum KeyView<'a> {
         segments: &'a SegmentedKeys,
         positions: &'a [usize],
     },
+    Nullable {
+        segments: &'a SegmentedKeys,
+        positions: &'a [SourceRow],
+    },
 }
 
 impl<'a> KeyView<'a> {
-    pub(super) fn len(self) -> usize {
+    pub(in crate::local_primitives) fn flat(self) -> Option<(&'a KeyColumn, Option<&'a [usize]>)> {
+        match self {
+            Self::Direct(key) => Some((key, None)),
+            Self::Matched {
+                segments,
+                positions,
+            } => segments.single().map(|key| (key, Some(positions))),
+            Self::Nullable { .. } => None,
+        }
+    }
+
+    pub(in crate::local_primitives) fn len(self) -> usize {
         match self {
             Self::Direct(key) => key.len(),
             Self::Matched { positions, .. } => positions.len(),
+            Self::Nullable { positions, .. } => positions.len(),
         }
     }
 
     pub(in crate::local_primitives) fn at(self, row: usize) -> Result<(&'a KeyColumn, usize)> {
         match self {
             Self::Direct(key) => Ok((key, row)),
+            Self::Nullable {
+                segments,
+                positions,
+            } => {
+                // A null extension uses the same hash, equality and payload
+                // as a stored NULL, even when the build has no rows.
+                static NULL: KeyColumn = KeyColumn::Null(1);
+                match positions
+                    .get(row)
+                    .ok_or_else(|| failed("match row exceeds its selection"))?
+                    .get()
+                {
+                    Some(position) => segments.locate(position),
+                    None => Ok((&NULL, 0)),
+                }
+            }
             Self::Matched {
                 segments,
                 positions,

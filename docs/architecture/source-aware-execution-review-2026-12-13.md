@@ -1522,6 +1522,67 @@ changed generations, budget refusal, and a nonfinite value outside the
 selection in a winning or losing batch. They check the work and the values.
 The December 15 timing observations predate this change.
 
+### Retaining a file generation across consecutive readers
+
+A directory probe, the selected reader and adjacent worker ranges can
+all borrow the exact same held file. Give consecutive reads one entry
+in the operation's final generation check. Match only identical shared
+descriptors. Keep independent opens even when their paths and metadata
+are equal. Never cache validation across operations or skip the check
+when opening a new reader.
+
+A worker retains its own descriptors until the parent accepts its work.
+Transfer the first worker's storage directly to an empty parent. At each
+later boundary only the final retained descriptor and the next incoming
+descriptor can coalesce. Keep both allocations charged during growth.
+Each active reader still needs its own buffers, I/O grant and cancellation
+checks. Drain readers before validating at delivery and release ownership
+even when the file changed or admission failed.
+
+### Independent batches behind the shared range grant
+
+A held Arrow IPC file can describe independently readable batches. Use
+this capability only for a query with one independent reader. A dictionary,
+stream, table, remapped schema, source prefix or empty probe keeps the
+existing reader. A ranked producer owns its read. Never reopen a rejected
+rank directory to ask the same generation for its coordinates again.
+
+The native Vortex source already supplies row ranges. An IPC footer
+supplies block offsets, but the row coordinates live in the message
+headers. Use the same checked directory visitor as exact counting and
+ranking. Charge the directory before allocating it, count the extra
+metadata reads even on a decline and recheck the held generation.
+Keep one physical order across files and empty batches.
+
+The wire block can only rule out a worker grant. For compressed record
+batches the [directory](../../shardloom-vortex/src/universal_format_io/demanded/ipc_workspace.rs)
+also reads the eight-byte size prefix of each selected nonempty buffer.
+The checked root sizes include child buffers. A raw frame is already
+part of the wire block. A compressed frame adds its full decoded length.
+Include the largest codec workspace in the batch. LZ4 needs six more
+bytes to size block storage and history. Use the largest combined
+extent for the common worker decision. Count these prefix reads as
+directory traffic even when the grant leaves one
+reader. Ranking and metadata counts read no compression prefixes.
+
+The [compressed file tests](../../shardloom-vortex/src/local_primitive_relational_source_demand_indexed_tests.rs)
+exercise LZ4 at 16 MiB and Zstandard at 12 MiB. At those limits a wide
+projection keeps one reader, while a narrow projection can use two.
+With 128 MiB both wide batches can be admitted. The decoder and the
+native handoff keep their live memory checks.
+
+The common source controller decides the row threshold, worker grant,
+task order, backpressure and cancellation. Lend one bounded reader to
+each range. A streaming consumer receives the original order. A mergeable
+operator consumes the same partitions and coordinates, with the same
+proof of complete delivery. Count only the batches visited by each worker.
+Do not attribute IPC reads to Parquet pruning, or count the directory as
+decoded payload. No execution surface or operator chooses a format.
+
+This is a candidate after the December 15 comparison. Check absolute
+coordinates, physical counts, partial reductions and resource cleanup
+before measuring any change in speed.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests

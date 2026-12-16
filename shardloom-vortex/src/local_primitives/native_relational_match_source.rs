@@ -9,7 +9,7 @@ use super::{
 use crate::local_primitives::{
     native_local_selection::Take,
     native_payload,
-    native_relational_batch::IndexInput,
+    native_relational_batch::{IndexInput, SourceRow},
     native_relational_keys::{KeyView, SegmentedKeys},
     native_row_coverage::RowCoverage,
 };
@@ -38,12 +38,23 @@ pub(in crate::local_primitives) struct Column {
 }
 
 impl Column {
-    pub(super) fn matched<'a>(&'a self, positions: &'a [usize]) -> Result<KeyView<'a>> {
+    fn borrowed(&self) -> Result<&SegmentedKeys> {
         let Access::Borrowed(segments) = &self.access else {
             return Err(failed("match source requires a selected value owner"));
         };
+        Ok(segments)
+    }
+
+    pub(super) fn matched<'a>(&'a self, positions: &'a [usize]) -> Result<KeyView<'a>> {
         Ok(KeyView::Matched {
-            segments,
+            segments: self.borrowed()?,
+            positions,
+        })
+    }
+
+    pub(super) fn nullable<'a>(&'a self, positions: &'a [SourceRow]) -> Result<KeyView<'a>> {
+        Ok(KeyView::Nullable {
+            segments: self.borrowed()?,
             positions,
         })
     }

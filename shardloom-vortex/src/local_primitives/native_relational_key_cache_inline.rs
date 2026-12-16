@@ -15,6 +15,12 @@ const MIN_ROWS: usize = 512;
 const SAMPLE_ROWS: usize = 256;
 const MIN_SAMPLE_HITS: usize = 32;
 
+// A missing build row and a stored NULL must have one identity, even
+// when other positions carry a concrete type. This value is above
+// u64::MAX, below every sign-extended negative i64 and has an invalid
+// inline byte length in its low 32 bits. Neither boolean can equal it.
+const NULL: u128 = (1_u128 << 64) | (1_u128 << 31);
+
 pub(super) fn candidate(rows: usize, columns: usize) -> bool {
     (1..=2).contains(&columns) && rows >= MIN_ROWS
 }
@@ -50,9 +56,17 @@ impl<'a> Cache<'a> {
         if second.is_some_and(|key| key.len() != first.len()) {
             return Err(failed("inline key cache domains changed row count"));
         }
-        // Source binding guarantees a common declared type across segments.
+        // A null extension at position zero says nothing about the
+        // declared column. Every segment has that same bound type.
+        // An empty build can only supply missing positions.
         for key in std::iter::once(first).chain(second) {
-            if !eligible(key.at(0)?.0) {
+            let column = match key {
+                KeyView::Direct(column) => Some(column),
+                KeyView::Matched { segments, .. } | KeyView::Nullable { segments, .. } => {
+                    segments.columns().next()
+                }
+            };
+            if column.is_some_and(|values| !eligible(values)) {
                 return Ok(None);
             }
         }
@@ -156,24 +170,22 @@ fn identity(key: &KeyColumn, row: usize) -> Result<Option<u128>> {
         return Err(failed("inline key cache row exceeds its native owner"));
     }
     Ok(Some(match key {
-        KeyColumn::Null(_) => 0,
+        KeyColumn::Null(_) => NULL,
         KeyColumn::Numeric(values) => values
             .integer_ordinal(row)?
-            .map_or(1_u128 << 64, i128::cast_unsigned),
+            .map_or(NULL, i128::cast_unsigned),
         KeyColumn::Boolean { values, valid } => {
             if valid.value(row) {
                 u128::from(values.bit_buffer_view().value(row))
             } else {
-                2
+                NULL
             }
         }
         KeyColumn::Variable(values) => {
             // Matched dictionaries can have unrelated codebooks. Compare
             // the admitted value bytes after code and validity resolution.
             let Some(row) = values.index(row)? else {
-                // The lower 32 bits of an inline view are its length (0..=12).
-                // This marker cannot alias empty or embedded-NUL text/binary.
-                return Ok(Some(1_u128 << 31));
+                return Ok(Some(NULL));
             };
             let Some(views) = values.values.views() else {
                 // Borrow offset-backed text and binary without allocating a

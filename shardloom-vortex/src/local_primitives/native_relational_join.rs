@@ -57,7 +57,7 @@ mod condition;
 mod integer;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
-pub(super) use matches::BuildRows;
+pub(super) use matches::{BuildRows, NullableBuild, PositionProbe};
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_join_spill.rs"]
 pub(super) mod spill;

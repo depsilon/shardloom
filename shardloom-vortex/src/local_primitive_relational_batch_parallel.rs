@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Row-group boundaries and input ownership for ordered Parquet reads.
+//! Independently readable units and input ownership for ordered local reads.
 //! The operator, worker admission and scheduling are shared with native scans.
 
 use super::super::{PreparedMemoryProjection, ranges, scan};
@@ -138,37 +138,68 @@ impl WorkerSourceStats {
     }
 }
 
-pub(super) fn admit_parallel_parquet(
-    prepared: &PreparedColumnarSource,
-    usage: super::Usage,
+impl Execution<'_, '_> {
+    pub(super) fn record_directory(&self, state: &SourceState, bytes: u64) -> Result<()> {
+        if bytes != 0 {
+            if state.directory_read.replace(true) {
+                return Err(failed("source directory opened twice"));
+            }
+            checked_add(
+                &mut self.report.borrow_mut().columnar_metadata_read_bytes,
+                bytes,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn admit_ranges(
+    execution: &Execution<'_, '_>,
+    state: &SourceState,
+    prepared: &Arc<PreparedColumnarSource>,
     consumption: Consumption,
-    session: &ResidentVortexSession,
     ranges_per_worker: usize,
     context: &NativeExecutionContext<'_>,
-) -> Result<Option<ranges::Admission>> {
+) -> Result<Option<(ranges::Admission, Arc<PreparedColumnarSource>)>> {
     if consumption != Consumption::Query
-        || !usage.admits_independent_read()
-        || !prepared.is_parquet()
-        || prepared.max_rows().is_some()
+        || !state.usage.get().admits_independent_read()
+        || state.directory_read.get()
+        || context.cpu_lanes() <= 1
     {
         return Ok(None);
     }
-    let bytes = prepared
-        .max_selected_row_group_workspace_estimate()
-        .max(64 * 1024);
-    ranges::admit(
-        session,
-        prepared.total_selected_rows(),
-        prepared.row_group_count(),
-        bytes.saturating_mul(4),
+    let mut directory_bytes = 0;
+    let workspace = |bytes: u64| bytes.max(64 * 1024).saturating_mul(4);
+    let read = prepared.independent_read(context, &mut directory_bytes, |units, bytes| {
+        ranges::worker_capacity(units, workspace(bytes), context) >= 2
+    })?;
+    execution.record_directory(state, directory_bytes)?;
+    let Some(read) = read else {
+        return Ok(None);
+    };
+    let admission = ranges::admit(
+        &execution.prepared.session,
+        read.source.total_selected_rows(),
+        read.source.row_group_count(),
+        workspace(read.workspace),
         ranges_per_worker,
         context,
-    )
+    )?;
+    if directory_bytes != 0 && admission.is_none() {
+        checked_add(
+            &mut execution
+                .report
+                .borrow_mut()
+                .parallel_range_declined_sources,
+            1,
+        )?;
+    }
+    Ok(admission.map(|admission| (admission, read.source)))
 }
 
 /// Physical ownership of an independently readable span. Both a streaming
 /// consumer and a worker-local operator get the same selection and status.
-struct RowGroups {
+struct SourceRanges {
     source: Arc<PreparedColumnarSource>,
     session: ResidentVortexSession,
     mandatory: Option<(PredicateExpr, bool)>,
@@ -177,7 +208,7 @@ struct RowGroups {
     residual_present: bool,
 }
 
-impl RowGroups {
+impl SourceRanges {
     fn read(
         &self,
         range: Range<usize>,
@@ -250,7 +281,7 @@ pub(super) fn run_streaming_ranges(
 ) -> Result<()> {
     let workers = admission.workers as u64;
     let tasks = admission.task_count() as u64;
-    let ranges = RowGroups {
+    let ranges = SourceRanges {
         source: Arc::clone(prepared),
         session: execution.prepared.session.clone(),
         mandatory,
@@ -301,9 +332,10 @@ pub(super) fn run_streaming_ranges(
 
 pub(in crate::local_primitives::prepared_relational) struct OperatorInput {
     index: usize,
+    declaration: Arc<PreparedColumnarSource>,
     dtype: DType,
     projection: Arc<PreparedMemoryProjection>,
-    groups: RowGroups,
+    groups: SourceRanges,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -334,19 +366,13 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
         {
             return Ok(());
         }
-        let Some(admission) = admit_parallel_parquet(
-            prepared,
-            state.usage.get(),
-            Consumption::Query,
-            &execution.prepared.session,
-            1,
-            context,
-        )?
+        let Some((admission, source)) =
+            admit_ranges(execution, state, prepared, Consumption::Query, 1, context)?
         else {
             return Ok(());
         };
-        let groups = RowGroups {
-            source: Arc::clone(prepared),
+        let groups = SourceRanges {
+            source,
             session: execution.prepared.session.clone(),
             mandatory: mandatory.map(|pred| (pred.clone(), !residual_present)),
             runtime: scan::admitted_runtime_predicate(probes, dtype),
@@ -357,6 +383,7 @@ pub(in crate::local_primitives::prepared_relational) fn admit_operator(
             admission,
             OperatorInput {
                 index,
+                declaration: Arc::clone(prepared),
                 projection: Arc::clone(projection),
                 dtype: dtype.clone(),
                 groups,
@@ -479,7 +506,7 @@ impl OperatorInput {
         Ok(Receipt { stats, read })
     }
 
-    /// Admission already chose exact row groups, the owning source and the
+    /// Admission already chose exact source units, the owning source and the
     /// worker grant. Claim the producer once, after the operator is ready.
     pub(in crate::local_primitives::prepared_relational) fn execute(
         self,
@@ -505,7 +532,7 @@ impl OperatorInput {
                 .batch_sources
                 .get(index)
                 .and_then(|source| source.local.as_ref())
-                .filter(|source| Arc::ptr_eq(source, &reader.groups.source))
+                .filter(|source| Arc::ptr_eq(source, &reader.declaration))
                 .ok_or_else(|| failed("admitted parallel source changed before execution"))?;
             if state.started.replace(true) {
                 return Err(failed("a streaming producer cannot be opened twice"));

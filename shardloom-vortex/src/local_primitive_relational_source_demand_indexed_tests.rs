@@ -1,0 +1,516 @@
+//! Held indexed files use the common range admission, order and receipts.
+use super::*;
+use arrow_ipc::{
+    CompressionType,
+    writer::{FileWriter, IpcWriteOptions},
+};
+use std::sync::Arc;
+
+pub(super) struct Indexed(pub(super) PathBuf);
+
+impl Drop for Indexed {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+impl Indexed {
+    pub(super) fn new() -> Self {
+        let directory = std::env::temp_dir().join(format!(
+            "shardloom-indexed-ipc-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        Self(directory)
+    }
+
+    pub(super) fn write(
+        &self,
+        name: &str,
+        batches: &[RecordBatch],
+        compression: Option<CompressionType>,
+    ) -> u64 {
+        let mut bytes = Vec::new();
+        let options = IpcWriteOptions::default()
+            .try_with_compression(compression)
+            .unwrap();
+        let mut writer =
+            FileWriter::try_new_with_options(&mut bytes, &batches[0].schema(), options).unwrap();
+        for batch in batches {
+            writer.write(batch).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+        fs::write(self.0.join(name), &bytes).unwrap();
+        let end = bytes.len() - 10;
+        let size = arrow_ipc::reader::read_footer_length(bytes[end..].try_into().unwrap()).unwrap();
+        arrow_ipc::root_as_footer(&bytes[end - size..end])
+            .unwrap()
+            .recordBatches()
+            .unwrap()
+            .iter()
+            .map(|block| u64::try_from(block.metaDataLength()).unwrap())
+            .sum()
+    }
+
+    // Inspect the bytes produced by the writer, independently of the
+    // demand reader's choice of roots. Primitive fields have two buffers.
+    fn frame_bytes(&self, name: &str, first_primitive_only: bool) -> u64 {
+        let bytes = fs::read(self.0.join(name)).unwrap();
+        let end = bytes.len() - 10;
+        let size = arrow_ipc::reader::read_footer_length(bytes[end..].try_into().unwrap()).unwrap();
+        let batches = arrow_ipc::root_as_footer(&bytes[end - size..end])
+            .unwrap()
+            .recordBatches()
+            .unwrap();
+        batches
+            .iter()
+            .map(|block| {
+                let start = usize::try_from(block.offset()).unwrap();
+                let end = start + usize::try_from(block.metaDataLength()).unwrap();
+                assert_eq!(&bytes[start..start + 4], &[255; 4]);
+                let message = arrow_ipc::root_as_message(&bytes[start + 8..end]).unwrap();
+                let batch = message.header_as_record_batch().unwrap();
+                assert!(batch.compression().is_some());
+                let buffers = batch.buffers().unwrap();
+                let count = if first_primitive_only {
+                    2
+                } else {
+                    buffers.len()
+                };
+                buffers
+                    .iter()
+                    .take(count)
+                    .filter(|buffer| buffer.length() > 0)
+                    .map(|buffer| {
+                        let prefix = end + usize::try_from(buffer.offset()).unwrap();
+                        let size =
+                            i64::from_le_bytes(bytes[prefix..prefix + 8].try_into().unwrap());
+                        if batch.compression().unwrap().codec() == CompressionType::LZ4_FRAME
+                            && size >= 0
+                            && buffer.length() > 8
+                        {
+                            14_u64
+                        } else {
+                            8_u64
+                        }
+                    })
+                    .sum::<u64>()
+            })
+            .sum()
+    }
+
+    pub(super) fn prepare(
+        &self,
+        plan: impl FnOnce(VortexRelationalPlan) -> VortexRelationalPlan,
+    ) -> PreparedVortexRelational {
+        self.with_policy(policy(), plan)
+    }
+
+    pub(super) fn with_policy(
+        &self,
+        execution: VortexLocalPrimitiveExecutionPolicy,
+        plan: impl FnOnce(VortexRelationalPlan) -> VortexRelationalPlan,
+    ) -> PreparedVortexRelational {
+        prepare_relational_with_schema(execution, |preparation| {
+            let source = LocalColumnarSource::admit(
+                &self.0,
+                "arrow-ipc",
+                &preparation.shared_memory_pool(),
+                &preparation.cancellation_token(),
+            )?;
+            let source_uri = DatasetUri::new(self.0.display().to_string())?;
+            preparation.register_local_source(source_uri.clone(), source)?;
+            Ok(plan(VortexRelationalPlan::Scan(VortexRelationalScan {
+                source_uri,
+                projection: ProjectionRequest::All,
+                predicate: None,
+            })))
+        })
+        .unwrap()
+    }
+}
+
+pub(super) fn plain(start: i64, rows: usize) -> RecordBatch {
+    let ids = start..start + i64::try_from(rows).unwrap();
+    RecordBatch::try_from_iter([
+        (
+            "id",
+            Arc::new(Int64Array::from_iter_values(ids.clone())) as arrow_array::ArrayRef,
+        ),
+        (
+            "g",
+            Arc::new(Int64Array::from_iter_values(ids.clone().map(|id| id % 13))),
+        ),
+        (
+            "v",
+            Arc::new(Int64Array::from_iter(
+                ids.map(|id| (id % 7 != 0).then_some(id)),
+            )),
+        ),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn independent_ipc_checks_workspace_before_any_header_read() {
+    let files = Indexed::new();
+    let batches = [plain(0, 8192), plain(8192, 8192)];
+    let headers = files.write("held.arrow", &batches, None);
+    let prepared = files.with_policy(
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap(),
+        |scan| scan,
+    );
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let source = prepared.batch_sources[0].local.as_ref().unwrap();
+    prepared
+        .session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let memory = context.memory().snapshot();
+            let pressure = context
+                .memory()
+                .reserve(memory.limit_bytes - memory.reserved_bytes)?;
+            let mut bytes = u64::MAX;
+            assert!(
+                source
+                    .independent_read(context, &mut bytes, |_, _| true)?
+                    .is_none()
+            );
+            assert_eq!(bytes, 0);
+            drop(pressure);
+            assert!(
+                source
+                    .independent_read(context, &mut bytes, |units, workspace| {
+                        assert_eq!(units, 2);
+                        assert!(workspace > 0);
+                        false
+                    })?
+                    .is_none()
+            );
+            assert_eq!(bytes, 0);
+            let admitted = source
+                .independent_read(context, &mut bytes, |_, _| true)?
+                .expect("full grant");
+            assert_eq!(bytes, headers);
+            assert_eq!(admitted.source.total_selected_rows(), 16384);
+            assert_eq!(admitted.source.row_group_count(), 2);
+            let indexed = context.memory().snapshot().reserved_bytes;
+            drop(admitted);
+            // The directory is temporary. The file generation and IO scope
+            // must survive until the session's end-of-operation validation.
+            let held = context.memory().snapshot().reserved_bytes;
+            assert!(memory.reserved_bytes < held && held < indexed);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
+fn compressed_ipc_ranges_fit_the_decoded_grant_before_scheduling() {
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+
+    // Each file exceeds the directory threshold on the wire, but the
+    // repeating text alone expands to four MiB in each batch.
+    let ids = Int64Array::from_iter_values(
+        (0_i64..8192).map(|i| i.wrapping_mul(6_364_136_223_846_793_005)),
+    );
+    let unit = "z".repeat(512);
+    let wide = StringArray::from_iter_values(std::iter::repeat_n(&unit, 8192));
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(ids) as arrow_array::ArrayRef),
+        ("wide", Arc::new(wide)),
+    ])
+    .unwrap();
+    for (codec, tight) in [
+        (CompressionType::ZSTD, 12),
+        (CompressionType::LZ4_FRAME, 16),
+    ] {
+        let files = Indexed::new();
+        let headers = files.write("wide.arrow", &[batch.clone(), batch.clone()], Some(codec));
+        let wire = fs::metadata(files.0.join("wide.arrow")).unwrap().len();
+        assert!(wire > headers + 64 * 1024 && wire < 512 * 1024);
+        let mut reference = [None; 2];
+        for (lanes, mib, workers, narrow) in [
+            (1, tight, 0, false),
+            (2, tight, 0, false),
+            (2, 128, 2, false),
+            (1, tight, 0, true),
+            (2, tight, 2, true),
+        ] {
+            let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(
+                ExecutionResources::from_bytes(
+                    mib << 20,
+                    lanes,
+                    ExecutionResourceOrigin::ExecutionCall,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let prepared = files.with_policy(policy, |mut plan| {
+                if narrow {
+                    let VortexRelationalPlan::Scan(ref mut scan) = plan else {
+                        unreachable!()
+                    };
+                    scan.projection =
+                        ProjectionRequest::Columns(vec![ColumnRef::new("id").unwrap()]);
+                }
+                plan
+            });
+            let before = prepared.snapshot().memory.reserved_bytes;
+            let mut rows = 0;
+            let report = prepared
+                .for_each_batch(&CancellationToken::default(), |batch, _| {
+                    rows += batch.len();
+                    Ok(())
+                })
+                .unwrap_or_else(|error| panic!("{codec:?} {lanes} {mib} {narrow}: {error}"));
+            let input = report.input.as_ref().unwrap();
+            assert_eq!(rows, 16_384);
+            let serial = &mut reference[usize::from(narrow)];
+            if lanes == 1 {
+                *serial = Some((
+                    input.columnar_metadata_read_bytes,
+                    input.columnar_data_read_bytes,
+                ));
+            } else {
+                let (metadata, payload) = serial.unwrap();
+                assert_eq!(
+                    input.columnar_metadata_read_bytes,
+                    metadata + headers + files.frame_bytes("wide.arrow", narrow)
+                );
+                assert_eq!(input.columnar_data_read_bytes, payload);
+            }
+            assert_eq!(
+                input.parallel_range_workers, workers,
+                "{codec:?} {lanes} {mib}"
+            );
+            assert_eq!(
+                input.parallel_range_declined_sources,
+                u64::from(lanes == 2 && workers == 0)
+            );
+            assert!(report.native_io_certificate.is_certified());
+            assert!(!report.native_io_certificate.fallback_attempted);
+            drop(report);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
+}
+
+#[test]
+fn independent_ipc_rejects_streams_and_dictionary_files_before_the_directory() {
+    use arrow_array::{DictionaryArray, Int32Array, types::Int32Type};
+    use arrow_ipc::writer::StreamWriter;
+    let token = CancellationToken::default();
+    for stream in [true, false] {
+        let files = Indexed::new();
+        if stream {
+            let data = plain(0, 8192);
+            let file = fs::File::create(files.0.join("messages.arrow")).unwrap();
+            let mut writer = StreamWriter::try_new(file, &data.schema()).unwrap();
+            writer.write(&data).unwrap();
+            writer.write(&data).unwrap();
+            writer.finish().unwrap();
+        } else {
+            let dictionary = DictionaryArray::<Int32Type>::try_new(
+                Int32Array::from_iter_values((0..8192).map(|i| i % 2)),
+                Arc::new(StringArray::from(vec!["east", "west"])),
+            )
+            .unwrap();
+            let data = RecordBatch::try_from_iter([(
+                "region",
+                Arc::new(dictionary) as arrow_array::ArrayRef,
+            )])
+            .unwrap();
+            files.write("keys.arrow", &[data.clone(), data], None);
+        }
+        let prepared = files.with_policy(
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap(),
+            |scan| scan,
+        );
+        let source = prepared.batch_sources[0].local.as_ref().unwrap();
+        prepared
+            .session
+            .with_native_execution_context(&token, |context| {
+                let mut bytes = u64::MAX;
+                assert!(
+                    source
+                        .independent_read(context, &mut bytes, |_, _| true)?
+                        .is_none()
+                );
+                assert_eq!(bytes, 0);
+                Ok(())
+            })
+            .unwrap();
+        let mut rows = 0;
+        let report = prepared
+            .for_each_batch(&token, |batch, _| {
+                rows += batch.len();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(rows, 16384);
+        assert_eq!(report.input.as_ref().unwrap().parallel_range_tasks, 0);
+    }
+}
+
+#[test]
+fn indexed_ranges_decline_prefixes_tiny_batches_and_insufficient_rows() {
+    let lanes = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    let token = CancellationToken::default();
+    for (rows, parts, prefix, examines) in [
+        (1, 2, None, false),
+        (16384, 1, None, false),
+        (6000, 2, None, true),
+        (8192, 2, Some(31), false),
+    ] {
+        let files = Indexed::new();
+        let batches: Vec<_> = (0..parts)
+            .map(|i| plain(i64::try_from(i * rows).unwrap(), rows))
+            .collect();
+        let headers = files.write("small.arrow", &batches, None);
+        let plan = |scan| match prefix {
+            None => scan,
+            Some(count) => VortexRelationalPlan::Limit(Box::new(
+                crate::relational_query::VortexRelationalLimit {
+                    input: scan,
+                    offset: 0,
+                    count,
+                },
+            )),
+        };
+        let serial = files.prepare(plan).collect_jsonl(&token).unwrap();
+        let output = files
+            .with_policy(lanes, plan)
+            .collect_jsonl(&token)
+            .unwrap();
+        assert_eq!(json_rows(&serial), json_rows(&output));
+        let before = serial.execution.input.as_ref().unwrap();
+        let after = output.execution.input.as_ref().unwrap();
+        assert_eq!(after.parallel_range_tasks, 0);
+        assert_eq!(
+            after.columnar_metadata_read_bytes,
+            before.columnar_metadata_read_bytes + if examines { headers } else { 0 }
+        );
+        assert_eq!(
+            after.columnar_data_read_bytes,
+            before.columnar_data_read_bytes
+        );
+    }
+}
+
+#[test]
+fn indexed_ranges_release_readers_on_cancellation_and_reject_a_new_generation() {
+    let files = Indexed::new();
+    let batches: Vec<_> = (0..8).map(|i| plain(i * 2048, 2048)).collect();
+    files.write("held.arrow", &batches, None);
+    let prepared = files.with_policy(
+        VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap(),
+        |scan| scan,
+    );
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let cancelled = CancellationToken::default();
+    let result = prepared
+        .for_each_batch(&cancelled, |_, _| {
+            cancelled.cancel();
+            Ok(())
+        })
+        .map(|_| ())
+        .unwrap_err();
+    assert!(result.to_string().contains("cancel"), "{result}");
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    let completed = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        completed
+            .execution
+            .input
+            .as_ref()
+            .unwrap()
+            .parallel_range_workers,
+        2
+    );
+    drop(completed);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    fs::rename(files.0.join("held.arrow"), files.0.join("old.arrow")).unwrap();
+    files.write("held.arrow", &batches, None);
+    let stale = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .err()
+        .expect("a new generation cannot reuse the old offsets");
+    assert!(
+        stale.to_string().contains("generation") || stale.to_string().contains("source changed"),
+        "{stale}"
+    );
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
+fn indexed_ranges_keep_file_batch_and_group_order_and_charge_one_directory() {
+    use super::super::aggregate_tests::{aggregate, measure};
+    let files = Indexed::new();
+    let headers = files.write(
+        "b.arrow",
+        &[plain(8195, 4095), plain(12290, 4097)],
+        Some(CompressionType::ZSTD),
+    ) + files.write(
+        "a.arrow",
+        &[plain(0, 4096), plain(4096, 0), plain(4096, 4099)],
+        None,
+    );
+    let parallel = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    for grouped in [false, true] {
+        let plan = |scan| {
+            if grouped {
+                aggregate(
+                    scan,
+                    &["g"],
+                    vec![
+                        measure("count", Some("v"), "hits"),
+                        measure("sum", Some("id"), "total"),
+                    ],
+                )
+            } else {
+                scan
+            }
+        };
+        let token = CancellationToken::default();
+        let serial = files.prepare(plan).collect_jsonl(&token).unwrap();
+        let expected = serial.execution.input.as_ref().unwrap();
+        assert_eq!(expected.parallel_range_tasks, 0);
+        let prepared = files.with_policy(parallel, plan);
+        let before = prepared.snapshot().memory.reserved_bytes;
+        for _ in 0..2 {
+            let output = prepared.collect_jsonl(&token).unwrap();
+            assert_eq!(json_rows(&output), json_rows(&serial));
+            let report = output.execution.input.as_ref().unwrap();
+            assert_eq!(report.parallel_range_workers, 2, "grouped={grouped}");
+            assert_eq!(report.parallel_range_tasks, if grouped { 2 } else { 4 });
+            if grouped {
+                assert_eq!(output.execution.operator_workers, 2);
+                assert_eq!(report.aggregate_final_groups, 13);
+            }
+            assert_eq!(report.columnar_parquet_sources, 0);
+            assert_eq!(report.columnar_selected_chunk_bytes_read, 0);
+            assert_eq!(report.columnar_row_groups_total, 5);
+            assert_eq!(report.columnar_row_groups_read, 5);
+            assert_eq!(report.columnar_rows_decoded, 16387);
+            assert_eq!(
+                report.columnar_metadata_read_bytes,
+                expected.columnar_metadata_read_bytes
+                    + headers
+                    + files.frame_bytes("b.arrow", false)
+            );
+            assert_eq!(
+                report.columnar_data_read_bytes,
+                expected.columnar_data_read_bytes
+            );
+            assert!(output.execution.native_io_certificate.is_certified());
+            assert!(!output.execution.native_io_certificate.fallback_attempted);
+            drop(output);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
+}

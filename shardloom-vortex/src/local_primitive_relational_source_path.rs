@@ -145,11 +145,23 @@ struct Source<'a> {
 /// A physical projection is transparent. Other executable kernels, limits,
 /// observations, effects and recursive definitions remain boundaries.
 fn walk<'a>(
+    kind: &'a NodeKind,
+    fields: Fields<'a>,
+    visit: impl FnMut(Step<'a>) -> Option<()>,
+) -> Option<Source<'a>> {
+    walk_until(kind, fields, None, visit)
+}
+
+fn walk_until<'a>(
     mut kind: &'a NodeKind,
     mut fields: Fields<'a>,
+    boundary: Option<&NodeKind>,
     mut visit: impl FnMut(Step<'a>) -> Option<()>,
 ) -> Option<Source<'a>> {
     loop {
+        if boundary.is_some_and(|target| std::ptr::eq(kind, target)) {
+            return Some(Source { kind, fields });
+        }
         let input = match kind {
             NodeKind::FileKernel(kernel) if kernel.operation.is_projection() => {
                 visit(Step::ProjectionKernel(kernel.operation.shared_projection()))?;
@@ -180,6 +192,75 @@ fn walk<'a>(
         };
         kind = &input.kind;
         fields = &input.fields;
+    }
+}
+
+/// Workers keep handles to the same programs as the declaration. Both
+/// the source reader and a declined join must replay in producer order.
+#[derive(Default)]
+pub(super) struct WorkerSteps(Vec<PipelineStage>);
+
+impl WorkerSteps {
+    fn push(&mut self, step: Step<'_>) {
+        let (fields, kind) = match step {
+            Step::ProjectionKernel(_) => return,
+            Step::Project(fields, expressions) => {
+                (fields, PipelineKind::Project(Arc::clone(expressions)))
+            }
+            Step::Filter(fields, predicate) => {
+                (fields, PipelineKind::Filter(Arc::clone(predicate)))
+            }
+        };
+        self.0.push(PipelineStage {
+            fields: fields.to_vec(),
+            kind,
+        });
+    }
+
+    pub(super) fn columns(node: &Node, producer: &Node) -> Result<Self> {
+        let mut steps = Self::default();
+        let target = &producer.kind;
+        let source = walk_until(&node.kind, &node.fields, Some(target), |step| {
+            let Step::Project(_, expressions) = step else {
+                return None;
+            };
+            if !transform::column_projection(expressions) {
+                return None;
+            }
+            steps.push(step);
+            Some(())
+        });
+        if !source.is_some_and(|source| std::ptr::eq(source.kind, target)) {
+            return Err(super::failed("direct join projection contract changed"));
+        }
+        steps.0.reverse();
+        Ok(steps)
+    }
+
+    pub(super) fn apply(
+        &self,
+        array: ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        apply(
+            self.0
+                .iter()
+                .map(|stage| Step::pipeline(stage).expect("worker transforms are row-local")),
+            array,
+            context,
+            consume,
+        )
+    }
+}
+
+impl ScanPath<'_, '_> {
+    pub(super) fn worker_transforms(&self) -> WorkerSteps {
+        let mut transforms = WorkerSteps::default();
+        for &step in self.steps.iter().rev() {
+            transforms.push(step);
+        }
+        transforms
     }
 }
 

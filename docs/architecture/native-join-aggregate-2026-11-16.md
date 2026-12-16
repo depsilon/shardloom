@@ -45,6 +45,64 @@ This clarification applies to [the shared join renderer](../../shardloom-cli/src
 and the [grouped join controls](../../python/tests/native_join_selection_cases.py).
 Archived reports retain their original strings and counters.
 
+## Candidate for ordered range reduction
+
+A sealed join can lend positions to the existing source range reducer when
+the grouped state admits an exact, ordered merge. Use the same scan, grants,
+first-seen group order, native keys and aggregate finalizer as an unjoined
+input. Keep the build on the coordinator and share its immutable index and
+matched-row bitmap. Each worker must validate the complete declared output
+in the ordinary order and release the probe before reading another batch.
+The coordinator drains partials in source order and emits unmatched build
+rows once, after all successful probes. An error or cancellation cannot
+publish a partial or a build tail.
+
+Admit one direct join with any bound column projections on the probe or
+output. The position consumer uses the original column origins. If a batch
+needs ordinary execution, replay its bound projections on the appropriate
+side of the same join. Apply only the output projections to the build tail.
+Filters, expressions and stateful steps cannot enter this replay.
+
+A range-capable source, the normal worker grant and mergeable measures are
+required. COUNT, MIN and MAX retain their existing merge rules.
+For integer SUM and AVG, each probe contributes at most one signed 64-bit or
+narrower unsigned value. Every partial sum over at most `u64::MAX` probes
+then fits the existing exact signed 128-bit accumulator. Apply the original
+ordered updates to any build tail. Keep floating sums, unsigned 64-bit sums
+and any unproved binding on the original ordered consumer. A physical
+decline inside a range must reuse its sealed join and the same aggregate
+state. No second read, worker pool, external execution or grouped output
+cache is permitted.
+
+This is an implementation candidate. The December 15 measurement predates
+it. Worker counts indicate an admitted width and do not measure concurrency
+or demonstrate a speedup.
+
+## Candidate for grouped keys on the nullable side
+
+For a LEFT or FULL join, lend the existing optional build positions to
+grouping until the join flush returns. A missing position contributes
+SQL NULL and never addresses a build row. Keep present values on their
+original native owners, including segmented keys. COUNT over a flat
+column can use the same validated positions to read validity only. A
+missing match and a stored NULL contribute zero to COUNT(column) and
+one to COUNT(*). A group containing only missing or null values still
+exists. Reuse the ordinary ordered count updates for masks and positions.
+Use this only on admitted numeric, boolean, text and binary fields, including
+typed all-null columns. A numeric value measure must still receive its
+flat owner. Reuse the checked Vortex take for deferred columns, numeric
+measures requiring it and hidden selections. Bind it on the first such use
+in a frame. Keep the original column and row validation order, including
+floating values and hidden text.
+
+Vortex supplies native takes for arrays. For resident group keys the
+existing ShardLoom view can instead reference the exact nullable join
+coordinates. It still publishes only first-seen groups. Missing rows
+must compare and hash exactly like a stored NULL. Test empty builds,
+all-present and mixed frames, duplicate builds, large integer values,
+invalid selected values, repeated group keys and mixed borrowed and
+selected fields. The measured December 15 integration predates this work.
+
 ## Semantic and ownership contract
 
 - Admit resident unconditioned inner equijoins with nonempty keys, direct column
@@ -63,9 +121,10 @@ Archived reports retain their original strings and counters.
   key equality and first-observed group interning across dictionaries and chunks.
   Retain only observed group combinations.
 - Preserve aggregate phases: complete the group batch, reserve existing state,
-  prepare the admitted measure, then apply its original ordered updates. Integer
-  SUM remains compensated F64 accumulation; floating SUM retains ordered F64
-  addition. No multiplication by match count or reordered partial sums.
+  prepare the admitted measure, then apply its original ordered updates. The
+  current numeric owner sums integer inputs exactly while they fit in i128
+  and preserves compensated addition on overflow. Floating SUM retains ordered
+  F64 addition. Never reorder a compensated or floating sum.
 - Borrow immutable native value owners when their physical and validation
   contracts permit it. Unknown physical storage keeps ordinary native execution;
   no eager decode may be introduced solely to decide optimization eligibility.
