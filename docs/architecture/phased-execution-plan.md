@@ -318,45 +318,77 @@ included six million-row LEFT joins that took longer. Of those six,
 four lost an operator worker and two already ran on one. The combined
 result does not establish the cause of those increases.
 
+The [December 16 grouping and range comparison](../benchmarks/native-requests-integer-ranges-2026-12-16/README.md)
+advances both engine references to local integration `b2c627670`. The
+318 same-file requests took 15.443964 s and the 159 prepared requests
+took 13.991249 s. All 489 passed. The six million-row LEFT joins that
+had slowed down improved. Preserve the increases elsewhere.
+
+A later [outer join check](../benchmarks/native-requests-integer-ranges-2026-12-16/README.md#added-outer-join-coverage-after-the-run)
+found that a real empty string could share a group with an unmatched row.
+The shared cache now checks the declared domain and separates NULL from
+real zero, false and empty bytes. The frozen run predates this correction.
+
 ### Remaining work within item 20
 
-The December 15 maintainer direction prioritizes faster execution through
-the shared operators. Grouping, joins and windows account for 70.40% of
-the same-file public collection gap. Keep the public clock separate from
-engine acceptance. Exercise changes through ordinary requests, including
-the negative cases where the engine must retain work.
+Joins, windows and grouped aggregation now account for 71.79% of the
+same-file public collection gap. Use that gap to target shared engine
+work. Continue to judge performance on both complete engine cohorts.
 
-1. **Direct joins.** Preserve the scan's worker grant when exact partial
-   states can merge in source order. Check the shared cost of nullable
-   build selections even when all positions in a batch are present.
-   On the largest prepared join, distinguish logical
-   validation counts from repeated physical checks. Share proofs only
-   for the same owner, generation and coordinates. Check both join orders,
-   empty and all-null builds, duplicates, unmatched bad values, late text
-   and decimal errors, outer joins, residuals and spill boundaries.
-2. **Ordered windows and top-k.** The five-million-row window now
-   validates 31 rows at final ordering. Trace partition assignment,
-   permutation and frame updates that still visit the full input. Preserve
-   partition-local ordering, ties, nulls, signed zero and short batches.
-   Keep rejected rows observable when they still owe an error.
-3. **Grouping and rank selection.** Check dictionary identity, bucket
-   visits, equality, resize work and retained keys at both cardinalities.
-   Separate one-shot median selection from frames with departing values.
-   Preserve exact interpolation and compare against independent results.
-4. **Reader and selection costs.** IPC top-k fetched payload from 8
-   of 611 batches at five million rows. Preserve the rank and payload
-   accounting, including extra metadata. The shared work counters matched
-   the previous run on 248 of 318 same-file requests. Locate repeated passes
-   over bytes, validity and selectors in the shared owners. Keep a
-   single selector behind every public binding.
-   Retain the prerequisites for Orders 6 and 7 before scheduling or
-   layout feedback.
+1. **Direct joins.** The same 17 grouped joins per format regained a
+   second operator worker. Check whether a verified sequence can lend
+   its physical positions to the existing join index. Preserve duplicate
+   lists and outer tails if the sequence breaks. The largest prepared
+   join still owes 63,714,781 logical validation checks. Count physical
+   visits separately. Share proof only for the same owner, generation
+   and selection. Test both join orders, empty and all-null builds,
+   residuals, unmatched rows, late value errors and spill boundaries.
+2. **Windows.** All three five-million-row rolling sums took longer.
+   Final ordering still checked 31 rows. Trace partition lookup, order
+   proofs, frame updates and comparisons before publication. Avoid a
+   permutation only when each partition's sequence is proved. Preserve
+   ties, nulls, signed zero, errors on losing rows and short batches.
+3. **Grouping and rank selection.** High-cardinality groups and set
+   intersection account for 63.39% of the same-file engine reduction.
+   Preserve stable ordinals under sparse outliers and partial merge.
+   Check the remaining cost of distinct, one-shot median and text
+   grouping. Preserve interpolation, dictionary identity, null equality
+   and moving-frame deletion against independent results.
+4. **Source-aware reads.** Indexed IPC uses the shared range controller.
+   Check Parquet requests 521, 541, 602, 614 and 759 together. All five
+   took longer and delivered 6,354 extra rows in total with unchanged
+   data bytes. Check selective reads and partial reduction together.
+   Keep field demand, validation and error order behind one selector
+   for every binding. Retain the prerequisites for Orders 6 and 7
+   before scheduling or layout feedback.
 5. **Acceptance.** Keep charged memory, cancellation, reuse after refusal
    and explicit no-fallback errors under test. Verify work at the shared
    owner and results at the public boundary. Keep untimed changes distinct
    from accepted timing. A new broad comparison requires separate approval.
    Compare both complete populations with their own retained references.
    CG-5 and CG-6 still govern competitive claims.
+
+#### Applying the existing components
+
+Follow the
+[component review](source-aware-execution-review-2026-12-13.md) and the
+[resource and adaptation decisions](native-execution-design-review-2026-12-11.md#make-resource-ownership-and-adaptation-real).
+Use the same plan for SQL, DataFrame and CLI requests.
+
+| Evidence to collect | Change to test | Stop condition |
+| --- | --- | --- |
+| Build keys inspected, retained key bytes, probe hashes and actual payload visits | Let the existing Rust join index borrow consecutive positions only after every key agrees. Keep Vortex validity, offsets and view proofs with their physical owners. | A gap, duplicate, NULL or unproved physical order rules out this shortcut. Require the existing lists, outer tails and first error to agree. |
+| Departures, arrivals, copied state and batch lookups | Update the window accumulator by the difference between frames. Bind a physical slice and validity once while the same key and batch remain resident. | Check retreat, partition switches, empty batches, overflow, NaN and signed zero. Drop a binding as soon as its owner changes. |
+| Repeated key conversions and table probes per matched frame | Widen integer bounds at block boundaries. Reuse one group ordinal only after equality is proved in the current RowSet. | A changed dictionary, nullable side or selection needs a fresh proof. Preserve stable group order, exact equality and budget refusal. |
+| Read, decoded, excluded and forwarded rows alongside bytes per range | Trace FileKernel demand through Parquet key selection and IPC ranges into the same partial aggregate. Reuse Chrysalis coverage only for the exact generation, fields and covered rows. | A sparse selection cannot certify its full column. Reject more I/O, uncharged materialization or skipped errors. |
+| Admitted and busy workers, blocked handoffs and retained bytes during skew | Test Order 7 only if imbalance persists. Keep Capillary credit until consumption. Apply PulseWeave limits through the existing pool and work sizer. | Never widen the grant. Require ordered merges, cancellation and credit return with a slow consumer. |
+| Repeated selective misses on one source generation | Reopen Order 6 only with that evidence. Keep Scout and Vortex layout advice at explicit ingestion or preparation. Measure the write, first use and reuse separately. | Keep the original layout if full scans or the complete lifecycle lose. Keep speculative preparation and declined Resonance work retired until their preconditions change. |
+
+For each material candidate, record the revision, parent, admission and
+affected work before comparing the two complete cohorts. Preserve
+every failure and slower result. Retain required correctness repairs
+independently of any speed claim. A performance change earns a new reference only after a
+valid lower complete engine total. Report the public call separately.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the

@@ -17,6 +17,15 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Integer grouping and source ranges, December 16 UTC**
+  — [Local integration `b2c627670`](../benchmarks/native-requests-integer-ranges-2026-12-16/README.md)
+  passed all 489 requests. Advance both references from `bd5131d7e` to
+  15.443964 s for 318 same-file requests and 13.991249 s for 159
+  prepared requests. Retain the 79 and 16 individual increases.
+  Confirm changed worker grants with stable join positions and logical
+  validation counts. Keep the larger window and five Parquet join
+  increases in the active plan.
+
 - [x] **Exact join positions and ordered output comparison, December 15**
   — All 489 requests passed on [local integration `bd5131d7e`](../benchmarks/native-requests-join-output-2026-12-15/README.md).
   Advance both engine references from `b11de4c1d` to 18.932412 s for
