@@ -21,6 +21,7 @@ class Snapshot(NamedTuple):
     surfaces: str | None = None
     installed_tests: int = 615
     ranked_formats: tuple[str, ...] = ()
+    operator_work: str | None = None
 
 
 ROOT = Path(__file__).resolve().parent
@@ -59,6 +60,17 @@ SERIES = (
         "7352e873b8ed01ce7e10ed49c18688723ff1d7525dab109754cba5d5d346296c",
         installed_tests=618,
         ranked_formats=("arrow-ipc", "parquet"),
+    ),
+    Snapshot(
+        "native-requests-join-output-2026-12-15",
+        "97be48ee07dd650f8452d40cc31740034a9b6d9f10a81a47e2c4cdc8e9d27078",
+        "bd5131d7e9ac04319a39c49415285d80df8fbdb5",
+        "209c064d52f54d683c4a09105fd0ea7ee58d7979",
+        "187-shared-output-integration", 12, 5083,
+        "5ba40daa2bb6c9bd670d506d921bd5ef0633aa0e2b155b8a36d35b10fcf2370a",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="b54379d3b84614382974c97f2072adbb42e803a217f9b7856d638437692a5d89",
     ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
@@ -272,6 +284,111 @@ def check_ranked_formats(rows, work, formats):
         assert set(decisions) == set(formats) and len(set(decisions.values())) == 1
 
 
+def check_operator_work(rows, previous, work, operators):
+    """Reconcile source certificate counters with the subset also reported by the join planner."""
+    prefix = ("ordering_prefix_batches", "ordering_prefix_rows_validated",
+              "ordering_prefix_peak_retained_buffer_bytes")
+    direct = ("chains_declined_duplicates", "chains_declined_representation",
+              "source_batches_declined", "validated_cells")
+    fields = ["seq"] + [side + "_" + key for side in ("prior", "current") for key in prefix + direct]
+    assert list(operators[0]) == fields
+    assert [op["seq"] for op in operators] == [row["seq"] for row in rows]
+    assert len({r["seq"] for r in rows}) == len(rows)
+    for side, source in (("prior", previous), ("current", rows)):
+        counts = Counter()
+        groups = Counter()
+        for op, row, w in zip(operators, source, (w for w in work if w["side"] == side), strict=True):
+            assert op["seq"] == row["seq"] == w["seq"] and list(op) == fields
+            values = {key: op[side + "_" + key] for key in prefix + direct}
+            for v in values.values():
+                assert v is not None and (not v or str(int(v)) == v and int(v) >= 0)
+            seen = [bool(values[k]) for k in prefix]
+            assert all(seen) or not any(seen)
+            if any(seen):
+                batches, validated, peak = (int(values[k]) for k in prefix)
+                assert batches <= validated
+                if not batches:
+                    assert validated == peak == 0
+                counts["prefix_observed"] += 1
+                counts["prefix_active"] += bool(batches)
+            else:
+                assert row["format"] == "vortex"
+                counts["prefix_absent"] += 1
+            # A missing projected-field section is not evidence that the join did no work.
+            for key in direct + ("chains_considered", "source_batches_direct"):
+                actual = values[key] if key in direct else w["direct_aggregate_" + key]
+                assert str(int(actual)) == actual and int(actual) >= 0
+                assert row[key] == (actual if row["fact_projected_field_count"] else "")
+            considered = int(w["direct_aggregate_chains_considered"])
+            declined = int(values["source_batches_declined"])
+            consumed = int(w["direct_aggregate_source_batches_direct"])
+            assert int(values["chains_declined_duplicates"]) + int(values["chains_declined_representation"]) <= considered
+            if not considered:
+                assert not (declined or consumed or int(values["validated_cells"]))
+            if not consumed:
+                assert int(w["direct_aggregate_aggregate_rows"]) == int(values["validated_cells"]) == 0
+            if consumed:
+                groups[row["query"]] += 1
+            counts["direct_requests"] += bool(consumed)
+            counts["declined_requests"] += bool(declined)
+            counts["validated_cells"] += int(values["validated_cells"])
+            if row["profile"] == "scale" and row["query"] in ("high_cardinality_group", "window", "join"):
+                print(side, row["format"], row["query"], "prefix rows, logical join cells",
+                      values["ordering_prefix_rows_validated"] or None, values["validated_cells"])
+        print(side, "operator observations", sorted(counts.items()))
+        print(side, "requests with direct batches", sorted(groups.items()))
+
+
+def check_join_and_order_changes(rows, work, operators):
+    """Verify where work changed independently of clocks or strategy labels."""
+    before, after = ({w["seq"]: w for w in work if w["side"] == side} for side in ("prior", "current"))
+    names = {"semi_join_group", "anti_join_group", "product_left_group", "entity_left_group",
+             "right_outer_group", "full_outer_group"}
+    sources = {"arrow-ipc", "parquet", "vortex"}
+    profiles = {"small", "shuffled", "million"}
+    cells = {(profile, fmt) for fmt in sources for profile in profiles}
+    observed, declined, prefix = set(), set(), set()
+    changed = []
+    left = []
+    for r, op in zip(rows, operators, strict=True):
+        seq, profile, fmt, query = (r[k] for k in ("seq", "profile", "format", "query"))
+        prev, now = before[seq], after[seq]
+        direct = "direct_aggregate_source_batches_direct"
+        prior_batches, batches = int(prev[direct]), int(now[direct])
+        if prior_batches:
+            assert batches
+        if batches and not prior_batches:
+            observed.add((profile, fmt, query))
+            changed.append(r)
+            assert int(now["direct_aggregate_aggregate_rows"]) == int(now["direct_aggregate_match_rows"]) > 0
+            assert int(op["current_source_batches_declined"]) == 0
+            if profile == "million":
+                width = "native_relational_operator_workers"
+                assert (prev[width], now[width]) == ("1" if fmt == "arrow-ipc" else "2", "1")
+                if query in ("product_left_group", "entity_left_group"):
+                    left.append(r)
+        if int(op["current_chains_declined_duplicates"]):
+            assert query == "fanout_group" and int(op["current_source_batches_declined"]) > 0
+            assert not (batches or prior_batches)
+            declined.add((profile, fmt))
+        if profile == "scale" and query in ("high_cardinality_group", "window"):
+            field = "_ordering_prefix_rows_validated"
+            assert op["prior" + field] == ("5000000" if query == "window" else "3161324")
+            assert op["current" + field] == r["rows"] == "31"
+            prefix.add((fmt, query))
+    assert observed == {(p, f, q) for p, f in cells for q in names} and len(changed) == 54
+    assert declined == cells
+    assert prefix == {(fmt, q) for fmt in sources for q in ("window", "high_cardinality_group")}
+    assert len(left) == 6
+    for title, selected in (("new direct joins", changed), ("million-row left joins", left)):
+        for role in ("matched", "prepared"):
+            cases = [r for r in selected if r["role"] == role]
+            timings = [sum(Decimal(r[side + "_engine_s"]) for r in cases) for side in ("prior", "current")]
+            totals = [sum(int(after[r["seq"]]["direct_aggregate_" + field]) for r in cases)
+                      for field in ("source_batches_direct", "aggregate_rows")]
+            print(title, role, len(cases), "engine seconds", *timings, "batches, positions", *totals)
+
+
 def source_work(rows, work):
     for fmt in ("arrow-ipc", "parquet", "vortex"):
         ids = {r["seq"] for r in rows if r["format"] == fmt and r["role"] != "interface"}
@@ -355,6 +472,10 @@ def verify(directory):
             check_ranked_formats(rows, work, snapshot.ranked_formats)
         if snapshot.surfaces:
             check_audits(prior["read"], ROOT / snapshot.directory, snapshot, current, rows)
+        if snapshot.operator_work:
+            operators = prior["read"](ROOT / snapshot.directory, "operator-work.csv", snapshot.operator_work)
+            check_operator_work(rows, old, work, operators)
+            check_join_and_order_changes(rows, work, operators)
         history.append((snapshot.revision, rows))
         if ROOT / snapshot.directory == directory:
             break

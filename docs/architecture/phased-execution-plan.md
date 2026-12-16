@@ -310,22 +310,33 @@ The 318 same-file requests took 24.474887 s, down from the retained
 25.366097 s. All 489 requests passed, including the 12 additional
 interface checks. Preserve the two earlier failures in the original run.
 
+The [join and ordered output comparison](../benchmarks/native-requests-join-output-2026-12-15/README.md)
+advances both references again to local integration `bd5131d7e`. The
+318 same-file requests took 18.932412 s and the 159 prepared requests
+took 16.263374 s. All 489 requests passed. The 54 newly direct joins
+included six million-row LEFT joins that took longer. Of those six,
+four lost an operator worker and two already ran on one. The combined
+result does not establish the cause of those increases.
+
 ### Remaining work within item 20
 
 The December 15 maintainer direction prioritizes faster execution through
-the shared operators. Joins, grouping and windows account for 77.95% of
+the shared operators. Grouping, joins and windows account for 70.40% of
 the same-file public collection gap. Keep the public clock separate from
 engine acceptance. Exercise changes through ordinary requests, including
 the negative cases where the engine must retain work.
 
-1. **Direct joins.** Follow each projected field from reader admission
-   to its last use. On the largest prepared join, distinguish logical
+1. **Direct joins.** Preserve the scan's worker grant when exact partial
+   states can merge in source order. Check the shared cost of nullable
+   build selections even when all positions in a batch are present.
+   On the largest prepared join, distinguish logical
    validation counts from repeated physical checks. Share proofs only
    for the same owner, generation and coordinates. Check both join orders,
    empty and all-null builds, duplicates, unmatched bad values, late text
    and decimal errors, outer joins, residuals and spill boundaries.
-2. **Ordered windows and top-k.** Trace partition assignment, permutation,
-   frame updates and final selection on five million rows. Preserve
+2. **Ordered windows and top-k.** The five-million-row window now
+   validates 31 rows at final ordering. Trace partition assignment,
+   permutation and frame updates that still visit the full input. Preserve
    partition-local ordering, ties, nulls, signed zero and short batches.
    Keep rejected rows observable when they still owe an error.
 3. **Grouping and rank selection.** Check dictionary identity, bucket
@@ -334,8 +345,8 @@ the negative cases where the engine must retain work.
    Preserve exact interpolation and compare against independent results.
 4. **Reader and selection costs.** IPC top-k fetched payload from 8
    of 611 batches at five million rows. Preserve the rank and payload
-   accounting, including extra metadata. For the other 316 same-file
-   requests the reported work stayed constant. Locate repeated passes
+   accounting, including extra metadata. The shared work counters matched
+   the previous run on 248 of 318 same-file requests. Locate repeated passes
    over bytes, validity and selectors in the shared owners. Keep a
    single selector behind every public binding.
    Retain the prerequisites for Orders 6 and 7 before scheduling or

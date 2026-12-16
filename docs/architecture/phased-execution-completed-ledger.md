@@ -17,6 +17,16 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Exact join positions and ordered output comparison, December 15**
+  — All 489 requests passed on [local integration `bd5131d7e`](../benchmarks/native-requests-join-output-2026-12-15/README.md).
+  Advance both engine references from `b11de4c1d` to 18.932412 s for
+  318 same-file requests and 16.263374 s for 159 prepared requests.
+  The 54 additional direct requests included 19,533,306 positions.
+  Preserve the six million-row LEFT join increases. All nine duplicate
+  fanout controls declined direct grouping. The largest windows and
+  high-cardinality groups validated 31 rows at final ordering.
+  Keep hosted delivery distinct from the measured tree.
+
 - [x] **Shared execution comparison, December 15**
   — All 489 requests passed on [local integration `b11de4c1d`](../benchmarks/native-requests-shared-engine-2026-12-15/README.md).
   Advance both engine references to 24.474887 s for 318 same-file
