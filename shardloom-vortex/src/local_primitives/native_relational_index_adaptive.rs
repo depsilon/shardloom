@@ -1,9 +1,9 @@
 //! Optional adaptation of an immutable, fully validated native join build.
 
-use super::super::native_capacity::{ReservedVec, bytes};
+use super::super::native_capacity::{ReservedVec, bytes, has_headroom};
 use super::{EMPTY, RowIndex, failed};
 use shardloom_core::{Result, ShardLoomError, native_join_work::NativeJoinWork};
-use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
+use shardloom_exec::compute_pool::CancellationToken;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -398,11 +398,6 @@ impl State {
             self.overflow.store(true, Ordering::Release);
         }
     }
-}
-
-pub(super) fn has_headroom(memory: &LiveMemoryPool, bytes: u64) -> bool {
-    let snapshot = memory.snapshot();
-    bytes <= snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes) / 16
 }
 
 fn increment_atomic(value: &AtomicU64) -> Result<()> {

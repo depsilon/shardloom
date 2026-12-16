@@ -5,7 +5,6 @@ use super::{
     logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_local_selection::Take,
-    native_payload,
     native_relational_batch::{Batch, failed},
     native_relational_keys::{KeyColumn, KeyLookupCache, KeyView},
     native_relational_order::Rows as Positions,
@@ -23,6 +22,9 @@ use vortex::array::{
     validity::Validity,
 };
 
+#[cfg(all(test, debug_assertions))]
+#[path = "native_relational_match_coverage_tests.rs"]
+mod coverage_tests;
 #[path = "native_relational_match_source.rs"]
 mod source;
 use source::Column;
@@ -228,12 +230,12 @@ impl<'a> Input<'a> {
             if let Some(array) = column.selected() {
                 let batch = selections.bind(origin.source, array.len(), self.frame, context)?;
                 checked = Some((origin.source, array.len()));
-                let (array, indices) = batch.parts(array, context)?;
                 if !self.keys.contains(&origin) && !measures.contains(&Some(origin)) {
-                    native_payload::validate_selection(&array, indices, array.dtype(), context)?;
+                    column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }
                 if !self.selected.values.iter().any(|(key, _)| *key == origin) {
+                    let (array, indices) = batch.parts(array, context)?;
                     let values = selected_values(&array, indices.array(array.len())?, context)?;
                     self.selected.push((origin, values))?;
                 }

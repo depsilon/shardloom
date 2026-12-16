@@ -1,7 +1,7 @@
 //! Bounded per-batch reuse of identities proved by the ordinary exact index.
 
 use super::{KeyColumn, KeyView, NativeNumericOwner, VariableColumn, failed};
-use crate::local_primitives::native_capacity::{ReservedVec, bytes};
+use crate::local_primitives::native_capacity::{ReservedVec, bytes, has_headroom};
 use shardloom_core::Result;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 
@@ -10,12 +10,6 @@ const MAX_SLOTS: usize = 16_384;
 
 #[path = "native_relational_key_cache_inline.rs"]
 mod inline;
-
-// Optional lookup state leaves room for the exact index and its output.
-pub(super) fn has_headroom(memory: &LiveMemoryPool, required: u64) -> bool {
-    let budget = memory.snapshot();
-    required <= budget.limit_bytes.saturating_sub(budget.reserved_bytes) / 16
-}
 
 /// Borrow resident identities or unpack one-byte positions for this batch.
 /// Do not read dictionary values or validate later rows to enable reuse.

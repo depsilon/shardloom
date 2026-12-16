@@ -428,6 +428,85 @@ fn onpair_labels(rows: usize) -> ArrayRef {
     encoded
 }
 
+/// The same deferred build label participates in every match. It is never
+/// a group key, but still owes selected-value validation before counting.
+#[test]
+fn direct_join_aggregate_reuses_hidden_encoded_text_only_within_each_execution() {
+    const N: usize = 2048;
+    let ids = [2047_i64, 64, 0, 129];
+    let fact = Fixture::new(
+        StructArray::from_fields(&[(
+            "k",
+            PrimitiveArray::from_iter(ids.into_iter().cycle().take(4 * N)).into_array(),
+        )])
+        .unwrap()
+        .into_array(),
+        N,
+    );
+    let dim = Fixture::new(
+        StructArray::from_fields(&[
+            ("id", PrimitiveArray::from_iter(0_i64..2048).into_array()),
+            ("label", onpair_labels(N)),
+        ])
+        .unwrap()
+        .into_array(),
+        N,
+    );
+    let joined = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+        left: fact.scan(),
+        right: dim.scan(),
+        kind: JoinKind::Inner,
+        condition: None,
+        keys: vec![VortexRelationalJoinKey {
+            left: ColumnRef::new("k").unwrap(),
+            right: ColumnRef::new("id").unwrap(),
+        }],
+        columns: vec![
+            column(Side::Left, "k", "bucket"),
+            column(Side::Right, "label", "hidden"),
+        ],
+    }));
+    let plan = aggregate(joined, &["bucket"], vec![measure("count", None, "rows")]);
+    let operation = prepare_relational(&plan, policy()).unwrap();
+    let before = operation.snapshot().reserved_without_source_segment_cache();
+    let expected = ids.map(|bucket| json!({"bucket":bucket, "rows":N}));
+    for _ in 0..2 {
+        #[cfg(debug_assertions)]
+        let observation = crate::local_primitives::native_relational_observation::Session::start();
+        let result = operation
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(json_rows(&result), expected);
+        let work = &result
+            .execution
+            .native_io_certificate
+            .join_work
+            .direct_aggregate;
+        assert_eq!(work.chains_declined_representation, 0);
+        assert_eq!(work.source_batches_declined, 0);
+        assert_eq!(work.match_rows, 8192);
+        assert_eq!(work.aggregate_rows, 8192);
+        assert_eq!(work.validated_cells, 16384);
+        assert!(work.match_batches >= 4);
+        #[cfg(debug_assertions)]
+        {
+            let counts = observation.finish();
+            assert_eq!(counts.join_output_rows, 0);
+            assert!(counts.payload_validation_view_gather_rows > 0);
+            assert!(counts.join_reused_text_rows >= 6144);
+            assert_eq!(
+                counts.payload_validation_view_gather_rows + counts.join_reused_text_rows,
+                8192
+            );
+        }
+        drop(result);
+        assert_eq!(
+            operation.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
 #[test]
 fn encoded_join_consumes_onpair_groups_and_hidden_decimal_parts() {
     use vortex::{array::dtype::DecimalDType, encodings::decimal_byte_parts::DecimalByteParts};

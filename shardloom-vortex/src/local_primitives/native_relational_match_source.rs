@@ -6,9 +6,16 @@ use super::{
     KeyColumn, NativeExecutionContext, ReservedVec, Result, failed,
     logical_field_from_native_array, vortex_error,
 };
-use crate::local_primitives::native_relational_keys::{KeyView, SegmentedKeys};
+use crate::local_primitives::{
+    native_local_selection::Take,
+    native_payload,
+    native_relational_batch::IndexInput,
+    native_relational_join::MatchedRows,
+    native_relational_keys::{KeyView, SegmentedKeys},
+};
 use crate::native_array_storage::VortexEncodedChunkDescriptor;
 use shardloom_exec::live_memory::MemoryLease;
+use std::sync::OnceLock;
 use vortex::array::{
     ArrayRef, IntoArray as _,
     arrays::{ChunkedArray, Filter, Patched},
@@ -21,6 +28,7 @@ enum Access {
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
+        coverage: OnceLock<Option<MatchedRows>>,
     },
 }
 
@@ -38,6 +46,80 @@ impl Column {
             segments,
             positions,
         })
+    }
+
+    /// Only a hidden build field can outlive many frames without being
+    /// needed by a key or measure. Coverage belongs to this exact immutable
+    /// source. Even a hit must bind and check the complete frame first.
+    pub(super) fn validate_hidden(
+        &self,
+        selection: &Take,
+        build: bool,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let Access::Selected {
+            array, coverage, ..
+        } = &self.access
+        else {
+            return Err(failed("hidden match requires a selected value owner"));
+        };
+        let (source, input) = selection.parts(array, context)?;
+        let ordinary =
+            || native_payload::validate_selection(&source, input, source.dtype(), context);
+        let IndexInput::Checked(indices) = input else {
+            return ordinary();
+        };
+        if !build
+            || !matches!(source.dtype(), DType::Utf8(_))
+            || !native_payload::bounded_view_bytes(selection.len())
+            || matches!(coverage.get(), Some(None))
+        {
+            return ordinary();
+        }
+        let (owner, _) = indices.checked(source.len())?;
+        if !owner.all_valid() || owner.len() == 0 {
+            return ordinary();
+        }
+        let rows = native_payload::Rows::Native(owner);
+        let at = |i| rows.at(i).expect("checked non-null build coordinate");
+        let mut pending = rows.len();
+        if let Some(Some(receipt)) = coverage.get() {
+            // Removing arbitrary hits could renumber a later UTF-8 error.
+            // Keep the original order through the final unproved ordinal.
+            while pending > 0 && receipt.contains(at(pending - 1)) {
+                pending -= 1;
+                if pending.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+            }
+        }
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|counts| {
+            counts.join_reused_text_rows += (rows.len() - pending) as u64;
+        });
+        if pending == 0 {
+            return context.check_cancelled();
+        }
+        if pending == rows.len() {
+            ordinary()?;
+        } else {
+            let prefix = indices.prefix(pending, context)?;
+            native_payload::validate_selection(&source, &prefix, source.dtype(), context)?;
+        }
+        // Never publish a failed selection, even its apparently valid prefix.
+        context.check_cancelled()?;
+        if coverage.get().is_none() {
+            let _ = coverage.set(MatchedRows::try_for_build(source.len(), context)?);
+        }
+        if let Some(Some(receipt)) = coverage.get() {
+            for i in 0..pending {
+                if i.is_multiple_of(1024) {
+                    context.check_cancelled()?;
+                }
+                receipt.mark(at(i));
+            }
+        }
+        context.check_cancelled()
     }
 
     pub(super) fn selected(&self) -> Option<&ArrayRef> {
@@ -120,6 +202,7 @@ impl Source {
                 Access::Selected {
                     array,
                     _metadata: lease,
+                    coverage: OnceLock::new(),
                 }
             };
             // This source and its segment boundaries stay immutable through

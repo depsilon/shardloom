@@ -1,12 +1,12 @@
-//! Exact right/full-join match state in build order. A row can only become
-//! matched. All ranges share this single charged bitmap until the probe ends.
+//! Exact, monotone row membership in an immutable join build. Outer matches
+//! and validation receipts each own their own charged set of build ordinals.
 
 use super::{LiveMemoryPool, NativeExecutionContext, ReservedVec, Result, failed};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BITS: usize = u64::BITS as usize;
 
-pub(super) struct MatchedRows {
+pub(in crate::local_primitives) struct MatchedRows {
     words: ReservedVec<AtomicU64>,
 }
 
@@ -27,8 +27,40 @@ impl MatchedRows {
         Ok(())
     }
 
+    /// Optional membership has an immutable extent. Declining credit must
+    /// leave the caller able to complete its ordinary validation.
+    pub(in crate::local_primitives) fn try_for_build(
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        use crate::local_primitives::native_capacity::{bytes, has_headroom};
+        let words = rows.div_ceil(BITS);
+        context.check_cancelled()?;
+        let memory = context.memory();
+        if words == 0 || !has_headroom(memory, bytes::<AtomicU64>(words)?) {
+            return Ok(None);
+        }
+        let Some(mut owned) = ReservedVec::try_with_capacity(memory, words)? else {
+            return Ok(None);
+        };
+        for start in (0..words).step_by(1024) {
+            context.check_cancelled()?;
+            owned
+                .values
+                .resize_with((start + 1024).min(words), AtomicU64::default);
+        }
+        Ok(Some(Self { words: owned }))
+    }
+
+    /// Membership conveys no payload. A concurrent reader may miss a new
+    /// bit and validate a value again, but can never infer an unset bit.
     #[inline]
-    pub(super) fn mark(&self, row: usize) {
+    pub(in crate::local_primitives) fn contains(&self, row: usize) -> bool {
+        self.words.values[row / BITS].load(Ordering::Relaxed) & (1_u64 << (row % BITS)) != 0
+    }
+
+    #[inline]
+    pub(in crate::local_primitives) fn mark(&self, row: usize) {
         let word = &self.words.values[row / BITS];
         let bit = 1_u64 << (row % BITS);
         // Repeated keys need only a read once the bit is set. Concurrent
@@ -75,6 +107,47 @@ mod tests {
     use shardloom_exec::compute_pool::CancellationToken;
 
     #[test]
+    fn optional_build_receipt_reserves_the_exact_bitmap_or_declines_without_a_denial() {
+        let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
+        let memory = session.shared_memory_pool();
+        let token = CancellationToken::default();
+        let cancelled = session
+            .with_native_execution_context(&token, |context| {
+                let before = memory.snapshot();
+                let rows = 500_000;
+                let charge = 62_504;
+                assert!(MatchedRows::try_for_build(0, context)?.is_none());
+                let held =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - charge * 16 + 1)?;
+                assert!(MatchedRows::try_for_build(rows, context)?.is_none());
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+                drop(held);
+                let receipt = MatchedRows::try_for_build(rows, context)?.unwrap();
+                assert_eq!(
+                    memory.snapshot().reserved_bytes,
+                    before.reserved_bytes + charge
+                );
+                for row in [0, 63, 64, 65, 65_536, rows - 1] {
+                    assert!(!receipt.contains(row));
+                    receipt.mark(row);
+                    assert!(receipt.contains(row));
+                }
+                assert!(!receipt.contains(rows - 2));
+                drop(receipt);
+                token.cancel();
+                assert!(MatchedRows::try_for_build(rows, context).is_err());
+                assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(cancelled.to_string().contains("execution cancelled"));
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
     fn concurrent_marking_keeps_duplicates_word_boundaries_and_padding_exact() {
         let session = ResidentVortexSession::new(1 << 20, 1).unwrap();
         let memory = session.memory().clone();
@@ -101,6 +174,9 @@ mod tests {
                             });
                         }
                     });
+                    for row in 0..rows {
+                        assert_eq!(matches.contains(row), row % 13 != 0);
+                    }
                     let mut missing = Vec::new();
                     matches.for_each_unmatched(rows, context, |row| {
                         missing.push(row);
