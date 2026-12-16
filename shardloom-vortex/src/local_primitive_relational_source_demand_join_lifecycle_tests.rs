@@ -883,29 +883,29 @@ fn prepared_join_payload_mask_preserves_selected_and_build_validation_scopes() {
                     let result = result.unwrap();
                     assert_eq!(json_rows(&result), [json!({"rows": rows})]);
                     assert!(result.execution.native_io_certificate.is_certified());
-                    let direct = kind == JoinKind::Inner;
                     let work = result
                         .execution
                         .native_io_certificate
                         .join_work
                         .direct_aggregate;
-                    assert_eq!(work.aggregate_rows, if direct { rows } else { 0 });
+                    // Inner selects one match. Left also selects the other
+                    // fifteen probes with a null build side. Neither may
+                    // validate the unselected NaN or copy joined payloads.
+                    assert!(work.source_batches_direct > 0);
+                    assert_eq!(work.source_batches_declined, 0);
+                    assert_eq!(work.aggregate_rows, rows);
                     // Keep the carrier and two unproved floats. The other
                     // non-nullable integers have no selected-value errors.
                     for scan in &result.execution.native_io_certificate.file_scans.contracts {
                         assert_eq!(scan.projected_columns.as_deref().unwrap(), ["n", "text"]);
                     }
-                    if direct {
-                        assert_eq!((work.match_rows, work.validated_cells), (rows, rows * 3));
-                    }
+                    assert_eq!((work.match_rows, work.validated_cells), (rows, rows * 3));
                     #[cfg(debug_assertions)]
                     {
                         let counts = observation.finish();
-                        assert_eq!(counts.join_output_cells, if direct { 0 } else { rows });
-                        assert_eq!(
-                            counts.join_payload_validation_only_cells,
-                            if direct { 0 } else { rows * 2 }
-                        );
+                        assert_eq!(counts.join_output_rows, 0);
+                        assert_eq!(counts.join_output_cells, 0);
+                        assert_eq!(counts.join_payload_validation_only_cells, 0);
                     }
                     drop(result);
                 }

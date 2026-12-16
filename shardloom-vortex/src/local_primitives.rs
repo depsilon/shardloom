@@ -155,6 +155,9 @@ mod native_numeric_owner;
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 #[path = "local_primitives/native_payload.rs"]
 pub(crate) mod native_payload;
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+#[path = "local_primitives/native_row_coverage.rs"]
+mod native_row_coverage;
 #[cfg(feature = "vortex-local-primitives")]
 #[path = "local_primitives/partition_file.rs"]
 mod partition_file;

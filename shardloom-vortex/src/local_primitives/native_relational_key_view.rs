@@ -3,7 +3,7 @@
 
 use super::{KeyColumn, Result, failed};
 use crate::local_primitives::{
-    native_capacity::ReservedVec, native_relational_batch::SegmentStride,
+    native_capacity::ReservedVec, native_relational_batch::SegmentPositions,
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
 
@@ -16,7 +16,7 @@ struct KeySegment {
 /// at the same time as the credited native column, once per source.
 pub(in crate::local_primitives) struct SegmentedKeys {
     segments: ReservedVec<KeySegment>,
-    stride: SegmentStride,
+    positions: SegmentPositions,
 }
 
 impl SegmentedKeys {
@@ -27,7 +27,7 @@ impl SegmentedKeys {
         Ok(
             ReservedVec::try_with_capacity(memory, capacity)?.map(|segments| Self {
                 segments,
-                stride: SegmentStride::default(),
+                positions: SegmentPositions::default(),
             }),
         )
     }
@@ -40,7 +40,7 @@ impl SegmentedKeys {
         let index = self.segments.values.len();
         let length = values.len();
         self.segments.push(KeySegment { start, values })?;
-        self.stride.observe(index, start, length);
+        self.positions.observe(index, start, length);
         Ok(())
     }
 
@@ -64,14 +64,16 @@ impl SegmentedKeys {
                 counts.matched_key_segment_lookups += 1;
             });
         }
-        let (segment, offset) = if let Some((index, local)) = self.stride.locate(row) {
+        let (segment, offset) = if let Some((index, local)) = self.positions.locate(row) {
             (segments.get(index).ok_or_else(outside)?, local)
         } else {
             #[cfg(all(test, debug_assertions))]
             crate::local_primitives::native_relational_observation::record(|counts| {
                 counts.matched_key_binary_searches += 1;
             });
-            let end = segments.partition_point(|segment| segment.start <= row);
+            let end = self
+                .positions
+                .partition(segments, row, |segment| segment.start);
             let segment = segments[..end].last().ok_or_else(outside)?;
             (segment, row - segment.start)
         };
@@ -124,7 +126,9 @@ mod tests {
     #[test]
     fn matched_segment_locations_follow_the_original_coordinate_walk() {
         let memory = LiveMemoryPool::new(1 << 20).unwrap();
+        let irregular: Vec<_> = (0..79).map(|i| i * 7 % 13).collect();
         for lengths in [
+            &irregular[..],
             &[][..],
             &[0],
             &[1],

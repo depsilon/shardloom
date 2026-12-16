@@ -1,4 +1,4 @@
-//! A flush lends both probe and build ordinals to its consumer. A later
+//! A flush lends probe and any required build ordinals. A later
 //! stage may select a slice of the parent frame or remap earlier sources.
 
 use super::{NativeExecutionContext, ReservedVec, Result, failed};
@@ -11,13 +11,14 @@ mod tests;
 enum Prior<'a> {
     Probe(&'a [usize]),
     Slice { parent: &'a Frame<'a>, start: usize },
-    Gather(ReservedVec<ReservedVec<usize>>),
+    Gather(ReservedVec<Option<ReservedVec<usize>>>),
 }
 
-/// The join owns the right ordinals until its flush callback returns. Every
-/// earlier source has the same length within this frame, by construction.
+/// The join lends positions until its flush callback returns. An absent
+/// build has no addressable row, even if a later stage remaps this frame.
 pub(in crate::local_primitives) struct Frame<'a> {
-    right: &'a [usize],
+    right: Option<&'a [usize]>,
+    rows: usize,
     right_index: usize,
     prior: Prior<'a>,
 }
@@ -30,16 +31,17 @@ impl<'a> Frame<'a> {
     pub(in crate::local_primitives) fn extend(
         parent: Option<&'a Frame<'a>>,
         parents: &'a [usize],
-        right: &'a [usize],
+        right: Option<&'a [usize]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
         context.check_cancelled()?;
-        if parents.len() != right.len() {
+        if right.is_some_and(|right| right.len() != parents.len()) {
             return Err(failed("match coordinate lengths differ"));
         }
         let Some(parent) = parent else {
             return Ok(Self {
                 right,
+                rows: parents.len(),
                 right_index: 1,
                 prior: Prior::Probe(parents),
             });
@@ -59,7 +61,10 @@ impl<'a> Frame<'a> {
             let mut rows = ReservedVec::new(context.memory())?;
             rows.reserve(right_index)?;
             for source in 0..right_index {
-                let previous = parent.source_rows(source)?;
+                let Some(previous) = parent.positions(source)? else {
+                    rows.values.push(None);
+                    continue;
+                };
                 let mut selected = ReservedVec::new(context.memory())?;
                 selected.reserve(parents.len())?;
                 for (position, &row) in parents.iter().enumerate() {
@@ -68,22 +73,28 @@ impl<'a> Frame<'a> {
                     }
                     selected.values.push(*previous.get(row).ok_or_else(absent)?);
                 }
-                rows.values.push(selected);
+                rows.values.push(Some(selected));
             }
             Prior::Gather(rows)
         };
         Ok(Self {
             right,
+            rows: parents.len(),
             right_index,
             prior,
         })
     }
 
     pub(in crate::local_primitives) fn len(&self) -> usize {
-        self.right.len()
+        self.rows
     }
 
     pub(in crate::local_primitives) fn source_rows(&self, source: usize) -> Result<&[usize]> {
+        self.positions(source)?
+            .ok_or_else(|| failed("match build coordinates are absent"))
+    }
+
+    fn positions(&self, source: usize) -> Result<Option<&[usize]>> {
         if source > self.right_index {
             return Err(failed("match source coordinates are absent"));
         }
@@ -95,16 +106,24 @@ impl<'a> Frame<'a> {
                 break frame.right;
             }
             match &frame.prior {
-                Prior::Probe(rows) => break *rows,
+                Prior::Probe(rows) => break Some(*rows),
                 Prior::Slice { parent, start } => {
                     offset = offset.checked_add(*start).ok_or_else(absent)?;
                     frame = parent;
                 }
-                Prior::Gather(rows) => break rows.values[source].values.as_slice(),
+                Prior::Gather(rows) => {
+                    break rows.values[source]
+                        .as_ref()
+                        .map(|rows| rows.values.as_slice());
+                }
             }
+        };
+        let Some(rows) = rows else {
+            return Ok(None);
         };
         rows.get(offset..)
             .and_then(|rows| rows.get(..self.len()))
+            .map(Some)
             .ok_or_else(absent)
     }
 }

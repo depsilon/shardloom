@@ -10,8 +10,8 @@ use crate::local_primitives::{
     native_local_selection::Take,
     native_payload,
     native_relational_batch::IndexInput,
-    native_relational_join::MatchedRows,
     native_relational_keys::{KeyView, SegmentedKeys},
+    native_row_coverage::RowCoverage,
 };
 use crate::native_array_storage::VortexEncodedChunkDescriptor;
 use shardloom_exec::live_memory::MemoryLease;
@@ -28,7 +28,7 @@ enum Access {
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
-        coverage: OnceLock<Option<MatchedRows>>,
+        coverage: OnceLock<Option<RowCoverage>>,
     },
 }
 
@@ -64,8 +64,15 @@ impl Column {
             return Err(failed("hidden match requires a selected value owner"));
         };
         let (source, input) = selection.parts(array, context)?;
-        let ordinary =
-            || native_payload::validate_selection(&source, input, source.dtype(), context);
+        let dtype = if input
+            .array(source.len())?
+            .is_some_and(|array| array.dtype().is_nullable())
+        {
+            source.dtype().as_nullable()
+        } else {
+            source.dtype().clone()
+        };
+        let ordinary = || native_payload::validate_selection(&source, input, &dtype, context);
         let IndexInput::Checked(indices) = input else {
             return ordinary();
         };
@@ -104,12 +111,12 @@ impl Column {
             ordinary()?;
         } else {
             let prefix = indices.prefix(pending, context)?;
-            native_payload::validate_selection(&source, &prefix, source.dtype(), context)?;
+            native_payload::validate_selection(&source, &prefix, &dtype, context)?;
         }
         // Never publish a failed selection, even its apparently valid prefix.
         context.check_cancelled()?;
         if coverage.get().is_none() {
-            let _ = coverage.set(MatchedRows::try_for_build(source.len(), context)?);
+            let _ = coverage.set(RowCoverage::try_for_domain(source.len(), context)?);
         }
         if let Some(Some(receipt)) = coverage.get() {
             for i in 0..pending {
@@ -139,7 +146,7 @@ impl Source {
         fields: &[(String, DType)],
         batches: &(impl ExactSizeIterator<Item = &'a ArrayRef> + Clone),
         context: &NativeExecutionContext<'_>,
-        measure: impl Fn(usize) -> bool,
+        requires_selection: impl Fn(usize) -> bool,
     ) -> Result<Option<Self>> {
         let Some(mut columns) = ReservedVec::try_with_capacity(context.memory(), fields.len())?
         else {
@@ -147,10 +154,10 @@ impl Source {
         };
         for (index, (name, dtype)) in fields.iter().enumerate() {
             context.check_cancelled()?;
-            // A measure consumes a single numeric owner. For segmented
-            // dimensions use the same selected provider as for encoded data.
+            // A segmented measure needs a single owner. A missing build
+            // position needs a validity bit, even for one resident segment.
             let single = batches.len() == 1;
-            let mut segments = if batches.len() > 1 && measure(index) {
+            let mut segments = if requires_selection(index) {
                 None
             } else {
                 let Some(segments) =

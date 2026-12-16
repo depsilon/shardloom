@@ -157,15 +157,6 @@ impl<'a> RowSet<'a> {
 
     pub(super) fn contains(
         &self,
-        batch: &Batch,
-        row: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<bool> {
-        self.contains_rows(batch, row, context)
-    }
-
-    fn contains_rows(
-        &self,
         batch: &impl Rows,
         row: usize,
         context: &NativeExecutionContext<'_>,
@@ -436,7 +427,7 @@ impl<'a> RowSet<'a> {
                 context.check_cancelled()?;
             }
             if let Some((other, want_match)) = other
-                && other.contains_rows(batch, row, context)? != want_match
+                && other.contains(batch, row, context)? != want_match
             {
                 continue;
             }

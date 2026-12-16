@@ -354,6 +354,19 @@ impl NativeNumericOwner {
         numeric_dispatch!(self, bounded_integer_range_typed, max_span, cancellation)
     }
 
+    /// Exact integer bounds for a dictionary or selection. Null storage
+    /// never contributes to the range. An empty domain admits only nulls.
+    pub(super) fn valid_ordinals(
+        &self,
+        domain: usize,
+        cancellation: &shardloom_exec::compute_pool::CancellationToken,
+    ) -> Result<bool> {
+        let Some((first, span)) = self.bounded_integer_range(domain, cancellation)? else {
+            return Ok(false);
+        };
+        Ok(first >= 0 && first + span as i128 <= domain as i128)
+    }
+
     fn bounded_integer_range_typed<T: Numeric, const ALL_VALID: bool>(
         &self,
         max_span: usize,

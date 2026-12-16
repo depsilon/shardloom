@@ -138,7 +138,7 @@ class NativeJoinAggregateTests(unittest.TestCase):
                         with self.subTest(format=extension, reverse=reverse, surface=surface):
                             fields = self.checked_request(item, sources, surface, expected)
                             work = json.loads(fields["local_primitive_native_io_join_work_json"])["direct_aggregate"]
-                            self.assertEqual(work["strategy"], "exact_unique_inner_matches_in_original_update_order")
+                            self.assertEqual(work["strategy"], "exact_join_positions_in_original_update_order")
                             self.assertEqual(work["chains_considered"], 1)
                             self.assertEqual(work["chains_declined_duplicates"], 0)
                             self.assertEqual(work["probe_filters_pushed"], 2)

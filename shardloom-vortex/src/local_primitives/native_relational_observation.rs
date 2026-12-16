@@ -122,6 +122,8 @@ pub(crate) struct Counts {
     pub(crate) payload_validation_nested_proved_rows: u64,
     pub(crate) payload_validation_view_gather_rows: u64,
     pub(crate) payload_validation_view_proved_rows: u64,
+    pub(crate) payload_validation_dictionary_rows: u64,
+    pub(crate) payload_validation_utf8_checks: u64,
     pub(crate) decimal_provider_calls: u64,
     pub(crate) decimal_provider_rows: u64,
     pub(crate) payload_recursive_typed_validation_columns: u64,

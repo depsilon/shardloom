@@ -198,9 +198,16 @@ impl<'a> Input<'a> {
         &mut self,
         columns: &[Origin],
         measures: &[Option<Origin>],
+        nullable: Option<(usize, Take)>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let mut selections = Selections(ReservedVec::new(context.memory())?);
+        if let Some((source, rows)) = nullable {
+            if source == 0 || source != self.dimensions.len() || rows.len() != self.frame.len() {
+                return Err(failed("invalid terminal match selection"));
+            }
+            selections.0.push((source, rows))?;
+        }
         let mut checked = None;
         // Column-major, then selected-row order, including discarded fields.
         for &origin in columns {
@@ -236,7 +243,18 @@ impl<'a> Input<'a> {
                 }
                 if !self.selected.values.iter().any(|(key, _)| *key == origin) {
                     let (array, indices) = batch.parts(array, context)?;
-                    let values = selected_values(&array, indices.array(array.len())?, context)?;
+                    let positions = indices.array(array.len())?;
+                    let values = if positions.is_some_and(|array| array.dtype().is_nullable()) {
+                        let selected = super::native_payload::take(
+                            &array,
+                            indices,
+                            &array.dtype().as_nullable(),
+                            context,
+                        )?;
+                        selected_values(&selected, None, context)?
+                    } else {
+                        selected_values(&array, positions, context)?
+                    };
                     self.selected.push((origin, values))?;
                 }
             }
@@ -463,9 +481,9 @@ mod tests {
                         .unwrap();
                 let origins = [0, 1, 2].map(|column| Origin { source: 0, column });
                 let execute = |positions: &[usize]| -> Result<()> {
-                    let frame = Frame::extend(None, positions, positions, context)?;
+                    let frame = Frame::extend(None, positions, Some(positions), context)?;
                     let mut rows = Input::new(&source, &[], &frame, &origins[..2], context)?;
-                    rows.validate(&origins, &[], context)
+                    rows.validate(&origins, &[], None, context)
                 };
                 let mut positions = (0..count)
                     .rev()
@@ -555,9 +573,9 @@ mod tests {
                     assert!(source.column(origin.column)?.selected().is_some());
                 }
                 let execute = |positions: &[usize]| -> Result<()> {
-                    let frame = Frame::extend(None, positions, positions, context)?;
+                    let frame = Frame::extend(None, positions, Some(positions), context)?;
                     let mut rows = Input::new(&source, &[], &frame, &[], context)?;
-                    rows.validate(&origins, &[], context)
+                    rows.validate(&origins, &[], None, context)
                 };
                 // Same length as the source, with repeats, omissions and reversals.
                 let mut positions = vec![9, 0, 7, 9, 2, 3, 5, 8, 2, 5];
@@ -631,13 +649,14 @@ mod tests {
                 assert!(!source.prove_text(0, context)?);
                 assert_eq!(source.column(0)?.validated_rows, None);
                 let validate = |positions: &[usize]| -> Result<()> {
-                    let frame = Frame::extend(None, positions, positions, context)?;
+                    let frame = Frame::extend(None, positions, Some(positions), context)?;
                     Input::new(&source, &[], &frame, &[], context)?.validate(
                         &[Origin {
                             source: 0,
                             column: 0,
                         }],
                         &[],
+                        None,
                         context,
                     )
                 };

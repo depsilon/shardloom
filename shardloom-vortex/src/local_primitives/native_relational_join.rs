@@ -8,7 +8,9 @@ use super::{
     },
     native_relational_expression::Expression,
     native_relational_index::{JoinKeys, RowIndex},
+    native_relational_matches::ProbeRows,
     native_relational_set::{RowSet, SharedRef},
+    native_row_coverage::RowCoverage,
     result_batch, vortex_error,
 };
 use crate::{
@@ -53,11 +55,9 @@ pub(super) mod asof;
 mod condition;
 #[path = "native_relational_join_integer.rs"]
 mod integer;
-#[path = "native_relational_join_matched_rows.rs"]
-mod matched_rows;
-pub(super) use matched_rows::MatchedRows;
 #[path = "native_relational_join_matches.rs"]
 mod matches;
+pub(super) use matches::BuildRows;
 #[cfg(feature = "vortex-write")]
 #[path = "native_relational_join_spill.rs"]
 pub(super) mod spill;
@@ -66,7 +66,7 @@ pub(super) struct Join<'a> {
     spec: SharedRef<'a, Spec>,
     right: Table,
     index: RowIndex,
-    matched: Option<MatchedRows>,
+    matched: Option<RowCoverage>,
     membership: Option<RowSet<'a>>,
     build_finished: bool,
     integer: integer::State,
@@ -80,7 +80,7 @@ impl<'a> Join<'a> {
             index: RowIndex::new(memory)?,
             matched: spec
                 .tracks_build_matches()
-                .then(|| MatchedRows::new(memory))
+                .then(|| RowCoverage::new(memory))
                 .transpose()?,
             build_finished: false,
             integer: integer::State::default(),
@@ -291,7 +291,7 @@ impl<'a> Join<'a> {
 
     fn lookup(
         &self,
-        left: &Batch,
+        left: &impl ProbeRows,
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<usize>> {
@@ -299,8 +299,17 @@ impl<'a> Join<'a> {
             return Ok(None);
         };
         self.index.find(hash, context.cancellation(), |right| {
-            self.right.equal_batch(right, left, row, false)
+            let (batch, local) = self.right.locate_batch(right)?;
+            left.equal_batch(row, batch, local, false)
         })
+    }
+
+    // Mark only accepted pairs, including residual ON. Both consumers
+    // share this bitmap and the same final unmatched-build traversal.
+    fn mark_accepted(&self, right: Option<usize>) {
+        if let (Some(matched), Some(right)) = (&self.matched, right) {
+            matched.mark(right);
+        }
     }
 
     fn probe(
@@ -319,10 +328,7 @@ impl<'a> Join<'a> {
         let mut pairs = Pairs::for_output(batch_rows, context.memory(), probe_only)?;
         let mut written = 0;
         let mut emit = |row, right| {
-            // Only accepted pairs mark the build side, including residual ON.
-            if let (Some(matched), Some(right)) = (&self.matched, right) {
-                matched.mark(right);
-            }
+            self.mark_accepted(right);
             pairs.push(Some(row), right, context)?;
             if pairs.len() == pairs.limit {
                 self.spec.flush(
@@ -355,13 +361,13 @@ impl<'a> Join<'a> {
 
     fn consume_equijoin(
         &self,
-        left: &Batch,
+        left: &impl ProbeRows,
         context: &NativeExecutionContext<'_>,
         integer: Option<&integer::Probe<'_>>,
         probe_only: bool,
         emit: &mut impl FnMut(usize, Option<usize>) -> Result<()>,
     ) -> Result<()> {
-        for row in 0..left.array.len() {
+        for row in 0..left.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
@@ -399,7 +405,7 @@ impl<'a> Join<'a> {
                 for right in self.index.rows(entry)? {
                     emit(row, Some(right))?;
                 }
-            } else if matches!(self.spec.kind, Kind::Left | Kind::Full) {
+            } else if self.spec.null_extends_build() {
                 emit(row, None)?;
             }
         }
@@ -461,6 +467,10 @@ impl Spec {
             .is_none_or(|retained| retained[index])
     }
 
+    pub(super) fn null_extends_build(&self) -> bool {
+        matches!(self.kind, Kind::Left | Kind::Full)
+    }
+
     fn tracks_build_matches(&self) -> bool {
         matches!(self.kind, Kind::Right | Kind::Full)
     }
@@ -477,7 +487,7 @@ impl Spec {
         matches!(self.kind, Kind::LeftSemi | Kind::LeftAnti)
     }
 
-    fn needs_build_columns(&self) -> bool {
+    pub(super) fn needs_build_columns(&self) -> bool {
         self.columns.iter().any(|(side, _)| *side == Side::Right)
     }
 
@@ -501,13 +511,7 @@ impl Spec {
         context.check_cancelled()?;
         let right = self
             .needs_build_columns()
-            .then(|| {
-                right_table.gather(
-                    &pairs.right.values,
-                    matches!(self.kind, Kind::Left | Kind::Full),
-                    context,
-                )
-            })
+            .then(|| right_table.gather(&pairs.right.values, self.null_extends_build(), context))
             .transpose()?;
         self.flush_with_right(
             left,
@@ -575,10 +579,13 @@ impl Spec {
                             None
                         }
                     }
-                    _ if super::native_payload::is_nested(dtype) => {
-                        retained.then_some(super::native_payload::defaults(dtype, rows, context)?)
+                    // A synthetic null on the missing side has no source
+                    // value to validate and no owner if it is discarded.
+                    None if !retained => None,
+                    None if super::native_payload::is_nested(dtype) => {
+                        Some(super::native_payload::defaults(dtype, rows, context)?)
                     }
-                    _ => retained.then_some(result_batch::build_column_with_float_policy(
+                    None => Some(result_batch::build_column_with_float_policy(
                         dtype,
                         rows,
                         &context.native_session().host_allocator(),

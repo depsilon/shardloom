@@ -6,9 +6,10 @@ use vortex::array::{
     ArrayRef, ExecutionCtx,
     arrays::bool::BoolArrayExt as _,
     arrays::fixed_size_list::{FixedSizeListArrayExt as _, FixedSizeListArraySlotsExt as _},
+    arrays::list::{ListArrayExt as _, ListArraySlotsExt as _},
     arrays::listview::{ListViewArrayExt as _, ListViewArraySlotsExt as _},
     arrays::primitive::{PrimitiveArrayExt, PrimitiveData},
-    arrays::{Bool, FixedSizeListArray, ListViewArray, Primitive, PrimitiveArray},
+    arrays::{Bool, FixedSizeListArray, List, ListView, ListViewArray, Primitive, PrimitiveArray},
     dtype::DType,
     match_each_integer_ptype,
     validity::Validity,
@@ -21,10 +22,11 @@ mod tests;
 
 const INVALID: &str = "list coordinate is not a nonnegative platform index";
 
-/// The list layout always supplies both coordinate arrays or neither.
+/// A physical list can use a width, adjacent boundaries or explicit sizes.
 /// Indexed and streaming visits use exactly the same checked extent.
 enum Layout<T> {
     Fixed(usize),
+    Offsets(T),
     View { offsets: T, sizes: T },
 }
 
@@ -33,7 +35,7 @@ impl<T> Layout<T> {
         &self,
         row: usize,
         elements: usize,
-        mut read: impl FnMut(&T) -> Result<usize>,
+        mut read: impl FnMut(&T, usize) -> Result<usize>,
     ) -> Result<(usize, usize)> {
         let (start, count) = match self {
             Self::Fixed(size) => (
@@ -41,7 +43,19 @@ impl<T> Layout<T> {
                     .ok_or_else(|| failed("list offset overflow"))?,
                 *size,
             ),
-            Self::View { offsets, sizes } => (read(offsets)?, read(sizes)?),
+            Self::Offsets(offsets) => {
+                let start = read(offsets, row)?;
+                let next = row
+                    .checked_add(1)
+                    .ok_or_else(|| failed("list offset overflow"))?;
+                let end = read(offsets, next)?;
+                (
+                    start,
+                    end.checked_sub(start)
+                        .ok_or_else(|| failed("list offsets decrease"))?,
+                )
+            }
+            Self::View { offsets, sizes } => (read(offsets, row)?, read(sizes, row)?),
         };
         if start.checked_add(count).is_none_or(|end| end > elements) {
             return Err(failed("list coordinates exceed native elements"));
@@ -97,7 +111,30 @@ pub(super) struct Column {
 }
 
 impl Column {
+    // A native List already owns both ends of every interval. A deferred
+    // coordinate or mask must stay with the original provider.
+    fn offsets(array: &ArrayRef) -> Option<Self> {
+        let list = array.as_opt::<List>()?;
+        let validity = list.list_validity();
+        let offsets = list.offsets();
+        if array.len().checked_add(1) != Some(offsets.len())
+            || resident_index(offsets).is_none()
+            || !native_payload::resident_validity(&validity)
+        {
+            return None;
+        }
+        Some(Self::from_parts(
+            list.elements().clone(),
+            validity,
+            Layout::Offsets(offsets.clone()),
+            array.len(),
+        ))
+    }
+
     pub(super) fn new(array: ArrayRef, context: &mut ExecutionCtx) -> Result<Self> {
+        if let Some(column) = Self::resident(&array) {
+            return Ok(column);
+        }
         let rows = array.len();
         let dtype = array.dtype().clone();
         let (elements, validity, layout) = match array.dtype() {
@@ -134,21 +171,55 @@ impl Column {
             }
             _ => return Err(failed("list source changed its declared dtype")),
         };
+        Ok(Self::from_parts(elements, validity, layout, rows))
+    }
+
+    fn from_parts(
+        elements: ArrayRef,
+        validity: Validity,
+        layout: Layout<ArrayRef>,
+        rows: usize,
+    ) -> Self {
         let resident_mask = matches!(&validity, Validity::Array(mask)
             if mask.len() == rows && !mask.dtype().is_nullable() && native_payload::resident_validity(&validity));
-        Ok(Self {
+        Self {
             elements,
             validity,
             resident_mask,
             layout,
             rows,
-        })
+        }
     }
 
-    pub(super) fn has_resident_coordinates(&self) -> bool {
-        matches!(&self.layout, Layout::View { offsets, sizes }
-            if offsets.len() == self.rows && sizes.len() == self.rows
-                && resident_index(offsets).is_some() && resident_index(sizes).is_some())
+    /// Proof-only access must never canonicalize a deferred coordinate.
+    pub(super) fn resident(array: &ArrayRef) -> Option<Self> {
+        let Some(list) = array.as_opt::<ListView>() else {
+            return Self::offsets(array);
+        };
+        let validity = list.listview_validity();
+        let offsets = list.offsets();
+        let sizes = list.sizes();
+        if offsets.len() != list.len()
+            || sizes.len() != list.len()
+            || resident_index(offsets).is_none()
+            || resident_index(sizes).is_none()
+            || !native_payload::resident_validity(&validity)
+        {
+            return None;
+        }
+        Some(Self::from_parts(
+            list.elements().clone(),
+            validity,
+            Layout::View {
+                offsets: offsets.clone(),
+                sizes: sizes.clone(),
+            },
+            array.len(),
+        ))
+    }
+
+    pub(super) fn validity(&self) -> &Validity {
+        &self.validity
     }
 
     pub(super) fn coordinates(
@@ -169,8 +240,8 @@ impl Column {
             return Ok(None);
         }
         self.layout
-            .extent(row, self.elements.len(), |array| {
-                coordinate(array, row, context)
+            .extent(row, self.elements.len(), |array, at| {
+                coordinate(array, at, context)
             })
             .map(Some)
     }
@@ -196,6 +267,7 @@ impl Column {
         };
         let layout = match self.layout {
             Layout::Fixed(size) => Layout::Fixed(size),
+            Layout::Offsets(offsets) => Layout::Offsets(execute(offsets)?),
             Layout::View { offsets, sizes } => Layout::View {
                 offsets: execute(offsets)?,
                 sizes: execute(sizes)?,
@@ -225,11 +297,11 @@ impl Coordinates {
             return Ok(None);
         }
         self.layout
-            .extent(row, self.elements, |owner| {
-                if owner.is_null(row)? {
+            .extent(row, self.elements, |owner, at| {
+                if owner.is_null(at)? {
                     return Err(failed(INVALID));
                 }
-                integer(owner.primitive().data(), row)
+                integer(owner.primitive().data(), at)
             })
             .map(Some)
     }
