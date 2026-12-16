@@ -1267,6 +1267,44 @@ A winner from a group already read leaves the count at three. The
 also reconcile each phase's data bytes with the selected chunks on
 all five interfaces.
 
+### Using indexed IPC batches for the same ranked demand
+
+The December 15 [frozen requests](https://github.com/depsilon/shardloom/pull/1778)
+include a five-million-row top-k with a hidden order key. The IPC request
+at position 739 read seven of 38 fields for every row, totalling 348,068,250
+data bytes. Its Parquet counterpart at position 751 ranked two fields and
+read payload from eight of 611 groups. Both returned 31 rows. The difference
+identified an opportunity to omit work. Different wire layouts make their
+byte counts unsuitable for predicting a time saving.
+
+The [admission check](../../shardloom-vortex/src/universal_format_io/demanded/ranked_admission.rs)
+now considers dictionary-free IPC files with matching physical fields.
+A stream, a dictionary, a schema remapping or a physical prefix keeps its
+ordinary reader. The footer can reject a second read before any directory
+probe. With n batches and k possible winners, the k largest projected
+batches cost at least k/n of the full projection. If two passes over the
+headers already use up the remaining share of even the entire file blocks,
+a narrower projection cannot help.
+
+Otherwise the [IPC reader](../../shardloom-vortex/src/universal_format_io/demanded/ipc.rs)
+uses the same checked directory walk as metadata counting. It charges the
+workspace before creating coordinates and counts the header reads even
+on a declined plan. The [provider](../../vendor/arrow-ipc/README.shardloom.md)
+reports the actual wire lengths per root. A complete block includes its
+padding. The common cost check counts the directory pass, every projected
+key read and the most expensive possible complete winning batches.
+Admission requires that sum to be strictly smaller than one projected read.
+
+One decoder per visited file and phase can advance directly between selected
+batches. It retains the source generation, physical row positions across
+files and the exact extent of every batch. The [native prefix](../../shardloom-vortex/src/local_primitive_relational_ranked.rs)
+still applies the predicate, resolves ties and selects the output positions.
+The [IPC controls](../../shardloom-vortex/src/local_primitive_relational_source_demand_ranked_ipc_tests.rs)
+exercise empty and compressed batches,
+changed generations, budget refusal, and a nonfinite value outside the
+selection in a winning or losing batch. They check the work and the values.
+The December 15 timing observations predate this change.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests

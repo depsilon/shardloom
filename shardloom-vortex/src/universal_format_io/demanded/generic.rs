@@ -257,7 +257,7 @@ pub(super) struct Reader {
     cost: Option<WorkCost>,
     sizing: super::batch_work::Sizing,
     next_file: usize,
-    next_group: usize,
+    pub(super) next_group: usize,
     group_end: usize,
     batch_rows: usize,
     active_region: Option<super::SourceGroup>,
@@ -505,9 +505,25 @@ impl Reader {
                         "decoder did not complete its admitted source extent",
                     ));
                 }
+                // One file reader owns the decoder and its credits across
+                // adjacent or discontiguous selected batches of that file.
+                if let Decoder::Ipc(reader) = active
+                    && let Some(previous) = self.active_region
+                    && let Some(&next) = prepared.row_groups.get(self.next_group)
+                    && self.next_group < self.group_end
+                    && next.file == previous.file
+                {
+                    reader.select_batch(next.index)?;
+                    self.next_group += 1;
+                    self.active_region = Some(next);
+                    self.region_rows = 0;
+                    continue;
+                }
                 self.active.take();
             }
-            self.active_region = if matches!(source.format, "parquet" | "orc") {
+            self.active_region = if matches!(source.format, "parquet" | "orc")
+                || prepared.indexed_file_batches.is_some()
+            {
                 let Some(&region) = prepared
                     .row_groups
                     .get(self.next_group)
@@ -591,14 +607,20 @@ impl Reader {
                         .ok_or_else(|| failed("read group count overflow"))?;
                     Decoder::Parquet(reader)
                 }
-                "arrow-ipc" => Decoder::Ipc(super::ipc::Reader::new(
-                    input,
-                    Arc::clone(file.ipc_metadata()?),
-                    &projection,
-                    memory,
-                    cancellation,
-                    native_query && source.table.is_none(),
-                )?),
+                "arrow-ipc" => {
+                    let mut reader = super::ipc::Reader::new(
+                        input,
+                        Arc::clone(file.ipc_metadata()?),
+                        &projection,
+                        memory,
+                        cancellation,
+                        native_query && source.table.is_none(),
+                    )?;
+                    if let Some(region) = self.active_region {
+                        reader.select_batch(region.index)?;
+                    }
+                    Decoder::Ipc(reader)
+                }
                 "avro" => {
                     // A full physical projection needs no generated reader
                     // schema or resolution plan. Alignment still applies the
@@ -718,8 +740,12 @@ impl Reader {
             projected_columns: prepared.projection.len(),
             available_columns: source.schema.fields().len(),
             physical_leaf_columns,
-            row_groups_total: prepared.source.row_groups_total,
-            row_groups_read: self.row_groups_read,
+            row_groups_total: prepared
+                .indexed_file_batches
+                .unwrap_or(source.row_groups_total),
+            row_groups_read: prepared
+                .indexed_file_batches
+                .map_or(self.row_groups_read, |_| self.next_group),
             rows_decoded: self.decoded_rows,
             native_coverage_field_rows: 0,
             native_coverage_regions: 0,

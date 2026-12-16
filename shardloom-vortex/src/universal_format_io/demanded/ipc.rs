@@ -6,7 +6,7 @@ use crate::universal_format_io::owned_batch::OwnedBatch;
 use arrow_buffer::Buffer;
 use arrow_ipc::{
     Block, MessageHeader, MetadataVersion,
-    reader::{OwnedFileDecoder, OwnedSchema},
+    reader::{OwnedFileDecoder, OwnedRecordBatch, OwnedSchema},
 };
 use shardloom_exec::{
     compute_pool::CancellationToken,
@@ -292,8 +292,54 @@ impl Metadata {
     }
 }
 
-/// Check all members before starting any directory reads. A later stream
-/// or dictionary must decline the whole source without speculative I/O.
+/// Only indexed, dictionary-free files have independently readable blocks.
+/// Check the entire collection before opening its first directory.
+pub(super) fn file_batch_count(files: &[super::generic::File]) -> Option<usize> {
+    files.iter().try_fold(0usize, |count, file| {
+        let metadata = file.ipc_metadata().ok()?;
+        let Layout::File { batches, .. } = &metadata.layout else {
+            return None;
+        };
+        if !metadata.supports_metadata_count() {
+            return None;
+        }
+        count.checked_add(batches.len())
+    })
+}
+
+/// A cheap impossibility proof can avoid even the directory walk. If F
+/// denotes the complete projected read, the largest k of n batches cost
+/// at least F*k/n. Ranking reads all headers twice before any payload.
+/// Substitute the whole file blocks as an upper bound on F.
+pub(super) fn directory_may_save(
+    files: &[super::generic::File],
+    count: usize,
+    prefix: usize,
+    context: &super::NativeExecutionContext<'_>,
+) -> Result<bool> {
+    let mut headers = 0;
+    let mut bodies = 0;
+    for file in files {
+        context.check_cancelled()?;
+        let Layout::File { batches, .. } = &file.ipc_metadata()?.layout else {
+            return Ok(false);
+        };
+        for (index, block) in batches.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            headers = add(
+                headers,
+                u64::try_from(block.metaDataLength()).map_err(failed)?,
+            )?;
+            bodies = add(bodies, u64::try_from(block.bodyLength()).map_err(failed)?)?;
+        }
+    }
+    let maximum = add(headers, bodies)?;
+    Ok(u128::from(bodies.saturating_sub(headers)) * count as u128
+        > u128::from(maximum) * prefix as u128)
+}
+
 pub(super) fn count_files(
     files: &[super::generic::File],
     context: &super::NativeExecutionContext<'_>,
@@ -304,36 +350,78 @@ pub(super) fn count_files(
             return Ok(None);
         }
     }
+    visit_directories(files, context, None, |_, _, _| Ok(())).map(Some)
+}
+
+/// Counting needs the row extent alone. A consumer comparing projections
+/// lends one charged slot per physical field to the same directory walk.
+pub(super) fn visit_directories(
+    files: &[super::generic::File],
+    context: &super::NativeExecutionContext<'_>,
+    mut sizes: Option<&mut [u64]>,
+    mut visit: impl FnMut(super::SourceGroup, &Block, &[u64]) -> Result<()>,
+) -> Result<(u64, u64)> {
     let memory = context.memory();
     let _credit =
         memory.reserve((size_of::<super::LocalReadMetrics>() + 2 * size_of::<usize>()) as u64)?;
     let metrics = Arc::new(super::LocalReadMetrics::default());
     let mut rows = 0_u64;
     let mut bytes = 0_u64;
-    for file in files {
+    for (file_index, file) in files.iter().enumerate() {
         context.check_cancelled()?;
+        let metadata = file.ipc_metadata()?;
+        let Layout::File { batches, .. } = &metadata.layout else {
+            return Err(failed("IPC directory requires an indexed file"));
+        };
         let input =
             context.local_source_reader(Arc::clone(&file.identity), Arc::clone(&metrics))?;
         let mut reader = Reader::new(
             input,
-            Arc::clone(file.ipc_metadata()?),
+            Arc::clone(metadata),
             &[],
             memory,
             context.cancellation(),
             false,
         )?;
-        while let Some(batch) = reader.next()? {
+        for (index, block) in batches.iter().enumerate() {
+            let batch = reader
+                .next_with_sizes(sizes.as_deref_mut())?
+                .ok_or_else(|| failed("IPC directory ended before its batch index"))?;
             if batch.num_columns() != 0 {
                 return Err(failed("IPC metadata count returned a payload column"));
             }
-            rows = super::metadata_count::add_rows(rows, batch.num_rows() as u64)?;
+            let length = batch.num_rows() as u64;
+            let group = super::SourceGroup {
+                file: file_index,
+                index,
+                first_row: rows,
+                rows: length,
+            };
+            rows = super::metadata_count::add_rows(rows, length)?;
+            visit(group, block, sizes.as_deref().unwrap_or_default())?;
         }
         bytes = add(
             bytes,
             metrics.bytes.swap(0, std::sync::atomic::Ordering::Relaxed),
         )?;
     }
-    Ok(Some((rows, bytes)))
+    context.check_cancelled()?;
+    Ok((rows, bytes))
+}
+
+/// Charge exactly the access mode selected by `Reader::new`. A full block
+/// includes padding, while ranges request only the projected wire buffers.
+pub(super) fn projected_bytes(block: &Block, sizes: &[u64], roots: &[usize]) -> Result<u64> {
+    let header = u64::try_from(block.metaDataLength()).map_err(failed)?;
+    if roots.iter().copied().eq(0..sizes.len()) {
+        return add(header, u64::try_from(block.bodyLength()).map_err(failed)?);
+    }
+    roots.iter().try_fold(header, |bytes, &root| {
+        let size = sizes
+            .get(root)
+            .ok_or_else(|| failed("IPC projection exceeds its directory"))?;
+        add(bytes, *size)
+    })
 }
 
 pub(super) struct Reader {
@@ -344,6 +432,7 @@ pub(super) struct Reader {
     cancellation: CancellationToken,
     dictionary: usize,
     batch: usize,
+    end_batch: Option<usize>,
     position: u64,
     batch_read: BatchRead,
     _credit: MemoryLease,
@@ -394,9 +483,23 @@ impl Reader {
             cancellation: cancellation.clone(),
             dictionary: 0,
             batch: 0,
+            end_batch: None,
             position,
             _credit: credit,
         })
+    }
+
+    /// The shared region reader supplies the physical batch ordinal.
+    /// Never seek through streams or bypass an IPC dictionary message.
+    pub(super) fn select_batch(&mut self, index: usize) -> Result<()> {
+        if !self.metadata.supports_metadata_count()
+            || !matches!(&self.metadata.layout, Layout::File { batches, .. } if index < batches.len())
+        {
+            return Err(failed("IPC source cannot seek to this indexed batch"));
+        }
+        self.batch = index;
+        self.end_batch = Some(index + 1);
+        Ok(())
     }
 
     pub(super) const fn retains_ranges(&self) -> bool {
@@ -404,17 +507,67 @@ impl Reader {
     }
 
     pub(super) fn next(&mut self) -> Result<Option<OwnedBatch>> {
-        if self.decoder.is_none() {
+        self.next_with_sizes(None)
+    }
+
+    fn next_with_sizes(&mut self, sizes: Option<&mut [u64]>) -> Result<Option<OwnedBatch>> {
+        if self.decoder.is_none() || self.end_batch == Some(self.batch) {
             return Ok(None);
         }
-        let output = self.read_next();
+        let output = self.read_next(sizes);
         if !matches!(output, Ok(Some(_))) {
             self.decoder.take();
         }
         output
     }
 
-    fn read_next(&mut self) -> Result<Option<OwnedBatch>> {
+    fn read_file_batch(
+        &self,
+        block: &Block,
+        boundary: u64,
+        sizes: Option<&mut [u64]>,
+        ranges: &mut Option<MemoryLease>,
+    ) -> Result<OwnedRecordBatch> {
+        let decoder = self
+            .decoder
+            .as_ref()
+            .ok_or_else(|| failed("IPC decoder owner missing"))?;
+        let (start, length) = block_extent(block, boundary)?;
+        if self.batch_read == BatchRead::Complete {
+            let input = wire(&self.input, start, length, &self.memory)?;
+            decoder.read_record_batch(block, &input)
+        } else {
+            let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
+            let metadata = wire(&self.input, start, size, &self.memory)?;
+            if let Some(sizes) = sizes {
+                decoder
+                    .inspect_record_batch_directory(block, &metadata, sizes)
+                    .map(Some)
+            } else {
+                let body = add(start, size as u64)?;
+                decoder.read_record_batch_ranges(block, &metadata, |offset, bytes, framed| {
+                    if self.batch_read == BatchRead::Directory {
+                        return Err(memory::external(failed(
+                            "empty IPC projection requested a body buffer",
+                        )));
+                    }
+                    let start = add(body, offset as u64).map_err(memory::external)?;
+                    // Compression framing can produce temporary wire inputs.
+                    // Their credits must end with the individual buffers.
+                    if let Some(credit) = ranges.as_mut().filter(|_| !framed) {
+                        private_range(&self.input, start, bytes, credit)
+                    } else {
+                        wire(&self.input, start, bytes, &self.memory)
+                    }
+                    .map_err(memory::external)
+                })
+            }
+        }
+        .map_err(source_error)?
+        .ok_or_else(|| failed("IPC record batch index contains a non-batch message"))
+    }
+
+    fn read_next(&mut self, sizes: Option<&mut [u64]>) -> Result<Option<OwnedBatch>> {
         loop {
             self.cancellation.check()?;
             let mut ranges = self
@@ -443,37 +596,7 @@ impl Reader {
                     let Some(block) = batches.get(self.batch) else {
                         return Ok(None);
                     };
-                    let (start, length) = block_extent(block, *boundary)?;
-                    let output = if self.batch_read == BatchRead::Complete {
-                        let input = wire(&self.input, start, length, &self.memory)?;
-                        decoder.read_record_batch(block, &input)
-                    } else {
-                        let size = usize::try_from(block.metaDataLength()).map_err(failed)?;
-                        let metadata = wire(&self.input, start, size, &self.memory)?;
-                        let body = add(start, size as u64)?;
-                        decoder.read_record_batch_ranges(
-                            block,
-                            &metadata,
-                            |offset, bytes, framed| {
-                                if self.batch_read == BatchRead::Directory {
-                                    return Err(memory::external(failed(
-                                        "empty IPC projection requested a body buffer",
-                                    )));
-                                }
-                                let start = add(body, offset as u64).map_err(memory::external)?;
-                                // Compression framing can produce temporary wire inputs.
-                                // Their credits must end with the individual buffers.
-                                if let Some(credit) = ranges.as_mut().filter(|_| !framed) {
-                                    private_range(&self.input, start, bytes, credit)
-                                } else {
-                                    wire(&self.input, start, bytes, &self.memory)
-                                }
-                                .map_err(memory::external)
-                            },
-                        )
-                    }
-                    .map_err(source_error)?
-                    .ok_or_else(|| failed("IPC record batch index contains a non-batch message"))?;
+                    let output = self.read_file_batch(block, *boundary, sizes, &mut ranges)?;
                     self.batch += 1;
                     output
                 }

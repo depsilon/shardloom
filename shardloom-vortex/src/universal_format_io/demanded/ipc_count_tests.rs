@@ -148,6 +148,7 @@ fn native_owned_ipc_count_declines_dictionary_and_stream_before_reader_admission
         let pool = session.shared_memory_pool();
         let token = CancellationToken::default();
         let source = LocalColumnarSource::admit(&fixture.0, "arrow-ipc", &pool, &token).unwrap();
+        assert_eq!(file_batch_count(&source.files), None);
         let prepared = source
             .prepare(&SourceDemand::default(), &session, &token)
             .unwrap();

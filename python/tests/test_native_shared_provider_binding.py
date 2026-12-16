@@ -1204,7 +1204,21 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
                     def check(get):
                         proof = get("local_primitive_native_io_pushdown_proof_basis")
                         fields = dict(token.split("=", 1) for token in proof.replace(";", " ").split() if "=" in token)
-                        ranked = path.suffix == ".parquet"
+                        ranked = path.suffix in {".parquet", ".arrow"}
+                        if ranked:
+                            self.assertEqual(int(fields["ranked_selected_rows"]), 4)
+                            covered = int(fields["native_source_coverage_field_rows"])
+                            if covered:
+                                # A later operation in this session can borrow the
+                                # full key column and all three winning fields.
+                                self.assertEqual(path.suffix, ".parquet")
+                                self.assertEqual(covered, size + 3 * 512)
+                                self.assertEqual(int(fields["native_source_coverage_regions"]), 16)
+                                self.assertEqual(int(fields["ranked_rank_read_bytes"]), 0)
+                                self.assertEqual(int(fields["ranked_payload_read_bytes"]), 0)
+                            self.assertEqual(int(fields["ranked_rank_group_visits"]), 0 if covered else 16)
+                            self.assertEqual(int(fields["ranked_payload_group_visits"]), 0 if covered else 1)
+                            self.assertEqual(int(fields["ranked_payload_rows"]), 0 if covered else 512)
                         self.assertEqual(int(fields.get("ranked_sources", "0")), int(ranked))
                         self.assertGreater(int(fields["streaming_ordering_prefix_batches"]), 1)
                         self.assertEqual(int(fields["streaming_ordering_prefix_rows_validated"]), size)

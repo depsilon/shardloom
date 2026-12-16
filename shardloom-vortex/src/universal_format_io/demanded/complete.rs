@@ -192,6 +192,7 @@ impl LocalColumnarSource {
             source: Arc::clone(self),
             projection: (0..header.len()).collect(),
             row_groups: self.prepare_row_groups(None, &[], &[], cancellation)?,
+            indexed_file_batches: None,
             max_rows: None,
             metadata,
             region_selection: None,

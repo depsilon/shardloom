@@ -53,6 +53,7 @@ fn scan(
         source: Arc::clone(source),
         projection,
         row_groups: source.prepare_row_groups(limit, &[], &[], &token).unwrap(),
+        indexed_file_batches: None,
         max_rows: limit,
         metadata: pool.reserve(8192).unwrap(),
         region_selection: None,

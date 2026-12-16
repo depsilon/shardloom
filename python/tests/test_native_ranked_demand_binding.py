@@ -66,6 +66,13 @@ class NativeRankedDemandTests(unittest.TestCase):
         cls.native = _load_native()
         import pyarrow as pa
         cls.pa = pa
+        from shardloom import ShardLoomClient
+        cli = ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
+                             transport="subprocess", use_persistent_worker=False)
+        try:
+            cls.binary = cli.binary_command()[0]
+        finally:
+            cli.close()
 
     def write_sources(self, root, spec, tables, extension):
         return fixtures.NativeJoinDemandTests.write_sources(self, root, spec, tables, extension, group_rows=7)
@@ -100,19 +107,61 @@ class NativeRankedDemandTests(unittest.TestCase):
         else:
             self.assertEqual(active, 0)
 
+    def test_indexed_ipc_charges_headers_and_reads_only_winning_batches_on_all_surfaces(self):
+        spec = DatasetSpec(seed=0x30_2026_941, fact_rows=16_405, entity_rows=31,
+                           product_rows=13, relationship_rows=47, calendar_rows=11, profile="null_heavy")
+        fact = Relation.scan("fact")
+        ordered = fact.order(Order("signed_value", True), Order("row_id", True)).take(31)
+        hidden = case("rank_hidden", "ordering", ordered.select(
+            "row_id", "long_text", "amount", "items", "detail", "event_time"), ordered=True)
+        cases = [item for item in ranked_cases(spec.fact_rows)
+                 if item.id in {"rank_predicate", "rank_zero"}] + [hidden]
+        self.assertEqual(len(cases), 3)
+        with tempfile.TemporaryDirectory(prefix="shardloom-ranked-ipc-") as folder:
+            root = Path(folder)
+            sources = fixtures.NativeJoinDemandTests.write_sources(
+                self, root, spec, {"fact"}, "arrow", group_rows=256)
+            for item in cases:
+                wanted = expected(item, spec)
+                observed = set()
+                for surface in SURFACES:
+                    with self.subTest(case=item.id, surface=surface):
+                        actual, report = execute(item.relation, sources, surface, native=self.native,
+                                                 binary=self.binary, memory_bytes=256 << 20, parallelism=2)
+                        compare(wanted, actual, item.contract)
+                        self.assertTrue(report["complete_consumption"])
+                        self.assertEqual(report["surface"], surface)
+                        fields = report["fields"]
+                        self.assertEqual(fields["fallback_attempted"], "false")
+                        self.assertEqual(fields["external_engine_invoked"], "false")
+                        self.assertEqual(fields["native_source_demand_sources"], "1")
+                        self.assertEqual(fields["native_source_demand_prepared_input_bytes_written"], "0")
+                        self.assertEqual(fields["native_source_ranked_sources"], "1")
+                        self.assertEqual(int(fields["native_source_ranked_rank_rows"]), spec.fact_rows)
+                        self.assertEqual(int(fields["native_source_ranked_rank_group_visits"]), 65)
+                        self.assertEqual(int(fields["native_source_demand_row_groups_read"]), 65)
+                        groups = int(fields["native_source_ranked_payload_group_visits"])
+                        selected = int(fields["native_source_ranked_selected_rows"])
+                        self.assertEqual(selected, {"rank_zero": 0, "rank_hidden": 31, "rank_predicate": 16}[item.id])
+                        self.assertLessEqual(groups, selected)
+                        self.assertEqual(groups == 0, selected == 0)
+                        keys = int(fields["native_source_ranked_rank_read_bytes"])
+                        payload = int(fields["native_source_ranked_payload_read_bytes"])
+                        metadata = int(fields["native_source_demand_metadata_read_bytes"])
+                        self.assertEqual(int(fields["native_source_demand_data_read_bytes"]), keys + payload)
+                        self.assertEqual(int(fields.get("native_input_parquet_selected_chunk_bytes_read", 0)), 0)
+                        self.assertGreater(metadata, 0)
+                        self.assertEqual(payload == 0, selected == 0)
+                        observed.add((keys, payload, metadata, groups, selected))
+                self.assertEqual(len(observed), 1)
+            self.assertFalse((root / ".shardloom").exists())
+
     def test_ranked_values_and_refusals_match_all_interfaces_and_formats(self):
         spec = DatasetSpec(seed=0x30_2026_941, fact_rows=659, entity_rows=31,
                            product_rows=13, relationship_rows=47, calendar_rows=11, profile="null_heavy")
         cases = ranked_cases(spec.fact_rows)
         self.activated_surfaces = set()
         tables = set().union(*(item.relation.sources() for item in cases))
-        from shardloom import ShardLoomClient
-        cli = ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
-                             transport="subprocess", use_persistent_worker=False)
-        try:
-            binary = cli.binary_command()[0]
-        finally:
-            cli.close()
         with tempfile.TemporaryDirectory(prefix="shardloom-ranked-demand-") as directory:
             for extension in ("parquet", "arrow", "vortex"):
                 root = Path(directory) / extension
@@ -122,7 +171,7 @@ class NativeRankedDemandTests(unittest.TestCase):
                     wanted = expected(item, spec)
                     for surface in SURFACES:
                         with self.subTest(format=extension, case=item.id, surface=surface):
-                            kwargs = dict(native=self.native, binary=binary, memory_bytes=256 << 20, parallelism=2)
+                            kwargs = dict(native=self.native, binary=self.binary, memory_bytes=256 << 20, parallelism=2)
                             if surface == "cli_sql":
                                 actual, report = execute(item.relation, sources, surface, **kwargs)
                             else:

@@ -140,6 +140,7 @@ impl LocalColumnarSource {
             source: Arc::clone(self),
             projection,
             row_groups,
+            indexed_file_batches: None,
             max_rows: demand.max_rows,
             metadata: credit,
             region_selection,
@@ -221,6 +222,9 @@ pub(crate) struct PreparedColumnarSource {
     pub(crate) source: Arc<LocalColumnarSource>,
     projection: Vec<usize>,
     row_groups: Vec<SourceGroup>,
+    // Directory-backed IPC groups exist only while ranking. Keep the
+    // original physical total even if selection retains no groups.
+    indexed_file_batches: Option<usize>,
     max_rows: Option<u64>,
     metadata: MemoryLease,
     region_selection: Option<decisions::RegionSelection>,
