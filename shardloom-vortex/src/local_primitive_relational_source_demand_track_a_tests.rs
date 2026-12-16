@@ -199,6 +199,164 @@ fn a1_parquet_parallel_range_delivery_preserves_order_and_single_worker_progress
     );
 }
 
+fn confirm_full_handoffs(
+    attempts: &std::sync::mpsc::Receiver<usize>,
+    depth: usize,
+    workers: usize,
+) {
+    // Hold the first batch. Each worker can finish exactly
+    // 'depth' further sends before it needs another receive.
+    let mut counts = vec![0; workers];
+    for _ in 0..=workers * (depth + 1) {
+        let index = attempts
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("source workers failed to reach bounded delivery");
+        counts[index] += 1;
+    }
+    assert_eq!(counts[0], depth + 2);
+    assert!(counts[1..].iter().all(|&count| count == depth + 1));
+}
+
+fn uneven_delivery_batch(rows: usize, dense: usize) -> RecordBatch {
+    // The leading range carries a dense payload, the rest only sparse values.
+    // Every range has enough real deliveries to fill its bounded queue.
+    RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("payload", DataType::Int64, true),
+        ])),
+        vec![
+            Arc::new(Int64Array::from_iter_values(
+                0..i64::try_from(rows).unwrap(),
+            )),
+            Arc::new(Int64Array::from_iter((0..rows).map(|i| {
+                (i < dense || i.is_multiple_of(257)).then_some(i64::try_from(i).unwrap())
+            }))),
+        ],
+    )
+    .unwrap()
+}
+
+fn check_delivery_batch(
+    array: &ArrayRef,
+    context: &NativeExecutionContext<'_>,
+    seen: &mut usize,
+    dense: usize,
+) -> Result<()> {
+    let mut execution = context.native_session().create_execution_ctx();
+    let mut column = |name| -> Result<PrimitiveArray> {
+        Ok(
+            crate::local_primitives::logical_field_from_native_array(array, name)?
+                .execute::<PrimitiveArray>(&mut execution)
+                .unwrap(),
+        )
+    };
+    let ids = column("id")?;
+    let payload = column("payload")?;
+    let valid = payload
+        .validity()
+        .unwrap()
+        .execute_mask(array.len(), &mut execution)
+        .unwrap();
+    assert_eq!(ids.len(), array.len());
+    assert_eq!(payload.len(), array.len());
+    for (offset, &id) in ids.as_slice::<i64>().iter().enumerate() {
+        assert_eq!(id, i64::try_from(*seen).unwrap());
+        let present = *seen < dense || (*seen).is_multiple_of(257);
+        assert_eq!(valid.value(offset), present);
+        if present {
+            assert_eq!(payload.as_slice::<i64>()[offset], id);
+        }
+        *seen += 1;
+    }
+    Ok(())
+}
+
+#[test]
+fn a1_live_delivery_holds_full_ranges_until_ordered_acceptance_or_cancellation() {
+    const GROUP: usize = 8_192;
+    const ROWS: usize = 24 * GROUP;
+    let data = uneven_delivery_batch(ROWS, GROUP * 4);
+    let fixture = ParquetFixture::with_batch_rows(data, EnabledStatistics::Chunk, GROUP);
+    let plan = project(
+        fixture.scan(&["id", "payload"], None),
+        &[("id", "id"), ("payload", "payload")],
+    );
+    let prepared = prepare_with_policy(&fixture, with_parallelism(4, 64 << 20), &plan);
+    let memory = prepared.session.shared_memory_pool();
+    let Some(pool) = prepared.session.shared_compute_pool(4).unwrap() else {
+        // A single available CPU cannot exercise a blocked worker.
+        let mut seen = 0;
+        let serial = prepared
+            .for_each_batch(&CancellationToken::default(), |batch, ctx| {
+                check_delivery_batch(&batch, ctx, &mut seen, GROUP * 4)
+            })
+            .unwrap();
+        assert_eq!(seen, ROWS);
+        assert_eq!(serial.input.unwrap().parallel_range_tasks, 0);
+        return;
+    };
+    let limit = pool.scope_active_worker_limit(2);
+    let workers = pool.active_worker_limit();
+    assert_eq!(workers, pool.worker_count().min(2));
+
+    for cancel in [true, false] {
+        let baseline = memory.snapshot().reserved_bytes;
+        let token = CancellationToken::default();
+        let mut seen = 0;
+        let result = ranges::observe_handoffs(|attempts, depth| {
+            prepared.for_each_batch(&token, |array, context| {
+                if seen == 0 {
+                    confirm_full_handoffs(&attempts, depth, workers);
+                    let live = pool.snapshot();
+                    assert_eq!(live.active_workers, workers);
+                    assert_eq!(live.queued_jobs, 1);
+                    assert!(live.queued_bytes > 0);
+                    assert!(memory.snapshot().reserved_bytes > baseline + live.queued_bytes);
+                    if cancel {
+                        token.cancel();
+                        seen += array.len();
+                        return Ok(());
+                    }
+                }
+                assert!(!cancel, "a second batch escaped cancellation");
+                check_delivery_batch(&array, context, &mut seen, GROUP * 4)
+            })
+        });
+        if cancel {
+            let error = result.map(|_| ()).unwrap_err();
+            assert!(error.to_string().contains("cancel"), "{error}");
+            assert!((1..ROWS).contains(&seen));
+        } else {
+            let input = result.unwrap().input.unwrap();
+            assert_eq!(
+                input.parallel_range_tasks,
+                2 * u64::try_from(workers + 1).unwrap()
+            );
+            assert_eq!(input.columnar_rows_decoded, ROWS as u64);
+            assert_eq!(seen, ROWS);
+        }
+        assert_eq!(pool.snapshot().queued_jobs, 0);
+        assert_eq!(pool.snapshot().queued_bytes, 0);
+    }
+    drop(limit);
+    drop(prepared);
+    let closed = Arc::into_inner(pool)
+        .expect("range worker retained the pool")
+        .close_and_snapshot();
+    assert_eq!(closed.peak_active_workers, workers);
+    assert_eq!(
+        (
+            closed.active_workers,
+            closed.queued_jobs,
+            closed.queued_bytes
+        ),
+        (0, 0, 0)
+    );
+    memory.reclaim_optional_memory();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn a1_parquet_cancellation_consumer_error_and_tight_headroom_behave_cleanly() {
     let fixture =
