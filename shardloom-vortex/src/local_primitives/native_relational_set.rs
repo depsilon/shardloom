@@ -42,6 +42,14 @@ mod integer_tests;
 
 type PublishedBatch<'a> = &'a mut dyn FnMut(&Batch) -> Result<()>;
 
+/// A filtered set publishes a first occurrence, never a group map. Its
+/// batch cache can therefore remember a rejected input position without
+/// manufacturing an output ordinal for it.
+enum Target<'a, 'fields> {
+    Distinct(Option<(&'a RowSet<'fields>, bool)>),
+    Groups(&'a mut ReservedVec<usize>),
+}
+
 pub(super) enum SharedRef<'a, T: ?Sized + 'static> {
     Borrowed(&'a T),
     Shared(std::sync::Arc<T>),
@@ -177,6 +185,17 @@ impl<'a> RowSet<'a> {
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
+        self.membership(batch, row, context).map(|(found, _)| found)
+    }
+
+    /// A successful lookup may also lend its hash to the output index.
+    /// The hash only chooses candidates. Each set still compares full keys.
+    fn membership(
+        &self,
+        batch: &impl Rows,
+        row: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(bool, Option<u64>)> {
         let index = match &self.index {
             Index::Hash { index, .. } => index,
             Index::Direct(directory) => {
@@ -185,18 +204,19 @@ impl<'a> RowSet<'a> {
                     .and_then(Columns::bind)
                     .ok_or_else(|| failed("integer membership requires the bound key columns"))?;
                 context.check_cancelled()?;
-                return directory.contains(keys, row);
+                return Ok((directory.contains(keys, row)?, None));
             }
         };
         let Some(hash) = batch.hash(row, self.nulls_equal)? else {
-            return Ok(false);
+            return Ok((false, None));
         };
-        Ok(index
+        let found = index
             .find(hash, context.cancellation(), |old| {
                 let (old_batch, old_row) = self.table.locate_batch(old)?;
                 batch.equal_batch(row, old_batch, old_row, self.nulls_equal)
             })?
-            .is_some())
+            .is_some();
+        Ok((found, Some(hash)))
     }
 
     /// The index addresses compact retained ordinals. During this input batch,
@@ -213,11 +233,10 @@ impl<'a> RowSet<'a> {
         let mut emit = consume.map(|consume| move |batch: &Batch| consume(batch.array.clone()));
         self.ingest(
             array,
-            other,
+            Target::Distinct(other),
             context,
             batch_rows,
             emit.as_mut().map(|emit| emit as &mut _),
-            None,
         )
     }
 
@@ -228,7 +247,13 @@ impl<'a> RowSet<'a> {
         batch_rows: usize,
         consume: PublishedBatch<'_>,
     ) -> Result<()> {
-        self.ingest_rows(rows, None, context, batch_rows, Some(consume), None)?;
+        self.ingest_rows(
+            rows,
+            Target::Distinct(None),
+            context,
+            batch_rows,
+            Some(consume),
+        )?;
         Ok(())
     }
 
@@ -254,7 +279,13 @@ impl<'a> RowSet<'a> {
             counts.group_ordinal_rows += array.len() as u64;
             counts.group_input_batches += 1;
         });
-        self.ingest(array, None, context, batch_rows, None, Some(&mut mapping))?;
+        self.ingest(
+            array,
+            Target::Groups(&mut mapping),
+            context,
+            batch_rows,
+            None,
+        )?;
         Ok(mapping)
     }
 
@@ -269,7 +300,13 @@ impl<'a> RowSet<'a> {
         }
         let mut mapping = ReservedVec::new(context.memory())?;
         mapping.reserve(rows.len())?;
-        self.ingest_rows(rows, None, context, batch_rows, None, Some(&mut mapping))?;
+        self.ingest_rows(
+            rows,
+            Target::Groups(&mut mapping),
+            context,
+            batch_rows,
+            None,
+        )?;
         Ok(mapping)
     }
 
@@ -317,7 +354,8 @@ impl<'a> RowSet<'a> {
         if let Some(mapping) = &mut mapping {
             mapping.reserve(source.len())?;
         }
-        self.ingest_rows(&source, None, context, batch_rows, None, mapping)?;
+        let target = mapping.map_or(Target::Distinct(None), Target::Groups);
+        self.ingest_rows(&source, target, context, batch_rows, None)?;
         Ok(())
     }
 
@@ -375,23 +413,22 @@ impl<'a> RowSet<'a> {
     fn ingest(
         &mut self,
         array: ArrayRef,
-        other: Option<(&Self, bool)>,
+        target: Target<'_, '_>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: Option<PublishedBatch<'_>>,
-        mapping: Option<&mut ReservedVec<usize>>,
     ) -> Result<u64> {
         self.index.ensure_building()?;
         if batch_rows == 0 {
             return Err(failed("set output batch rows must be positive"));
         }
         #[cfg(test)]
-        let preparation_cost = mapping.as_ref().map(|_| {
+        let preparation_cost = matches!(target, Target::Groups(_)).then(|| {
             super::native_relational_grouped_cost::scope(
                 super::native_relational_grouped_cost::Phase::GroupPreparation,
             )
         });
-        let batch = if self.nulls_equal && other.is_none() {
+        let batch = if self.nulls_equal {
             let batch = Batch::for_membership(array, &self.names, context)?;
             #[cfg(all(test, debug_assertions))]
             batch.observe_membership_input(&self.names);
@@ -401,29 +438,47 @@ impl<'a> RowSet<'a> {
         };
         #[cfg(test)]
         drop(preparation_cost);
-        self.ingest_rows(&batch, other, context, batch_rows, consume, mapping)
+        self.ingest_rows(&batch, target, context, batch_rows, consume)
+    }
+
+    fn prepare_integer_keys<'input>(
+        &mut self,
+        batch: &'input impl Rows,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Columns<'input>>> {
+        if !self.nulls_equal {
+            return Ok(None);
+        }
+        let keys = self
+            .index
+            .prepare(&self.table, batch.key_batch(), context)?;
+        #[cfg(all(test, debug_assertions))]
+        if keys.is_some() {
+            super::native_relational_observation::record(|counts| {
+                counts.integer_directory_input_rows += batch.len() as u64;
+            });
+        }
+        Ok(keys)
     }
 
     fn ingest_rows(
         &mut self,
         batch: &impl Rows,
-        other: Option<(&Self, bool)>,
+        target: Target<'_, '_>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: Option<PublishedBatch<'_>>,
-        mut mapping: Option<&mut ReservedVec<usize>>,
     ) -> Result<u64> {
         self.index.ensure_building()?;
         if batch_rows == 0 {
             return Err(failed("set output batch rows must be positive"));
         }
-        let mut selected = OrderedSelection::admitted(batch.len(), context)?;
-        let integer = if self.nulls_equal {
-            self.index
-                .prepare(&self.table, batch.key_batch(), context)?
-        } else {
-            None
+        let (other, mut mapping) = match target {
+            Target::Distinct(other) => (other, None),
+            Target::Groups(mapping) => (None, Some(mapping)),
         };
+        let mut selected = OrderedSelection::admitted(batch.len(), context)?;
+        let integer = self.prepare_integer_keys(batch, context)?;
         if other.is_none()
             && self.fields.len() == 1
             && matches!(self.fields[0].1, DType::Utf8(_) | DType::Binary(_))
@@ -442,7 +497,7 @@ impl<'a> RowSet<'a> {
                 valid,
                 self.nulls_equal,
                 context,
-                |row| self.intern_row(batch, row, &mut selected, None, context),
+                |row| self.intern_row(batch, row, &mut selected, None, None, context),
                 mapping,
             )?;
             let next = slots.into_reusable();
@@ -458,26 +513,20 @@ impl<'a> RowSet<'a> {
         }
         self.epoch_domain = None;
         let mut cache = if integer.is_some() {
-            #[cfg(all(test, debug_assertions))]
-            super::native_relational_observation::record(|counts| {
-                counts.integer_directory_input_rows += batch.len() as u64;
-            });
             None
         } else {
             batch.key_cache(context)?
         };
+        // Either side can stop at a leading NULL. Never inspect a later
+        // dictionary code just to establish an optional cache identity.
+        let cache_nulls = self.nulls_equal && other.is_none_or(|(set, _)| set.nulls_equal);
         for row in 0..batch.len() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            if let Some((other, want_match)) = other
-                && other.contains(batch, row, context)? != want_match
-            {
-                continue;
-            }
-            let probe = cache
+            let mut probe = cache
                 .as_ref()
-                .map(|cache| cache.probe_with_nulls(row, self.nulls_equal))
+                .map(|cache| cache.probe_with_nulls(row, cache_nulls))
                 .transpose()?
                 .flatten();
             if let Some(probe) = probe
@@ -488,7 +537,24 @@ impl<'a> RowSet<'a> {
                 }
                 continue;
             }
-            let Some(group) = self.intern_row(batch, row, &mut selected, integer, context)? else {
+            let mut hash = None;
+            if let Some((members, want_match)) = other {
+                let (found, computed) = members.membership(batch, row, context)?;
+                // The right set is immutable for this batch. Duplicates
+                // cannot emit another row, regardless of this decision.
+                // Leave uncacheable keys on the ordinary exact lookup.
+                if let (Some(cache), Some(probe)) = (&mut cache, probe.take()) {
+                    cache.insert(probe, row);
+                }
+                if found != want_match {
+                    continue;
+                }
+                if self.nulls_equal == members.nulls_equal {
+                    hash = computed;
+                }
+            }
+            let Some(group) = self.intern_row(batch, row, &mut selected, integer, hash, context)?
+            else {
                 continue;
             };
             if let Some(mapping) = &mut mapping {
@@ -508,6 +574,7 @@ impl<'a> RowSet<'a> {
         row: usize,
         selected: &mut OrderedSelection,
         integer: Option<Columns<'_>>,
+        hash: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<usize>> {
         if let (Some(keys), Index::Direct(directory)) = (integer, &mut self.index) {
@@ -522,8 +589,13 @@ impl<'a> RowSet<'a> {
                 })
                 .map(Some);
         }
-        let Some(hash) = batch.hash(row, self.nulls_equal)? else {
-            return Ok(None);
+        let hash = if let Some(hash) = hash {
+            hash
+        } else {
+            let Some(hash) = batch.hash(row, self.nulls_equal)? else {
+                return Ok(None);
+            };
+            hash
         };
         self.intern_position(batch, row, hash, selected, context)
             .map(Some)

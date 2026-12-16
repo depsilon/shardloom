@@ -5,7 +5,7 @@ use super::{
     Spec, accumulate_numeric, failed, update,
 };
 use crate::local_primitives::{
-    native_relational_matches::{Input, Origin},
+    native_relational_matches::{BoundKeys, Origin},
     native_relational_rows::Rows,
 };
 use vortex::array::dtype::{DType, PType};
@@ -48,7 +48,7 @@ impl super::Program {
 impl Aggregate<'_> {
     pub(in crate::local_primitives) fn consume_matches(
         &mut self,
-        input: &Input<'_>,
+        input: &BoundKeys<'_>,
         measures: &[Option<Origin>],
         dtype: &DType,
         context: &NativeExecutionContext<'_>,
@@ -80,7 +80,7 @@ impl Aggregate<'_> {
             }
             let (values, rows, validity) = match origin {
                 Some(origin) => {
-                    let view = input.view(origin)?;
+                    let view = input.measure(origin)?;
                     match view.flat() {
                         Some((key @ KeyColumn::Numeric(owner), rows)) => {
                             (Some(key), rows, Some(CountValidity::Mask(owner.validity())))

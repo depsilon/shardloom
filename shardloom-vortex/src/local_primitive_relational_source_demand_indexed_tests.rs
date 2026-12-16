@@ -113,22 +113,27 @@ impl Indexed {
         execution: VortexLocalPrimitiveExecutionPolicy,
         plan: impl FnOnce(VortexRelationalPlan) -> VortexRelationalPlan,
     ) -> PreparedVortexRelational {
-        prepare_relational_with_schema(execution, |preparation| {
-            let source = LocalColumnarSource::admit(
-                &self.0,
-                "arrow-ipc",
-                &preparation.shared_memory_pool(),
-                &preparation.cancellation_token(),
-            )?;
-            let source_uri = DatasetUri::new(self.0.display().to_string())?;
-            preparation.register_local_source(source_uri.clone(), source)?;
-            Ok(plan(VortexRelationalPlan::Scan(VortexRelationalScan {
-                source_uri,
-                projection: ProjectionRequest::All,
-                predicate: None,
-            })))
-        })
-        .unwrap()
+        prepare_relational_with_schema(execution, |preparation| Ok(plan(self.scan(preparation)?)))
+            .unwrap()
+    }
+
+    pub(super) fn scan(
+        &self,
+        preparation: &mut VortexRelationalPreparation<'_>,
+    ) -> shardloom_core::Result<VortexRelationalPlan> {
+        let source = LocalColumnarSource::admit(
+            &self.0,
+            "arrow-ipc",
+            &preparation.shared_memory_pool(),
+            &preparation.cancellation_token(),
+        )?;
+        let source_uri = DatasetUri::new(self.0.display().to_string())?;
+        preparation.register_local_source(source_uri.clone(), source)?;
+        Ok(VortexRelationalPlan::Scan(VortexRelationalScan {
+            source_uri,
+            projection: ProjectionRequest::All,
+            predicate: None,
+        }))
     }
 }
 

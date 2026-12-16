@@ -214,8 +214,9 @@ fn membership_hashes_only_exact_cache_misses_without_rehashing_retained_keys() {
 }
 
 #[test]
-fn other_set_membership_keeps_eager_hash_preparation() {
+fn other_set_membership_probes_accepted_and_rejected_keys_once() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
     session
         .with_native_execution_context(&CancellationToken::default(), |context| {
             let fields = vec![("k0".into(), DType::Utf8(Nullability::NonNullable))];
@@ -228,26 +229,46 @@ fn other_set_membership_keeps_eager_hash_preparation() {
                 7,
                 None,
             )?;
-            let mut set = RowSet::new(&fields, &names, context.memory())?;
-            let source = record(vec![
-                VarBinViewArray::from_iter_str(
-                    (0..1025).map(|row| if row % 2 == 0 { "match" } else { "miss" }),
-                )
-                .into_array(),
-            ]);
-            #[cfg(debug_assertions)]
-            let observation = super::super::native_relational_observation::Session::start();
-            assert_eq!(
-                set.insert_batch(source, Some((&other, true)), context, 7, None)?,
-                1
-            );
-            #[cfg(debug_assertions)]
-            assert_eq!(observation.finish().variable_hash_on_demand_values, 0);
-            assert_eq!(set.rows(), 1);
+            for want in [true, false] {
+                let mut set = RowSet::new(&fields, &names, context.memory())?;
+                let source = record(vec![
+                    VarBinViewArray::from_iter_str(
+                        (0..1025).map(|row| if row % 2 == 0 { "match" } else { "miss" }),
+                    )
+                    .into_array(),
+                ]);
+                #[cfg(debug_assertions)]
+                let observation = super::super::native_relational_observation::Session::start();
+                assert_eq!(
+                    set.insert_batch(source, Some((&other, want)), context, 7, None)?,
+                    1
+                );
+                #[cfg(debug_assertions)]
+                {
+                    let counts = observation.finish();
+                    assert_eq!(
+                        counts.row_index_lookups, 3,
+                        "two membership probes and one insertion"
+                    );
+                    assert_eq!(counts.key_inline_cache_hits, 1023);
+                    assert_eq!(counts.variable_hash_on_demand_values, 2);
+                    assert_eq!(counts.variable_hash_slot_bytes, 0);
+                }
+                let check = Batch::new(
+                    record(vec![
+                        VarBinViewArray::from_iter_str(["match", "miss"]).into_array(),
+                    ]),
+                    &names,
+                    context,
+                )?;
+                assert_eq!(set.contains(&check, 0, context)?, want);
+                assert_eq!(set.contains(&check, 1, context)?, !want);
+            }
             Ok(())
         })
         .unwrap();
-    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]
@@ -409,6 +430,151 @@ fn inline_cache_composite_dictionary_keeps_late_failure_order_and_releases_credi
                 assert_eq!(counts.key_inline_cache_batches, 0);
                 assert_eq!(counts.key_exact_lookups, 1024);
             }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn filtered_sets_scope_decisions_to_each_dictionary_and_keep_first_occurrences() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let fields = vec![("k0".into(), DType::Utf8(Nullability::NonNullable))];
+            let names = vec!["k0".into()];
+            let mut member = RowSet::new(&fields, &names, context.memory())?;
+            member.insert_batch(
+                record(vec![
+                    VarBinViewArray::from_iter_str(["a", "c", "d"]).into_array(),
+                ]),
+                None,
+                context,
+                3,
+                None,
+            )?;
+            for (want, expected) in [(true, ["a", "c", "d"]), (false, ["", "b", "東京"])] {
+                let mut output = RowSet::new(&fields, &names, context.memory())?;
+                for labels in [["", "a", "a", "b"], ["c", "東京", "d", "a"]] {
+                    let dictionary = DictArray::try_new(
+                        PrimitiveArray::from_iter((0..4_u8).cycle().take(1024)).into_array(),
+                        VarBinViewArray::from_iter_str(labels).into_array(),
+                    )
+                    .unwrap()
+                    .into_array();
+                    #[cfg(debug_assertions)]
+                    let observation = super::super::native_relational_observation::Session::start();
+                    output.insert_batch(
+                        record(vec![dictionary]),
+                        Some((&member, want)),
+                        context,
+                        1,
+                        None,
+                    )?;
+                    #[cfg(debug_assertions)]
+                    assert_eq!(observation.finish().key_cache_hits, 1020);
+                }
+                let expected = Batch::new(
+                    record(vec![VarBinViewArray::from_iter_str(expected).into_array()]),
+                    &names,
+                    context,
+                )?;
+                assert_eq!(output.rows(), 3);
+                for row in 0..3 {
+                    let (batch, local) = output.table.locate_batch(row)?;
+                    assert_eq!(batch.raw_cell(local, 0)?, expected.raw_cell(row, 0)?);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn filtered_sets_preserve_the_membership_null_short_circuit() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let prefix = PrimitiveArray::from_option_iter([None::<i16>; 1024]).into_array();
+            let labels = DictArray::try_new(
+                PrimitiveArray::from_iter(std::iter::repeat_n(1_u8, 1024)).into_array(),
+                VarBinViewArray::from_iter_str(["unused"]).into_array(),
+            )
+            .unwrap()
+            .into_array();
+            let fields = vec![
+                ("k0".into(), prefix.dtype().clone()),
+                ("k1".into(), labels.dtype().clone()),
+            ];
+            let names = vec!["k0".into(), "k1".into()];
+            let member = RowSet::with_nulls_equal(&fields, &names, false, context.memory())?;
+            let mut set = RowSet::new(&fields, &names, context.memory())?;
+            let rows = record(vec![prefix, labels]);
+            // A leading NULL cannot match. Recording a rejection must not
+            // demand the invalid second key. Accepting it for the output must.
+            assert_eq!(
+                set.insert_batch(rows.clone(), Some((&member, true)), context, 5, None)?,
+                0
+            );
+            let error = set
+                .insert_batch(rows, Some((&member, false)), context, 5, None)
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("dictionary code exceeds its value domain")
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn rejected_duplicate_keys_cannot_hide_a_late_invalid_code() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let fields = vec![("k0".into(), DType::Utf8(Nullability::NonNullable))];
+            let names = vec!["k0".into()];
+            let mut member = RowSet::new(&fields, &names, context.memory())?;
+            member.insert_batch(
+                record(vec![
+                    VarBinViewArray::from_iter_str(["reject"]).into_array(),
+                ]),
+                None,
+                context,
+                7,
+                None,
+            )?;
+            let mut set = RowSet::new(&fields, &names, context.memory())?;
+            let dictionary = DictArray::try_new(
+                PrimitiveArray::from_iter((0..1025).map(|i| u8::from(i == 1024))).into_array(),
+                VarBinViewArray::from_iter_str(["reject"]).into_array(),
+            )
+            .unwrap()
+            .into_array();
+            let err = set
+                .insert_batch(
+                    record(vec![dictionary]),
+                    Some((&member, false)),
+                    context,
+                    7,
+                    Some(&mut |_| panic!("invalid input must not publish")),
+                )
+                .unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("dictionary code exceeds its value domain")
+            );
+            assert_eq!(set.rows(), 0);
             Ok(())
         })
         .unwrap();

@@ -235,6 +235,7 @@ impl Reduction {
                 aggregate_rows: if terminal { rows } else { 0 },
                 ..Default::default()
             })?;
+            let input = input.bind_keys()?;
             if terminal {
                 aggregate.consume_matches(
                     &input,

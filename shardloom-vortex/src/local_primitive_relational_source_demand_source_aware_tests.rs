@@ -887,6 +887,133 @@ fn parallel_count_distinct_merges_nullable_filtered_state_across_native_sources(
 }
 
 #[test]
+fn grouped_ipc_join_holds_validated_keys_across_hash_equality_and_output() {
+    use super::indexed::Indexed;
+    use arrow_array::ArrayRef as ArrowArray;
+
+    let fact = Indexed::new();
+    let build = Indexed::new();
+    let names = [
+        Some(""),
+        None,
+        Some("東京"),
+        Some("a longer label"),
+        Some(""),
+    ];
+    let event = |i: i64| (i % 7, i % 6);
+    let mut expected = BTreeMap::new();
+    for i in 0..16_384_i64 {
+        let (bucket, key) = event(i);
+        let name = names.get(usize::try_from(key).unwrap()).copied().flatten();
+        *expected.entry((bucket, name)).or_insert(0_u64) += 1;
+    }
+    let expected = sorted_rows(
+        expected
+            .into_iter()
+            .map(|((bucket, name), n)| json!({"bucket": bucket, "label": name, "n": n}))
+            .collect(),
+    );
+    let left = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(Int64Array::from_iter_values(
+                (0..16_384).map(|i| event(i).1),
+            )) as ArrowArray,
+        ),
+        (
+            "bucket",
+            Arc::new(Int64Array::from_iter_values(
+                (0..16_384).map(|i| event(i).0),
+            )) as ArrowArray,
+        ),
+    ])
+    .unwrap();
+    let right = RecordBatch::try_from_iter([
+        (
+            "k",
+            Arc::new(Int64Array::from_iter_values(0..5)) as ArrowArray,
+        ),
+        (
+            "label",
+            Arc::new(StringArray::from_iter(names)) as ArrowArray,
+        ),
+    ])
+    .unwrap();
+    let batches = std::array::from_fn::<_, 4, _>(|i| left.slice(4096 * i, 4096));
+    fact.write("fact.arrow", &batches, None);
+    build.write(
+        "regions.arrow",
+        &[right.slice(0, 2), right.slice(2, 3)],
+        None,
+    );
+    for lanes in [1, 4] {
+        let prepared = prepare_relational_with_schema(parallel_policy(lanes, 64 << 20), |prep| {
+            let join = VortexRelationalPlan::Join(Box::new(VortexRelationalJoin {
+                left: fact.scan(prep)?,
+                right: build.scan(prep)?,
+                kind: JoinKind::Left,
+                keys: vec![VortexRelationalJoinKey {
+                    left: ColumnRef::new("k")?,
+                    right: ColumnRef::new("k")?,
+                }],
+                condition: None,
+                columns: [(Side::Left, "bucket"), (Side::Right, "label")]
+                    .into_iter()
+                    .map(|(side, name)| VortexRelationalJoinColumn {
+                        side,
+                        column: ColumnRef::new(name).unwrap(),
+                        output_column: name.into(),
+                    })
+                    .collect(),
+            }));
+            Ok(VortexRelationalPlan::Aggregate(Box::new(
+                VortexRelationalAggregate {
+                    input: join,
+                    group_by: vec![ColumnRef::new("bucket")?, ColumnRef::new("label")?],
+                    grouping_sets: None,
+                    measures: vec![measure("count", None, "n")],
+                },
+            )))
+        })
+        .unwrap();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        #[cfg(debug_assertions)]
+        let session = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        assert_eq!(sorted_rows(json_rows(&result)), expected);
+        let receipt = &result.execution.native_io_certificate;
+        assert!(receipt.is_certified() && !receipt.fallback_attempted);
+        let direct = &receipt.join_work.direct_aggregate;
+        assert_eq!(direct.match_rows, 16_384);
+        assert_eq!(direct.aggregate_rows, direct.match_rows);
+        assert!(direct.match_batches > 1);
+        assert_eq!(direct.source_batches_declined, 0);
+        #[cfg(debug_assertions)]
+        {
+            let seen = session.finish();
+            if lanes == 1 {
+                // Each of the two keys may require one validation view and
+                // one group binding. No later probe should re-resolve it.
+                let lookups = seen.join_match_view_resolutions;
+                assert!(
+                    lookups > 0 && lookups <= 4 * direct.match_batches,
+                    "{lookups} resolutions for {} batches",
+                    direct.match_batches
+                );
+                assert!(seen.key_exact_lookups > 0 && seen.key_inline_cache_hits > 0);
+            }
+        }
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
     let total_rows = 16_384_usize;

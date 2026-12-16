@@ -7,25 +7,29 @@ use super::{
     native_local_selection::Take,
     native_relational_batch::{Batch, failed},
     native_relational_join::NullableBuild,
-    native_relational_keys::{KeyColumn, KeyLookupCache, KeyView},
+    native_relational_keys::{KeyColumn, KeyView},
     native_relational_order::Rows as Positions,
     native_relational_rows::Rows,
     result_batch, vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
 use shardloom_core::Result;
-use std::hash::Hasher as _;
 use vortex::array::{
-    ArrayRef, IntoArray, VortexSessionExecute as _,
-    arrays::{StructArray, VarBinViewArray},
-    dtype::{DType, FieldNames},
-    memory::HostMemorySessionExt as _,
-    validity::Validity,
+    ArrayRef, IntoArray, VortexSessionExecute as _, arrays::VarBinViewArray, dtype::DType,
 };
+#[cfg(test)]
+use vortex::array::{arrays::StructArray, validity::Validity};
+
+#[path = "native_relational_match_keys.rs"]
+mod keys;
+pub(super) use keys::BoundKeys;
 
 #[cfg(all(test, debug_assertions))]
 #[path = "native_relational_match_coverage_tests.rs"]
 mod coverage_tests;
+#[cfg(test)]
+#[path = "native_relational_match_dictionary_tests.rs"]
+mod dictionary_tests;
 #[path = "native_relational_match_source.rs"]
 mod source;
 use source::Column;
@@ -122,16 +126,6 @@ impl ProbeRows for Batch {
     }
 }
 
-impl ProbeRows for Input<'_> {
-    fn first_key(&self) -> Result<(&KeyColumn, Option<&[usize]>)> {
-        let origin = self
-            .keys
-            .first()
-            .ok_or_else(|| failed("probe key is absent"))?;
-        self.flat_column(*origin)
-    }
-}
-
 pub(super) struct Input<'a> {
     fact: &'a Source,
     dimensions: &'a [Source],
@@ -178,33 +172,30 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn resolved(&self, origin: Origin) -> Result<&KeyColumn> {
+    fn resolved(&self, origin: Origin) -> Option<&KeyColumn> {
         self.selected
             .values
             .iter()
             .find_map(|(key, values)| (*key == origin).then_some(values))
-            .ok_or_else(|| failed("matched value did not cross its validation barrier"))
     }
 
     pub(super) fn view(&self, origin: Origin) -> Result<KeyView<'_>> {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| {
+            counts.join_match_view_resolutions += 1;
+        });
         let column = self.column(origin)?;
-        if column.selected().is_some() {
-            return Ok(KeyView::Direct(self.resolved(origin)?));
+        // Another range may have published a build dictionary after
+        // this frame selected its values. The original binding wins.
+        if column.selected().is_some()
+            && let Some(values) = self.resolved(origin)
+        {
+            return Ok(KeyView::Direct(values));
         }
         if let Some(rows) = self.nullable(origin.source) {
             return column.nullable(rows.rows());
         }
         column.matched(self.frame.source_rows(origin.source)?)
-    }
-
-    fn key(&self, origin: Origin, row: usize) -> Result<(&KeyColumn, usize)> {
-        self.view(origin)?.at(row)
-    }
-
-    pub(super) fn flat_column(&self, origin: Origin) -> Result<(&KeyColumn, Option<&[usize]>)> {
-        self.view(origin)?
-            .flat()
-            .ok_or_else(|| failed("matched column requires one native owner"))
     }
 
     pub(super) fn validate(
@@ -264,7 +255,23 @@ impl<'a> Input<'a> {
                     column.validate_hidden(batch, origin.source != 0, context)?;
                     continue;
                 }
-                if !self.selected.values.iter().any(|(key, _)| *key == origin) {
+                // The take already proved the selection extent. Each
+                // current dictionary segment proves all of its code and
+                // label positions before lending them to this frame.
+                if origin.source != 0
+                    && self.keys.contains(&origin)
+                    && column.reusable_key(self.frame.len(), context)?
+                {
+                    #[cfg(all(test, debug_assertions))]
+                    {
+                        record_storage_proof(self.frame.len());
+                        super::native_relational_observation::record(|counts| {
+                            counts.join_dictionary_borrowed_rows += self.frame.len() as u64;
+                        });
+                    }
+                    continue;
+                }
+                if self.resolved(origin).is_none() {
                     let (array, indices) = batch.parts(array, context)?;
                     let positions = indices.array(array.len())?;
                     let values = if positions.is_some_and(|array| array.dtype().is_nullable()) {
@@ -406,109 +413,6 @@ fn selected_values(
         context.cancellation(),
         context.float_policy(),
     )
-}
-
-impl Rows for Input<'_> {
-    fn len(&self) -> usize {
-        self.frame.len()
-    }
-
-    fn hash(&self, row: usize, nulls_equal: bool) -> Result<Option<u64>> {
-        let mut hash = rustc_hash::FxHasher::default();
-        for &origin in self.keys {
-            let (key, row) = self.key(origin, row)?;
-            if !key.hash_into(row, &mut hash)? && !nulls_equal {
-                return Ok(None);
-            }
-        }
-        Ok(Some(hash.finish()))
-    }
-
-    fn equal_batch(
-        &self,
-        row: usize,
-        batch: &Batch,
-        other: usize,
-        nulls_equal: bool,
-    ) -> Result<bool> {
-        for (index, &origin) in self.keys.iter().enumerate() {
-            let (key, row) = self.key(origin, row)?;
-            if !batch.key(index)?.equals_at(other, key, row, nulls_equal)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn equal(&self, row: usize, other: usize, nulls_equal: bool) -> Result<bool> {
-        for &origin in self.keys {
-            let (key, row) = self.key(origin, row)?;
-            let (right, other) = self.key(origin, other)?;
-            if !key.equals_at(row, right, other, nulls_equal)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn key_cache(
-        &self,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Option<KeyLookupCache<'_>>> {
-        // Only the validated match domain reaches aggregation. Each key may
-        // already be selected, or address a different borrowed source.
-        let (first, second) = match self.keys {
-            [first] => (self.view(*first)?, None),
-            [first, second] => (self.view(*first)?, Some(self.view(*second)?)),
-            _ => return Ok(None),
-        };
-        KeyLookupCache::for_validated_matches(
-            first,
-            second,
-            context.memory(),
-            context.cancellation(),
-        )
-    }
-
-    fn gather(
-        &self,
-        fields: &[(String, DType)],
-        rows: Positions<'_>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        if fields.len() != self.keys.len() {
-            return Err(failed("matched group field arity changed"));
-        }
-        let mut columns = ReservedVec::new(context.memory())?;
-        columns.reserve(fields.len())?;
-        for ((_, dtype), &origin) in fields.iter().zip(self.keys) {
-            context.check_cancelled()?;
-            columns
-                .values
-                .push(result_batch::build_column_with_float_policy(
-                    dtype,
-                    rows.len(),
-                    &context.native_session().host_allocator(),
-                    context.float_policy(),
-                    |position| {
-                        let (key, row) = self.key(origin, rows.at(position))?;
-                        key.borrowed_value(row)
-                    },
-                )?);
-        }
-        let (columns, _ownership) = columns.into_parts();
-        StructArray::try_new(
-            fields
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<FieldNames>(),
-            columns,
-            rows.len(),
-            Validity::NonNullable,
-        )
-        .map(IntoArray::into_array)
-        .map_err(vortex_error)
-    }
 }
 
 #[cfg(test)]
