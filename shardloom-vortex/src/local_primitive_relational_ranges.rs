@@ -80,9 +80,26 @@ pub(super) fn admit(
     }))
 }
 
+/// Both forms retain the same task credit and ordered completion slot.
+/// The caller has one lane in the admitted grant. It can produce a partial
+/// only when it has no batch receiver to drain.
+enum Completion<T> {
+    Pool(ComputeTask<T>),
+    Caller(Box<Result<Budgeted<T>>>),
+}
+
+impl<T> Completion<T> {
+    fn join(self) -> Result<Budgeted<T>> {
+        match self {
+            Self::Pool(task) => task.join(),
+            Self::Caller(result) => *result,
+        }
+    }
+}
+
 struct Task<B, T> {
     output: Option<Receiver<B>>,
-    work: ComputeTask<(T, WorkerExecutionDelta)>,
+    work: Completion<(T, WorkerExecutionDelta)>,
 }
 
 struct Pending<B, T> {
@@ -176,7 +193,7 @@ impl Admission {
             cancel,
         };
         let worker = Arc::new(worker);
-        for range in self.ranges {
+        for (index, range) in self.ranges.into_iter().enumerate() {
             if active.tasks.len() == self.workers {
                 active.finish_next(context, &mut consume, &mut merge)?;
             }
@@ -190,29 +207,48 @@ impl Admission {
             };
             let scope = scope.clone();
             let worker = Arc::clone(&worker);
-            let work = self.pool.submit(
-                Budgeted::new(
-                    move |_worker: &WorkerContext, _lease: &mut MemoryLease| {
-                        scope.with_context(|ctx| {
-                            worker(range, ctx, &mut |batch| {
-                                sender
-                                    .as_ref()
-                                    .ok_or_else(|| failed("summary range produced a batch"))?
-                                    .send(batch)
-                                    .map_err(|_| failed("native range consumer stopped early"))
-                            })
-                        })
-                    },
-                    lease,
-                ),
-                // ComputePool cancels a task's token on error. A later
-                // range must not turn the first error into a cancellation
-                // while an earlier range is draining or being submitted.
-                CancellationToken::from_shared_flag_with_parent(
-                    Arc::new(AtomicBool::new(false)),
-                    &active.cancel,
-                ),
-            )?;
+            let run = move || {
+                scope.with_context(|ctx| {
+                    worker(range, ctx, &mut |batch| {
+                        sender
+                            .as_ref()
+                            .ok_or_else(|| failed("summary range produced a batch"))?
+                            .send(batch)
+                            .map_err(|_| failed("native range consumer stopped early"))
+                    })
+                })
+            };
+            // Start the other lanes before working on the last range of an
+            // admitted window. Do not merge it or report a failure until
+            // every preceding range and its observations have been accepted.
+            let work = if consume.is_none() && (index + 1).is_multiple_of(self.workers) {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                    .unwrap_or_else(|_| {
+                        // Match the existing ComputePool panic boundary.
+                        Err(shardloom_core::ShardLoomError::InvalidOperation(
+                            "compute worker task panicked; fallback execution was not attempted"
+                                .into(),
+                        ))
+                    })
+                    .map(|value| Budgeted::new(value, lease));
+                #[cfg(all(test, debug_assertions))]
+                if result.is_ok() {
+                    crate::local_primitives::native_relational_observation::record(|counts| {
+                        counts.caller_range_partials += 1;
+                    });
+                }
+                Completion::Caller(Box::new(result))
+            } else {
+                Completion::Pool(self.pool.submit(
+                    Budgeted::new(move |_: &WorkerContext, _: &mut MemoryLease| run(), lease),
+                    // A failed task cancels its own token. A later range must
+                    // not turn an earlier failure into cancellation.
+                    CancellationToken::from_shared_flag_with_parent(
+                        Arc::new(AtomicBool::new(false)),
+                        &active.cancel,
+                    ),
+                )?)
+            };
             active.tasks.push_back(Task { output, work });
         }
         while !active.tasks.is_empty() {

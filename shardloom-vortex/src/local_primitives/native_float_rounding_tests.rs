@@ -43,7 +43,9 @@ fn check(mantissa: u64, shift: usize, count: u64) {
         (tie, lower + (lower & 1)),
         (neighbour(tie, true), lower + 1),
     ] {
-        let result = rounded_bits(&value, count);
+        let first = value.iter().position(|&v| v != 0).unwrap_or(0);
+        let end = value.iter().rposition(|&v| v != 0).map_or(0, |i| i + 1);
+        let result = rounded_bits(&value, first..end, count);
         if expected == f64::INFINITY.to_bits() {
             assert!(
                 result

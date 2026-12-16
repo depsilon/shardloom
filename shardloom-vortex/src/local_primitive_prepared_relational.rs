@@ -2557,7 +2557,7 @@ impl PreparedVortexRelational {
         };
         #[cfg(test)]
         let setup_cost = cost.scope(JoinPhase::Setup);
-        let mut join = native_relational_join::Join::new(spec, context.memory())?;
+        let mut join = native_relational_join::Join::bound(spec, &left.fields, context.memory())?;
         #[cfg(test)]
         drop(setup_cost);
         #[cfg(test)]

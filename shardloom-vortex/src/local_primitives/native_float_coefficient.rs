@@ -28,8 +28,16 @@ impl Coefficient {
         self.end == 0
     }
 
-    pub(super) fn parts(&self) -> (&[u64; LIMBS], bool) {
-        (&self.words, self.negative)
+    pub(super) fn parts(&self) -> (&[u64; LIMBS], std::ops::Range<usize>, bool) {
+        (
+            &self.words,
+            usize::from(self.first)..usize::from(self.end),
+            self.negative,
+        )
+    }
+
+    pub(super) fn has_carry_room(&self) -> bool {
+        usize::from(self.end) < LIMBS
     }
 
     pub(super) fn add_term(&mut self, value: u64, shift: usize, negative: bool) -> Result<()> {
@@ -57,7 +65,7 @@ impl Coefficient {
         )
     }
 
-    /// The enclosing total performs this update on its unpublished copy.
+    /// A caller without carry room must stage any potentially overflowing sum.
     /// The incoming slice has no zero edge words, even for a shifted term.
     fn combine(&mut self, start: usize, words: &[u64], negative: bool) -> Result<()> {
         if words.is_empty() {
@@ -168,6 +176,27 @@ fn subtract(target: &mut [u64], start: usize, words: &[u64], reverse: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_float_total_active_words_match_full_scan_after_each_move() {
+        let mut value = Coefficient::default();
+        // Move the low and high edges independently, including zero,
+        // cross-word borrows and a carry into a previously vacant word.
+        for remove in [false, true] {
+            for step in 0..2048_usize {
+                let shift = if remove { (step * 331) % 2048 } else { step };
+                let magnitude = u64::MAX - (shift as u64 * 7919);
+                value
+                    .add_term(magnitude, shift, (shift % 3 == 1) ^ remove)
+                    .unwrap();
+                let (words, active, _) = value.parts();
+                let first = words.iter().position(|&x| x != 0).unwrap_or(0);
+                let end = words.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+                assert_eq!(active, first..end);
+            }
+        }
+        assert_eq!(value, Coefficient::default());
+    }
 
     #[test]
     fn native_float_total_borrow_crosses_every_gap_and_carry_restores_the_edge() {

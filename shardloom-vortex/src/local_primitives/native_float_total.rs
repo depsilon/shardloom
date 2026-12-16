@@ -13,6 +13,8 @@ mod rounding;
 // A finite F64 coefficient uses at most 2098 bits. Multiplication by a u64
 // observation count needs at most 2162, covered by 34 limbs (2176 bits).
 const LIMBS: usize = 34;
+// Incoming F64 and integer terms both fit below the carry word.
+const _: () = assert!(2098 <= (LIMBS - 1) * u64::BITS as usize);
 const FRACTION_MASK: u64 = (1 << 52) - 1;
 
 /// Nonfinite participation stays separate from finite accumulation, so removal
@@ -154,13 +156,23 @@ impl Total {
                 .checked_sub(1)
                 .ok_or_else(|| failed("empty frame removal"))?
         };
-        let mut next = *self;
-        apply(&mut next)?;
-        if count == 0 && (!next.coefficient.is_zero() || next.specials != Specials::default()) {
-            return Err(failed("empty frame retained a nonzero total"));
+        // Each observation changes either one checked special count or
+        // one finite term. Both finite encodings end below the last limb,
+        // so a spare limb absorbs even a carry through every active word.
+        // Only the final removal has a postcondition after the update.
+        if count != 0 && self.coefficient.has_carry_room() {
+            apply(self)?;
+        } else {
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|c| c.window_total_staged_updates += 1);
+            let mut next = *self;
+            apply(&mut next)?;
+            if count == 0 && (!next.coefficient.is_zero() || next.specials != Specials::default()) {
+                return Err(failed("empty frame retained a nonzero total"));
+            }
+            *self = next;
         }
-        next.count = count;
-        *self = next;
+        self.count = count;
         Ok(())
     }
 
@@ -201,8 +213,8 @@ impl Total {
             return Ok(Some(value));
         }
         let divisor = if average { self.count } else { 1 };
-        let (value, negative) = self.coefficient.parts();
-        let magnitude = rounding::rounded_bits(value, divisor)?;
+        let (value, active, negative) = self.coefficient.parts();
+        let magnitude = rounding::rounded_bits(value, active, divisor)?;
         // Exact cancellation is +0. Tiny negative means may round to -0.
         Ok(Some(f64::from_bits(
             magnitude | (u64::from(negative) << 63),
@@ -419,6 +431,70 @@ mod tests {
                 expected.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn native_float_total_mixed_scale_cancellation_preserves_every_exposed_low_word() {
+        let tiny = f64::from_bits(1);
+        let mut value = Total::default();
+        for n in [0_i128, 1, -1, i128::from(i64::MIN), i128::from(u64::MAX)] {
+            value.observe_integer(n, true).unwrap();
+            value.add(-tiny, FloatPolicy::Strict).unwrap();
+            value.add(f64::MAX, FloatPolicy::Strict).unwrap();
+            value.observe_integer(n, false).unwrap();
+            value.remove(f64::MAX).unwrap();
+            assert_eq!(value.finish(false).unwrap(), Some(-tiny));
+            value.add(0.0, FloatPolicy::Strict).unwrap();
+            assert_eq!(
+                value.finish(true).unwrap().unwrap().to_bits(),
+                (-0.0_f64).to_bits()
+            );
+            value.remove(-tiny).unwrap();
+            assert_eq!(value.finish(false).unwrap().unwrap().to_bits(), 0);
+            value.remove(-0.0).unwrap();
+            assert_eq!(value, Total::default());
+        }
+    }
+
+    #[test]
+    fn native_float_total_retains_atomic_removal_and_top_limb_carry() {
+        let mut value = Total::default();
+        value.observe_integer(-7, true).unwrap();
+        let before = value;
+        assert!(value.observe_integer(-8, false).is_err());
+        assert_eq!(value, before);
+        value.observe_integer(-7, false).unwrap();
+        assert_eq!(value, Total::default());
+
+        value.add(f64::MAX, FloatPolicy::Strict).unwrap();
+        for _ in 0..63 {
+            let other = value;
+            value.merge(&other).unwrap();
+        }
+        assert_eq!(value.finish(true).unwrap(), Some(f64::MAX));
+        let before = value;
+        value.add(f64::MAX, FloatPolicy::Strict).unwrap();
+        value.remove(f64::MAX).unwrap();
+        assert_eq!(value, before);
+        assert!(value.merge(&before).is_err());
+        assert_eq!(value, before);
+
+        // Even an invalid subtraction from synthetic saturated storage
+        // cannot expose a partly propagated carry on error.
+        let mut full = Total {
+            count: 2,
+            ..Total::default()
+        };
+        for limb in 0..LIMBS {
+            full.coefficient
+                .add_term(u64::MAX, 64 * limb, false)
+                .unwrap();
+        }
+        let before = full;
+        assert!(full.remove(-f64::from_bits(1)).is_err());
+        assert_eq!(full, before);
+        assert!(full.add(f64::from_bits(1), FloatPolicy::Strict).is_err());
+        assert_eq!(full, before);
     }
 
     #[test]

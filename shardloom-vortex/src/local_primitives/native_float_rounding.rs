@@ -14,18 +14,26 @@ fn word(value: &[u64; LIMBS], start: usize) -> u64 {
     low | (value.get(index + 1).copied().unwrap_or(0) << (64 - offset))
 }
 
-fn any_below(value: &[u64; LIMBS], end: usize) -> bool {
-    value[..end / 64].iter().any(|&limb| limb != 0)
-        || value[end / 64] & ((1u64 << (end % 64)) - 1) != 0
+/// The first occupied limb is enough to decide whether the guard
+/// discarded a nonzero suffix. Inspect its bits only at the boundary.
+fn any_below(value: &[u64; LIMBS], first: usize, end: usize) -> bool {
+    first < end / 64 || (first == end / 64 && value[first] & ((1u64 << (end % 64)) - 1) != 0)
 }
 
 /// The result needs 53 significant bits and one guard bit. Bits below
 /// the guard still distinguish an exact tie from a rounded-up result.
-pub(super) fn rounded_bits(value: &[u64; LIMBS], divisor: u64) -> Result<u64> {
+pub(super) fn rounded_bits(
+    value: &[u64; LIMBS],
+    active: std::ops::Range<usize>,
+    divisor: u64,
+) -> Result<u64> {
     debug_assert_ne!(divisor, 0);
-    let Some(last) = value.iter().rposition(|&limb| limb != 0) else {
+    if active.is_empty() {
         return Ok(0);
-    };
+    }
+    let last = active.end - 1;
+    debug_assert_ne!(value[active.start], 0);
+    debug_assert_ne!(value[last], 0);
     let top = last * 64 + value[last].ilog2() as usize;
     // The quotient's leading bit can be one place lower than the
     // difference of the leading bit positions. At this proposed shift
@@ -62,7 +70,8 @@ pub(super) fn rounded_bits(value: &[u64; LIMBS], divisor: u64) -> Result<u64> {
     };
 
     let mut mantissa = guarded >> 1;
-    if guarded & 1 != 0 && (mantissa & 1 != 0 || remainder || any_below(value, start)) {
+    if guarded & 1 != 0 && (mantissa & 1 != 0 || remainder || any_below(value, active.start, start))
+    {
         mantissa += 1;
         if mantissa == 1 << 53 {
             mantissa >>= 1;

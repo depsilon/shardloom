@@ -398,7 +398,10 @@ impl<'a> Plan<'a> {
         let mut joins = ReservedVec::new(context.memory())?;
         joins.reserve(self.stages.values.len())?;
         for stage in self.stages.values.iter().rev() {
-            let mut join = Join::new(stage.spec, context.memory())?;
+            let NodeKind::Join { left, .. } = &stage.node.kind else {
+                return Err(failed("join stage requires its bound probe input"));
+            };
+            let mut join = Join::bound(stage.spec, &left.fields, context.memory())?;
             prepared.run(
                 stage.right,
                 context,
@@ -413,9 +416,6 @@ impl<'a> Plan<'a> {
                     )
                 },
             )?;
-            let NodeKind::Join { left, .. } = &stage.node.kind else {
-                return Err(failed("join stage requires its bound probe input"));
-            };
             join.finish_build(Some(&left.fields), context)?;
             joins.values.push(join);
         }

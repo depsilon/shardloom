@@ -139,6 +139,15 @@ impl RowIndex {
         })
     }
 
+    /// Only a complete physical sequence maps entries directly to rows.
+    /// Ordinals over hashed first occurrences can still have duplicates.
+    pub(super) fn consecutive(&self) -> Option<Ordinals> {
+        if self.adaptive.consecutive_rows == 0 {
+            return None;
+        }
+        self.ordinals()
+    }
+
     pub(super) fn find(
         &self,
         hash: u64,
@@ -158,6 +167,11 @@ impl RowIndex {
         mut equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Probe> {
         cancellation.check()?;
+        // Only an exact integer coordinate can address a consecutive build.
+        // A mismatched probe must never read an empty hash table as no match.
+        if self.adaptive.consecutive_rows != 0 {
+            return Err(failed());
+        }
         if !self.adaptive.might_contain(hash)? {
             return Ok(Probe::Absent);
         }
@@ -361,11 +375,15 @@ impl RowIndex {
                 rows: rows.iter(),
             });
         }
-        let entry = self.entries.get(entry).ok_or_else(failed)?;
-        let tail = entry.duplicate_tail;
+        let (first, tail) = if entry < self.adaptive.consecutive_rows {
+            (entry, EMPTY)
+        } else {
+            let stored = self.entries.get(entry).ok_or_else(failed)?;
+            (stored.first, stored.duplicate_tail)
+        };
         Ok(Rows::Linked {
             index: self,
-            first: Some(entry.first),
+            first: Some(first),
             next: if tail == EMPTY {
                 EMPTY
             } else {
@@ -376,7 +394,7 @@ impl RowIndex {
     }
 
     pub(super) fn unique_rows(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.adaptive.consecutive_rows
     }
 
     pub(super) fn entry_hash(&self, entry: usize) -> Option<u64> {
@@ -392,10 +410,14 @@ impl RowIndex {
     /// Borrow the stable entry identity and its first retained row. A sealed
     /// join may derive an optional lookup without replacing duplicate storage.
     pub(super) fn representative_rows(&self) -> impl ExactSizeIterator<Item = (usize, usize)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .map(|(entry, value)| (entry, value.first))
+        (0..self.unique_rows()).map(|entry| {
+            let row = if entry < self.adaptive.consecutive_rows {
+                entry
+            } else {
+                self.entries.at(entry).first
+            };
+            (entry, row)
+        })
     }
 
     pub(super) fn has_adaptive_headroom(&self, bytes: u64) -> bool {

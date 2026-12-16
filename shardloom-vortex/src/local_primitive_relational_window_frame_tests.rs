@@ -328,6 +328,18 @@ fn check_rolling_sum_work(
     assert_eq!(counts.window_state_finalizers, rows);
     assert_eq!(counts.window_total_merges, 0);
     assert_eq!(counts.window_wide_divisions, 0);
+    // A bounded ROWS frame moves only its populated interval. Each
+    // partition starts with four arrivals before its first departure.
+    assert_eq!(
+        (
+            counts.window_total_staged_updates,
+            counts.window_interval_differences
+        ),
+        (
+            0,
+            counts.window_add_observation_attempts + counts.window_remove_observation_attempts
+        )
+    );
     // Each nonzero integer update here touches a single 64-bit
     // word, including departures and exact cancellation.
     let updates = (0..population)

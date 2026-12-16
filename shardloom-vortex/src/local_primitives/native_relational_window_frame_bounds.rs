@@ -209,6 +209,10 @@ pub(in super::super) fn validate_ranges(next: &[Range<usize>; 3], rows: usize) -
 
 /// Ordered, disjoint pieces of `left` absent from `right`, including empty bounds.
 pub(in super::super) fn difference(left: &Range<usize>, right: &Range<usize>) -> [Range<usize>; 2] {
+    #[cfg(all(test, debug_assertions))]
+    crate::local_primitives::native_relational_observation::record(|c| {
+        c.window_interval_differences += 1;
+    });
     [
         left.start..left.end.min(right.start).max(left.start),
         left.start.max(right.end).min(left.end)..left.end,

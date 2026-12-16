@@ -23,10 +23,12 @@ fn ordered_ranges_honor_grants_and_release_blocked_senders_before_joining() {
                 let mut merged = Vec::new();
                 let started = Arc::new(AtomicUsize::new(0));
                 let counter = Arc::clone(&started);
+                let caller = std::thread::current().id();
                 let result = plan.run(
                     &session,
                     context,
                     move |range, ctx, emit| {
+                        assert_ne!(std::thread::current().id(), caller);
                         counter.fetch_add(1, Ordering::Relaxed);
                         for value in range.clone() {
                             ctx.check_cancelled()?;
@@ -79,6 +81,164 @@ fn ordered_ranges_honor_grants_and_release_blocked_senders_before_joining() {
         .unwrap();
     drop(limit);
     drop(pool);
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn summary_only_ranges_use_the_calling_lane_under_a_single_pool_worker_grant() {
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    let Some(pool) = session.shared_compute_pool(4).unwrap() else {
+        return;
+    };
+    let limit = pool.scope_active_worker_limit(1);
+    let caller = std::thread::current().id();
+    let parent = CancellationToken::default();
+    session
+        .with_native_execution_context(&parent, |context| {
+            let Some(plan) = admit(&session, 32_768, 11, TASK_RESERVATION_BYTES, 2, context)?
+            else {
+                return Ok(());
+            };
+            assert_eq!(plan.workers, 2);
+            let mut merged = Vec::new();
+            let before = memory.snapshot().reserved_bytes;
+            plan.run::<(), _, _>(
+                &session,
+                context,
+                move |range, _, _| Ok((range, std::thread::current().id() == caller)),
+                None,
+                |partial| {
+                    assert_eq!(std::thread::current().id(), caller);
+                    merged.push(partial);
+                    Ok(())
+                },
+            )?;
+            assert_eq!(
+                merged,
+                [(0..3, false), (3..6, true), (6..9, false), (9..11, true)]
+            );
+            assert_eq!(memory.snapshot().reserved_bytes, before);
+            assert_eq!(pool.active_worker_limit(), 1);
+            assert_eq!(pool.snapshot().peak_active_workers, 1);
+            assert!(!parent.is_cancelled());
+            Ok(())
+        })
+        .unwrap();
+    drop(limit);
+    drop(pool);
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn summary_ranges_can_make_progress_together_under_the_same_grant() {
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let Some(plan) = admit(&session, 32_768, 4, TASK_RESERVATION_BYTES, 1, ctx)? else {
+                return Ok(());
+            };
+            let workers = plan.workers;
+            assert_eq!(plan.task_count(), workers);
+            let arrived = (Mutex::new(0_usize), Condvar::new());
+            let caller = std::thread::current().id();
+            let mut lanes = Vec::new();
+            plan.run::<(), _, _>(
+                &session,
+                ctx,
+                move |_, _, _| {
+                    let (count, ready) = &arrived;
+                    let mut count = count.lock().unwrap();
+                    *count += 1;
+                    ready.notify_all();
+                    let (count, _) = ready
+                        .wait_timeout_while(count, Duration::from_secs(10), |n| *n < workers)
+                        .unwrap();
+                    if *count != workers {
+                        return Err(failed("admitted reduction lane never started"));
+                    }
+                    Ok(std::thread::current().id())
+                },
+                None,
+                |lane| {
+                    assert!(!lanes.contains(&lane));
+                    lanes.push(lane);
+                    Ok(())
+                },
+            )?;
+            assert_eq!(lanes.len(), workers);
+            assert_eq!(lanes.last(), Some(&caller));
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn summary_range_failures_preserve_source_order_and_do_not_poison_the_caller() {
+    let session = ResidentVortexSession::new(32 << 20, 2).unwrap();
+    let memory = session.memory().clone();
+    let parent = CancellationToken::default();
+    session
+        .with_native_execution_context(&parent, |context| {
+            for stop in ["both", "merge", "later", "panic", "success"] {
+                let Some(plan) = admit(&session, 32_768, 4, TASK_RESERVATION_BYTES, 2, context)?
+                else {
+                    return Ok(());
+                };
+                let reserved = memory.snapshot().reserved_bytes;
+                let mut merged = Vec::new();
+                let result = plan.run::<(), _, _>(
+                    &session,
+                    context,
+                    move |range, _, _| {
+                        if range.start == 0 && stop == "both" {
+                            return Err(failed("first worker sentinel"));
+                        }
+                        if range.start == 1 {
+                            assert_ne!(stop, "panic", "injected range failure");
+                            if stop != "success" {
+                                return Err(failed("later range sentinel"));
+                            }
+                        }
+                        Ok(range.start)
+                    },
+                    None,
+                    |first| {
+                        if stop == "merge" {
+                            return Err(failed("earlier merge sentinel"));
+                        }
+                        merged.push(first);
+                        Ok(())
+                    },
+                );
+                if stop == "success" {
+                    result?;
+                    assert_eq!(merged, [0, 1, 2, 3]);
+                } else {
+                    let (expected, completed): (&str, &[usize]) = match stop {
+                        "both" => ("first worker sentinel", &[]),
+                        "merge" => ("earlier merge sentinel", &[]),
+                        "panic" => ("compute worker task panicked", &[0]),
+                        _ => ("later range sentinel", &[0]),
+                    };
+                    let message = result.unwrap_err().to_string();
+                    assert!(message.contains(expected), "{message}");
+                    assert_eq!(merged, completed);
+                }
+                assert_eq!(memory.snapshot().reserved_bytes, reserved);
+                assert!(!parent.is_cancelled());
+            }
+            Ok(())
+        })
+        .unwrap();
     drop(session);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

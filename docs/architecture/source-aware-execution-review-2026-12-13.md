@@ -223,6 +223,38 @@ occupy memory. The [public tests](../../python/tests/test_native_optimization_ac
 check dense and sparse keys separately. An [admitted filter](../../shardloom-core/src/native_join_work.rs)
 can use zero Bloom bytes and perform zero post-scan hash probes.
 
+### Proving consecutive join rows before building hash buckets
+
+A complete dimension with one signed 64-bit key may already use its
+physical row number as the exact match position. The December 15
+comparison includes a sorted 500,000-row dimension in the five-million-row
+join. Its measured engine times cover the entire query. They do not
+isolate the cost of indexing.
+
+The [build owner](../../shardloom-vortex/src/local_primitives/native_relational_join.rs)
+checks the actual bound integers across batches in either direction.
+Every value must occupy its own consecutive position. A hole, NULL,
+duplicate, type change or inversion ends the proof. Feed all retained
+rows to the original hash index in encounter order, then append each later
+batch once. Do not read the source again. The same index can still
+prove consecutive first occurrences, preserve duplicate lists and prepare
+hot groups at seal.
+
+With a complete sequence and a compatible probe type at seal, the
+[original interval](../../shardloom-vortex/src/local_primitives/native_relational_index_adaptive.rs)
+serves the source filter and the exact join. Each entry names the same
+physical row. No hash buckets, per-key entries or duplicate lists are
+needed. If a subsequent batch changes numeric representation, use the
+same exact numeric conversion and comparison as the original key
+owner. Values outside the signed range and fractional values must never
+round into a match. Keep the build payload, required validation and outer-match
+tracking with their existing owners. The [ordered build tests](../../shardloom-vortex/src/local_primitives/native_relational_join_ordinal_tests.rs)
+compare with a nested loop, including unmatched and repeated keys.
+The [grouped test](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
+checks that 2,048 build rows avoid hashing on both executions while
+all 8,192 matches and 16,384 logical validation obligations remain.
+These are work counts.
+
 ### Keeping candidate coordinates through an ON predicate
 
 A negative source filter can rule a row out. A surviving probe still
@@ -1658,6 +1690,32 @@ This is a candidate after the December 15 comparison. Check absolute
 coordinates, physical counts, partial reductions and resource cleanup
 before measuring any change in speed.
 
+### Using the caller for partial reductions
+
+A grant of two includes the calling thread. The
+[shared pool](../../shardloom-vortex/src/resident_session.rs) supplies
+one background worker for that grant. During a streaming scan the
+caller drains the bounded channel and accepts output in order. During
+a partial reduction there is no channel. Previously all four ranges
+in the two-lane [control](../../shardloom-vortex/src/local_primitive_relational_ranges_tests.rs)
+went through the single pool worker while the caller waited.
+
+The [range controller](../../shardloom-vortex/src/local_primitive_relational_ranges.rs)
+can now use the caller for the last partial of each admitted window.
+Start the other ranges first. Use the same worker closure, cancellation
+scope and task reservation. Keep the completed partial and its accounting
+in the ordered queue until every earlier result has been accepted. A
+later error cannot mask an earlier worker or merge error. Streaming
+consumers still drain the queue on the caller.
+
+The two-lane control puts the second and fourth ranges on the caller.
+A separate control requires all admitted lanes to enter the reduction
+together. The [join checks](../../shardloom-vortex/src/local_primitive_relational_source_demand_source_aware_tests.rs)
+exercise Parquet and Vortex with ordered delivery and partial grouping.
+The grant, observed background limit and credit release remain under
+test. This change uses an existing lane. It leaves the PulseWeave
+ceiling, range assignment and Capillary handoff limits unchanged.
+
 ### Counting IPC file rows from checked message headers
 
 The same #1737 evidence contains three unfiltered IPC `COUNT(*)` requests
@@ -2282,6 +2340,24 @@ check the values immediately below, at and above a tie across every
 finite exponent, including the transition to overflow. These checks
 measure work and verify results. The change came after the December 15
 shared execution comparison.
+
+The next revision also keeps each observation in place when the
+coefficient has a spare carry word. A finite value needs at most 2,098
+bits, so even the largest new term leaves that word free for a carry.
+A full coefficient, a last removal that must prove the total empty,
+and a merge still use a private copy until all checks succeed. Rounding
+uses the known first and last occupied words. The lowest occupied word
+decides whether discarded bits are nonzero.
+
+[Interval updates](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_state.rs)
+skip empty intervals and intervals wholly covered by their counterpart.
+Departures still precede arrivals, even when a calendar boundary moves
+backwards. In each form of the same rolling sum test, the number of
+staged observations fell from 14,196 to zero. Interval differences fell
+from 49,182 to 16,342 for 8,197 arrivals and 8,145 departures. Tests
+also cover saturated storage, a final removal with the wrong value,
+cancellation down to the smallest subnormal, and rounding to negative
+zero. These work counts came after the December 16 integer range run.
 
 ### Carrying the same rows through retained operators
 

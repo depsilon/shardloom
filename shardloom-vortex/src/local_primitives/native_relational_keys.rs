@@ -501,6 +501,21 @@ impl KeyColumn {
         )
     }
 
+    /// Match the same integer domains as the numeric hash and comparison.
+    /// In particular, never round a float toward a nearby sequence entry.
+    pub(super) fn exact_i64(&self, row: usize) -> Result<Option<i64>> {
+        if !matches!(self, Self::Numeric(_)) {
+            return Ok(None);
+        }
+        Ok(match self.cell(row)? {
+            Cell::NegativeInteger(value) => Some(value),
+            Cell::NonnegativeInteger(value) => i64::try_from(value).ok(),
+            Cell::Float(bits) => exact_float_integer(f64::from_bits(bits))
+                .and_then(|value| i64::try_from(value).ok()),
+            _ => None,
+        })
+    }
+
     pub(super) fn cell(&self, row: usize) -> Result<Cell> {
         if row >= self.len() {
             return Err(failed("row index exceeds key owner"));

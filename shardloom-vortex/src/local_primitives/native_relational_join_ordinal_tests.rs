@@ -189,3 +189,225 @@ fn checked_integer_ordinals_survive_remap_and_pressure_but_decline_an_incompatib
     assert_eq!(memory.snapshot().reserved_bytes, 0);
     assert_eq!(memory.snapshot().denied_reservations, 0);
 }
+
+fn check_sequence_build(
+    kind: Kind,
+    keys: &[Option<i64>],
+    probes: &[Option<i64>],
+    width: usize,
+    implicit: bool,
+) {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = signed_spec(kind);
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+            for (part, values) in keys.chunks(width).enumerate() {
+                join.build(signed_input(values, part * width, part % 3), context, width)?;
+            }
+            let shared = join.into_shared(&probe_schema(), context)?;
+            let mut actual = Vec::new();
+            shared.consume_shared(signed_input(probes, 0, 1), context, 3, &mut |batch| {
+                actual.extend(pairs(&batch));
+                Ok(())
+            })?;
+            shared.finish(context, 47, &mut |batch| {
+                actual.extend(pairs(&batch));
+                Ok(())
+            })?;
+            assert_eq!(actual, reference(probes, keys, kind));
+            let work = shared.join_work()?;
+            if implicit {
+                assert_eq!(work.runtime_filter.build_keys, keys.len() as u64);
+                assert_eq!(work.runtime_filter.retained_bytes, 0);
+                assert_eq!(work.runtime_filter.admitted, 1);
+                assert_eq!(work.skew.hot_groups, 0);
+            }
+            #[cfg(debug_assertions)]
+            assert_eq!(
+                observation.finish().join_build_hash_rows,
+                if implicit { 0 } else { keys.len() as u64 }
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn consecutive_build_keeps_the_row_ordinal_in_both_directions() {
+    for (first, step) in [(i64::MIN, 1), (i64::MAX, -1), (-41, 1), (900, -1)] {
+        let keys = (0..517).map(|x| Some(first + x * step)).collect::<Vec<_>>();
+        let probes = [
+            keys[516],
+            None,
+            Some(first + 518 * step),
+            keys[0],
+            keys[257],
+            keys[0],
+        ];
+        for kind in [Kind::Inner, Kind::Left, Kind::Right, Kind::Full] {
+            check_sequence_build(kind, &keys, &probes, 17, true);
+        }
+    }
+}
+
+#[test]
+fn consecutive_build_replays_each_earlier_row_once_after_a_late_exception() {
+    let original = (-300..301).map(Some).collect::<Vec<_>>();
+    for bad in [None, Some(-293), Some(9000), Some(i64::MIN), Some(i64::MAX)] {
+        let mut keys = original.clone();
+        keys[513] = bad;
+        check_sequence_build(
+            Kind::Full,
+            &keys,
+            &[Some(-293), None, Some(213), Some(300), bad],
+            128,
+            false,
+        );
+    }
+    let mut keys = original;
+    keys.swap(513, 514);
+    check_sequence_build(Kind::Inner, &keys, &[Some(214), Some(213)], 513, false);
+    check_sequence_build(Kind::Inner, &keys[..127], &[Some(-293), None], 9, false);
+}
+
+#[test]
+fn consecutive_build_rechecks_the_bound_probe_at_seal_and_preserves_hot_duplicates() {
+    let mut keys = (-64..64).map(Some).collect::<Vec<_>>();
+    check_sequence_build(Kind::Inner, &keys, &[keys[127], None, keys[0]], 1, true);
+    keys.extend(std::iter::repeat_n(keys[37], 79));
+    check_sequence_build(
+        Kind::Full,
+        &keys,
+        &[keys[37], keys[37], None, Some(-88)],
+        128,
+        false,
+    );
+
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let binding = signed_spec(Kind::Inner);
+            let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+            join.build(signed_input(&[], 0, 0), context, 16)?;
+            join.build(signed_input(&keys[..128], 0, 1), context, 16)?;
+            join.build(signed_input(&[], 128, 0), context, 16)?;
+            let mut changed = probe_schema();
+            changed[0].1 = DType::Primitive(PType::U64, Nullability::Nullable);
+            let shared = join.into_shared(&changed, context)?;
+            assert_eq!(shared.join_work()?.runtime_filter.retained_bytes, 256);
+            let mut actual = Vec::new();
+            shared.consume_shared(
+                input(&[Some(0), Some(63), Some(64), None], &[0, 1, 2, 3]),
+                context,
+                2,
+                &mut |batch| {
+                    actual.extend(pairs(&batch));
+                    Ok(())
+                },
+            )?;
+            assert_eq!(actual, [(Some(0), Some(64)), (Some(1), Some(127))]);
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn consecutive_build_leaves_room_for_a_second_native_owner_and_releases_on_cancellation() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let cancel = CancellationToken::default();
+    let result = session.with_native_execution_context(&cancel, |context| {
+        let binding = signed_spec(Kind::Inner);
+        let mut join = Join::bound(&binding, &probe_schema(), context.memory())?;
+        let keys = (0..4096_i64).map(Some).collect::<Vec<_>>();
+        join.build(signed_input(&keys, 0, 0), context, 128)?;
+        let before = memory.snapshot();
+        let lease = memory.reserve(before.limit_bytes - before.reserved_bytes)?;
+        let shared = join.into_shared(&probe_schema(), context)?;
+        assert_eq!(shared.join_work()?.runtime_filter.build_keys, 4096);
+        drop(lease);
+        assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+        cancel.cancel();
+        shared.consume_shared(signed_input(&[Some(0)], 0, 0), context, 1, &mut |_| {
+            panic!("cancelled build emitted a row")
+        })?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    drop(session);
+    assert_eq!(memory.snapshot().denied_reservations, 0);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn consecutive_build_keeps_exact_numeric_equality_if_a_probe_batch_changes_representation() {
+    fn floating(values: &[Option<f64>]) -> ArrayRef {
+        StructArray::new(
+            FieldNames::from(["key", "id"]),
+            vec![
+                PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
+                PrimitiveArray::from_iter(0..u32::try_from(values.len()).unwrap()).into_array(),
+            ],
+            values.len(),
+            Validity::NonNullable,
+        )
+        .into_array()
+    }
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (first, probes, expected) in [
+                (
+                    -64_i64,
+                    input(
+                        &[Some(0), Some(63), Some(64), None, Some(u64::MAX)],
+                        &[0, 1, 2, 3, 4],
+                    ),
+                    vec![(Some(0), Some(64)), (Some(1), Some(127))],
+                ),
+                (
+                    -64,
+                    floating(&[Some(-0.0), Some(4.25), None, Some(-64.0), Some(64.0)]),
+                    vec![(Some(0), Some(64)), (Some(3), Some(0))],
+                ),
+                (
+                    9_007_199_254_740_993,
+                    floating(&[Some(9_007_199_254_740_992.), Some(9_007_199_254_740_994.)]),
+                    vec![(Some(1), Some(1))],
+                ),
+            ] {
+                let keys = (first..first + 128).map(Some).collect::<Vec<_>>();
+                let binding = signed_spec(Kind::Inner);
+                for bound in [false, true] {
+                    let mut join = if bound {
+                        Join::bound(&binding, &probe_schema(), context.memory())?
+                    } else {
+                        Join::new(&binding, context.memory())?
+                    };
+                    join.build(signed_input(&keys, 0, 0), context, 16)?;
+                    let shared = join.into_shared(&probe_schema(), context)?;
+                    let mut actual = Vec::new();
+                    shared.consume_shared(probes.clone(), context, 2, &mut |a| {
+                        actual.extend(pairs(&a));
+                        Ok(())
+                    })?;
+                    assert_eq!(actual, expected);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}

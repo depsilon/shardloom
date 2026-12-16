@@ -70,6 +70,7 @@ pub(super) struct Join<'a> {
     membership: Option<RowSet<'a>>,
     build_finished: bool,
     integer: integer::State,
+    sequence: Option<integer::Sequence>,
 }
 
 impl<'a> Join<'a> {
@@ -84,6 +85,7 @@ impl<'a> Join<'a> {
                 .transpose()?,
             build_finished: false,
             integer: integer::State::default(),
+            sequence: None,
             membership: (spec.short_circuit()
                 && spec.condition.is_none()
                 && !spec.right_keys.is_empty())
@@ -92,6 +94,18 @@ impl<'a> Join<'a> {
             })
             .transpose()?,
         })
+    }
+
+    /// Binding the probe type lets the same build keep a checked integer
+    /// interval instead of allocating a hash entry for every retained row.
+    pub(super) fn bound(
+        spec: &'a Spec,
+        left: &[(String, DType)],
+        memory: &LiveMemoryPool,
+    ) -> Result<Self> {
+        let mut join = Self::new(spec, memory)?;
+        join.sequence = integer::Sequence::bind(spec, left);
+        Ok(join)
     }
 
     pub(super) fn build(
@@ -130,17 +144,42 @@ impl<'a> Join<'a> {
             counts.join_retained_right_rows += (rows.end - rows.start) as u64;
         });
         if !self.spec.right_keys.is_empty() && !rows.is_empty() {
-            let (batch, _) = self.right.locate_batch(rows.start)?;
-            for row in rows.clone() {
+            if let Some(prefix) = &mut self.sequence {
+                let (batch, _) = self.right.locate_batch(rows.start)?;
+                if prefix.extend(batch, rows.start, rows.end, context)? {
+                    return context.check_cancelled();
+                }
+                // No entry has been published. A hole, duplicate, NULL or
+                // incompatible key gives the original index the full prefix.
+                self.sequence = None;
+                self.hash_from(0, context)?;
+            } else {
+                self.hash_from(rows.start, context)?;
+            }
+        }
+        context.check_cancelled()
+    }
+
+    fn hash_from(&mut self, mut start: usize, context: &NativeExecutionContext<'_>) -> Result<()> {
+        while start < self.right.rows() {
+            context.check_cancelled()?;
+            let (batch, offset) = self.right.locate_batch(start)?;
+            debug_assert_eq!(offset, 0);
+            let end = start + batch.array.len();
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.join_build_hash_rows += batch.array.len() as u64;
+            });
+            for row in start..end {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let local = row - rows.start;
+                let local = row - start;
                 if let Some(hash) = batch.hash(local, false)? {
                     self.index
                         .insert(hash, row, context.cancellation(), |old| {
-                            if old >= rows.start {
-                                batch.equal(local, batch, old - rows.start, false)
+                            if old >= start {
+                                batch.equal(local, batch, old - start, false)
                             } else {
                                 let (old_batch, old_local) = self.right.locate_batch(old)?;
                                 batch.equal(local, old_batch, old_local, false)
@@ -148,6 +187,7 @@ impl<'a> Join<'a> {
                         })?;
                 }
             }
+            start = end;
         }
         context.check_cancelled()
     }
@@ -180,6 +220,7 @@ impl<'a> Join<'a> {
             matched: self.matched,
             membership: self.membership.map(RowSet::into_shared),
             integer: self.integer,
+            sequence: None,
             build_finished: true,
         })
     }
@@ -196,15 +237,26 @@ impl<'a> Join<'a> {
         if let Some(membership) = &mut self.membership {
             membership.seal_join(context)?;
         } else if !self.spec.right_keys.is_empty() {
-            let ordinals = integer::checked_ordinals(
-                &self.spec,
-                &self.right,
-                &self.index,
-                left_fields,
-                context,
-            )?;
-            self.index
-                .seal_join(JoinKeys::Rows(ordinals), context.cancellation())?;
+            let keys = if let Some(order) = self
+                .sequence
+                .as_ref()
+                .and_then(|s| s.completed(&self.spec, left_fields, self.right.rows()))
+            {
+                JoinKeys::Consecutive(order, self.right.rows())
+            } else {
+                if self.sequence.take().is_some() {
+                    self.hash_from(0, context)?;
+                }
+                JoinKeys::Rows(integer::checked_ordinals(
+                    &self.spec,
+                    &self.right,
+                    &self.index,
+                    left_fields,
+                    context,
+                )?)
+            };
+            self.index.seal_join(keys, context.cancellation())?;
+            self.sequence = None;
         }
         self.build_finished = true;
         Ok(())
@@ -298,10 +350,25 @@ impl<'a> Join<'a> {
         let Some(hash) = left.hash(row, false)? else {
             return Ok(None);
         };
-        self.index.find(hash, context.cancellation(), |right| {
+        let equal = |right| {
             let (batch, local) = self.right.locate_batch(right)?;
             left.equal_batch(row, batch, local, false)
-        })
+        };
+        // If a batch changes physical type the signed slice cannot bind.
+        // Use the ordinary key owner's exact conversion and equality proof.
+        if let Some(interval) = self.index.consecutive() {
+            context.check_cancelled()?;
+            let (key, selection) = left.first_key()?;
+            let local = selection.map_or(row, |rows| rows[row]);
+            let Some(entry) = key
+                .exact_i64(local)?
+                .and_then(|value| interval.entry(value))
+            else {
+                return Ok(None);
+            };
+            return Ok(equal(entry)?.then_some(entry));
+        }
+        self.index.find(hash, context.cancellation(), equal)
     }
 
     // Mark only accepted pairs, including residual ON. Both consumers
