@@ -329,44 +329,195 @@ found that a real empty string could share a group with an unmatched row.
 The shared cache now checks the declared domain and separates NULL from
 real zero, false and empty bytes. The frozen run predates this correction.
 
+The [shared operator trials](../benchmarks/native-requests-operator-trials-2026-12-16/README.md)
+include the outer join and compressed IPC repairs alongside 19
+performance candidates. Each ran once on 489 frozen requests.
+We retained 6 changes that lowered both complete engine totals
+and dropped 13. The retained build at `b19a0d5f1` took
+11.725196 s for the 318 same-file requests and 8.933115 s for the
+159 prepared requests.
+Use the exact totals in the linked record as the next performance reference.
+
+The largest observed change came from using the caller's share of
+the existing grant. All 94 same-file requests with two admitted
+operator lanes improved in that step. The controller still reserves
+the caller for live output. Direct tests cover simultaneous work,
+credit, cancellation, ordered errors and an interrupted consumer.
+The reader still decodes an extra 6,354 rows across Parquet requests
+521, 541, 602, 614 and 759 compared with the earlier join build.
+Reduced early filtering accounts for those positions without a change
+in input data bytes. Preserve those observations before changing read
+policy.
+
 ### Remaining work within item 20
 
-Joins, windows and grouped aggregation now account for 71.79% of the
-same-file public collection gap. Use that gap to target shared engine
-work. Continue to judge performance on both complete engine cohorts.
+Windows, joins and grouped aggregates account for 68.70% of the
+remaining same-file public collection gap. Use that gap to prioritize
+the shared operators. Only the two complete engine cohorts decide a
+performance change. The [trial record](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#what-changed)
+lists the measured preconditions and negative controls. Keep discarded
+mechanisms retired unless an input or ownership condition changes.
 
-1. **Direct joins.** The same 17 grouped joins per format regained a
-   second operator worker. Check whether a verified sequence can lend
-   its physical positions to the existing join index. Preserve duplicate
-   lists and outer tails if the sequence breaks. The largest prepared
-   join still owes 63,714,781 logical validation checks. Count physical
-   visits separately. Share proof only for the same owner, generation
-   and selection. Test both join orders, empty and all-null builds,
-   residuals, unmatched rows, late value errors and spill boundaries.
-2. **Windows.** All three five-million-row rolling sums took longer.
-   Final ordering still checked 31 rows. Trace partition lookup, order
-   proofs, frame updates and comparisons before publication. Avoid a
-   permutation only when each partition's sequence is proved. Preserve
-   ties, nulls, signed zero, errors on losing rows and short batches.
-3. **Grouping and rank selection.** High-cardinality groups and set
-   intersection account for 63.39% of the same-file engine reduction.
-   Preserve stable ordinals under sparse outliers and partial merge.
-   Check the remaining cost of distinct, one-shot median and text
-   grouping. Preserve interpolation, dictionary identity, null equality
-   and moving-frame deletion against independent results.
-4. **Source-aware reads.** Indexed IPC uses the shared range controller.
-   Check Parquet requests 521, 541, 602, 614 and 759 together. All five
-   took longer and delivered 6,354 extra rows in total with unchanged
-   data bytes. Check selective reads and partial reduction together.
-   Keep field demand, validation and error order behind one selector
-   for every binding. Retain the prerequisites for Orders 6 and 7
-   before scheduling or layout feedback.
-5. **Acceptance.** Keep charged memory, cancellation, reuse after refusal
-   and explicit no-fallback errors under test. Verify work at the shared
-   owner and results at the public boundary. Keep untimed changes distinct
-   from accepted timing. A new broad comparison requires separate approval.
-   Compare both complete populations with their own retained references.
-   CG-5 and CG-6 still govern competitive claims.
+1. **Exact joins.** Prepared request 791 took 1.411 s of the
+   8.933 s prepared total. Its 4,901,137 matches in
+   2,442 batches required 63,714,781 logical validations.
+   Use the debug counters for UTF-8 checks, gathered rows and proved
+   rows after binding each key view.
+   Across [25 joins with equal match counts](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#what-the-join-checks-count),
+   prepared Vortex recorded 129,782,786 additional logical checks
+   compared with either file format. Trace the eight extra text fields
+   and two nested fields in 791. Prove validity on the owning input
+   before reuse. Do not scan unselected rows for proof or change when
+   an error becomes visible. Check both input orders, unmatched rows,
+   residuals and duplicates. A changed generation invalidates proof.
+2. **Window partitions.** The two five-million-row rolling sums took
+   1.311 s together on the matched files and the corresponding
+   prepared window took 0.628 s. Each returned 31 rows.
+   Splitting work at partition boundaries improved all nine rolling sums that
+   gained a second lane. Both complete engine totals rose. Check partition skew
+   before changing the assignment again.
+   Count partition assignment, movement of retained input, arithmetic
+   and comparison work separately. Preserve the first error even on a
+   losing row, peer ties, NULL order, signed zero and retreating bounds.
+   Single-word updates passed the exact arithmetic controls but lost
+   both complete totals. Require a count of wide and narrow operations
+   on the actual request before changing the coefficient storage.
+3. **Grouping, sets and rank selection.** Request 742 emitted
+   3,934,515 partial groups and finished with 3,161,324
+   groups for a 31-row result in 0.293 s. Trace key storage, remapping,
+   count updates and ranking through partial merge. Across the matched
+   files, 12 intersections and differences took 0.671 s and the
+   six median reductions took 0.442 s.
+   Keep the batch-local membership proof and count the remaining misses.
+   Require exact interpolation, deletion and order after a sparse outlier.
+   The prepared NULL-aware anti join in request 729 still took 0.657 s.
+   A separate range check improved all nine negated cases but missed
+   both engine totals. In the million-row case 22,405 of 139,241 keys
+   inside the endpoints missed the set. Before reconsidering the index,
+   identify how many full probes the shared operator actually performs.
+   Preserve three-valued logic and holes in a bounded domain.
+4. **Source-aware reads.** Requests 521, 541, 602, 614 and 759 took
+   0.836 s on the retained revision. Check the cost of ending
+   a weak filter early against the extra rows sent to the operator.
+   Follow one field request from the logical plan to the file reader,
+   through the owned selection and into the final consumer.
+   Trace `unique_text` and `entity_label` on request 791 to the arrays
+   presented for validation. Separate direct fields, dictionary values
+   and zone metadata. The declined FSST change requires new evidence.
+   The [physical inventory](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#selected-fsst-validation) records presence only.
+   A narrow projection must still account for compressed lengths,
+   validity and the decoder workspace of every selected field.
+5. **Acceptance.** Keep both complete engine cohorts, original failures,
+   individual regressions and explicit correctness repairs. Check the
+   same request on the public interfaces and verify retained native
+   Vortex values after the input closes. Preserve refusals, cancellation
+   and reuse under the original grant. No delegated execution is allowed.
+   CG-5 and CG-6 remain prerequisites for a competitive claim.
+
+#### Repeated input to set operations
+
+Each of the 36 frozen set requests uses a whole input on the left
+and a filtered projection of the same input on the right. On
+`1fb9cf5e0`, the 24 matched requests took 1.108757 s. Their local
+[replay counters](../../shardloom-cli/src/public_resident_relational.rs)
+reported 8,832,800 rows and 256,737,816 bytes copied into the first
+compact buffers. This excludes downstream allocations and spill.
+The 12 prepared requests took 0.392525 s. Each reported two scans
+of a single source. In request 718, those scans delivered 348,776
+and 1,000,000 rows. The certificates do not show that repeating the
+work accounts for either entire subtotal.
+
+First identify the shared generation, predicate, projection, ordering
+and lifetime in the [bound set operator](../../shardloom-vortex/src/local_primitive_prepared_relational.rs).
+For a deterministic, reusable source, count how much key and selection
+state could replace the [recorded payload](../../shardloom-vortex/src/local_primitive_relational_batch_replay.rs).
+For `INTERSECT`, test marking the right ordinal when it first appears
+on the left. For `EXCEPT`, test admitting a first left miss into the
+existing index. Require exact equality, the left representative,
+left order, duplicate and NULL semantics, validation of later losers
+and unchanged memory refusal. A filtered subset can contain a later
+copy of a key whose first occurrence determines its order. Preserve the
+existing replay and effect limits on one-shot inputs.
+`UNION ALL` still owes every occurrence.
+
+#### When a text filter can consume a dictionary directly
+
+A filter illustrates the difference between kernel work and result
+ownership. On `1fb9cf5e0`, prepared request 785 evaluated the length
+of a text column against an integer cutoff. Its local certificate
+reported 14,652 dictionary kernel calls for 5,000,000 rows and
+5,000,000 copied codes. The Parquet and IPC requests (755 and 758)
+each evaluated 5,000,000 rows and copied no dictionary codes. See the
+[archived requests and packet hashes](../benchmarks/native-requests-operator-trials-2026-12-16/masked-build-text/observations.csv).
+The dictionary counters come from the original packets and count work
+per batch. They do not measure distinct values across a whole file.
+
+The [dictionary implementation](native-dictionary-domain-2026-11-14.md)
+deliberately gives a derived column its own codes. Preserve that
+ownership when a column can escape. If a Boolean result is consumed
+immediately by the [existing filter](../../shardloom-vortex/src/local_primitives/native_relational_expression_selection.rs),
+test whether its dictionary decisions can feed the same Vortex mask
+while the input is still held. Retain complete validation, original
+error order, NULL codes and values, capacity refusal, cancellation and
+the late error in an existence query. Verify code copies and selection
+bytes separately. Limit the experiment to this boundary unless the
+same ownership pattern appears in larger contributors.
+
+#### The cost of a public request
+
+Use the [two clocks for the retained build](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#time-inside-the-public-call)
+to separate work inside the engine from the rest of a public call.
+On the caller participation build, 94 of 98 small matched calls spent
+more time outside execution than inside it. A direct Python SQL request
+constructs its plan before collection and reads its report afterward.
+The [DataFrame declaration](../../python/src/shardloom/_connected.py)
+joins typed stages on the live graph and still renders some stages as
+SQL. It finishes binding and
+[builds the report](../../python/src/shardloom/_native_backend.py)
+inside the call. Compare like requests before assigning a cost to
+either step. Never shift work across a clock boundary to claim a gain.
+
+A separate untimed control on `680768354` used a fresh native client
+with two lanes and 256 MiB. An IPC input with columns
+`a = [3, 1, 2, 1]`, `b = [7, 8, 3, 9]` went through
+`filter(a > 1)`, projection of both columns, ascending sort by
+`a` and limit one. Both collections returned `(2, 3)`.
+Counting Python call and native method events inside `collect`
+showed one source binding, four typed stages and two calls to
+`Session.plan` on first use. The second collection reused the graph
+and skipped all three kinds of work. Both actions still called
+`resolve_resources` three times, `Plan.check_action` and `Plan.collect`
+once apiece and `_field_value_to_str` 293 times. The interpreter also
+compiled `_connected.py` on first use in this source checkout.
+Installed packages and reused processes can behave differently.
+These counts do not assign a duration to any step.
+
+1. Resolve the action budget once per owner. The
+   [terminal action](../../python/src/shardloom/query.py) combines
+   frame resources with overrides. The
+   [client](../../python/src/shardloom/client.py) applies its deployment
+   ceiling in `public_workflow_run`. Its immediate call to
+   `_native_backend_for` checks the resulting allocation against the
+   same client again. A separate run of the control above changed the
+   second call to one lane and got the same row. Both client checks
+   saw one lane. Requesting zero lanes then failed at the terminal
+   check before any native plan call. Test whether the two adjacent
+   client checks can share one resolution. Other callers still need
+   [their own validation](../../python/src/shardloom/execution_resources.py).
+   Preserve fresh authorization, aliases, replacement generations,
+   one-shot producers, conflicting overrides and stricter limits.
+2. When a sequence still crosses the Python boundary for every
+   operation, give the existing Rust binder a typed batch of the
+   same declarations. Keep SQL and typed operations under one
+   capability check. Retain graph identity, captured parameters,
+   input lifetimes, error order and cancellation. A second executor
+   or a second optimizer policy would invalidate the change.
+3. When a result report is rebuilt, retain a single set of native
+   values through the Python envelope. Verify the same fields,
+   diagnostic order, certificate, resource evidence, ownership and
+   explicit export. Include delivery in the review so deferred
+   conversions remain visible. Do not omit fields or move required
+   validation to an accessor.
 
 #### Applying the existing components
 
@@ -377,9 +528,9 @@ Use the same plan for SQL, DataFrame and CLI requests.
 
 | Evidence to collect | Change to test | Stop condition |
 | --- | --- | --- |
-| Build keys inspected, retained key bytes, probe hashes and actual payload visits | Let the existing Rust join index borrow consecutive positions only after every key agrees. Keep Vortex validity, offsets and view proofs with their physical owners. | A gap, duplicate, NULL or unproved physical order rules out this shortcut. Require the existing lists, outer tails and first error to agree. |
-| Departures, arrivals, copied state and batch lookups | Update the window accumulator by the difference between frames. Bind a physical slice and validity once while the same key and batch remain resident. | Check retreat, partition switches, empty batches, overflow, NaN and signed zero. Drop a binding as soon as its owner changes. |
-| Repeated key conversions and table probes per matched frame | Widen integer bounds at block boundaries. Reuse one group ordinal only after equality is proved in the current RowSet. | A changed dictionary, nullable side or selection needs a fresh proof. Preserve stable group order, exact equality and budget refusal. |
+| Candidate visits, equality comparisons and payload checks | Use the Rust join index's proven positions to identify still-repeated reads on the same physical owner. Keep dictionary identity, outer NULLs and validity attached. | A gap, changed mask or changed order ends reuse. Reject changes to duplicate chains, outer tails or first error. |
+| Rows retained per partition, frame updates and bytes copied | Use order evidence from the source to measure whether an entire permutation or retained payload can be avoided. | A bound on the final result cannot skip a late winner or an invalid loser. Check rewind, spill, exclusions and nonfinite policies. |
+| Group ordinals inserted, reused and moved between partials | Separate reindexing of a growing integer domain from collision checks and final ranking. Share storage only after proving the exact physical coordinates. | Preserve a separate NULL position, signed extrema, sparse outliers and first-seen order. Keep both generations charged during replacement. |
 | Read, decoded, excluded and forwarded rows alongside bytes per range | Trace FileKernel demand through Parquet key selection and IPC ranges into the same partial aggregate. Reuse Chrysalis coverage only for the exact generation, fields and covered rows. | A sparse selection cannot certify its full column. Reject more I/O, uncharged materialization or skipped errors. |
 | Admitted and busy workers, blocked handoffs and retained bytes during skew | Test Order 7 only if imbalance persists. Keep Capillary credit until consumption. Apply PulseWeave limits through the existing pool and work sizer. | Never widen the grant. Require ordered merges, cancellation and credit return with a slow consumer. |
 | Repeated selective misses on one source generation | Reopen Order 6 only with that evidence. Keep Scout and Vortex layout advice at explicit ingestion or preparation. Measure the write, first use and reuse separately. | Keep the original layout if full scans or the complete lifecycle lose. Keep speculative preparation and declined Resonance work retired until their preconditions change. |
@@ -387,8 +538,8 @@ Use the same plan for SQL, DataFrame and CLI requests.
 For each material candidate, record the revision, parent, admission and
 affected work before comparing the two complete cohorts. Preserve
 every failure and slower result. Retain required correctness repairs
-independently of any speed claim. A performance change earns a new reference only after a
-valid lower complete engine total. Report the public call separately.
+independently of any speed claim. Advance the performance reference
+only when both totals fall. Report public collection separately.
 
 - [x] **Shared execution from source to result (item 20)**
   - Source and scope: the December 11 design direction and the
