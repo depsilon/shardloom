@@ -72,6 +72,17 @@ SERIES = (
         ranked_formats=("arrow-ipc", "parquet"),
         operator_work="b54379d3b84614382974c97f2072adbb42e803a217f9b7856d638437692a5d89",
     ),
+    Snapshot(
+        "native-requests-integer-ranges-2026-12-16",
+        "6d54fb35fe56386f202ad9d8fcb4c67a5fb68b07776f749a863b7a0d7f888e9a",
+        "b2c6276703d6435382676ef1434f03c3cf8bef70",
+        "6a10602abe482c5126ee18ff2aff4e1c5bab0605",
+        "219-bounded-window-storage", 7, 5115,
+        "6105676c46c7a14f4a3100695079d0eb38fd74955987c9e4798f435ad0ae7026",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+    ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
 
@@ -389,6 +400,62 @@ def check_join_and_order_changes(rows, work, operators):
             print(title, role, len(cases), "engine seconds", *timings, "batches, positions", *totals)
 
 
+def check_range_changes(rows, work, previous, operators):
+    """Reconcile grants, join positions and actual scan work across the range change."""
+    def excluded(w):
+        return int(w["parquet_key_rows_excluded"] or 0)
+
+    joined = set()
+    widths = Counter()
+    extra = {}
+    positions = Counter()
+    before, after = (work[:len(rows)], work[len(rows):])
+    for row, old, new, earlier, op in zip(rows, before, after, previous, operators, strict=True):
+        seq, fmt = row["seq"], row["format"]
+        assert seq == old["seq"] == new["seq"] == earlier["seq"] == op["seq"]
+        # The same position obligations survived the worker change. The
+        # ordering receipts do not describe the window's working buffer.
+        for key in op:
+            if key.startswith("prior_"):
+                now = "current_" + key.removeprefix("prior_")
+                assert earlier[now] == op[key] == op[now]
+        for key in ("input_data_read_bytes", "direct_aggregate_aggregate_rows", "direct_aggregate_match_rows"):
+            assert old[key] == new[key]
+        direct = "direct_aggregate_source_batches_direct"
+        assert bool(int(new[direct])) == bool(int(old[direct]))
+        for owner in ("source", "operator"):
+            key = "native_relational_" + owner + "_workers"
+            assert old[key] in {"0", "1", "2"}
+            if old[key] == new[key]:
+                continue
+            assert (old[key], new[key]) == ("1", "2")
+            widths[owner, fmt] += 1
+            if owner == "operator" and int(new[direct]):
+                joined.add((row["profile"], row["query"], fmt))
+                positions[fmt] += int(new["direct_aggregate_aggregate_rows"])
+                assert new["native_relational_source_workers"] == "2"
+        additional = excluded(old) - excluded(new)
+        for key in ("relational_scan_rows_delivered", "input_rows_decoded"):
+            assert int(new[key] or 0) - int(old[key] or 0) == additional
+        if additional:
+            assert fmt == "parquet" and int(new[direct]) > 0
+            for side, decoded in ((old, 131072), (new, 65536)):
+                assert int(side["native_input_parquet_key_filter_rows_decoded"]) == decoded
+                assert int(side["native_input_parquet_key_filter_rows_selected"]) == decoded - excluded(side)
+            extra[seq] = additional
+    assert widths == {("source", "arrow-ipc"): 95, ("source", "vortex"): 17,
+                      ("operator", "arrow-ipc"): 47, ("operator", "parquet"): 17, ("operator", "vortex"): 17}
+    formats = {"parquet", "arrow-ipc", "vortex"}
+    names = {"join", "entity_left_group", "product_inner_group", "product_left_group",
+             "right_outer_group", "full_outer_group", "semi_join_group", "anti_join_group"}
+    pairs = {(p, q) for p in ("shuffled", "million") for q in names} | {("scale", "join")}
+    assert joined == {(p, q, fmt) for p, q in pairs for fmt in formats}
+    assert positions == {fmt: 13_490_512 for fmt in formats}
+    assert extra == {"521": 1240, "541": 1318, "602": 1240, "614": 1240, "759": 1316}
+    print("Worker grants increased", sorted(widths.items()), "grouped joins", len(joined))
+    print("Additional rows delivered with identical data bytes", sum(extra.values()))
+
+
 def source_work(rows, work):
     for fmt in ("arrow-ipc", "parquet", "vortex"):
         ids = {r["seq"] for r in rows if r["format"] == fmt and r["role"] != "interface"}
@@ -465,6 +532,7 @@ def verify(directory):
     digest = prior["MANIFEST"]
     baseline = prior["read"](PRIOR, "requests.json", digest)
     history = [(baseline["current"]["revision"], old)]
+    previous_operators = None
     for snapshot in SERIES:
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
         check_work(prior, rows, before, work)
@@ -475,7 +543,12 @@ def verify(directory):
         if snapshot.operator_work:
             operators = prior["read"](ROOT / snapshot.directory, "operator-work.csv", snapshot.operator_work)
             check_operator_work(rows, old, work, operators)
-            check_join_and_order_changes(rows, work, operators)
+            if snapshot.directory == "native-requests-join-output-2026-12-15":
+                check_join_and_order_changes(rows, work, operators)
+            elif snapshot.directory == "native-requests-integer-ranges-2026-12-16":
+                assert previous_operators is not None
+                check_range_changes(rows, work, previous_operators, operators)
+            previous_operators = operators
         history.append((snapshot.revision, rows))
         if ROOT / snapshot.directory == directory:
             break
