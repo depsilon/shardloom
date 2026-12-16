@@ -23,6 +23,9 @@ mod output;
 #[path = "native_relational_aggregate_compact.rs"]
 mod compact;
 
+#[path = "native_relational_aggregate_count_weights.rs"]
+mod count_weights;
+
 #[path = "native_relational_aggregate_count_partial.rs"]
 mod count_partial;
 
@@ -588,6 +591,7 @@ impl<'a> Aggregate<'a> {
         }
         // Distinct state keys embed worker-local group ordinals. Retain one
         // charged map until their exact sets have been unioned in global order.
+        let single_count = matches!(&spec.measures[..], [m] if m.function == Function::Count && m.decimal_source.is_none());
         let keep_mapping = spec
             .measures
             .iter()
@@ -614,7 +618,12 @@ impl<'a> Aggregate<'a> {
             }
             let total_groups = self.groups.as_ref().map_or(0, RowSet::rows);
             self.reserve_states_for_merged(total_groups, context)?;
-            for (local_row, &target_group) in mapped.values[prior..].iter().enumerate() {
+            let targets = &mapped.values[prior..];
+            if single_count {
+                self.merge_count_range(&other, batch_start, targets, context)?;
+                continue;
+            }
+            for (local_row, &target_group) in targets.iter().enumerate() {
                 if local_row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
@@ -1699,7 +1708,7 @@ fn merge_plain_state(
             let replace = match &dst.extreme {
                 None => true,
                 Some(prior) => {
-                    let order = compare_cells(src_extreme.clone(), prior.clone())?;
+                    let order = compare_cells(src_extreme, prior)?;
                     if measure.function == Function::Min {
                         order.is_lt()
                     } else {
@@ -1747,7 +1756,7 @@ fn update(
             let replace = match &state.extreme {
                 None => true,
                 Some(prior) => {
-                    let order = compare_cells(value.clone(), prior.clone())?;
+                    let order = compare_cells(&value, prior)?;
                     if measure.function == Function::Min {
                         order.is_lt()
                     } else {

@@ -76,6 +76,13 @@ class NativeGroupedStateTests(unittest.TestCase):
         cls.native = fixture._load_native()
         import pyarrow as pa
         cls.pa = pa
+        from shardloom import ShardLoomClient
+        cli = ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
+                             transport="subprocess", use_persistent_worker=False)
+        try:
+            cls.binary = cli.binary_command()[0]
+        finally:
+            cli.close()
 
     def write_sources(self, root, spec, tables, extension):
         return fixture.NativeJoinDemandTests.write_sources(self, root, spec, tables,
@@ -105,14 +112,46 @@ class NativeGroupedStateTests(unittest.TestCase):
             self.assertEqual(fields["native_input_end_observed"], "true")
             self.assertEqual(fields["native_input_output_ownership_detached"], "true")
 
+    def check_query(self, item, wanted, sources, extension, surface):
+        kwargs = dict(native=self.native, binary=self.binary, memory_bytes=256 << 20, parallelism=2)
+        if surface == "cli_sql":
+            actual, report = execute(item.relation, sources, surface, **kwargs)
+        else:
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("external execution")):
+                actual, report = execute(item.relation, sources, surface, **kwargs)
+        self.checked(wanted, actual, item.contract, report,
+                     label=item.id, extension=extension, surface=surface)
+        return report["fields"]
+
+    def test_nullable_group_counts_merge_before_ranking_on_all_surfaces(self):
+        spec = DatasetSpec(seed=0x12_15_73, fact_rows=16_405,
+                           entity_rows=11, product_rows=7, relationship_rows=13,
+                           calendar_rows=5, profile="null_heavy")
+        fact = Relation.scan("fact")
+        source = fact.project(("high_key", fact.col("high_key")), ("value", fact.col("optional_value")))
+        grouped = source.aggregate(("high_key",), [measure(source, "count", "value", "n")])
+        population = expected(case("nullable_population", "grouped_aggregation", grouped), spec)
+        groups = len(population.rows)
+        self.assertGreater(groups, 8192)
+        ranked = grouped.order(Order("n", True), Order("high_key", True)).take(31)
+        item = case("nullable_ranked", "grouped_aggregation", ranked, ordered=True)
+        wanted = expected(item, spec)
+        self.assertEqual(len(wanted.rows), 31)
+        with tempfile.TemporaryDirectory(prefix="shardloom-grouped-count-") as directory:
+            root = Path(directory)
+            for extension in ("parquet", "arrow", "vortex"):
+                sources = self.write_sources(root, spec, {"fact"}, extension)
+                for surface in SURFACES:
+                    with self.subTest(format=extension, surface=surface):
+                        fields = self.check_query(item, wanted, sources, extension, surface)
+                        if extension == "parquet":
+                            self.assertGreaterEqual(int(fields["native_input_parquet_persistent_aggregate_states"]), 2)
+                            self.assertGreater(int(fields["native_input_parquet_aggregate_partial_groups_emitted"]), groups)
+                            self.assertGreater(int(fields["native_input_parquet_aggregate_partial_groups_merged"]), 0)
+                            self.assertEqual(int(fields["native_input_parquet_aggregate_final_groups"]), groups)
+            self.assertFalse((root / ".shardloom").exists())
+
     def test_grouped_state_page_boundaries_and_compositions_match_all_surfaces(self):
-        from shardloom import ShardLoomClient
-        cli = ShardLoomClient(binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
-                             transport="subprocess", use_persistent_worker=False)
-        try:
-            binary = cli.binary_command()[0]
-        finally:
-            cli.close()
         count = 0
         with tempfile.TemporaryDirectory(prefix="shardloom-grouped-state-") as directory:
             root = Path(directory)
@@ -136,14 +175,7 @@ class NativeGroupedStateTests(unittest.TestCase):
                     for item in cases:
                         for surface in SURFACES:
                             with self.subTest(groups=groups, format=extension, case=item.id, surface=surface):
-                                kwargs = dict(native=self.native, binary=binary, memory_bytes=256 << 20, parallelism=2)
-                                if surface == "cli_sql":
-                                    actual, report = execute(item.relation, sources, surface, **kwargs)
-                                else:
-                                    with patch.object(subprocess, "Popen", side_effect=AssertionError("external execution")):
-                                        actual, report = execute(item.relation, sources, surface, **kwargs)
-                                self.checked(references[item.id], actual, item.contract, report,
-                                             label=item.id, extension=extension, surface=surface)
+                                self.check_query(item, references[item.id], sources, extension, surface)
                                 count += 1
                                 if extension == "parquet":
                                     self.assertFalse((format_root / ".shardloom").exists())

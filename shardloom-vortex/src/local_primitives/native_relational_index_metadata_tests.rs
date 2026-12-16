@@ -90,7 +90,7 @@ fn wrapped_tables_keep_exact_equality_order_and_duplicate_links() {
                 row
             );
         }
-        assert_eq!(index.buckets.values.len(), 128);
+        assert_eq!(index.buckets.len(), 128);
         let controls = &index.controls.as_ref().unwrap().values;
         assert_eq!(&controls[128..], &controls[..GROUP_BYTES - 1]);
         for row in 0..40 {
@@ -156,20 +156,20 @@ fn growth_admits_or_declines_metadata_at_the_frozen_credit_boundary() {
             assert_eq!(index.insert(7, row, &active, |_| Ok(false)).unwrap(), row);
         }
         index.insert(7, 1003, &active, |old| Ok(old == 3)).unwrap();
-        assert_eq!(index.buckets.values.len(), 128);
+        assert_eq!(index.buckets.len(), 128);
         assert_eq!(index.controls.as_ref().unwrap().values.len(), 135);
         assert_eq!(index.controls.as_ref().unwrap().values.capacity(), 135);
         // Pre-admit entry growth. The next snapshot must include the old bucket
         // and control owners AND the replacement bucket reservation.
         index.entries.reserve_one().unwrap();
         let reserved = memory.snapshot().reserved_bytes;
-        let replacement_bytes = u64::try_from(256 * size_of::<usize>()).unwrap();
+        let replacement_bytes = u64::try_from(256 * size_of::<u16>()).unwrap();
         let remaining = 16 * 263 - u64::from(decline);
         let hold = memory
             .reserve(GRANT - reserved - replacement_bytes - remaining)
             .unwrap();
         assert_eq!(index.insert(7, 64, &active, |_| Ok(false)).unwrap(), 64);
-        assert_eq!(index.buckets.values.len(), 256);
+        assert_eq!(index.buckets.len(), 256);
         assert_eq!(index.controls.is_none(), decline);
         if let Some(controls) = &index.controls {
             assert_eq!(controls.values.len(), 263);
@@ -203,7 +203,7 @@ fn metadata_lookup_errors_and_final_cancellation_do_not_publish_rows() {
     for row in 0..40 {
         index.insert(7, row, &active, |_| Ok(false)).unwrap();
     }
-    let buckets = index.buckets.values.clone();
+    let buckets = index.buckets.snapshot();
     let controls = index.controls.as_ref().unwrap().values.clone();
     let reserved = memory.snapshot().reserved_bytes;
     let mut comparisons = 0;
@@ -230,7 +230,7 @@ fn metadata_lookup_errors_and_final_cancellation_do_not_publish_rows() {
                 })
                 .is_err()
         );
-        assert_eq!(index.buckets.values, buckets);
+        assert_eq!(index.buckets.snapshot(), buckets);
         assert_eq!(index.controls.as_ref().unwrap().values, controls);
         assert_eq!(index.unique_rows(), 40);
         assert!(index.links.values.is_empty());
@@ -253,7 +253,7 @@ fn insert_probes_keep_only_vacancies_from_the_current_directory() {
             index.insert(u64::MAX, row, &active, |_| Ok(false)).unwrap();
         }
         assert_eq!(index.controls.is_some(), size == 40);
-        let capacity = index.buckets.values.len();
+        let capacity = index.buckets.len();
         let mut visited = Vec::new();
         #[cfg(debug_assertions)]
         let observation = super::super::native_relational_observation::Session::start();
@@ -269,8 +269,8 @@ fn insert_probes_keep_only_vacancies_from_the_current_directory() {
         let counts = observation.finish();
         assert_eq!(inserted, (size, true));
         assert_eq!(visited, (0..size).collect::<Vec<_>>());
-        assert_eq!(index.buckets.values.len(), capacity);
-        assert_eq!(index.buckets.values[size - 1], size);
+        assert_eq!(index.buckets.len(), capacity);
+        assert_eq!(index.buckets.position(size - 1), size);
         assert_eq!(
             index
                 .find(u64::MAX, &active, |old| Ok(old == size))
@@ -298,7 +298,7 @@ fn insert_growth_recomputes_a_miss_before_publishing_a_coordinate() {
                 .insert(row as u64, row, &active, |_| Ok(false))
                 .unwrap();
         }
-        let before = index.buckets.values.len();
+        let before = index.buckets.len();
         assert_eq!(before, 2 * size);
         // Probe in the old last bucket, then grow into a different bucket.
         let hash = (2 * before - 1) as u64;
@@ -306,8 +306,8 @@ fn insert_growth_recomputes_a_miss_before_publishing_a_coordinate() {
         if deny {
             assert!(insert.insert_unique(size, |_| Err(failed())).is_err());
             assert_eq!(index.unique_rows(), size);
-            assert_eq!(index.buckets.values[before - 1], EMPTY);
-            assert_eq!(index.buckets.values[2 * before - 1], EMPTY);
+            assert_eq!(index.buckets.position(before - 1), EMPTY);
+            assert_eq!(index.buckets.position(2 * before - 1), EMPTY);
             assert!(index.find(hash, &active, |_| Ok(true)).unwrap().is_none());
             assert_eq!(
                 index.insert(hash, size, &active, |_| Ok(false)).unwrap(),
@@ -319,9 +319,9 @@ fn insert_growth_recomputes_a_miss_before_publishing_a_coordinate() {
                 (size, true)
             );
         }
-        assert_eq!(index.buckets.values.len(), 2 * before);
-        assert_eq!(index.buckets.values[before - 1], EMPTY);
-        assert_eq!(index.buckets.values[2 * before - 1], size);
+        assert_eq!(index.buckets.len(), 2 * before);
+        assert_eq!(index.buckets.position(before - 1), EMPTY);
+        assert_eq!(index.buckets.position(2 * before - 1), size);
         assert_eq!(
             index.find(hash, &active, |old| Ok(old == size)).unwrap(),
             Some(size)

@@ -117,7 +117,7 @@ impl<'a> RowSet<'a> {
             names: SharedRef::Shared(names),
             nulls_equal: true,
             table: Table::new(memory)?,
-            index: RowIndex::new(memory)?,
+            index: RowIndex::for_set(memory)?,
             epoch_domain: None,
         })
     }
@@ -133,7 +133,7 @@ impl<'a> RowSet<'a> {
             names: SharedRef::Borrowed(names),
             nulls_equal,
             table: Table::new(memory)?,
-            index: RowIndex::new(memory)?,
+            index: RowIndex::for_set(memory)?,
             epoch_domain: None,
         })
     }

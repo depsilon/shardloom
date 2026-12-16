@@ -78,6 +78,7 @@ pub(crate) struct Counts {
     pub(crate) aggregate_scalar_count_outputs: u64,
     pub(crate) aggregate_typed_count_outputs: u64,
     pub(crate) aggregate_count_updates: u64,
+    pub(crate) aggregate_merged_count_weights: u64,
     pub(crate) aggregate_count_contributions: u64,
     pub(crate) aggregate_count_partial_batches: u64,
     pub(crate) aggregate_count_partial_input_rows: u64,

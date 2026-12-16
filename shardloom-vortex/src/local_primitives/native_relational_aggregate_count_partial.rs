@@ -213,18 +213,12 @@ fn consume_partial<K: NumericCountKey + NativePType + HostBufferElement>(
         }
     }
     let weights = partial.pairs().iter().map(|pair| pair.1);
-    if let Some(table) = &mut aggregate.compact {
-        table.add_count_weights(&ordinals.values, weights, context)?;
-    } else {
-        for (row, (&group, weight)) in ordinals.values.iter().zip(weights).enumerate() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            super::update_count(&mut aggregate.states.values[group].count, weight)?;
-            #[cfg(all(test, debug_assertions))]
-            super::super::native_relational_observation::record_count_update(weight);
-        }
-    }
+    aggregate.add_count_weights(
+        &ordinals.values,
+        weights,
+        super::count_weights::Origin::Input,
+        context,
+    )?;
     #[cfg(all(test, debug_assertions))]
     super::super::native_relational_observation::record(|counts| {
         counts.aggregate_count_partial_batches += 1;

@@ -22,15 +22,31 @@ struct Node {
     left: Root,
     right: Root,
     height: u8,
+    frequency: u32,
     count: u64,
 }
 
-pub(super) struct Arena {
+impl Node {
+    fn increment_count(&mut self) -> Result<()> {
+        self.count = self
+            .count
+            .checked_add(1)
+            .ok_or_else(|| failed("quantile index count overflow"))?;
+        Ok(())
+    }
+}
+
+/// Moving frames need the original ordinal for removal and result gathering.
+/// A resident aggregate only selects values and can retain their multiplicity.
+pub(super) type Arena = RankIndex<false>;
+pub(super) type AggregateRanks = RankIndex<true>;
+
+pub(super) struct RankIndex<const COUNTED: bool> {
     nodes: ReservedVec<Node>,
     free: Root,
 }
 
-impl Arena {
+impl<const COUNTED: bool> RankIndex<COUNTED> {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             nodes: ReservedVec::new(memory)?,
@@ -51,7 +67,13 @@ impl Arena {
         let count = self
             .count(node.left)
             .checked_add(self.count(node.right))
-            .and_then(|count| count.checked_add(1))
+            .and_then(|count| {
+                count.checked_add(if COUNTED {
+                    u64::from(node.frequency)
+                } else {
+                    1
+                })
+            })
             .ok_or_else(|| failed("quantile index count overflow"))?;
         let height = self
             .height(node.left)
@@ -113,18 +135,6 @@ impl Arena {
         }
     }
 
-    fn compare(
-        &self,
-        index: usize,
-        value: &Cell,
-        ordinal: usize,
-        compare: &mut impl FnMut(&Cell, usize, &Cell, usize) -> Result<Ordering>,
-    ) -> Result<Ordering> {
-        let node = &self.nodes.values[index];
-        Ok(compare(value, ordinal, &node.value, node.ordinal)?
-            .then_with(|| ordinal.cmp(&node.ordinal)))
-    }
-
     fn allocate(&mut self, value: Cell, ordinal: usize) -> Result<usize> {
         let node = Node {
             value,
@@ -132,6 +142,7 @@ impl Arena {
             left: None,
             right: None,
             height: 1,
+            frequency: 1,
             count: 1,
         };
         if let Some(index) = self.free {
@@ -145,6 +156,148 @@ impl Arena {
         }
     }
 
+    pub(super) fn insert_with_policy(
+        &mut self,
+        root: Root,
+        value: Cell,
+        ordinal: usize,
+        cancellation: &CancellationToken,
+        policy: shardloom_core::FloatPolicy,
+    ) -> Result<Root> {
+        cancellation.check()?;
+        native_quantile::validate(&value, policy)?;
+        if COUNTED && self.count(root) == u64::MAX {
+            return Err(failed("quantile index count overflow"));
+        }
+        self.insert_inner(root, value, ordinal, &mut |left, _, right, _| {
+            compare_cells(left, right)
+        })
+        .map(|inserted| inserted.or(root))
+    }
+
+    // Recursion follows one AVL path. None means only frequencies changed.
+    // In that case ancestors gain one observation without any structural work.
+    fn insert_inner(
+        &mut self,
+        root: Root,
+        value: Cell,
+        ordinal: usize,
+        compare: &mut impl FnMut(&Cell, usize, &Cell, usize) -> Result<Ordering>,
+    ) -> Result<Root> {
+        let Some(index) = root else {
+            return self.allocate(value, ordinal).map(Some);
+        };
+        let node = &self.nodes.values[index];
+        let order = compare(&value, ordinal, &node.value, node.ordinal)?;
+        // One root belongs to one declared numeric input and filter. Only
+        // value-only reductions can share an exact representative. Float
+        // keys may compare equal despite different bits. Keep their ordinals.
+        if COUNTED
+            && order.is_eq()
+            && ordinal > node.ordinal
+            && node.frequency < u32::MAX
+            && matches!(
+                value,
+                Cell::NegativeInteger(_) | Cell::NonnegativeInteger(_) | Cell::Decimal(..)
+            )
+            && value == node.value
+        {
+            let node = &mut self.nodes.values[index];
+            node.increment_count()?;
+            node.frequency += 1;
+            node.ordinal = ordinal;
+            return Ok(None);
+        }
+        // A saturated frequency continues in a new node in ordinal order.
+        let right = match order.then_with(|| ordinal.cmp(&node.ordinal)) {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => {
+                return Err(failed("quantile observation ordinal was inserted twice"));
+            }
+        };
+        let child = if right { node.right } else { node.left };
+        let Some(inserted) = self.insert_inner(child, value, ordinal, compare)? else {
+            self.nodes.values[index].increment_count()?;
+            return Ok(None);
+        };
+        let parent = &mut self.nodes.values[index];
+        if right {
+            parent.right = Some(inserted);
+        } else {
+            parent.left = Some(inserted);
+        }
+        self.balance(index).map(Some)
+    }
+
+    fn at_rank(
+        &self,
+        root: Root,
+        mut rank: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<&Node> {
+        cancellation.check()?;
+        if rank >= self.count(root) {
+            return Err(failed("quantile selected rank exceeds active observations"));
+        }
+        let mut next = root;
+        while let Some(index) = next {
+            let node = &self.nodes.values[index];
+            let left = self.count(node.left);
+            if rank < left {
+                next = node.left;
+            } else {
+                rank -= left;
+                let frequency = if COUNTED {
+                    u64::from(node.frequency)
+                } else {
+                    1
+                };
+                if rank < frequency {
+                    return Ok(node);
+                }
+                rank -= frequency;
+                next = node.right;
+            }
+        }
+        Err(failed("quantile index lost its selected observation"))
+    }
+}
+
+impl RankIndex<true> {
+    pub(super) fn select_value(
+        &self,
+        root: Root,
+        rank: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<&Cell> {
+        Ok(&self.at_rank(root, rank, cancellation)?.value)
+    }
+}
+
+impl RankIndex<false> {
+    pub(super) fn select(
+        &self,
+        root: Root,
+        rank: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<(&Cell, usize)> {
+        let node = self.at_rank(root, rank, cancellation)?;
+        Ok((&node.value, node.ordinal))
+    }
+
+    fn compare(
+        &self,
+        index: usize,
+        value: &Cell,
+        ordinal: usize,
+        compare: &mut impl FnMut(&Cell, usize, &Cell, usize) -> Result<Ordering>,
+    ) -> Result<Ordering> {
+        let node = &self.nodes.values[index];
+        Ok(compare(value, ordinal, &node.value, node.ordinal)?
+            .then_with(|| ordinal.cmp(&node.ordinal)))
+    }
+
     fn release(&mut self, index: usize) {
         self.nodes.values[index] = Node {
             value: Cell::Null,
@@ -152,6 +305,7 @@ impl Arena {
             left: self.free,
             right: None,
             height: 0,
+            frequency: 0,
             count: 0,
         };
         self.free = Some(index);
@@ -174,22 +328,6 @@ impl Arena {
         )
     }
 
-    pub(super) fn insert_with_policy(
-        &mut self,
-        root: Root,
-        value: Cell,
-        ordinal: usize,
-        cancellation: &CancellationToken,
-        policy: shardloom_core::FloatPolicy,
-    ) -> Result<Root> {
-        cancellation.check()?;
-        native_quantile::validate(&value, policy)?;
-        self.insert_inner(root, value, ordinal, &mut |left, _, right, _| {
-            compare_cells(left.clone(), right.clone())
-        })
-        .map(Some)
-    }
-
     /// Retain only a source ordinal under its owner's native comparison. Stable
     /// ordinal order breaks equal keys, just as for the numeric entry point.
     pub(super) fn insert_by(
@@ -203,36 +341,6 @@ impl Arena {
         self.insert_inner(root, Cell::Null, ordinal, &mut |_, left, _, right| {
             compare(left, right)
         })
-        .map(Some)
-    }
-
-    // Recursion follows an AVL path, bounded by the logarithm of a u64 count.
-    fn insert_inner(
-        &mut self,
-        root: Root,
-        value: Cell,
-        ordinal: usize,
-        compare: &mut impl FnMut(&Cell, usize, &Cell, usize) -> Result<Ordering>,
-    ) -> Result<usize> {
-        let Some(index) = root else {
-            return self.allocate(value, ordinal);
-        };
-        match self.compare(index, &value, ordinal, compare)? {
-            Ordering::Less => {
-                let child =
-                    self.insert_inner(self.nodes.values[index].left, value, ordinal, compare)?;
-                self.nodes.values[index].left = Some(child);
-            }
-            Ordering::Greater => {
-                let child =
-                    self.insert_inner(self.nodes.values[index].right, value, ordinal, compare)?;
-                self.nodes.values[index].right = Some(child);
-            }
-            Ordering::Equal => {
-                return Err(failed("quantile observation ordinal was inserted twice"));
-            }
-        }
-        self.balance(index)
     }
 
     pub(super) fn remove(
@@ -244,7 +352,7 @@ impl Arena {
     ) -> Result<Root> {
         cancellation.check()?;
         self.remove_inner(root, value, ordinal, &mut |left, _, right, _| {
-            compare_cells(left.clone(), right.clone())
+            compare_cells(left, right)
         })
     }
 
@@ -304,32 +412,6 @@ impl Arena {
         self.balance(index).map(Some)
     }
 
-    pub(super) fn select(
-        &self,
-        root: Root,
-        mut rank: u64,
-        cancellation: &CancellationToken,
-    ) -> Result<(&Cell, usize)> {
-        cancellation.check()?;
-        if rank >= self.count(root) {
-            return Err(failed("quantile selected rank exceeds active observations"));
-        }
-        let mut next = root;
-        while let Some(index) = next {
-            let node = &self.nodes.values[index];
-            let left = self.count(node.left);
-            match rank.cmp(&left) {
-                Ordering::Less => next = node.left,
-                Ordering::Equal => return Ok((&node.value, node.ordinal)),
-                Ordering::Greater => {
-                    rank -= left + 1;
-                    next = node.right;
-                }
-            }
-        }
-        Err(failed("quantile index lost its selected observation"))
-    }
-
     /// Linear ordered output with logarithmic stack depth and no temporary
     /// row-sized traversal container. The caller owns and charges its output.
     pub(super) fn visit(
@@ -350,172 +432,5 @@ impl Arena {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    fn validate(arena: &Arena, root: Root) -> (u64, u8) {
-        let Some(index) = root else {
-            return (0, 0);
-        };
-        let node = &arena.nodes.values[index];
-        let (left, lh) = validate(arena, node.left);
-        let (right, rh) = validate(arena, node.right);
-        assert_eq!(node.count, left + right + 1);
-        assert_eq!(node.height, lh.max(rh) + 1);
-        assert!(lh.abs_diff(rh) <= 1);
-        (node.count, node.height)
-    }
-
-    #[test]
-    fn exact_quantile_index_matches_sorted_reference_and_reuses_departed_slots() {
-        let memory = LiveMemoryPool::new(16 << 20).unwrap();
-        let cancellation = CancellationToken::default();
-        let mut arena = Arena::new(&memory).unwrap();
-        let mut root = None;
-        let mut expected = BTreeSet::new();
-        for ordinal in 0..8192usize {
-            let value = u64::try_from((ordinal * 541) % 127).unwrap();
-            root = arena
-                .insert(
-                    root,
-                    Cell::NonnegativeInteger(value),
-                    ordinal,
-                    &cancellation,
-                )
-                .unwrap();
-            expected.insert((value, ordinal));
-            if ordinal >= 96 {
-                let departed = ordinal - 96;
-                let value = u64::try_from((departed * 541) % 127).unwrap();
-                root = arena
-                    .remove(
-                        root,
-                        &Cell::NonnegativeInteger(value),
-                        departed,
-                        &cancellation,
-                    )
-                    .unwrap();
-                assert!(expected.remove(&(value, departed)));
-            }
-            validate(&arena, root);
-            for (rank, &(value, ordinal)) in expected.iter().enumerate() {
-                let (actual, observed) = arena
-                    .select(root, u64::try_from(rank).unwrap(), &cancellation)
-                    .unwrap();
-                assert_eq!(actual, &Cell::NonnegativeInteger(value));
-                assert_eq!(observed, ordinal);
-            }
-        }
-        assert!(arena.nodes.values.len() <= 97);
-        for (value, ordinal) in expected {
-            root = arena
-                .remove(
-                    root,
-                    &Cell::NonnegativeInteger(value),
-                    ordinal,
-                    &cancellation,
-                )
-                .unwrap();
-            validate(&arena, root);
-        }
-        assert_eq!(root, None);
-        drop(arena);
-        assert_eq!(memory.snapshot().reserved_bytes, 0);
-    }
-
-    #[test]
-    fn exact_quantile_index_denies_growth_and_cancel_without_losing_existing_ranks() {
-        let memory = LiveMemoryPool::new(4096).unwrap();
-        let cancellation = CancellationToken::default();
-        let mut arena = Arena::new(&memory).unwrap();
-        let mut root = None;
-        let mut count = 0;
-        while let Ok(next) = arena.insert(
-            root,
-            Cell::NonnegativeInteger(count),
-            usize::try_from(count).unwrap(),
-            &cancellation,
-        ) {
-            root = next;
-            count += 1;
-        }
-        assert!(count > 0 && count < 128);
-        assert_eq!(arena.count(root), count);
-        validate(&arena, root);
-        for rank in 0..count {
-            assert_eq!(
-                arena.select(root, rank, &cancellation).unwrap().0,
-                &Cell::NonnegativeInteger(rank)
-            );
-        }
-        let cancelled = CancellationToken::default();
-        cancelled.cancel();
-        assert!(
-            arena
-                .insert(root, Cell::NonnegativeInteger(0), 999, &cancelled)
-                .is_err()
-        );
-        assert!(
-            arena
-                .remove(root, &Cell::NonnegativeInteger(0), 0, &cancelled)
-                .is_err()
-        );
-        assert!(arena.select(root, 0, &cancelled).is_err());
-        assert_eq!(arena.count(root), count);
-        drop(arena);
-        assert_eq!(memory.snapshot().reserved_bytes, 0);
-    }
-
-    #[test]
-    fn ordered_collection_index_matches_native_comparator_order_and_reuses_departed_slots() {
-        let memory = LiveMemoryPool::new(1 << 20).unwrap();
-        let cancellation = CancellationToken::default();
-        let mut arena = Arena::new(&memory).unwrap();
-        let mut root = None;
-        let key = |row: usize| std::cmp::Reverse((row * 541) % 127);
-        let compare = |left, right| Ok(key(left).cmp(&key(right)));
-        let mut expected = BTreeSet::new();
-        for ordinal in 0..4096 {
-            if ordinal >= 64 {
-                let departed = ordinal - 64;
-                root = arena
-                    .remove_by(root, departed, &cancellation, compare)
-                    .unwrap();
-                assert!(expected.remove(&(key(departed), departed)));
-            }
-            root = arena
-                .insert_by(root, ordinal, &cancellation, compare)
-                .unwrap();
-            expected.insert((key(ordinal), ordinal));
-            validate(&arena, root);
-            let mut actual = Vec::new();
-            arena
-                .visit(root, &cancellation, &mut |row| {
-                    actual.push(row);
-                    Ok(())
-                })
-                .unwrap();
-            assert_eq!(
-                actual,
-                expected.iter().map(|(_, row)| *row).collect::<Vec<_>>()
-            );
-        }
-        assert_eq!(arena.nodes.values.len(), 64);
-        let count = arena.count(root);
-        let fail = |_, _| Err(failed("injected native comparator failure"));
-        assert!(arena.insert_by(root, 9999, &cancellation, fail).is_err());
-        assert!(arena.remove_by(root, 4095, &cancellation, fail).is_err());
-        assert_eq!(arena.count(root), count);
-        validate(&arena, root);
-        let cancelled = CancellationToken::default();
-        cancelled.cancel();
-        assert!(
-            arena
-                .visit(root, &cancelled, &mut |_| unreachable!())
-                .is_err()
-        );
-        drop(arena);
-        assert_eq!(memory.snapshot().reserved_bytes, 0);
-    }
-}
+#[path = "native_order_statistic_tests.rs"]
+mod tests;

@@ -607,7 +607,7 @@ impl KeyColumn {
                     .cmp(right.values.borrowed_bytes(right_row)?),
             });
         }
-        compare_cells(self.cell(row)?, other.cell(other_row)?)
+        compare_cells(&self.cell(row)?, &other.cell(other_row)?)
     }
 
     pub(super) fn is_null(&self, row: usize) -> Result<bool> {
@@ -831,7 +831,7 @@ impl KeyColumn {
     }
 }
 
-pub(super) fn compare_cells(left: Cell, right: Cell) -> Result<Ordering> {
+pub(super) fn compare_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
     use Cell::{
         Binary, Boolean, Date, Decimal, Float, NegativeInteger, NonnegativeInteger, Null, Temporal,
         Timestamp, Utf8, Uuid,
@@ -842,34 +842,34 @@ pub(super) fn compare_cells(left: Cell, right: Cell) -> Result<Ordering> {
         (_, Null) | (NonnegativeInteger(_), NegativeInteger(_)) => Ordering::Greater,
         (NegativeInteger(left), NegativeInteger(right))
         | (Timestamp(left), Timestamp(right))
-        | (Temporal(left), Temporal(right)) => left.cmp(&right),
-        (NonnegativeInteger(left), NonnegativeInteger(right)) => left.cmp(&right),
+        | (Temporal(left), Temporal(right)) => left.cmp(right),
+        (NonnegativeInteger(left), NonnegativeInteger(right)) => left.cmp(right),
         (NegativeInteger(left), Float(right)) => {
-            integer_float_order(i128::from(left), f64::from_bits(right))
+            integer_float_order(i128::from(*left), f64::from_bits(*right))
         }
         (NonnegativeInteger(left), Float(right)) => {
-            integer_float_order(i128::from(left), f64::from_bits(right))
+            integer_float_order(i128::from(*left), f64::from_bits(*right))
         }
         (Float(left), NegativeInteger(right)) => {
-            integer_float_order(i128::from(right), f64::from_bits(left)).reverse()
+            integer_float_order(i128::from(*right), f64::from_bits(*left)).reverse()
         }
         (Float(left), NonnegativeInteger(right)) => {
-            integer_float_order(i128::from(right), f64::from_bits(left)).reverse()
+            integer_float_order(i128::from(*right), f64::from_bits(*left)).reverse()
         }
         (Float(left), Float(right)) => {
-            let left = f64::from_bits(float_key_bits(f64::from_bits(left)));
-            let right = f64::from_bits(float_key_bits(f64::from_bits(right)));
+            let left = f64::from_bits(float_key_bits(f64::from_bits(*left)));
+            let right = f64::from_bits(float_key_bits(f64::from_bits(*right)));
             left.total_cmp(&right)
         }
-        (Boolean(left), Boolean(right)) => left.cmp(&right),
+        (Boolean(left), Boolean(right)) => left.cmp(right),
         (Utf8(left), Utf8(right)) | (Binary(left), Binary(right)) => {
             left.as_slice().cmp(right.as_slice())
         }
         (Decimal(left, left_dtype), Decimal(right, right_dtype)) if left_dtype == right_dtype => {
-            left.cmp(&right)
+            left.cmp(right)
         }
-        (Date(left), Date(right)) => left.cmp(&right),
-        (Uuid(left), Uuid(right)) => left.cmp(&right),
+        (Date(left), Date(right)) => left.cmp(right),
+        (Uuid(left), Uuid(right)) => left.cmp(right),
         _ => {
             return Err(failed(
                 "incompatible relational key types require an explicit cast",

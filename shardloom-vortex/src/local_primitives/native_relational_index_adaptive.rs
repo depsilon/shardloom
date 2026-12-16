@@ -102,14 +102,14 @@ impl RowIndex {
         cancellation: &CancellationToken,
     ) -> Result<Option<Ordinals>> {
         cancellation.check()?;
-        let entries = &self.entries.values;
+        let entries = &self.entries;
         if entries.len() < FILTER_MIN_KEYS {
             return Ok(None);
         }
-        let Some(first) = key(entries[0].first)? else {
+        let Some(first) = key(entries.at(0).first)? else {
             return Ok(None);
         };
-        let Some(last) = key(entries[entries.len() - 1].first)? else {
+        let Some(last) = key(entries.at(entries.len() - 1).first)? else {
             return Ok(None);
         };
         if usize::try_from(first.abs_diff(last)).ok() != Some(entries.len() - 1) {
@@ -168,7 +168,7 @@ impl RowIndex {
             work.skew.considered = 1;
             let mut groups = 0usize;
             let mut rows = 0usize;
-            for entry in 0..self.entries.values.len() {
+            for entry in 0..self.entries.len() {
                 cancellation.check()?;
                 let len = self.group_len(entry, cancellation)?;
                 if len >= HOT_MIN_ROWS {
@@ -240,7 +240,7 @@ impl RowIndex {
             return Ok(None);
         };
         words.values.resize(len, 0);
-        for (row, entry) in self.entries.values.iter().enumerate() {
+        for (row, entry) in self.entries.iter().enumerate() {
             if row.is_multiple_of(1024) {
                 cancellation.check()?;
             }
@@ -254,7 +254,7 @@ impl RowIndex {
     }
 
     fn group_len(&self, position: usize, cancellation: &CancellationToken) -> Result<usize> {
-        let entry = &self.entries.values[position];
+        let entry = self.entries.at(position);
         let mut len = 1usize;
         let tail = entry.duplicate_tail;
         if tail != EMPTY {
@@ -285,7 +285,7 @@ impl RowIndex {
         let Some(mut ordinals) = ReservedVec::try_with_capacity(&self.memory, rows)? else {
             return Ok(None);
         };
-        for entry in 0..self.entries.values.len() {
+        for entry in 0..self.entries.len() {
             cancellation.check()?;
             if self.group_len(entry, cancellation)? < HOT_MIN_ROWS {
                 continue;
