@@ -63,7 +63,8 @@ fn validate_observed(
     let observed = work.finish();
     outcome?;
     if keep {
-        assert_eq!(input.flat_column(origin)?.0.len(), positions.len());
+        let input = input.bind_keys()?;
+        assert_eq!(input.first_key()?.0.len(), positions.len());
         for i in 0..positions.len() {
             assert!(input.hash(i, true)?.is_some());
         }
@@ -140,7 +141,7 @@ fn borrowed_build_text_reuses_checked_coordinates_in_place_only_after_success() 
 }
 
 #[test]
-fn checked_build_text_reuses_only_covered_suffixes_and_keeps_lookup_coordinates() {
+fn checked_build_text_reuses_covered_suffixes_and_keeps_lookup_coordinates() {
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let memory = session.shared_memory_pool();
     session
@@ -213,6 +214,105 @@ fn selected_dictionary_matches_visit_codes_before_discarded_text() {
 }
 
 #[test]
+fn checked_build_text_masks_interior_hits_without_copying_the_positions() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let values = encoded(ctx);
+            let inputs = [record(values.clone()), record(values)];
+            let build = source(&inputs, ctx)?;
+            let hot = [63, 64, 128, 129, 257, 1, 0];
+            validate(&build, &hot, true, false, ctx)?;
+            let before = memory.snapshot();
+            let mut mixed = (0..257).map(|i| hot[i % hot.len()]).collect::<Vec<_>>();
+            mixed[0] = 130;
+            mixed[64] = 65;
+            mixed[248] = 130;
+            let plain = validate_observed(&build, &mixed, false, false, ctx)?;
+            let selected = validate_observed(&build, &mixed, true, false, ctx)?;
+            assert_eq!(plain.join_reused_text_rows, 0);
+            assert_eq!(plain.join_masked_text_rows, 0);
+            assert_eq!(selected.join_reused_text_rows, 8);
+            assert_eq!(selected.join_masked_text_rows, 246);
+            assert_eq!(
+                selected.payload_validation_view_gather_rows - selected.join_masked_text_rows,
+                3
+            );
+            assert_eq!(selected.take_index_bytes, plain.take_index_bytes);
+            assert_eq!(selected.payload_validation_view_gather_rows, 249);
+            // The covered suffix can now include every row. A hash key,
+            // the probe, and an independent build still need their values.
+            assert_eq!(validate(&build, &mixed, true, false, ctx)?, 0);
+            validate(&build, &mixed, true, true, ctx)?;
+            assert_eq!(validate(&build, &mixed, false, false, ctx)?, 257);
+            assert_eq!(
+                validate(&source(&inputs, ctx)?, &mixed, true, false, ctx)?,
+                257
+            );
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn masked_prefix_keeps_the_original_storage_and_yields_to_pressure() {
+    use crate::local_primitives::{native_local_selection::Take, native_payload::Rows};
+    use vortex::array::arrays::Primitive;
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for bound in [257, 70_000, (u32::MAX as usize).saturating_add(2)] {
+                let id = |i| bound - 1 - i;
+                let selection = Take::indexed(bound, 137, false, ctx, |i| Ok(Some(id(i))))?;
+                let original = selection.indices().unwrap();
+                let start = memory.snapshot();
+                let covered = |i: usize| i.is_multiple_of(3);
+                let (filtered, count) = original.try_masked_prefix(131, ctx, covered)?.unwrap();
+                assert_eq!(count, 44);
+                assert!(filtered.checked(bound - 1).is_err());
+                let (owner, identity) = filtered.checked(bound)?;
+                assert!(!identity);
+                let positions = Rows::Native(owner);
+                assert_eq!(positions.len(), 131);
+                for i in 0..131 {
+                    assert_eq!(positions.at(i), (!covered(i)).then_some(id(i)));
+                }
+                assert!(filtered.try_masked_prefix(120, ctx, covered)?.is_none());
+                let bytes = |array: &ArrayRef| {
+                    array
+                        .as_::<Primitive>()
+                        .buffer_handle()
+                        .as_host_opt()
+                        .unwrap()
+                        .as_ptr()
+                };
+                assert_eq!(bytes(original.array()), bytes(filtered.array()));
+                assert!(original.checked(bound)?.0.all_valid());
+                assert!(original.try_masked_prefix(138, ctx, covered).is_err());
+                drop(filtered);
+                assert_eq!(memory.snapshot().reserved_bytes, start.reserved_bytes);
+                let _held = memory.reserve(start.limit_bytes - start.reserved_bytes)?;
+                assert!(original.try_masked_prefix(131, ctx, covered)?.is_none());
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    start.denied_reservations
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn sparse_build_without_bitmap_credit_validates_every_gather() {
     use vortex::array::arrays::ConstantArray;
     let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
@@ -266,6 +366,14 @@ fn failed_text_selection_publishes_no_new_rows_and_preserves_the_error_position(
             // proof on a different physical leaf of the same source.
             let valid = [127, 128, 1];
             assert_eq!(validate(&build, &valid, true, false, ctx)?, 3);
+            let mut crossing = (0..257).map(|i| valid[i % 3]).collect::<Vec<_>>();
+            crossing[3] = 126;
+            crossing[191] = 130;
+            crossing[204] = 125;
+            let expected = validate(&build, &crossing, false, false, ctx).unwrap_err();
+            let actual = validate(&build, &crossing, true, false, ctx).unwrap_err();
+            assert_eq!(actual.to_string(), expected.to_string());
+            assert_eq!(validate(&build, &[125, 1, 128], true, false, ctx)?, 1);
             let bad = [127, 126, 130, 1, 128];
             let ordinary = validate(&build, &bad, false, false, ctx).unwrap_err();
             let observed = validate(&build, &bad, true, false, ctx).unwrap_err();

@@ -105,6 +105,110 @@ impl KeyColumn {
         compact_identity(array, context)
     }
 
+    /// Repeated match frames can share a compact code buffer, never
+    /// the identity of a code across two different value domains.
+    pub(in crate::local_primitives) fn try_repeated_dictionary(
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<Self>> {
+        use vortex::{
+            array::{arrays::VarBinViewArray, memory::HostMemorySessionExt as _},
+            encodings::fastlanes::BitPacked,
+            layout::arrays::shared::{Shared, SharedArrayExt as _, SharedArraySlotsExt as _},
+        };
+        context.check_cancelled()?;
+        let Some((leaf, _)) = resident_leaf(array) else {
+            return Ok(None);
+        };
+        let Some(dict) = leaf.as_opt::<Dict>() else {
+            return Ok(None);
+        };
+        let codes = dict.codes();
+        let labels = dict.values();
+        let Some(bits) = codes.as_opt::<BitPacked>() else {
+            return Ok(None);
+        };
+        // A compact identity is exact only for an unsigned domain that
+        // includes every representable code. No ordinal validation or
+        // provider error may disappear at the selection boundary.
+        let Some(width @ 1..=8) = super::super::native_bitpacked::global_width(&bits) else {
+            return Ok(None);
+        };
+        if !codes.dtype().is_unsigned_int()
+            || leaf.dtype() != array.dtype()
+            || codes.len() != leaf.len()
+            || labels.len() > 256
+            || labels.len() < (1_usize << width)
+            || labels
+                .dtype()
+                .union_nullability(codes.dtype().nullability())
+                != *array.dtype()
+            || !resident_validity(&codes.validity().map_err(vortex_error)?)
+        {
+            return Ok(None);
+        }
+        let shared = labels.as_opt::<Shared>();
+        let current = if let Some(source) = &shared {
+            let ready = source.current_array_ref();
+            // An unexecuted source or cached error also exposes the source
+            // pointer. Leave both to the original selection.
+            if ArrayRef::ptr_eq(ready, source.source()) {
+                return Ok(None);
+            }
+            ready
+        } else {
+            labels
+        };
+        let Some(views) = current.as_opt::<VarBinView>() else {
+            return Ok(None);
+        };
+        if !current.is_host()
+            || current.len() != labels.len()
+            || current.dtype() != labels.dtype()
+            || !resident_validity(&views.varbinview_validity())
+            || views.data_buffers().len() > 256
+            || views.views().iter().any(|v| v.len() > 256)
+        {
+            return Ok(None);
+        }
+        // Validate the exact resident handles. A failed optional proof
+        // leaves the selected provider responsible for diagnostics.
+        let Ok(checked) = VarBinViewArray::try_new_handle_in(
+            views.views_handle().clone(),
+            views.data_buffers().iter().cloned(),
+            current.dtype().clone(),
+            views.varbinview_validity(),
+            &context.native_session().host_allocator(),
+        ) else {
+            return Ok(None);
+        };
+        let binary = matches!(array.dtype(), DType::Binary(_));
+        if !binary && !checked.has_validated_utf8() {
+            return Ok(None);
+        }
+        let Some(Self::Numeric(codes)) = Self::try_identity(array, context)? else {
+            return Ok(None);
+        };
+        if codes.len() != array.len() || codes.ptype() != PType::U8 {
+            return Ok(None);
+        }
+        let valid = checked
+            .varbinview_validity()
+            .execute_mask(
+                checked.len(),
+                &mut context.native_session().create_execution_ctx(),
+            )
+            .map_err(vortex_error)?;
+        Ok(Some(Self::Variable(VariableColumn {
+            values: VariableDomain::Views(checked),
+            valid,
+            codes: Some(codes),
+            hashes: VariableHashing::OnDemand,
+            rows: array.len(),
+            binary,
+        })))
+    }
+
     /// This admission performs no value scan, dictionary-code scan, decode or
     /// deferred provider evaluation. A NULL parent cannot be silently ignored:
     /// callers pass the logical field, including its mask, to this method.

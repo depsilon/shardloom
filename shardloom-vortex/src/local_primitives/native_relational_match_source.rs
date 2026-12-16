@@ -23,11 +23,15 @@ use vortex::array::{
 };
 use vortex::encodings::decimal_byte_parts::DecimalByteParts;
 
+#[path = "native_relational_match_dictionary.rs"]
+mod dictionary;
+
 enum Access {
     Borrowed(SegmentedKeys),
     Selected {
         array: ArrayRef,
         _metadata: Option<MemoryLease>,
+        dictionary: dictionary::Repeated,
     },
 }
 
@@ -41,10 +45,25 @@ pub(in crate::local_primitives) struct Column {
 
 impl Column {
     fn borrowed(&self) -> Result<&SegmentedKeys> {
-        let Access::Borrowed(segments) = &self.access else {
-            return Err(failed("match source requires a selected value owner"));
-        };
-        Ok(segments)
+        match &self.access {
+            Access::Borrowed(segments) => Ok(segments),
+            Access::Selected { dictionary, .. } => dictionary
+                .bound()
+                .ok_or_else(|| failed("matched value did not cross its validation barrier")),
+        }
+    }
+
+    pub(super) fn reusable_key(
+        &self,
+        matches: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<bool> {
+        match &self.access {
+            Access::Borrowed(_) => Ok(false),
+            Access::Selected {
+                array, dictionary, ..
+            } => dictionary.admit(array, matches, context),
+        }
     }
 
     pub(super) fn matched<'a>(&'a self, positions: &'a [usize]) -> Result<KeyView<'a>> {
@@ -116,7 +135,31 @@ impl Column {
         if pending == 0 {
             return context.check_cancelled();
         }
-        if pending == rows.len() {
+        // The Vortex chunked take excludes invalid positions when grouping
+        // work by chunk. Leave the logical positions in place so a new error
+        // still belongs to its original row. Never substitute masked indices
+        // in a key, a result or another field sharing the same selection.
+        if pending >= u64::BITS as usize
+            && source.is::<vortex::array::arrays::Chunked>()
+            && let Some(known) = self.known_text()
+            && let Some((masked, reused)) =
+                indices.try_masked_prefix(pending, context, |i| known(at(i)))?
+        {
+            // Another worker may have certified the last pending row
+            // while this worker was constructing the validity mask.
+            if reused < pending {
+                native_payload::validate_selection(
+                    &source,
+                    &masked,
+                    &dtype.as_nullable(),
+                    context,
+                )?;
+            }
+            #[cfg(all(test, debug_assertions))]
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.join_masked_text_rows += reused as u64;
+            });
+        } else if pending == rows.len() {
             ordinary()?;
         } else {
             let prefix = indices.prefix(pending, context)?;
@@ -239,6 +282,7 @@ impl Source {
                 Access::Selected {
                     array,
                     _metadata: lease,
+                    dictionary: dictionary::Repeated::default(),
                 }
             };
             // This source and its segment boundaries stay immutable through

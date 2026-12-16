@@ -10,9 +10,9 @@ use vortex::array::{
     memory::HostMemorySessionExt as _,
 };
 
-/// Only the checked generator and a prefix of its immutable output can
-/// construct this owner. Neither an arbitrary primitive nor the number of
-/// selected rows proves the source extent, order or nullability.
+/// Only the checked generator and a prefix of its immutable output,
+/// optionally masking already checked values, can construct this owner.
+/// An arbitrary primitive cannot prove extent, order or nullability.
 pub(crate) struct TakeIndices {
     source_len: usize,
     owner: NativeNumericOwner,
@@ -56,6 +56,76 @@ impl TakeIndices {
             return Err(failed("native selection source extent changed"));
         }
         Ok((&self.owner, self.identity))
+    }
+
+    /// A validation-only selection may turn already proved entries into
+    /// holes. Keep the immutable coordinate buffer, including its original
+    /// owner. Only a fresh validity bitmap is charged to the current pool.
+    /// No result gather or key lookup can inherit this temporary mask.
+    pub(in crate::local_primitives) fn try_masked_prefix(
+        &self,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+        covered: impl Fn(usize) -> bool,
+    ) -> Result<Option<(Self, usize)>> {
+        use crate::owned_buffers::{
+            ReservedHostAllocator, allocation_capacity, bool_array_with_retained_buffer,
+        };
+        use vortex::{
+            array::{IntoArray as _, validity::Validity},
+            buffer::{Alignment, BitBuffer},
+        };
+        context.check_cancelled()?;
+        if rows > self.owner.len() {
+            return Err(failed("retained positions exceed the checked selection"));
+        }
+        if !self.owner.all_valid() || rows == 0 {
+            return Ok(None);
+        }
+        let bytes = rows.div_ceil(8);
+        let alignment = Alignment::none();
+        let size = allocation_capacity(bytes, alignment).map_err(vortex_error)?;
+        if !crate::local_primitives::native_capacity::has_headroom(context.memory(), size) {
+            return Ok(None);
+        }
+        let Some(mut buffer) = ReservedHostAllocator::new(context.memory().clone())
+            .try_allocate(bytes, alignment)
+            .map_err(vortex_error)?
+        else {
+            return Ok(None);
+        };
+        let bits = buffer.as_mut_slice();
+        bits.fill(0);
+        let mut reused = 0;
+        for row in 0..rows {
+            if row.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            if covered(row) {
+                reused += 1;
+            } else {
+                bits[row / 8] |= 1 << (row % 8);
+            }
+        }
+        if reused == 0 {
+            return Ok(None);
+        }
+        let mask = bool_array_with_retained_buffer(
+            BitBuffer::new(buffer.freeze(), rows),
+            Validity::NonNullable,
+        )
+        .map_err(vortex_error)?
+        .into_array();
+        let prefix = self.array().slice(0..rows).map_err(vortex_error)?;
+        let Some(values) = prefix.as_opt::<Primitive>() else {
+            return Ok(None);
+        };
+        let Some(data) = values.buffer_handle().as_host_opt() else {
+            return Ok(None);
+        };
+        let array = result_batch::primitive(values.ptype(), data.clone(), Validity::Array(mask));
+        let indices = Self::bind(&array, self.source_len, rows, false, context)?;
+        Ok(Some((indices, reused)))
     }
 
     pub(in crate::local_primitives) fn prefix(

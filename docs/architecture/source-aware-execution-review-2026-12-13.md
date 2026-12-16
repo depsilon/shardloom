@@ -729,12 +729,29 @@ that execution and is set only after successful selected-value validation.
 It never supplies a key, measure, probe value or output buffer.
 
 Every batch still checks its full source extent and coordinates. Only
-a suffix of previously validated rows can be removed. A newly matched
-row keeps every earlier position, so a malformed value retains its
-original place in the validator's input. A dropped column releases its
+a suffix of previously validated rows can be removed. For a chunked
+Vortex build with at least one word of positions left to check, the
+[checked selection](../../shardloom-vortex/src/local_primitives/native_relational_indices.rs)
+can mask already verified rows inside the prefix. It shares the
+original index buffer and charges a fresh validity bitmap. Vortex
+groups the valid positions by chunk and restores their original output
+coordinates. A new error keeps its place in the validator's input.
+
+Only a hidden build field can use this mask. Missing coordinates,
+keys, output columns and other inputs retain their own obligations.
+A dropped column releases its
 [charged bitmap](../../shardloom-vortex/src/local_primitives/native_row_coverage.rs).
-A 500,000-row build needs 62,504 bytes per admitted field. Without
-headroom the same validator checks every gather.
+A 500,000-row build needs 62,504 bytes per admitted field for coverage.
+If the current frame cannot afford an additional mask, it checks the
+ordinary prefix. If the column cannot afford coverage, it checks each
+complete gather.
+
+The [coverage controls](../../shardloom-vortex/src/local_primitives/native_relational_match_coverage_tests.rs)
+start with 257 matched positions. Eight already proven positions form
+a suffix and 246 more stay in place as holes. Three positions still
+require values. Separate checks cover all three index widths, the same
+backing pointer, a malformed value behind earlier hits, independent
+executions and an exhausted grant.
 
 The [prepared join control](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
 checks 8,192 matches and accounts for all 16,384 logical cells. At least
@@ -1993,6 +2010,34 @@ table had no extra misses on this input. Separate [boundary tests](../../shardlo
 exercise signed extremes, changes after the sample, NULLs, allocation
 denial and cancellation. These are work and correctness checks.
 
+### Reusing an exact decision within a set input
+
+For `INTERSECT` and `EXCEPT`, the
+[shared set owner](../../shardloom-vortex/src/local_primitives/native_relational_set.rs)
+finishes the right set before seeing any left row. A second occurrence
+of a complete left key cannot contribute to the output. Either the
+right set has already ruled it out or the earlier occurrence has
+claimed its first position. Keep that position in the same batch
+cache used for grouping. Only a grouping operation can request the
+map of input rows to output ordinals.
+
+The [identity check](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+still resolves the key at each position. If a cache entry is missing,
+has been replaced, or cannot represent a key, consult membership again.
+A dictionary code needs the original validity and codebook and cannot
+cross a batch boundary. A hash computed for the right set can locate
+candidates in the output set under the same NULL policy. Each index
+checks its own candidates for equality. Plain text and binary values
+still undergo full validation before any lookup.
+
+In the [set controls](../../shardloom-vortex/src/local_primitives/native_relational_set_inline_cache_tests.rs),
+1,025 alternating labels require two right-side probes and one output
+insertion for either operation. The other 1,023 rows reuse their first
+decision. Two dictionaries reuse the same codes for different labels,
+including repeated labels under distinct codes. A bad code after 1,024
+rejected rows must still fail before publication. The controls measure
+work and check values, order and ownership.
+
 ### Keeping the group index in the integer key space
 
 A high-cardinality count needs an accumulator for every distinct key.
@@ -2132,6 +2177,50 @@ compare text, arbitrary bytes, null codes and null values against the
 flat result. They check the 256-position width boundary, cancellation,
 pressure and the lifetime of producer credit. These checks record
 work and answers after the December 15 timing pass.
+
+### Reusing a build dictionary across match frames
+
+After the number of matches reaches the size of a build column, the
+next frame can bind a compact position buffer to each resident Vortex
+dictionary. Repetition justifies checking for reuse. It proves nothing
+about which rows matched. Every frame still checks its own positions,
+including missing rows from outer joins.
+
+The build owner admits unsigned, unpatched packed codes only when every
+possible code has a label. It verifies each label buffer and its validity
+before publishing the complete set of segments once. It never opens a
+cold shared value for this purpose. A missing proof or insufficient
+space leaves the original selected values in charge. Existing frames
+keep their own selections when another worker publishes the buffers.
+
+In the [two-segment check](../../shardloom-vortex/src/local_primitives/native_relational_match_dictionary_tests.rs),
+four frames of 1,024 matches use selected values. Starting with the
+fifth, they reuse the packed positions and resident labels. Each
+segment keeps its own ordering. The [grouped join check](../../shardloom-vortex/src/local_primitive_relational_join_aggregate_range_tests.rs)
+compares inner, left and full joins on one and four workers. It keeps
+missing rows distinct from empty text. On one worker each join binds
+the build dictionary once and borrows at least half of its matched
+rows. These checks measure work and answers.
+
+### Binding validated join keys to one match frame
+
+Once the column checks finish, the [match frame](../../shardloom-vortex/src/local_primitives/native_relational_match_keys.rs)
+borrows the two key views that the existing lookup cache can use.
+Hashing, equality, the next probe and first-seen group output keep
+those views until the frame ends. Each borrowed view still uses its
+own row positions. A selected value already uses match order. A wider
+key keeps every remaining field in order, without reserving a second
+position vector. These rules apply to all admitted input formats.
+
+The [IPC grouped join](../../shardloom-vortex/src/local_primitive_relational_source_demand_source_aware_tests.rs)
+uses four fact batches and two build batches. It distinguishes empty
+text, long labels and Unicode, and combines missing rows with stored
+NULLs. Resolving the original columns on demand required 12,316 lookups
+over eight match batches. The check permits at most four per batch on
+one lane. It also checks all 16,384 match rows against the same answer
+on four lanes. The [key tests](../../shardloom-vortex/src/local_primitives/native_relational_match_dictionary_tests.rs)
+cover a third column that breaks a tie, a changed dictionary and a
+previously selected frame that remains live through publication.
 
 ### Counting repeated values in resident quantiles
 

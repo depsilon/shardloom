@@ -83,6 +83,96 @@ fn with_lanes(lanes: usize) -> VortexLocalPrimitiveExecutionPolicy {
 }
 
 #[test]
+fn grouped_join_reuses_a_build_dictionary_without_merging_null_and_empty_text() {
+    use vortex::{
+        array::arrays::{DictArray, VarBinViewArray},
+        encodings::fastlanes::BitPackedData,
+    };
+    const DIM: usize = 2048;
+    const LABELS: [&str; 8] = ["", "A", "B", "C", "D", "E", "F", "G"];
+    let codes = PrimitiveArray::from_iter((0..2048_u16).map(|i| i % 8)).into_array();
+    let packed = BitPackedData::encode(
+        &codes,
+        3,
+        &mut VortexSession::default().create_execution_ctx(),
+    )
+    .unwrap()
+    .into_array();
+    let build = StructArray::from_fields(&[
+        ("k", PrimitiveArray::from_iter(0..2048_i64).into_array()),
+        (
+            "name",
+            DictArray::try_new(packed, VarBinViewArray::from_iter_str(LABELS).into_array())
+                .unwrap()
+                .into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array();
+    let key = |i: usize| i * 17 % (DIM + 1);
+    let fact = StructArray::from_fields(&[
+        (
+            "k",
+            PrimitiveArray::from_iter((0..ROWS).map(|i| i64::try_from(key(i)).unwrap()))
+                .into_array(),
+        ),
+        (
+            "amount",
+            PrimitiveArray::from_iter((0..ROWS).map(|_| 1_i64)).into_array(),
+        ),
+    ])
+    .unwrap()
+    .into_array();
+    let inputs = [Fixture::new(fact, HALF / 2), Fixture::new(build, DIM)];
+    for kind in [JoinKind::Inner, JoinKind::Left, JoinKind::Full] {
+        let mut counts = [0_u32; 9];
+        for i in 0..ROWS {
+            let id = key(i);
+            if id < DIM {
+                counts[id % 8] += 1;
+            } else if kind != JoinKind::Inner {
+                counts[8] += 1;
+            }
+        }
+        let expected = counts.into_iter().enumerate().filter(|(_, n)| *n != 0)
+            .map(|(group, n)| json!({"tag":LABELS.get(group), "rows":n, "total":f64::from(n), "present":n}))
+            .collect::<Vec<_>>();
+        let plan = request(&inputs, kind);
+        for lanes in [1, 4] {
+            let prepared = prepare_relational(&plan, with_lanes(lanes)).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let result = prepared
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(json_rows(&result), expected, "{kind:?} on {lanes} lanes");
+            let receipt = &result.execution.native_io_certificate;
+            assert!(receipt.is_certified() && !receipt.fallback_attempted);
+            let rows = u64::from(counts.iter().sum::<u32>());
+            assert_eq!(receipt.join_work.direct_aggregate.aggregate_rows, rows);
+            #[cfg(debug_assertions)]
+            {
+                let evidence = observed.finish();
+                if lanes == 1 {
+                    assert!(
+                        evidence.join_dictionary_borrowed_rows >= rows / 2,
+                        "{kind:?}: {}",
+                        evidence.join_dictionary_borrowed_rows
+                    );
+                    assert_eq!(evidence.join_dictionary_bindings, 1);
+                }
+            }
+            drop(result);
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
 fn grouped_outer_probe_never_aliases_a_missing_build_row_and_zero() {
     let fact = StructArray::from_fields(&[
         (
