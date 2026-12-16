@@ -14,11 +14,9 @@ const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 mod adaptive;
 pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership};
 
-struct Entry {
-    hash: u64,
-    first: usize,
-    duplicate_tail: usize,
-}
+#[path = "native_relational_index_storage.rs"]
+mod storage;
+use storage::{Buckets, Entries};
 
 struct Link {
     row: usize,
@@ -26,9 +24,9 @@ struct Link {
 }
 
 pub(super) struct RowIndex {
-    buckets: ReservedVec<usize>,
+    buckets: Buckets,
     controls: Option<ReservedVec<u8>>,
-    entries: ReservedVec<Entry>,
+    entries: Entries,
     links: ReservedVec<Link>,
     memory: LiveMemoryPool,
     adaptive: adaptive::State,
@@ -71,9 +69,9 @@ impl Insertion<'_> {
             probe,
         } = self;
         if let Probe::Occupied(position) = probe {
+            let entry = index.entries.linked(position)?;
             index.links.reserve_one()?;
             cancellation.check()?;
-            let entry = &mut index.entries.values[position];
             let link = index.links.values.len();
             let tail = entry.duplicate_tail;
             // A circular duplicate list keeps its head in the tail link. The
@@ -97,19 +95,13 @@ impl Insertion<'_> {
         // Rebuilding the buckets changes its mask and can move every key.
         let bucket = match probe {
             Probe::Vacant(bucket) if !rebuilt => bucket,
-            _ => vacant_bucket(&index.buckets.values, hash, cancellation)?,
+            _ => vacant_bucket(&index.buckets, hash, cancellation)?,
         };
         cancellation.check()?;
-        let position = index.entries.values.len();
-        // A set may need to materialize its first gapped coordinate here.
-        // On denial, neither the entry nor the bucket can be observed.
-        prepare(position)?;
-        index.entries.values.push(Entry {
-            hash,
-            first: row,
-            duplicate_tail: EMPTY,
-        });
-        index.buckets.values[bucket] = position;
+        let position = index.entries.len();
+        index.buckets.publish(bucket, position, || {
+            index.entries.publish(hash, row, prepare)
+        })?;
         if let Some(controls) = &mut index.controls {
             publish_control(&mut controls.values, bucket, hash);
         }
@@ -119,10 +111,20 @@ impl Insertion<'_> {
 
 impl RowIndex {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
+        Self::with_entries(memory, Entries::Linked(ReservedVec::new(memory)?))
+    }
+
+    /// Unique rows retained in insertion order have no duplicate links
+    /// and their entry number already names the first retained row.
+    pub(super) fn for_set(memory: &LiveMemoryPool) -> Result<Self> {
+        Self::with_entries(memory, Entries::Ordinals(ReservedVec::new(memory)?))
+    }
+
+    fn with_entries(memory: &LiveMemoryPool, entries: Entries) -> Result<Self> {
         Ok(Self {
-            buckets: ReservedVec::new(memory)?,
+            buckets: Buckets::new(memory, 0)?,
             controls: None,
-            entries: ReservedVec::new(memory)?,
+            entries,
             links: ReservedVec::new(memory)?,
             memory: memory.clone(),
             adaptive: adaptive::State::default(),
@@ -154,15 +156,15 @@ impl RowIndex {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
             counts.row_index_lookups += 1;
-            counts.row_index_large_lookups += u64::from(self.buckets.values.len() >= 128);
+            counts.row_index_large_lookups += u64::from(self.buckets.len() >= 128);
         });
-        if self.buckets.values.is_empty() {
+        if self.buckets.len() == 0 {
             return Ok(Probe::Absent);
         }
         if let Some(controls) = &self.controls {
             return self.find_with_controls(hash, &controls.values, cancellation, equal);
         }
-        let mut bucket = compound_count_partial::bucket(hash, self.buckets.values.len());
+        let mut bucket = compound_count_partial::bucket(hash, self.buckets.len());
         let mut visited = 0usize;
         loop {
             if visited.is_multiple_of(1024) {
@@ -173,18 +175,18 @@ impl RowIndex {
                 counts.row_index_probe_slots += 1;
                 counts.row_index_bucket_reads += 1;
             });
-            let position = self.buckets.values[bucket];
+            let position = self.buckets.position(bucket);
             if position == EMPTY {
                 cancellation.check()?;
                 return Ok(Probe::Vacant(bucket));
             }
-            let entry = &self.entries.values[position];
+            let entry = self.entries.at(position);
             #[cfg(all(test, debug_assertions))]
             super::native_relational_observation::record(|counts| {
                 counts.row_index_entry_reads += 1;
                 counts.row_index_fingerprint_candidates +=
                     u64::from(entry.hash >> 57 == hash >> 57);
-                if self.buckets.values.len() >= 128 {
+                if self.buckets.len() >= 128 {
                     counts.row_index_large_entry_reads += 1;
                     counts.row_index_large_fingerprint_candidates +=
                         u64::from(entry.hash >> 57 == hash >> 57);
@@ -195,7 +197,7 @@ impl RowIndex {
                 cancellation.check()?;
                 return Ok(Probe::Occupied(position));
             }
-            bucket = (bucket + 1) & (self.buckets.values.len() - 1);
+            bucket = (bucket + 1) & (self.buckets.len() - 1);
             visited += 1;
         }
     }
@@ -207,9 +209,9 @@ impl RowIndex {
         cancellation: &CancellationToken,
         mut equal: impl FnMut(usize) -> Result<bool>,
     ) -> Result<Probe> {
-        let mask = self.buckets.values.len() - 1;
+        let mask = self.buckets.len() - 1;
         let fingerprint = fingerprint(hash);
-        let mut bucket = compound_count_partial::bucket(hash, self.buckets.values.len());
+        let mut bucket = compound_count_partial::bucket(hash, self.buckets.len());
         let mut visited = 0usize;
         loop {
             if visited.is_multiple_of(1024) {
@@ -230,8 +232,8 @@ impl RowIndex {
                     counts.row_index_bucket_reads += 1;
                     consumed = lane + 1;
                 });
-                let position = self.buckets.values[(bucket + lane) & mask];
-                let entry = &self.entries.values[position];
+                let position = self.buckets.position((bucket + lane) & mask);
+                let entry = self.entries.at(position);
                 #[cfg(all(test, debug_assertions))]
                 super::native_relational_observation::record(|counts| {
                     counts.row_index_entry_reads += 1;
@@ -305,32 +307,21 @@ impl RowIndex {
     /// Returns whether this reservation rebuilt the directory.
     fn reserve_entry(&mut self, cancellation: &CancellationToken) -> Result<bool> {
         cancellation.check()?;
-        let needed = self
-            .entries
-            .values
-            .len()
-            .checked_add(1)
-            .ok_or_else(failed)?;
-        if needed <= self.buckets.values.len() / 2 {
+        let needed = self.entries.len().checked_add(1).ok_or_else(failed)?;
+        if needed <= Buckets::limit(self.buckets.len()) {
             return Ok(false);
         }
-        let capacity = needed
-            .checked_mul(2)
-            .and_then(usize::checked_next_power_of_two)
-            .ok_or_else(failed)?
-            .max(16);
+        let capacity = Buckets::capacity_for(needed)?;
         // Old buckets and controls remain charged while replacements are built.
-        let mut next = ReservedVec::new(&self.memory)?;
-        next.reserve(capacity)?;
-        next.values.resize(capacity, EMPTY);
+        let mut next = Buckets::new(&self.memory, capacity)?;
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
-            counts.row_index_bucket_initialization_bytes += (capacity * size_of::<usize>()) as u64;
+            counts.row_index_bucket_initialization_bytes += next.bytes() as u64;
         });
         let mut next_controls = optional_controls(&self.memory, capacity)?;
-        for (position, entry) in self.entries.values.iter().enumerate() {
-            let bucket = vacant_bucket(&next.values, entry.hash, cancellation)?;
-            next.values[bucket] = position;
+        for (position, entry) in self.entries.iter().enumerate() {
+            let bucket = vacant_bucket(&next, entry.hash, cancellation)?;
+            next.publish(bucket, position, || Ok(()))?;
             if let Some(controls) = &mut next_controls {
                 publish_control(&mut controls.values, bucket, entry.hash);
             }
@@ -352,7 +343,7 @@ impl RowIndex {
                 rows: rows.iter(),
             });
         }
-        let entry = self.entries.values.get(entry).ok_or_else(failed)?;
+        let entry = self.entries.get(entry).ok_or_else(failed)?;
         let tail = entry.duplicate_tail;
         Ok(Rows::Linked {
             index: self,
@@ -367,11 +358,11 @@ impl RowIndex {
     }
 
     pub(super) fn unique_rows(&self) -> usize {
-        self.entries.values.len()
+        self.entries.len()
     }
 
     pub(super) fn entry_hash(&self, entry: usize) -> Option<u64> {
-        self.entries.values.get(entry).map(|value| value.hash)
+        self.entries.get(entry).map(|value| value.hash)
     }
 
     /// NULL keys were never inserted. A completed unique lookup may therefore
@@ -384,7 +375,6 @@ impl RowIndex {
     /// join may derive an optional lookup without replacing duplicate storage.
     pub(super) fn representative_rows(&self) -> impl ExactSizeIterator<Item = (usize, usize)> {
         self.entries
-            .values
             .iter()
             .enumerate()
             .map(|(entry, value)| (entry, value.first))
@@ -494,10 +484,10 @@ impl Iterator for Rows<'_> {
     }
 }
 
-fn vacant_bucket(buckets: &[usize], hash: u64, cancellation: &CancellationToken) -> Result<usize> {
+fn vacant_bucket(buckets: &Buckets, hash: u64, cancellation: &CancellationToken) -> Result<usize> {
     let mut bucket = compound_count_partial::bucket(hash, buckets.len());
     let mut visited = 0usize;
-    while buckets[bucket] != EMPTY {
+    while buckets.position(bucket) != EMPTY {
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| counts.row_index_vacancy_reads += 1);
         if visited.is_multiple_of(1024) {
@@ -570,9 +560,9 @@ mod tests {
 
     #[test]
     fn unique_rows_fit_entry_and_bucket_grant_without_duplicate_storage() {
-        // Eight entries and sixteen buckets: 320 bytes on a 64-bit target.
+        // Eight full entries and sixteen 16-bit bucket positions.
         // The old per-row link allocation cannot fit this grant.
-        let grant = u64::try_from(8 * size_of::<Entry>() + 16 * size_of::<usize>()).unwrap();
+        let grant = u64::try_from(8 * size_of::<storage::Entry>() + 16 * size_of::<u16>()).unwrap();
         let memory = LiveMemoryPool::new(grant).unwrap();
         let cancellation = CancellationToken::default();
         let mut index = RowIndex::new(&memory).unwrap();
@@ -857,16 +847,16 @@ mod tests {
                 positions[3]
             );
         }
-        assert_eq!(index.buckets.values.len(), 128);
+        assert_eq!(index.buckets.len(), 128);
         // Admit entry capacity first, so the denied operation reaches replacement
         // bucket admission with a populated table and an existing duplicate chain.
         index.entries.reserve_one().unwrap();
-        let before = index.buckets.values.clone();
+        let before = index.buckets.snapshot();
         let reserved = memory.snapshot().reserved_bytes;
         let hold = memory.reserve(GRANT - reserved).unwrap();
         assert!(index.insert(7, 64, &cancellation, |_| Ok(false)).is_err());
         assert_eq!(memory.snapshot().reserved_bytes, GRANT);
-        assert_eq!(index.buckets.values, before);
+        assert_eq!(index.buckets.snapshot(), before);
         assert_eq!(index.unique_rows(), 64);
         let check_existing = |index: &RowIndex| {
             for (row, position) in positions.iter().copied().enumerate() {
@@ -889,7 +879,7 @@ mod tests {
             index.insert(7, 64, &cancellation, |_| Ok(false)).unwrap(),
             64
         );
-        assert_eq!(index.buckets.values.len(), 256);
+        assert_eq!(index.buckets.len(), 256);
         assert_eq!(index.unique_rows(), 65);
         check_existing(&index);
         assert_eq!(index.rows(64).unwrap().collect::<Vec<_>>(), [64]);

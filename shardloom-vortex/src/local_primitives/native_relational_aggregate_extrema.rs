@@ -96,7 +96,7 @@ fn compare(value: &StatValue, prior: &Cell) -> Result<Ordering> {
             let prior = f64::from_bits(float_key_bits(f64::from_bits(*prior)));
             value.total_cmp(&prior)
         }
-        _ => compare_cells(cell(value)?, prior.clone())?,
+        _ => compare_cells(&cell(value)?, prior)?,
     })
 }
 

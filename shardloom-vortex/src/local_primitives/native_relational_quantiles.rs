@@ -8,7 +8,7 @@ use crate::local_primitives::vortex_error;
 use crate::{
     local_primitives::{
         native_capacity::ReservedVec,
-        native_order_statistic::{Arena, Root},
+        native_order_statistic::{AggregateRanks, Root},
         native_quantile::{self, Position},
         native_relational_keys::{Cell, KeyColumn},
         result_batch::Value,
@@ -34,7 +34,7 @@ struct Endpoints {
 
 enum Mode {
     Resident {
-        arena: Arena,
+        arena: AggregateRanks,
         roots: ReservedVec<Root>,
         ordinal: usize,
     },
@@ -98,7 +98,7 @@ impl Table {
             }
         } else {
             Mode::Resident {
-                arena: Arena::new(memory)?,
+                arena: AggregateRanks::new(memory)?,
                 roots: ReservedVec::new(memory)?,
                 ordinal: 0,
             }
@@ -289,12 +289,8 @@ impl Table {
             Mode::Resident { arena, roots, .. } => {
                 let root = roots.values[group * self.width + slot.index];
                 (
-                    arena
-                        .select(root, position.lower, context.cancellation())?
-                        .0,
-                    arena
-                        .select(root, position.upper, context.cancellation())?
-                        .0,
+                    arena.select_value(root, position.lower, context.cancellation())?,
+                    arena.select_value(root, position.upper, context.cancellation())?,
                 )
             }
             Mode::Ordered { endpoints, .. } => {

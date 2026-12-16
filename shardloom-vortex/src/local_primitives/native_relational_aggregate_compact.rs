@@ -89,33 +89,30 @@ impl Table {
         })
     }
 
-    pub(super) fn add_count_weights(
-        &mut self,
-        ordinals: &[usize],
-        weights: impl ExactSizeIterator<Item = u64>,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
+    pub(super) fn single_counts_mut(&mut self) -> Result<&mut DensePages<u64>> {
         if let Some(table) = &mut self.typed {
-            return table.add_count_weights(ordinals, weights, context);
+            return table.single_counts_mut();
         }
         if !matches!(self.slots.values.as_slice(), [Slot::Count(0)])
             || self.count_width != 1
-            || weights.len() != ordinals.len()
+            || self.counts.len() != self.groups
         {
             return Err(failed("weighted COUNT storage contract changed"));
         }
-        for (row, (&group, weight)) in ordinals.iter().zip(weights).enumerate() {
-            if row.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            if group >= self.groups {
-                return Err(failed("weighted COUNT group exceeds retained state"));
-            }
-            update_count(&mut self.counts[group], weight)?;
-            #[cfg(all(test, debug_assertions))]
-            super::super::native_relational_observation::record_count_update(weight);
+        Ok(&mut self.counts)
+    }
+
+    /// Borrow the completed source range in partial insertion order.
+    /// These pages remain charged to the partial throughout remapping.
+    pub(super) fn count_weights(
+        &self,
+        groups: std::ops::Range<usize>,
+    ) -> Result<impl ExactSizeIterator<Item = u64> + '_> {
+        let column = self.count_column(0)?;
+        if column.stride != 1 || column.offset != 0 || groups.end > column.pages.len() {
+            return Err(failed("COUNT range exceeds source groups"));
         }
-        Ok(())
+        Ok(groups.map(move |group| column.pages[group]))
     }
 
     pub(super) fn specialize_dtype(

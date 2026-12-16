@@ -369,6 +369,62 @@ from the fact table. The control checks one match at each join for every
 surviving aggregate input, in both orders. Corrupting the final selected
 text in either local format still fails with no fallback.
 
+### Keeping only the positions each exact index needs
+
+The five-million-row [grouped counts](https://github.com/depsilon/shardloom/pull/1778)
+at positions 742 and 750 return 31 ranked rows. The Parquet request built
+3,161,324 distinct groups. Each group requires an exact key and a count.
+The size of the output does not bound the size of this state.
+
+The [shared row index](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
+keeps one probe and collision rule. Its [directory](../../shardloom-vortex/src/local_primitives/native_relational_index_storage.rs)
+addresses entries. The load limit bounds those positions even when a
+join retains a large source row number. A zero bucket is empty. A stored
+position plus one must fit before the row can be published. Growth charges
+both directories during the rebuild and retains the old one on failure.
+
+A [row set](../../shardloom-vortex/src/local_primitives/native_relational_set.rs)
+assigns dense ordinals in insertion order. It verifies that a new ordinal
+equals its entry position before committing the selected coordinate.
+This permits storage of the full hash alone. The native batch still owns
+the complete key for equality. Join owners that retain duplicate chains
+keep their original first rows and links.
+
+At 32,768 distinct set entries, the [reservation test](../../shardloom-vortex/src/local_primitives/native_relational_index_storage_tests.rs)
+accounts for 262,144 hash bytes, 131,072 bucket bytes and 65,543 control
+bytes. The previous layout required 1,376,263 bytes on a 64-bit host.
+This excludes the source columns and aggregate state. The [grouped query](../../shardloom-vortex/src/local_primitive_relational_aggregate_tests.rs)
+crosses the next width boundary, checks every nullable count in first-seen
+order and checks the 31 winners under a total ordering. These checks
+establish memory use and correctness. The last timing pass predates them.
+
+### Merging completed counts as weights
+
+The same Parquet request at position 742 produced 3,934,515 groups
+across two partial owners. The first owner became the target. The
+second contributed 1,962,621 groups. Until this change, each of those
+groups required expansion into a general reduction record even though
+the count was its only value.
+
+The [range merge](../../shardloom-vortex/src/local_primitives/native_relational_aggregate.rs)
+still checks that both owners share the same bound program. It interns
+the exact keys and reserves the destination before reading the mapped
+counts. A single COUNT now lends one weight per ordinal to the
+[same checked update](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_count_weights.rs)
+as a reduced input batch. The input has already accounted for filters
+and nulls. A zero weight retains its group. No input contribution is
+reported twice. Mixed measures retain their original per-group order
+and COUNT DISTINCT still unions exact values.
+
+The [merge tests](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_count_weights_tests.rs)
+check every group against an independent reference across ordinary,
+typed and promoted state. They include overflow, cancellation at a block
+boundary and borrowed updates with all spare credit held. A
+[public control](../../python/tests/test_native_grouped_state_binding.py)
+checks the 31 winners on all five interfaces for Parquet, IPC and Vortex
+and requires actual Parquet worker-state merging. The historical counts
+identify the work affected. They do not measure the new runtime.
+
 ### Reusing exact join coordinates
 
 An [index probe](../../shardloom-vortex/src/local_primitives/native_relational_index.rs)
@@ -1682,6 +1738,38 @@ compare text, arbitrary bytes, null codes and null values against the
 flat result. They check the 256-position width boundary, cancellation,
 pressure and the lifetime of producer credit. These checks record
 work and answers after the December 15 timing pass.
+
+### Counting repeated values in resident quantiles
+
+The December 15 median requests at positions 534, 585 and 703 each
+group one million rows by two keys and replace null observations with
+zero. The [generator](../../benchmarks/traditional_analytics/query_surface/datasets.py)
+limits these inputs to 100 key pairs and 2,001 integer values per pair.
+That bounds the number of distinct group and value combinations at
+200,100. All three observations used resident state.
+
+The [aggregate](../../shardloom-vortex/src/local_primitives/native_relational_quantiles.rs)
+shares an input and filter across compatible quantile levels. Its
+[rank index](../../shardloom-vortex/src/local_primitives/native_order_statistic.rs)
+can represent identical integers or identical Decimal128 observations by
+frequency. Every observation is validated. A repeat increments the counts
+on its search path without allocating or rotating a node. A full frequency
+continues in ordinal order in a new node. Selection accounts for the full
+multiplicity on either side of an interpolation boundary.
+
+Only aggregate values can use that representation. Floating observations
+retain their individual bits and ordinals even when comparison treats
+them as equal. Moving frames and ordered collections still need each
+ordinal for removal and gathering. Ordered spill keeps its count and
+endpoint algorithm. The [earlier append-only experiment](native-performance-batch-2026-10-31.md)
+remains retired. The same balanced index still owns rank selection.
+
+An [independent sorted reference](../../shardloom-vortex/src/local_primitives/native_order_statistic_tests.rs)
+checks every rank of 65,537 interleaved observations retained in 477 nodes.
+A [Vortex query](../../shardloom-vortex/src/local_primitive_relational_quantile_tests.rs)
+checks six reductions across 13 groups, 136,448 non-null observations and
+3,328 nulls under an 8 MiB grant. These are resource and correctness
+checks. The recorded benchmark predates this change.
 
 ### Emitting complete group ranges
 

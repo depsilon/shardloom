@@ -8,6 +8,9 @@ use vortex::array::{
     scalar::Scalar,
 };
 
+#[path = "native_relational_aggregate_count_weights_tests.rs"]
+mod weights;
+
 fn binding(dtype: &DType, argument: bool) -> Spec {
     let groups = vec![("g".into(), dtype.clone())];
     Spec {
@@ -286,11 +289,12 @@ fn count_partial_checked_weights_reach_all_state_representations() {
                 );
                 aggregate.consume(&initial, context, 1024)?;
                 assert_eq!(aggregate.compact.is_some(), mode != "ordinary");
-                if let Some(table) = &mut aggregate.compact {
-                    table.add_count_weights(&[0], [u64::MAX - 2].into_iter(), context)?;
-                } else {
-                    aggregate.states.values[0].count = u64::MAX - 1;
-                }
+                aggregate.add_count_weights(
+                    &[0],
+                    [u64::MAX - 2].into_iter(),
+                    super::super::count_weights::Origin::Input,
+                    context,
+                )?;
                 let array = input(PrimitiveArray::from_iter([0_i64, 0]).into_array());
                 let error = try_consume(&mut aggregate, &array, context, 1024)
                     .unwrap_err()

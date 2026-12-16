@@ -258,6 +258,62 @@ fn exact_quantile_rejects_invalid_declarations_and_observed_nonfinite_values() {
 }
 
 #[test]
+fn exact_quantile_grouped_repeated_values_fit_the_native_grant_across_segments() {
+    // Each of 13 groups has 41 distinct observations, repeated 256
+    // times and interleaved with nulls. All six declarations share one
+    // numeric input. An observation-by-observation rank tree would need
+    // 136,448 nodes before any source, key or result owners.
+    let rows = 13_i32 * 42 * 256;
+    let fixture = Fixture::new(
+        StructArray::new(
+            FieldNames::from(["group", "number"]),
+            vec![
+                PrimitiveArray::from_iter((0..rows).map(|i| i % 13)).into_array(),
+                PrimitiveArray::from_option_iter((0..rows).map(|i| {
+                    let slot = i / 13 % 42;
+                    (slot != 41).then_some((i % 13) * 100 + slot - 20)
+                }))
+                .into_array(),
+            ],
+            usize::try_from(rows).unwrap(),
+            Validity::NonNullable,
+        )
+        .into_array(),
+        2048,
+    );
+    let plan = aggregate(fixture.scan(), &["group"], measures());
+    let mut resources = policy();
+    resources.resource_envelope.memory_budget_bytes = 8 << 20;
+    let prepared = prepare_relational(&plan, resources).unwrap();
+    let baseline = prepared.snapshot().reserved_without_source_segment_cache();
+    let expected: Vec<_> = (0..13)
+        .map(|group| {
+            let center = group * 100;
+            json!({"group":group,"median":f64::from(center),"c25":f64::from(center-10),
+            "c75":f64::from(center+10),"d0":center-20,"d50":center,"d100":center+20})
+        })
+        .collect();
+    let result = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(json_rows(&result), expected);
+    assert!(result.execution.native_io_certificate.is_certified());
+    assert!(
+        !result
+            .execution
+            .native_io_certificate
+            .side_effects
+            .fallback_attempted
+    );
+    assert_eq!(result.execution.ordered_aggregate_quantile_rows, 0);
+    drop(result);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        baseline
+    );
+}
+
+#[test]
 fn exact_quantile_forced_spill_selects_duplicate_ranks_across_runs_without_rebuilding_a_group() {
     let fixture = Fixture::new(
         single(

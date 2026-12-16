@@ -56,6 +56,122 @@ pub(super) fn aggregate(
     }))
 }
 
+fn repeated_groups(groups: u32) -> Fixture {
+    // Every key arrives once before its duplicate. The first duplicate is
+    // the last key in a directory that has just widened. The last duplicate
+    // is the first key in the original directory.
+    let key = |row: u32| {
+        let position = if row < groups {
+            row
+        } else {
+            2 * groups - 1 - row
+        };
+        (2 * position) % groups
+    };
+    let rows = 0..2 * groups;
+    Fixture::new(
+        StructArray::new(
+            FieldNames::from(["group", "value"]),
+            vec![
+                PrimitiveArray::from_iter(rows.clone().map(|row| i64::from(key(row)))).into_array(),
+                PrimitiveArray::from_option_iter(
+                    rows.clone()
+                        .map(|row| (key(row) % 3 > row / groups).then_some(i64::from(row))),
+                )
+                .into_array(),
+            ],
+            rows.len(),
+            Validity::NonNullable,
+        )
+        .into_array(),
+        2048,
+    )
+}
+
+#[test]
+fn compact_index_grouped_nullable_count_preserves_every_first_seen_key_across_growth() {
+    const GROUPS: u32 = 32_769;
+    let fixture = repeated_groups(GROUPS);
+    let plan = aggregate(
+        fixture.scan(),
+        &["group"],
+        vec![measure("count", Some("value"), "n")],
+    );
+    let prepared = prepare_relational(&plan, policy()).unwrap();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let mut position = 0;
+    #[cfg(debug_assertions)]
+    let observation = crate::local_primitives::native_relational_observation::Session::start();
+    let report = prepared
+        .for_each_json_batch(&CancellationToken::default(), 509, 1 << 20, |batch| {
+            for row in
+                serde_json::from_str::<Vec<serde_json::Value>>(batch.values_json.value()).unwrap()
+            {
+                let expected = (2 * position) % GROUPS;
+                assert_eq!(
+                    row,
+                    serde_json::json!({"group": expected, "n": expected % 3})
+                );
+                position += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(position, GROUPS);
+    assert!(report.native_io_certificate.is_certified());
+    assert!(!report.native_io_certificate.side_effects.fallback_attempted);
+    #[cfg(debug_assertions)]
+    {
+        let counters = observation.finish();
+        assert!(counters.row_index_large_lookups > 0);
+        assert!(counters.row_index_rehash_entries >= 32_768);
+    }
+    drop(report);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+
+    let sorted = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+        input: plan,
+        keys: ["n", "group"]
+            .map(|name| VortexRelationalOrderKey {
+                column: ColumnRef::new(name).unwrap(),
+                descending: true,
+                nulls: Some(VortexRelationalNullOrder::Last),
+            })
+            .to_vec(),
+    }));
+    let ranked =
+        VortexRelationalPlan::Limit(Box::new(crate::relational_query::VortexRelationalLimit {
+            input: sorted,
+            offset: 0,
+            count: 31,
+        }));
+    let prepared = prepare_relational(&ranked, policy()).unwrap();
+    assert!(!prepared.root_has_file_kernel());
+    let collected = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    assert_eq!(
+        json_rows(&collected),
+        (0..GROUPS)
+            .rev()
+            .filter(|key| key % 3 == 2)
+            .take(31)
+            .map(|key| serde_json::json!({"group":key,"n":2}))
+            .collect::<Vec<_>>()
+    );
+    assert!(collected.execution.native_io_certificate.is_certified());
+    assert!(
+        !collected
+            .execution
+            .native_io_certificate
+            .side_effects
+            .fallback_attempted
+    );
+}
+
 #[test]
 fn prepared_grouped_set_results_admit_bounded_final_ordering() {
     use crate::relational_query::{VortexRelationalLimit, VortexRelationalSetKind};
