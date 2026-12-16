@@ -31,7 +31,15 @@ impl Execution<'_, '_> {
         let Some(source) = &declaration.local else {
             return Ok(false);
         };
-        let Some(mut rank) = source.prepare_ranking(columns, prefix, context)? else {
+        // A directory probe is real metadata work even when the resulting
+        // bound prevents the second read. Charge it to this producer once.
+        let mut directory_bytes = 0;
+        let candidate = source.prepare_ranking(columns, prefix, context, &mut directory_bytes)?;
+        checked_add(
+            &mut self.report.borrow_mut().columnar_metadata_read_bytes,
+            directory_bytes,
+        )?;
+        let Some(mut rank) = candidate else {
             return Ok(false);
         };
         context.check_cancelled()?;

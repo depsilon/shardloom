@@ -218,6 +218,40 @@ impl OwnedFileDecoder {
         &self,
         block: &crate::Block,
         metadata: &Buffer,
+        read: impl FnMut(usize, usize, bool) -> Result<Buffer, ArrowError> + Send + Sync,
+    ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
+        self.read_ranges(block, metadata, None, read)
+    }
+
+    /// Inspect an indexed record batch with the ordinary empty projection.
+    /// On success, return its empty batch and fill one wire byte total per
+    /// physical root in schema order. Totals include children and framing,
+    /// exclude block padding, and confer no validation of payload values.
+    /// On error, discard all totals. No body buffer can be requested here.
+    pub fn inspect_record_batch_directory(
+        &self,
+        block: &crate::Block,
+        metadata: &Buffer,
+        sizes: &mut [u64],
+    ) -> Result<OwnedRecordBatch, ArrowError> {
+        if self.inner.projection.as_deref() != Some(&[])
+            || sizes.len() != self.inner.schema.fields().len()
+        {
+            return Err(invalid(
+                "IPC directory needs an empty projection and one size per field",
+            ));
+        }
+        self.read_ranges(block, metadata, Some(sizes), |_, _, _| {
+            Err(invalid("IPC directory requested a body buffer"))
+        })?
+        .ok_or_else(|| invalid("IPC directory is not a record batch"))
+    }
+
+    fn read_ranges(
+        &self,
+        block: &crate::Block,
+        metadata: &Buffer,
+        directory: Option<&mut [u64]>,
         mut read: impl FnMut(usize, usize, bool) -> Result<Buffer, ArrowError> + Send + Sync,
     ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
         let (header, length) = block_directory(block, metadata)?;
@@ -231,6 +265,7 @@ impl OwnedFileDecoder {
                 length,
                 read: &mut read,
             },
+            directory,
         )
     }
 
@@ -242,13 +277,14 @@ impl OwnedFileDecoder {
         message: &crate::Message<'_>,
         body: &Buffer,
     ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
-        self.decode_batch(message, MessageBody::Contiguous(body))
+        self.decode_batch(message, MessageBody::Contiguous(body), None)
     }
 
     fn decode_batch<'a>(
         &'a self,
         message: &crate::Message<'a>,
         body: MessageBody<'a>,
+        directory: Option<&mut [u64]>,
     ) -> Result<Option<OwnedRecordBatch>, ArrowError> {
         self.validate_message(message, body.len())?;
         if message.header_type() == crate::MessageHeader::NONE {
@@ -267,7 +303,7 @@ impl OwnedFileDecoder {
         .with_projection(self.inner.projection.as_deref())
         .with_require_alignment(self.inner.require_alignment)
         .with_decoder_memory(self.memory.clone())
-        .read_owned_record_batch()?;
+        .read_owned_with_directory(directory)?;
         decoded.credit = Arc::new(LinkedCredit {
             _arrays: decoded.credit,
             _schema: self.schema.memory_reservation(),

@@ -715,7 +715,14 @@ impl<'a> RecordBatchDecoder<'a> {
     /// the structure owner with the batch (including bufferless/empty outputs).
     /// Payload buffers use the same factory independently. The caller must keep
     /// the original schema and input/dictionary payload owners alive.
-    pub fn read_owned_record_batch(mut self) -> Result<OwnedRecordBatch, ArrowError> {
+    pub fn read_owned_record_batch(self) -> Result<OwnedRecordBatch, ArrowError> {
+        self.read_owned_with_directory(None)
+    }
+
+    fn read_owned_with_directory(
+        mut self,
+        directory: Option<&mut [u64]>,
+    ) -> Result<OwnedRecordBatch, ArrowError> {
         let memory = self.decompression_context.memory.clone().ok_or_else(|| {
             decoder_memory::invalid("owned IPC batch requires a decoder memory factory")
         })?;
@@ -724,13 +731,20 @@ impl<'a> RecordBatchDecoder<'a> {
             Arc::from(memory.reserve(capacity.retained)?);
         let temporary = memory.reserve(capacity.temporary)?;
         self.structure_memory = Some(credit.clone());
-        let batch = self.read_record_batch()?;
+        let batch = self.read_with_directory(directory)?;
         drop(temporary);
         Ok(OwnedRecordBatch { batch, credit })
     }
 
     /// Read the record batch, consuming the reader
-    pub fn read_record_batch(mut self) -> Result<RecordBatch, ArrowError> {
+    pub fn read_record_batch(self) -> Result<RecordBatch, ArrowError> {
+        self.read_with_directory(None)
+    }
+
+    fn read_with_directory(
+        mut self,
+        mut directory: Option<&mut [u64]>,
+    ) -> Result<RecordBatch, ArrowError> {
         if self
             .batch
             .variadicBufferCounts()
@@ -768,7 +782,27 @@ impl<'a> RecordBatchDecoder<'a> {
                 }
 
                 if child.is_none() {
+                    let before = self.buffers.len();
                     self.skip_field(field, &mut variadic_counts)?;
+                    // The checked skip traverses nested children and variadic
+                    // buffers exactly once. Reuse its boundaries for physical
+                    // byte accounting, including compression framing.
+                    if let Some(sizes) = directory.as_deref_mut() {
+                        let buffers = self
+                            .batch
+                            .buffers()
+                            .ok_or_else(|| decoder_memory::invalid("IPC batch has no buffers"))?;
+                        let start = buffers.len() - before;
+                        let end = buffers.len() - self.buffers.len();
+                        sizes[idx] = (start..end).try_fold(0u64, |total, idx| {
+                            let bytes = u64::try_from(buffers.get(idx).length()).map_err(|_| {
+                                decoder_memory::invalid("negative IPC buffer length")
+                            })?;
+                            total.checked_add(bytes).ok_or_else(|| {
+                                decoder_memory::invalid("IPC field byte count overflow")
+                            })
+                        })?;
+                    }
                 }
             }
 

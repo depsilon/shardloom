@@ -319,6 +319,87 @@ fn file_ranges_keep_nested_and_variadic_values_and_reject_inexact_reads() {
 }
 
 #[test]
+fn directory_accounts_exact_projected_wire_lengths_without_loading_values() {
+    let memory = Memory::new(1 << 20);
+    let (decoder, block, data, _) = projected_file(&memory);
+    let size = usize::try_from(block.metaDataLength()).unwrap();
+    let metadata = data.slice_with_length(0, size);
+    let open = |projection: &[usize]| {
+        OwnedFileDecoder::new(
+            decoder.schema().clone(),
+            decoder.inner.version,
+            Some(projection),
+            Arc::new(memory.clone()),
+        )
+        .unwrap()
+    };
+    let directory = open(&[]);
+    let held = memory.current();
+    let mut lengths = [u64::MAX; 3];
+    assert!(
+        decoder
+            .inspect_record_batch_directory(&block, &metadata, &mut lengths)
+            .is_err()
+    );
+    assert!(
+        directory
+            .inspect_record_batch_directory(&block, &metadata, &mut lengths[..2])
+            .is_err()
+    );
+    assert!(
+        directory
+            .inspect_record_batch_directory(&block, &data, &mut lengths)
+            .is_err()
+    );
+    assert_eq!(
+        directory
+            .inspect_record_batch_directory(&block, &metadata, &mut lengths)
+            .unwrap()
+            .batch()
+            .num_rows(),
+        3
+    );
+    assert_eq!(memory.current(), held);
+    for projection in [&[0][..], &[1], &[2], &[1, 0, 1], &[]] {
+        let mut read = 0_u64;
+        let batch = open(projection)
+            .read_record_batch_ranges(&block, &metadata, |offset, length, _| {
+                read += length as u64;
+                Ok(data.slice_with_length(size + offset, length))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.batch().num_rows(), 3);
+        assert_eq!(
+            read,
+            lengths
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| projection.contains(i))
+                .map(|(_, bytes)| bytes)
+                .sum::<u64>()
+        );
+        drop(batch);
+        assert_eq!(memory.current(), held);
+    }
+    // A skipped field still belongs to the checked directory.
+    let message = super::super::parse_message(&metadata).unwrap();
+    let buffers = message.header_as_record_batch().unwrap().buffers().unwrap();
+    let last = buffers.get(buffers.len() - 1);
+    let offset = last.0.as_ptr().addr() - metadata.as_ptr().addr();
+    let mut malformed = metadata.as_slice().to_vec();
+    malformed[offset..offset + 8].copy_from_slice(&block.bodyLength().to_le_bytes());
+    let bad = directory
+        .inspect_record_batch_directory(&block, &Buffer::from_vec(malformed), &mut lengths)
+        .unwrap_err();
+    assert!(bad.to_string().contains("IPC buffer extent"));
+    assert_eq!(memory.current(), held);
+    drop(directory);
+    drop(decoder);
+    assert_eq!(memory.current(), 0);
+}
+
+#[test]
 fn file_ranges_validate_skipped_extents_and_message_framing_before_body_reads() {
     let memory = Memory::new(1 << 20);
     let (decoder, block, data, _) = projected_file(&memory);
