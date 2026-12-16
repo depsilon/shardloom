@@ -1032,6 +1032,8 @@ fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
 
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
             let parallel = prepare_relational_with_schema(parallel_policy(4, 256 << 20), |prep| {
                 if !is_vortex {
                     let left = LocalColumnarSource::admit(
@@ -1061,6 +1063,8 @@ fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
             .collect_jsonl(&CancellationToken::default())
             .unwrap();
 
+            #[cfg(debug_assertions)]
+            assert_eq!(observed.finish().caller_range_partials, 0);
             assert_eq!(
                 sorted_rows(json_rows(&parallel)),
                 sorted_rows(json_rows(&serial)),
@@ -1123,6 +1127,8 @@ fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
                 measure("max", Some("dval"), "max_d"),
             ],
         }));
+        #[cfg(debug_assertions)]
+        let observed = crate::local_primitives::native_relational_observation::Session::start();
         let res = prepare_relational_with_schema(parallel_policy(4, 256 << 20), |prep| {
             if !is_vortex {
                 let left = LocalColumnarSource::admit(
@@ -1152,6 +1158,11 @@ fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
         .collect_jsonl(&CancellationToken::default())
         .unwrap();
 
+        #[cfg(debug_assertions)]
+        assert!(
+            observed.finish().caller_range_partials > 0,
+            "is_vortex={is_vortex}"
+        );
         let ja_work = res
             .execution
             .native_io_certificate

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 #[derive(Default, Debug, serde::Serialize)]
 pub(crate) struct Counts {
     pub(crate) file_path_bindings: u64,
+    pub(crate) caller_range_partials: u64,
     pub(crate) source_bloom_builds: u64,
     pub(crate) source_probe_remaps: u64,
     pub(crate) source_probe_assessments: u64,
@@ -179,6 +180,7 @@ pub(crate) struct Counts {
     pub(crate) expression_numeric_scalar_batches: u64,
     pub(crate) expression_numeric_scalar_rows: u64,
     pub(crate) join_retained_right_rows: u64,
+    pub(crate) join_build_hash_rows: u64,
     pub(crate) subquery_equality_rewrites: u64,
     pub(crate) replay_captured_fragments: u64,
     pub(crate) replay_captured_rows: u64,
@@ -215,6 +217,8 @@ pub(crate) struct Counts {
     pub(crate) window_total_merges: u64,
     pub(crate) window_wide_divisions: u64,
     pub(crate) window_coefficient_words: u64,
+    pub(crate) window_total_staged_updates: u64,
+    pub(crate) window_interval_differences: u64,
     pub(crate) window_moment_finalizers: u64,
     pub(crate) window_rank_value_slots: u64,
     pub(crate) window_rank_candidates: u64,

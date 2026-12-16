@@ -493,6 +493,8 @@ fn direct_join_aggregate_reuses_hidden_encoded_text_only_within_each_execution()
             let counts = observation.finish();
             assert_eq!(counts.join_output_rows, 0);
             assert!(counts.payload_validation_view_gather_rows > 0);
+            assert_eq!(counts.join_retained_right_rows, 2048);
+            assert_eq!(counts.join_build_hash_rows, 0);
             assert!(counts.join_reused_text_rows >= 6144);
             assert_eq!(
                 counts.payload_validation_view_gather_rows + counts.join_reused_text_rows,

@@ -175,24 +175,23 @@ impl State {
             self.ranges = next;
             return Ok((Value::Source(selected), None));
         }
-        // Remove all departed observations before admitting arrivals. Calendar
-        // shifts may retreat, so both sides of an interval can change membership.
-        for (index, range) in next.iter().enumerate() {
-            let departed = super::difference(&self.ranges[index], range);
-            for (offset, position) in departed.into_iter().flatten().enumerate() {
-                if offset.is_multiple_of(1024) {
-                    context.check_cancelled()?;
+        // Remove every departure before admitting arrivals. A covered
+        // interval has no observations to visit, including the empty pieces
+        // left by a frame without exclusions. Calendar shifts can retreat.
+        for add in [false, true] {
+            for (index, range) in next.iter().enumerate() {
+                let prior = &self.ranges[index];
+                let (from, other) = if add { (range, prior) } else { (prior, range) };
+                if from.is_empty() || (other.start <= from.start && from.end <= other.end) {
+                    continue;
                 }
-                self.observe(index, position, false, spec, input, context)?;
-            }
-        }
-        for (index, range) in next.iter().enumerate() {
-            let arrived = super::difference(range, &self.ranges[index]);
-            for (offset, position) in arrived.into_iter().flatten().enumerate() {
-                if offset.is_multiple_of(1024) {
-                    context.check_cancelled()?;
+                let changed = super::difference(from, other);
+                for (offset, position) in changed.into_iter().flatten().enumerate() {
+                    if offset.is_multiple_of(1024) {
+                        context.check_cancelled()?;
+                    }
+                    self.observe(index, position, add, spec, input, context)?;
                 }
-                self.observe(index, position, true, spec, input, context)?;
             }
         }
         self.ranges = next;

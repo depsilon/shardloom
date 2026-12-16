@@ -21,6 +21,21 @@ pub(crate) struct Ordinals {
 }
 
 impl Ordinals {
+    /// Only the length is established here. The caller must also check
+    /// every interior value against its entry before sealing the interval.
+    pub(in super::super) fn spanning(first: i64, last: i64, len: usize) -> Option<Self> {
+        (usize::try_from(first.abs_diff(last)).ok()? == len.checked_sub(1)?)
+            .then_some(Self { first, last })
+    }
+
+    pub(in super::super) fn first(self) -> i64 {
+        self.first
+    }
+
+    pub(in super::super) fn last(self) -> i64 {
+        self.last
+    }
+
     pub(crate) fn bounds(self) -> (i64, i64) {
         (self.first.min(self.last), self.first.max(self.last))
     }
@@ -57,11 +72,13 @@ impl ProbeBloomFilter {
 pub(in super::super) enum JoinKeys {
     Membership,
     Rows(Option<Ordinals>),
+    Consecutive(Ordinals, usize),
 }
 
 #[derive(Default)]
 pub(super) struct State {
     sealed: bool,
+    pub(super) consecutive_rows: usize,
     filter: Option<Arc<ProbeMembership>>,
     hot: Option<Hot>,
     work: NativeJoinWork,
@@ -112,10 +129,9 @@ impl RowIndex {
         let Some(last) = key(entries.at(entries.len() - 1).first)? else {
             return Ok(None);
         };
-        if usize::try_from(first.abs_diff(last)).ok() != Some(entries.len() - 1) {
+        let Some(ordinals) = Ordinals::spanning(first, last, entries.len()) else {
             return Ok(None);
-        }
-        let ordinals = Ordinals { first, last };
+        };
         for (position, entry) in entries.iter().enumerate().take(entries.len() - 1).skip(1) {
             if position.is_multiple_of(1024) {
                 cancellation.check()?;
@@ -149,10 +165,22 @@ impl RowIndex {
         let mut state = State::default();
         let mut work = NativeJoinWork::default();
         work.runtime_filter.considered = 1;
-        work.runtime_filter.build_keys = self.unique_rows() as u64;
-        if self.unique_rows() < FILTER_MIN_KEYS {
+        let count = if let JoinKeys::Consecutive(order, rows) = keys {
+            if self.unique_rows() != 0
+                || rows < FILTER_MIN_KEYS
+                || Ordinals::spanning(order.first, order.last, rows).is_none()
+            {
+                return Err(failed());
+            }
+            state.consecutive_rows = rows;
+            rows
+        } else {
+            self.unique_rows()
+        };
+        work.runtime_filter.build_keys = count as u64;
+        if count < FILTER_MIN_KEYS {
             work.runtime_filter.declined_small = 1;
-        } else if let JoinKeys::Rows(Some(ordinals)) = keys {
+        } else if let JoinKeys::Rows(Some(ordinals)) | JoinKeys::Consecutive(ordinals, _) = keys {
             state.filter = Some(Arc::new(ProbeMembership::Ordinals(ordinals)));
             work.runtime_filter.admitted = 1;
         } else {
@@ -164,7 +192,7 @@ impl RowIndex {
                 work.runtime_filter.declined_memory = 1;
             }
         }
-        if matches!(keys, JoinKeys::Rows(_)) {
+        if !matches!(keys, JoinKeys::Membership) {
             work.skew.considered = 1;
             let mut groups = 0usize;
             let mut rows = 0usize;
