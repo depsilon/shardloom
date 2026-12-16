@@ -364,6 +364,95 @@ fn key_directory_pairs_decline_late_extremes_and_products_over_the_bound() {
 }
 
 #[test]
+fn nullable_cache_missing_positions_equal_stored_nulls_and_only_nulls() {
+    use crate::local_primitives::{
+        native_relational_batch::SourceRow, native_relational_keys::SegmentedKeys,
+    };
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let positions = (0..1024)
+        .map(|i| SourceRow::new([None, Some(0), Some(1), Some(2)][i % 4]).unwrap())
+        .collect::<Vec<_>>();
+    let array = PrimitiveArray::from_iter((0..1024).map(|_| 7_i32)).into_array();
+    let constant = keys(&[array], &memory).pop().unwrap();
+    let columns = keys(
+        &[
+            PrimitiveArray::from_option_iter([Some(0_i64), None, Some(-1)]).into_array(),
+            PrimitiveArray::from_option_iter([Some(0_u64), None, Some(u64::MAX)]).into_array(),
+            BoolArray::from_iter([Some(false), None, Some(true)]).into_array(),
+            VarBinViewArray::from_iter_nullable_str([Some(""), None, Some("\0")]).into_array(),
+            VarBinViewArray::from_iter_nullable_bin([Some(&b""[..]), None, Some(&b"\x00"[..])])
+                .into_array(),
+        ],
+        &memory,
+    );
+    for key in columns {
+        let mut segments = SegmentedKeys::try_with_capacity(&memory, 1)
+            .unwrap()
+            .unwrap();
+        segments.push(0, key).unwrap();
+        let view = KeyView::Nullable {
+            segments: &segments,
+            positions: &positions,
+        };
+        let fixed = KeyView::Direct(&constant);
+        let before = memory.snapshot().reserved_bytes;
+        for (first, second) in [(view, None), (view, Some(fixed)), (fixed, Some(view))] {
+            let mut cache = KeyLookupCache::for_validated_matches(first, second, &memory, &token)
+                .unwrap()
+                .unwrap();
+            let absent = cache.probe(0).unwrap().unwrap();
+            cache.insert(absent, 17);
+            assert_eq!(cache.probe(1).unwrap().unwrap().group(), None);
+            assert_eq!(cache.probe(2).unwrap().unwrap().group(), Some(17));
+            assert_eq!(cache.probe(3).unwrap().unwrap().group(), None);
+            let zero = cache.probe(1).unwrap().unwrap();
+            cache.insert(zero, 24);
+            assert_eq!(cache.probe(5).unwrap().unwrap().group(), Some(24));
+            // Bucket collisions can evict a group but never change its identity.
+            assert_ne!(cache.probe(4).unwrap().unwrap().group(), Some(24));
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, before);
+    }
+    drop(constant);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn nullable_cache_first_absence_cannot_admit_a_floating_domain() {
+    use crate::local_primitives::{
+        native_relational_batch::SourceRow, native_relational_keys::SegmentedKeys,
+    };
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, 1)
+        .unwrap()
+        .unwrap();
+    let values = keys(
+        &[PrimitiveArray::from_iter([1.25_f64]).into_array()],
+        &memory,
+    );
+    segments
+        .push(0, values.into_iter().next().unwrap())
+        .unwrap();
+    let before = memory.snapshot().reserved_bytes;
+    for first_present in [1, SAMPLE_ROWS, 1023] {
+        let mut positions = vec![SourceRow::default(); 1024];
+        positions[first_present] = SourceRow::new(Some(0)).unwrap();
+        let view = KeyView::Nullable {
+            segments: &segments,
+            positions: &positions,
+        };
+        assert!(
+            KeyLookupCache::for_validated_matches(view, None, &memory, &token)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, before);
+}
+
+#[test]
 fn inline_cache_integer_boolean_and_null_identities_are_exact() {
     let memory = LiveMemoryPool::new(4 << 20).unwrap();
     macro_rules! check {
@@ -389,9 +478,9 @@ fn inline_cache_integer_boolean_and_null_identities_are_exact() {
         (0..4)
             .map(|row| identity(&bound[0], row).unwrap())
             .collect::<Vec<_>>(),
-        vec![Some(0), Some(2), Some(1), Some(0)]
+        vec![Some(0), Some(NULL), Some(1), Some(0)]
     );
-    assert_eq!(identity(&KeyColumn::Null(1), 0).unwrap(), Some(0));
+    assert_eq!(identity(&KeyColumn::Null(1), 0).unwrap(), Some(NULL));
     drop(bound);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

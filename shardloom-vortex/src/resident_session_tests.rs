@@ -192,6 +192,166 @@ fn completed_result_validation_checks_authoritative_schema_and_row_total() {
     assert_eq!(session.snapshot().memory.reserved_bytes, 0);
 }
 
+#[cfg(feature = "universal-format-io")]
+#[test]
+fn repeated_local_readers_hold_one_identity_per_run_across_worker_boundaries() {
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let path = fixture.input();
+    let token = CancellationToken::default();
+    let bound = Arc::new(SourceIdentity::capture(&path).unwrap());
+    let independent = Arc::new(SourceIdentity::capture(&path).unwrap());
+    let open = |context: &NativeExecutionContext<'_>, identity: &Arc<SourceIdentity>| {
+        context
+            .local_source_reader(Arc::clone(identity), Arc::new(LocalReadMetrics::default()))
+            .map(drop)
+    };
+    session
+        .with_native_execution_context(&token, |context| {
+            let held = || context.memory().snapshot().reserved_bytes;
+            open(context, &bound)?;
+            let first = held();
+            assert_eq!(Arc::strong_count(&bound), 2);
+            open(context, &bound)?;
+            assert_eq!(held(), first);
+            let scope = session.worker_execution_scope(context, token.clone())?;
+            for _ in 0..3 {
+                let ((), delta) = scope.with_context(|worker| {
+                    open(worker, &bound)?;
+                    open(worker, &bound)
+                })?;
+                assert_eq!(Arc::strong_count(&bound), 3);
+                context.merge_worker_delta(delta)?;
+                assert_eq!(held(), first);
+                assert_eq!(Arc::strong_count(&bound), 2);
+            }
+            // Equal paths are not identity proof. The second descriptor must
+            // survive even when the preceding worker boundary can be coalesced.
+            let ((), delta) = scope.with_context(|worker| {
+                open(worker, &bound)?;
+                open(worker, &independent)
+            })?;
+            context.merge_worker_delta(delta)?;
+            let both = held();
+            assert!(both > first);
+            assert_eq!(Arc::strong_count(&bound), 2);
+            assert_eq!(Arc::strong_count(&independent), 2);
+            open(context, &independent)?;
+            assert_eq!(held(), both);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(Arc::strong_count(&bound), 1);
+    assert_eq!(Arc::strong_count(&independent), 1);
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[cfg(feature = "universal-format-io")]
+#[test]
+fn repeated_local_readers_respect_worker_directory_credit() {
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+    let path = fixture.input();
+    let token = CancellationToken::default();
+    let first = Arc::new(SourceIdentity::capture(&path).unwrap());
+    let second = Arc::new(SourceIdentity::capture(&path).unwrap());
+    session
+        .with_native_execution_context(&token, |context| {
+            let scope = session.worker_execution_scope(context, token.clone())?;
+            let read = |identity: &Arc<SourceIdentity>| {
+                scope.with_context(|worker| {
+                    worker
+                        .local_source_reader(
+                            Arc::clone(identity),
+                            Arc::new(LocalReadMetrics::default()),
+                        )
+                        .map(drop)
+                })
+            };
+            let memory = context.memory();
+            let leave = |bytes| {
+                let snapshot = memory.snapshot();
+                memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - bytes)
+            };
+            // The whole worker directory can move without any new reservation.
+            let ((), delta) = read(&first)?;
+            let pressure = leave(0)?;
+            context.merge_worker_delta(delta)?;
+            drop(pressure);
+            let held = memory.snapshot().reserved_bytes;
+
+            // One free slot cannot pay for the two-slot replacement while
+            // both prior directories still exist. The parent remains intact.
+            let ((), delta) = read(&second)?;
+            let slot = std::mem::size_of::<(
+                Arc<SourceIdentity>,
+                shardloom_exec::live_memory::MemoryLease,
+            )>();
+            let pressure = leave(u64::try_from(slot).unwrap())?;
+            assert!(context.merge_worker_delta(delta).is_err());
+            drop(pressure);
+            assert_eq!(memory.snapshot().reserved_bytes, held);
+            assert_eq!(Arc::strong_count(&first), 2);
+            assert_eq!(Arc::strong_count(&second), 1);
+            let ((), delta) = read(&second)?;
+            context.merge_worker_delta(delta)?;
+            assert_eq!(Arc::strong_count(&second), 2);
+
+            // Under pressure grow exactly. The three old slots (parent
+            // and worker) pay for the three required slots after transfer.
+            let third = Arc::new(SourceIdentity::capture(&path)?);
+            let ((), delta) = read(&third)?;
+            let room = u64::try_from(4 * slot).unwrap();
+            let pressure = leave(room)?;
+            context.merge_worker_delta(delta)?;
+            let after = memory.snapshot();
+            assert_eq!(after.limit_bytes - after.reserved_bytes, room);
+            drop(pressure);
+            assert_eq!(Arc::strong_count(&third), 2);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+}
+
+#[cfg(feature = "universal-format-io")]
+#[test]
+fn repeated_local_readers_reject_changes_on_open_and_final_delivery() {
+    for reopen in [false, true] {
+        let fixture = Fixture::new();
+        let session = ResidentVortexSession::new(8 << 20, 2).unwrap();
+        let path = fixture.input();
+        let token = CancellationToken::default();
+        let bound = Arc::new(SourceIdentity::capture(&path).unwrap());
+        let result = session.with_native_execution_context(&token, |context| {
+            let scope = session.worker_execution_scope(context, token.clone())?;
+            let open = |worker: &NativeExecutionContext<'_>| {
+                worker
+                    .local_source_reader(Arc::clone(&bound), Arc::new(LocalReadMetrics::default()))
+            };
+            for _ in 0..2 {
+                let ((), delta) = scope.with_context(|worker| open(worker).map(drop))?;
+                context.merge_worker_delta(delta)?;
+            }
+            let replacement = fixture.0.join("replacement.vortex");
+            std::fs::copy(&path, &replacement).unwrap();
+            std::fs::rename(replacement, &path).unwrap();
+            if reopen {
+                assert!(open(context).is_err());
+            }
+            Ok(())
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("prepare the source again")
+        );
+        assert_eq!(Arc::strong_count(&bound), 1);
+        assert_eq!(session.snapshot().memory.reserved_bytes, 0);
+    }
+}
+
 #[cfg(feature = "vortex-local-primitives")]
 #[test]
 fn construction_context_reuses_source_owner_without_nested_admission_or_query_count() {

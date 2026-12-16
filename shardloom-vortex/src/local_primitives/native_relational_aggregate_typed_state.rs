@@ -4,8 +4,8 @@
 
 use super::super::super::CompactI128;
 use super::super::{
-    Cell, Function, GroupOrdinals, Measure, NativeExecutionContext, NumericAggregateSum, Spec,
-    State, Value, failed, numeric_reuse,
+    Cell, CountValidity, Function, GroupOrdinals, Measure, NativeExecutionContext,
+    NumericAggregateSum, Spec, State, Value, failed, numeric_reuse,
 };
 use super::{DensePages, ReservedVec, try_grow};
 use crate::local_primitives::{
@@ -14,12 +14,9 @@ use crate::local_primitives::{
 };
 use shardloom_core::{FloatPolicy, Result};
 use shardloom_exec::live_memory::MemoryLease;
-use vortex::{
-    array::{
-        ArrayRef,
-        dtype::{DType, Nullability, PType},
-    },
-    mask::Mask,
+use vortex::array::{
+    ArrayRef,
+    dtype::{DType, Nullability, PType},
 };
 
 // Select the representation once, outside the row loop. Expanding the same
@@ -617,7 +614,7 @@ impl Table {
         measure: &Measure,
         ordinals: &GroupOrdinals,
         values: Option<&KeyColumn>,
-        validity: Option<&Mask>,
+        validity: Option<CountValidity<'_>>,
         rows: Option<&[usize]>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {

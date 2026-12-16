@@ -6,6 +6,7 @@ use super::{
     native_capacity::ReservedVec,
     native_local_selection::Take,
     native_relational_batch::{Batch, failed},
+    native_relational_join::NullableBuild,
     native_relational_keys::{KeyColumn, KeyLookupCache, KeyView},
     native_relational_order::Rows as Positions,
     native_relational_rows::Rows,
@@ -50,13 +51,21 @@ impl Selections {
         source: usize,
         source_len: usize,
         frame: &Frame<'_>,
+        nullable: Option<NullableBuild<'_>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<&Take> {
         if let Some(i) = self.0.values.iter().position(|(index, _)| *index == source) {
             return Ok(&self.0.values[i].1);
         }
-        let indices = frame.source_rows(source)?;
-        let selection = Take::bind(source_len, Positions::Positions(indices), context)?;
+        let selection = if let Some(rows) = nullable {
+            rows.take(source_len, context)?
+        } else {
+            Take::bind(
+                source_len,
+                Positions::Positions(frame.source_rows(source)?),
+                context,
+            )?
+        };
         self.0.push((source, selection))?;
         #[cfg(all(test, debug_assertions))]
         super::native_relational_observation::record(|counts| {
@@ -131,6 +140,7 @@ pub(super) struct Input<'a> {
     // Only required deferred fields survive the validation loop. The owners
     // use match order, so numeric state never applies the source mapping twice.
     selected: ReservedVec<(Origin, KeyColumn)>,
+    nullable: Option<(usize, NullableBuild<'a>)>,
 }
 
 impl<'a> Input<'a> {
@@ -147,7 +157,14 @@ impl<'a> Input<'a> {
             frame,
             keys,
             selected: ReservedVec::new(context.memory())?,
+            nullable: None,
         })
+    }
+
+    fn nullable(&self, source: usize) -> Option<NullableBuild<'a>> {
+        self.nullable
+            .filter(|(index, _)| *index == source)
+            .map(|(_, rows)| rows)
     }
 
     fn column(&self, origin: Origin) -> Result<&Column> {
@@ -169,10 +186,13 @@ impl<'a> Input<'a> {
             .ok_or_else(|| failed("matched value did not cross its validation barrier"))
     }
 
-    fn view(&self, origin: Origin) -> Result<KeyView<'_>> {
+    pub(super) fn view(&self, origin: Origin) -> Result<KeyView<'_>> {
         let column = self.column(origin)?;
         if column.selected().is_some() {
             return Ok(KeyView::Direct(self.resolved(origin)?));
+        }
+        if let Some(rows) = self.nullable(origin.source) {
+            return column.nullable(rows.rows());
         }
         column.matched(self.frame.source_rows(origin.source)?)
     }
@@ -182,32 +202,27 @@ impl<'a> Input<'a> {
     }
 
     pub(super) fn flat_column(&self, origin: Origin) -> Result<(&KeyColumn, Option<&[usize]>)> {
-        match self.view(origin)? {
-            KeyView::Direct(key) => Ok((key, None)),
-            KeyView::Matched {
-                segments,
-                positions,
-            } => segments
-                .single()
-                .map(|key| (key, Some(positions)))
-                .ok_or_else(|| failed("matched column requires one native owner")),
-        }
+        self.view(origin)?
+            .flat()
+            .ok_or_else(|| failed("matched column requires one native owner"))
     }
 
     pub(super) fn validate(
         &mut self,
         columns: &[Origin],
         measures: &[Option<Origin>],
-        nullable: Option<(usize, Take)>,
+        nullable: Option<(usize, NullableBuild<'a>)>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let mut selections = Selections(ReservedVec::new(context.memory())?);
-        if let Some((source, rows)) = nullable {
-            if source == 0 || source != self.dimensions.len() || rows.len() != self.frame.len() {
-                return Err(failed("invalid terminal match selection"));
-            }
-            selections.0.push((source, rows))?;
+        if let Some((source, rows)) = nullable
+            && (source == 0
+                || source != self.dimensions.len()
+                || rows.rows().len() != self.frame.len())
+        {
+            return Err(failed("invalid terminal match selection"));
         }
+        self.nullable = nullable;
         let mut checked = None;
         // Column-major, then selected-row order, including discarded fields.
         for &origin in columns {
@@ -216,7 +231,9 @@ impl<'a> Input<'a> {
             if let Some(rows) = column.validated_rows {
                 // The same frame lends the same ordinals to every column
                 // from this source. A complete native take also proves them.
-                if checked != Some((origin.source, rows)) {
+                if let Some(positions) = self.nullable(origin.source) {
+                    positions.check_extent(rows)?;
+                } else if checked != Some((origin.source, rows)) {
                     let positions = self.frame.source_rows(origin.source)?;
                     for chunk in positions.chunks(1024) {
                         context.check_cancelled()?;
@@ -235,7 +252,13 @@ impl<'a> Input<'a> {
                 continue;
             }
             if let Some(array) = column.selected() {
-                let batch = selections.bind(origin.source, array.len(), self.frame, context)?;
+                let batch = selections.bind(
+                    origin.source,
+                    array.len(),
+                    self.frame,
+                    self.nullable(origin.source),
+                    context,
+                )?;
                 checked = Some((origin.source, array.len()));
                 if !self.keys.contains(&origin) && !measures.contains(&Some(origin)) {
                     column.validate_hidden(batch, origin.source != 0, context)?;

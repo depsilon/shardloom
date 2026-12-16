@@ -677,6 +677,8 @@ struct SourceState {
     replay: RefCell<Option<replay::Completed>>,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     local_reader: RefCell<Option<crate::universal_format_io::demanded::ColumnarReader>>,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    directory_read: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -702,6 +704,8 @@ impl<'p, 'i> Execution<'p, 'i> {
                 replay: RefCell::new(None),
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 local_reader: RefCell::new(None),
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                directory_read: Cell::new(false),
             });
         }
         Ok(Self {
@@ -1102,23 +1106,17 @@ impl Execution<'_, '_> {
         }
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         if state.local_reader.borrow().is_none()
-            && let Some(prepared_parquet) = &declaration.local
+            && let Some(prepared_input) = &declaration.local
         {
             if !empty_short_circuit
-                && let Some(admission) = parallel::admit_parallel_parquet(
-                    prepared_parquet,
-                    state.usage.get(),
-                    consumption,
-                    &self.prepared.session,
-                    2,
-                    context,
-                )?
+                && let Some((admission, reader)) =
+                    parallel::admit_ranges(self, state, prepared_input, consumption, 2, context)?
             {
                 return parallel::run_streaming_ranges(
                     self,
                     declaration,
                     state,
-                    prepared_parquet,
+                    &reader,
                     admission,
                     mandatory_predicate,
                     runtime_predicate,
@@ -1129,7 +1127,7 @@ impl Execution<'_, '_> {
                 );
             }
             if !empty_short_circuit
-                && prepared_parquet.is_parquet()
+                && prepared_input.is_parquet()
                 && consumption == Consumption::Query
             {
                 let mut report = self.report.borrow_mut();
@@ -1144,7 +1142,7 @@ impl Execution<'_, '_> {
                     .local_reader
                     .try_borrow_mut()
                     .map_err(|_| failed("local source reader is already active"))?;
-                *owner = Some(prepared_parquet.open_with_filters(
+                *owner = Some(prepared_input.open_with_filters(
                     mandatory_predicate,
                     runtime_predicate,
                     empty_short_circuit,

@@ -1159,6 +1159,10 @@ fn parallel_shared_join_all_keyed_kinds_and_multi_measure_join_aggregate() {
             .direct_aggregate;
         assert_eq!(ja_work.chains_considered, 1, "is_vortex={is_vortex}");
         assert!(ja_work.probe_filters_pushed >= 1, "is_vortex={is_vortex}");
+        assert!(
+            res.execution.operator_workers >= 2,
+            "eligible grouped probe must use the shared range grant, is_vortex={is_vortex}"
+        );
         assert!(ja_work.source_batches_direct > 0, "is_vortex={is_vortex}");
         assert_eq!(ja_work.source_batches_declined, 0, "is_vortex={is_vortex}");
         assert!(

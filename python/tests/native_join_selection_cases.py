@@ -370,7 +370,8 @@ def check_membership_groups(test):
     """A build duplicate is a second witness, never a second contribution."""
     import shardloom as sl
     relation = test.native.Relation
-    keys = [None, 1, 2, 3, 4, 5, 7] * 257
+    # Cross the shared scan threshold and leave a short final batch.
+    keys = [None, 1, 2, 3, 4, 5, 7] * 2341
     buckets = [i % 5 for i in range(len(keys))]
     amounts = [None if i % 13 == 0 else i % 31 - 7 for i in range(len(keys))]
     witnesses = [1, 3, None, 3, 5]
@@ -413,6 +414,7 @@ def check_membership_groups(test):
                         test.assertEqual(work["source_batches_declined"], 0)
                         test.assertEqual(work["aggregate_rows"], hits)
                         test.assertEqual(work["match_rows"], hits)
+                        test.assertEqual(int(get("native_relational_operator_workers")), 2)
                         if kind == "anti":
                             test.assertEqual(work["probe_filters_pushed"], 0)
 
@@ -426,10 +428,14 @@ def check_outer_groups(test):
     """Probe hits and preserved build rows reach one state in SQL, frame and typed plans."""
     import shardloom as sl
     relation = test.native.Relation
-    keys = [None, 1, 2, 3, 4, 5, 7] * 257
+    # Cross the shared scan threshold and leave a short final batch.
+    keys = [None, 1, 2, 3, 4, 5, 7] * 2341
     buckets = [None if i % 11 == 0 else i % 5 for i in range(len(keys))]
     amounts = [None if i % 13 == 0 else i % 31 - 7 for i in range(len(keys))]
-    regions = [(1, "east"), (None, "unknown"), (5, "east"), (7, "west"), (21, "south")]
+    # A stored NULL and an unmatched build position share one group.
+    # A matched empty string must stay separate on either side of that group.
+    regions = [(1, "east"), (2, None), (None, "unknown"), (4, ""),
+               (5, "east"), (7, "west"), (21, "south")]
     for probe, build in (("vortex", "vortex"), ("parquet", "parquet"),
                          ("arrow", "arrow"), ("vortex", "parquet")):
         with test.subTest(probe=probe, build=build), tempfile.TemporaryDirectory() as root, \
@@ -461,20 +467,22 @@ def check_outer_groups(test):
                         rows = groups[bucket, region]
                         values = [x for x in rows if x is not None]
                         expected.append(dict(bucket=bucket, region=region, hits=len(rows), present=len(values),
+                                             labeled=len(rows) if region is not None else 0,
                                              total=float(sum(values)) if values else None))
                     frame = (ctx.read(left).join(ctx.read(right), on="k", how=kind)
                              .select("bucket", "region", "amount").group_by("bucket", "region")
-                             .agg("COUNT(*) AS hits", "COUNT(amount) AS present", "SUM(amount) AS total")
+                             .agg("COUNT(*) AS hits", "COUNT(amount) AS present",
+                                  "COUNT(region) AS labeled", "SUM(amount) AS total")
                              .sort("bucket", "region", nulls="last"))
                     typed = (relation.scan(str(left)).join(
                         relation.scan(str(right)), [("k", "k")],
                         [("left", "bucket", "bucket"), ("right", "region", "region"),
                          ("left", "amount", "amount")], kind=kind,
                     ).aggregate(["bucket", "region"], [("count", None, "hits"), ("count", "amount", "present"),
-                                                       ("sum", "amount", "total")])
+                                                       ("count", "region", "labeled"), ("sum", "amount", "total")])
                         .sort([("bucket", False, "last"), ("region", False, "last")]))
                     sql = (f"SELECT f.bucket AS bucket, d.region AS region, COUNT(*) AS hits, "
-                           f"COUNT(f.amount) AS present, SUM(f.amount) AS total "
+                           f"COUNT(f.amount) AS present, COUNT(d.region) AS labeled, SUM(f.amount) AS total "
                            f"FROM '{left}' AS f {kind.upper()} JOIN '{right}' AS d ON f.k=d.k "
                            "GROUP BY f.bucket,d.region ORDER BY bucket NULLS LAST, region NULLS LAST")
 
@@ -486,6 +494,7 @@ def check_outer_groups(test):
                         test.assertEqual(work["source_batches_declined"], 0)
                         test.assertEqual(work["aggregate_rows"], direct)
                         test.assertEqual(work["match_rows"], direct)
+                        test.assertEqual(int(get("native_relational_operator_workers")), 2)
                         if kind != "right":
                             test.assertEqual(work["probe_filters_pushed"], 0)
 

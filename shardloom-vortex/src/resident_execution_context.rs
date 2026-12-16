@@ -92,6 +92,75 @@ struct OpenedSources {
     capacity: Option<MemoryLease>,
 }
 
+impl OpenedSources {
+    // Reader batches and adjacent worker ranges often share one descriptor.
+    // Only the very same allocation proves that a final validation also
+    // covers this reader. Comparing paths would conflate independent opens.
+    fn holds_last(&self, identity: &Arc<SourceIdentity>) -> bool {
+        self.values
+            .last()
+            .is_some_and(|(last, _)| Arc::ptr_eq(last, identity))
+    }
+
+    fn reserve(&mut self, memory: &LiveMemoryPool, additional: usize) -> Result<()> {
+        let overflow = || resident_error("source generation capacity overflow");
+        let needed = self
+            .values
+            .len()
+            .checked_add(additional)
+            .ok_or_else(overflow)?;
+        if needed <= self.values.capacity() {
+            return Ok(());
+        }
+        // The old allocation remains live until the replacement has been
+        // admitted and installed. Avoid requesting spare slots under pressure.
+        let slot = std::mem::size_of::<(Arc<SourceIdentity>, MemoryLease)>();
+        let snapshot = memory.snapshot();
+        let available = snapshot.limit_bytes.saturating_sub(snapshot.reserved_bytes);
+        // Limit optional growth to the same fraction used for native
+        // indexes. Leave room for the reader that requested this slot.
+        let spare = usize::try_from(available / 16).unwrap_or(usize::MAX) / slot;
+        let target = needed.max(self.values.capacity().saturating_mul(2).min(spare));
+        let bytes = target
+            .checked_mul(slot)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(overflow)?;
+        let credit = memory.reserve(bytes)?;
+        let mut replacement = Vec::new();
+        replacement
+            .try_reserve_exact(target)
+            .map_err(|error| resident_error(&error.to_string()))?;
+        if replacement.capacity() > target {
+            return Err(resident_error(
+                "source generation allocation exceeded admission",
+            ));
+        }
+        replacement.append(&mut self.values);
+        self.values = replacement;
+        self.capacity = Some(credit);
+        Ok(())
+    }
+
+    fn absorb(&mut self, other: Self, memory: &LiveMemoryPool) -> Result<()> {
+        if self.values.is_empty() {
+            *self = other;
+            return Ok(());
+        }
+        // Keep the worker's allocation credit until its iterator is dropped.
+        let mut incoming = other.values.into_iter();
+        if incoming
+            .as_slice()
+            .first()
+            .is_some_and(|(first, _)| self.holds_last(first))
+        {
+            drop(incoming.next());
+        }
+        self.reserve(memory, incoming.len())?;
+        self.values.extend(incoming);
+        Ok(())
+    }
+}
+
 impl RuntimeOwner {
     pub(super) fn enter(
         self: &Arc<Self>,
@@ -700,30 +769,10 @@ impl NativeExecutionContext<'_> {
 
     pub(crate) fn merge_worker_delta(&self, delta: WorkerExecutionDelta) -> Result<()> {
         if !delta.opened_sources.values.is_empty() {
-            let mut sources = self
-                .opened_sources
+            self.opened_sources
                 .lock()
-                .map_err(|_| resident_error("source generation ownership poisoned"))?;
-            let capacity_needed = sources
-                .values
-                .len()
-                .checked_add(delta.opened_sources.values.len())
-                .ok_or_else(|| resident_error("source generation capacity overflow"))?;
-            let bytes = u64::try_from(capacity_needed)
-                .ok()
-                .and_then(|n| {
-                    n.checked_mul(std::mem::size_of::<(Arc<SourceIdentity>, MemoryLease)>() as u64)
-                })
-                .ok_or_else(|| resident_error("source generation capacity overflow"))?;
-            let credit = sources
-                .capacity
-                .get_or_insert(self.owner.memory.reserve(0)?);
-            credit.resize(bytes)?;
-            sources
-                .values
-                .try_reserve(delta.opened_sources.values.len())
-                .map_err(|error| resident_error(&error.to_string()))?;
-            sources.values.extend(delta.opened_sources.values);
+                .map_err(|_| resident_error("source generation ownership poisoned"))?
+                .absorb(delta.opened_sources, self.memory())?;
         }
         self.adaptive_work
             .lock()
@@ -772,37 +821,10 @@ impl NativeExecutionContext<'_> {
             .opened_sources
             .lock()
             .map_err(|_| resident_error("source generation ownership poisoned"))?;
-        let OpenedSources { values, capacity } = &mut *sources;
-        if values.len() == values.capacity() {
-            let target = values
-                .capacity()
-                .max(4)
-                .checked_mul(2)
-                .ok_or_else(|| resident_error("source generation capacity overflow"))?;
-            let bytes = target
-                .checked_mul(std::mem::size_of::<(Arc<SourceIdentity>, MemoryLease)>())
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .ok_or_else(|| resident_error("source generation capacity overflow"))?;
-            let credit = capacity.get_or_insert(self.owner.memory.reserve(0)?);
-            credit.resize(
-                credit
-                    .bytes()
-                    .checked_add(bytes)
-                    .ok_or_else(|| resident_error("source generation capacity overflow"))?,
-            )?;
-            values
-                .try_reserve_exact(target - values.len())
-                .map_err(|error| resident_error(&error.to_string()))?;
-            if values.capacity() > target {
-                return Err(resident_error(
-                    "source generation allocation exceeded admission",
-                ));
-            }
-            credit.resize(bytes)?;
-        }
+        sources.reserve(self.memory(), 1)?;
         self.check_cancelled()?;
         let identity = Arc::new(SourceIdentity::capture(path)?);
-        values.push((Arc::clone(&identity), ownership));
+        sources.values.push((Arc::clone(&identity), ownership));
         Ok(identity)
     }
 
@@ -914,33 +936,17 @@ impl NativeExecutionContext<'_> {
     ) -> Result<super::OwnedLocalRead> {
         self.check_general_execution()?;
         identity.validate()?;
-        let ownership = self.memory().reserve(4096)?;
-        let mut sources = self
-            .opened_sources
-            .lock()
-            .map_err(|_| resident_error("source generation ownership poisoned"))?;
-        let OpenedSources { values, capacity } = &mut *sources;
-        if values.len() == values.capacity() {
-            let target = values
-                .len()
-                .checked_add(1)
-                .ok_or_else(|| resident_error("source generation capacity overflow"))?;
-            let bytes = (target as u64)
-                .checked_mul(std::mem::size_of::<(Arc<SourceIdentity>, MemoryLease)>() as u64)
-                .ok_or_else(|| resident_error("source generation capacity overflow"))?;
-            let credit = capacity.get_or_insert(self.memory().reserve(0)?);
-            credit.resize(bytes)?;
-            values
-                .try_reserve_exact(1)
-                .map_err(|error| resident_error(&error.to_string()))?;
-            if values.capacity() > target {
-                return Err(resident_error(
-                    "source generation allocation exceeded admission",
-                ));
+        {
+            let mut sources = self
+                .opened_sources
+                .lock()
+                .map_err(|_| resident_error("source generation ownership poisoned"))?;
+            if !sources.holds_last(&identity) {
+                let ownership = self.memory().reserve(4096)?;
+                sources.reserve(self.memory(), 1)?;
+                sources.values.push((Arc::clone(&identity), ownership));
             }
         }
-        values.push((Arc::clone(&identity), ownership));
-        drop(sources);
         super::OwnedLocalRead::new(
             identity,
             self.memory(),

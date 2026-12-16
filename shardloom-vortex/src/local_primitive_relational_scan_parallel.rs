@@ -10,58 +10,33 @@ use super::super::{
 #[cfg(feature = "vortex-write")]
 use super::LocalVortexScanPlan;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-use super::batch_input::parallel as parquet;
+use super::batch_input::parallel as columnar;
 use super::{
     ArrayRef, DType, MaterializedPredicateEvaluator, Metrics, NativeExecutionContext, Node,
-    PipelineKind, PipelineStage, PreparedVortexRelational, PreparedVortexSource, Result,
-    ScanSource, failed, ranges, scan,
-    source_path::{self, ScanPath, Step},
+    PreparedVortexRelational, PreparedVortexSource, Result, ScanSource, failed, ranges, scan,
+    source_path::{self, ScanPath, WorkerSteps},
 };
 use std::{ops::Range, sync::Arc};
 
 const SPLIT_ROWS: u64 = scan::SCAN_ROWS as u64;
 const PER_WORKER_VORTEX_BUDGET_BYTES: u64 = 512 * 1024;
 
-impl ScanPath<'_, '_> {
-    // The declaration owns the compiled expressions. Workers need only
-    // their handles and the output names for each admitted step.
-    fn worker_transforms(&self) -> Vec<PipelineStage> {
-        let mut transforms = Vec::new();
-        for step in self.steps.iter().rev() {
-            let (fields, kind) = match *step {
-                Step::ProjectionKernel(_) => continue,
-                Step::Project(fields, expressions) => {
-                    (fields, PipelineKind::Project(Arc::clone(expressions)))
-                }
-                Step::Filter(fields, predicate) => {
-                    (fields, PipelineKind::Filter(Arc::clone(predicate)))
-                }
-            };
-            transforms.push(PipelineStage {
-                fields: fields.to_vec(),
-                kind,
-            });
-        }
-        transforms
-    }
-}
-
 enum Target<'a> {
     File(&'a PreparedVortexSource),
     #[cfg(feature = "vortex-write")]
     Owned(&'a crate::owned_array_source::OwnedArraySource),
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    Batch(parquet::OperatorInput),
+    Batch(columnar::OperatorInput),
 }
 
-struct Admitted<'a> {
+pub(super) struct Admitted<'a> {
     target: Target<'a>,
     ranges: ranges::Admission,
-    transforms: Vec<PipelineStage>,
+    transforms: WorkerSteps,
 }
 
 impl ScanPath<'_, '_> {
-    fn admit<'a>(
+    pub(super) fn admit<'a>(
         &self,
         prepared: &'a PreparedVortexRelational,
         context: &NativeExecutionContext<'_>,
@@ -103,7 +78,7 @@ impl ScanPath<'_, '_> {
                 let Some(input) = metrics.input else {
                     return Ok(None);
                 };
-                parquet::admit_operator(
+                columnar::admit_operator(
                     input,
                     *index,
                     projection,
@@ -128,7 +103,7 @@ impl ScanPath<'_, '_> {
 
 /// Copy bound expressions and projection fields once and share them with all ranges.
 struct WorkerScan {
-    transforms: Vec<PipelineStage>,
+    transforms: WorkerSteps,
     columns: Vec<String>,
     fields: Vec<(String, DType)>,
     residual: Option<MaterializedPredicateEvaluator>,
@@ -148,7 +123,7 @@ enum Reader {
         LocalVortexScanPlan,
     ),
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    Batch(parquet::OperatorInput),
+    Batch(columnar::OperatorInput),
 }
 
 #[derive(Default)]
@@ -162,7 +137,7 @@ struct Read {
     #[cfg(feature = "vortex-write")]
     pruned: u64,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    input: Option<Box<parquet::Receipt>>,
+    input: Option<Box<columnar::Receipt>>,
 }
 
 #[derive(Default)]
@@ -172,7 +147,7 @@ struct Totals {
     #[cfg(feature = "vortex-write")]
     pruned: u64,
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-    input: parquet::Completion,
+    input: columnar::Completion,
 }
 
 impl Totals {
@@ -218,16 +193,7 @@ impl WorkerScan {
             probes: &self.probes,
             batch_rows: self.batch_rows,
         };
-        let mut apply = |array| {
-            source_path::apply(
-                self.transforms
-                    .iter()
-                    .map(|stage| Step::pipeline(stage).expect("worker transforms are row-local")),
-                array,
-                context,
-                consume,
-            )
-        };
+        let mut apply = |array| self.transforms.apply(array, context, consume);
         let mut accept = |array| delivery.accept(&array, context, &mut read.counts, &mut apply);
         match reader {
             Reader::File(file, expressions) => {
@@ -304,12 +270,18 @@ impl Operator for Ordered {
     }
 }
 
-struct PartialAggregate {
+struct PartialAggregate<F> {
     spec: AggregateProgram,
-    count_partial: bool,
+    reduce: F,
 }
 
-impl Operator for PartialAggregate {
+impl<F> Operator for PartialAggregate<F>
+where
+    F: Fn(&mut Aggregate<'static>, ArrayRef, &NativeExecutionContext<'_>, usize) -> Result<()>
+        + Send
+        + Sync
+        + 'static,
+{
     type State = Aggregate<'static>;
     fn begin(&self, context: &NativeExecutionContext<'_>) -> Result<Self::State> {
         self.spec.start(context.memory())
@@ -322,7 +294,7 @@ impl Operator for PartialAggregate {
         batch_rows: usize,
         _: &mut dyn FnMut(ArrayRef) -> Result<()>,
     ) -> Result<()> {
-        state.consume_batch(&array, context, batch_rows, self.count_partial)
+        (self.reduce)(state, array, context, batch_rows)
     }
 }
 
@@ -345,6 +317,63 @@ impl Operator for Arc<Join<'static>> {
 }
 
 impl Admitted<'_> {
+    /// One merge protocol for a scan with or without a sealed join.
+    /// Only the batch consumer differs. Both return range-owned state.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reduce(
+        self,
+        chain: &ScanPath<'_, '_>,
+        prepared: &PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        spec: &AggregateProgram,
+        reduce: impl Fn(
+            &mut Aggregate<'static>,
+            ArrayRef,
+            &NativeExecutionContext<'_>,
+            usize,
+        ) -> Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Aggregate<'static>> {
+        let mut merged: Option<Aggregate<'static>> = None;
+        self.execute(
+            chain,
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            PartialAggregate {
+                spec: spec.clone(),
+                reduce,
+            },
+            None,
+            |partial, totals| {
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                let emitted = partial.partial_group_count();
+                let count = if let Some(existing) = &mut merged {
+                    existing.merge_from(partial, context, batch_rows)?
+                } else {
+                    merged = Some(partial);
+                    0
+                };
+                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                totals.input.record_groups(
+                    emitted,
+                    count,
+                    merged.as_ref().map_or(0, Aggregate::partial_group_count),
+                )?;
+                #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+                let _ = (count, totals);
+                Ok(())
+            },
+        )?;
+        // Empty, excluded inputs still owe scalar COUNT and other empty results.
+        merged.map_or_else(|| spec.start(context.memory()), Ok)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn execute<O: Operator>(
         self,
@@ -466,41 +495,18 @@ pub(super) fn run_parallel_aggregate(
         return Ok(None);
     };
     if spec.mergeable {
-        let mut merged: Option<Aggregate<'static>> = None;
-        admitted.execute(
-            &chain,
-            prepared,
-            context,
-            metrics,
-            batch_rows,
-            PartialAggregate {
-                spec: spec.clone(),
-                count_partial,
-            },
-            None,
-            |partial, totals| {
-                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                let emitted = partial.partial_group_count();
-                let count = if let Some(existing) = &mut merged {
-                    existing.merge_from(partial, context, batch_rows)?
-                } else {
-                    merged = Some(partial);
-                    0
-                };
-                #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
-                totals.input.record_groups(
-                    emitted,
-                    count,
-                    merged.as_ref().map_or(0, Aggregate::partial_group_count),
-                )?;
-                #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
-                let _ = (count, totals);
-                Ok(())
-            },
-        )?;
-        // Empty, excluded inputs still owe scalar COUNT and other empty results.
-        return merged
-            .map_or_else(|| spec.start(context.memory()), Ok)
+        return admitted
+            .reduce(
+                &chain,
+                prepared,
+                context,
+                metrics,
+                batch_rows,
+                spec,
+                move |state, array, context, batch_rows| {
+                    state.consume_batch(&array, context, batch_rows, count_partial)
+                },
+            )
             .map(Some);
     }
     let mut aggregate = spec.start(context.memory())?;

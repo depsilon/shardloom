@@ -8,11 +8,42 @@ use super::{
     failed,
 };
 
-/// A null-extended position has no address in the retained build. Bind it
-/// once as a checked native selection, shared by every selected build field.
 pub(in crate::local_primitives) enum BuildRows<'a> {
     Borrowed(Option<&'a [usize]>),
-    Nullable(Take),
+    Nullable(NullableBuild<'a>),
+}
+
+/// The join owns these positions until its flush returns. Each present
+/// ordinal was checked against this exact build before it entered the buffer.
+#[derive(Clone, Copy)]
+pub(in crate::local_primitives) struct NullableBuild<'a> {
+    rows: &'a [SourceRow],
+    source_len: usize,
+    missing: bool,
+}
+
+impl<'a> NullableBuild<'a> {
+    pub(in crate::local_primitives) fn rows(self) -> &'a [SourceRow] {
+        self.rows
+    }
+
+    pub(in crate::local_primitives) fn check_extent(self, len: usize) -> Result<()> {
+        if self.source_len != len {
+            return Err(failed("native selection source extent changed"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::local_primitives) fn take(
+        self,
+        len: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Take> {
+        self.check_extent(len)?;
+        Take::indexed(len, self.rows.len(), self.missing, context, |i| {
+            Ok(self.rows[i].get())
+        })
+    }
 }
 
 type MatchConsumer<'a> = dyn FnMut(&[usize], BuildRows<'_>) -> Result<()> + 'a;
@@ -44,13 +75,16 @@ impl BuildBuffer {
         Ok(Self::Exact(rows))
     }
 
-    fn push(&mut self, ordinal: Option<usize>) -> Result<()> {
+    fn push(&mut self, ordinal: Option<usize>, source_len: usize) -> Result<()> {
         match self {
             Self::Omitted => {}
             Self::Exact(rows) => rows
                 .values
                 .push(ordinal.ok_or_else(|| failed("required join build coordinate is absent"))?),
             Self::Nullable { rows, missing } => {
+                if ordinal.is_some_and(|row| row >= source_len) {
+                    return Err(failed("match source ordinal exceeds its native column"));
+                }
                 *missing |= ordinal.is_none();
                 rows.values.push(SourceRow::new(ordinal)?);
             }
@@ -75,11 +109,15 @@ impl BuildBuffer {
                 rows.values.clear();
             }
             Self::Nullable { rows, missing } => {
-                let positions =
-                    Take::indexed(source_len, rows.values.len(), *missing, context, |i| {
-                        Ok(rows.values[i].get())
-                    })?;
-                consume(parents, BuildRows::Nullable(positions))?;
+                context.check_cancelled()?;
+                consume(
+                    parents,
+                    BuildRows::Nullable(NullableBuild {
+                        rows: &rows.values,
+                        source_len,
+                        missing: *missing,
+                    }),
+                )?;
                 *missing = false;
                 rows.values.clear();
             }
@@ -126,46 +164,70 @@ impl Join<'_> {
     pub(in crate::local_primitives) fn right_table(&self) -> &Table {
         &self.right
     }
+}
 
+/// The single-owner probe can still admit integer addressing from its
+/// first physical batch. Range probes share the index prepared at seal.
+pub(in crate::local_primitives) enum PositionProbe<'a, 'p> {
+    Local(&'a mut Join<'p>),
+    Shared(&'a Join<'p>),
+}
+
+impl PositionProbe<'_, '_> {
     pub(in crate::local_primitives) fn match_positions(
-        &mut self,
+        self,
         left: &impl ProbeRows,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut MatchConsumer<'_>,
     ) -> Result<()> {
-        if !self.supplies_positions() || batch_rows == 0 {
+        let join = match &self {
+            Self::Local(join) => &**join,
+            Self::Shared(join) => *join,
+        };
+        if !join.supplies_positions() || batch_rows == 0 {
             return Err(failed("exact join position contract is absent"));
         }
         let mut parents = ReservedVec::new(context.memory())?;
         parents.reserve(batch_rows)?;
-        let mut right = BuildBuffer::new(&self.spec, batch_rows, context)?;
+        let mut right = BuildBuffer::new(&join.spec, batch_rows, context)?;
         // Even if no payload is requested, an outer join must preserve
         // absent probes or mark matched rows before finishing the build.
-        let probe_only = !self.spec.outer() && !self.spec.needs_build_columns();
+        let probe_only = !join.spec.outer() && !join.spec.needs_build_columns();
         // As for ordinary output, admit required positions before optional
         // integer addressing. A membership set already owns its lookup.
-        if self.membership.is_none() {
-            self.integer
-                .prepare_once(&self.spec, &self.right, &self.index, left, context)?;
-        }
-        let integer = self.integer.probe(left)?;
-        self.consume_equijoin(
+        let join = match self {
+            Self::Local(join) => {
+                if join.membership.is_none() {
+                    join.integer.prepare_once(
+                        &join.spec,
+                        &join.right,
+                        &join.index,
+                        left,
+                        context,
+                    )?;
+                }
+                &*join
+            }
+            Self::Shared(join) => join,
+        };
+        let integer = join.integer.probe(left)?;
+        join.consume_equijoin(
             left,
             context,
             integer.as_ref(),
             probe_only,
             &mut |position, ordinal| {
-                self.mark_accepted(ordinal);
-                right.push(ordinal)?;
+                join.mark_accepted(ordinal);
+                right.push(ordinal, join.right.rows())?;
                 parents.values.push(position);
                 if parents.values.len() == batch_rows {
-                    right.flush(&mut parents.values, self.right.rows(), context, consume)?;
+                    right.flush(&mut parents.values, join.right.rows(), context, consume)?;
                 }
                 Ok(())
             },
         )?;
-        right.flush(&mut parents.values, self.right.rows(), context, consume)?;
+        right.flush(&mut parents.values, join.right.rows(), context, consume)?;
         context.check_cancelled()
     }
 }

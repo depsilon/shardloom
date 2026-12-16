@@ -5,7 +5,17 @@ use super::{
     Mask, NativeExecutionContext, NativeNumericOwner, ReservedVec, Result, failed, update_count,
     vortex_error,
 };
-use crate::local_primitives::native_local_selection::LocalSelection;
+use crate::local_primitives::{
+    native_local_selection::LocalSelection, native_relational_keys::KeyView,
+};
+
+/// A mask addresses the input owner. A validated key view already addresses
+/// the matched rows and must never be indexed through the source a second time.
+#[derive(Clone, Copy)]
+pub(super) enum CountValidity<'a> {
+    Mask(&'a Mask),
+    Keys(KeyView<'a>),
+}
 
 /// Scalar aggregates share one group without allocating an ordinal per row.
 pub(super) enum GroupOrdinals<'a> {
@@ -76,7 +86,7 @@ impl GroupOrdinals<'_> {
     pub(super) fn count_runs(
         &self,
         column: bool,
-        validity: Option<&Mask>,
+        validity: Option<CountValidity<'_>>,
         rows: Option<&[usize]>,
         context: &NativeExecutionContext<'_>,
         mut apply: impl FnMut(usize, CountRun) -> Result<()>,
@@ -87,20 +97,40 @@ impl GroupOrdinals<'_> {
         } else {
             None
         };
-        if rows.is_some_and(|rows| rows.len() != self.len())
-            || (rows.is_none() && validity.is_some_and(|mask| mask.len() != self.len()))
-        {
-            return Err(failed("COUNT group ordinals changed row count"));
-        }
+        let preserve_prefix = rows.is_some()
+            || matches!(validity, Some(CountValidity::Keys(_)))
+            || !matches!(self, Self::Scalar(_));
         let mut emit = |group, weight: usize| -> Result<()> {
             apply(
                 group,
                 CountRun {
                     weight: u64::try_from(weight).map_err(vortex_error)?,
-                    preserve_prefix: rows.is_some() || !matches!(self, Self::Scalar(_)),
+                    preserve_prefix,
                 },
             )
         };
+        let validity = match validity {
+            Some(CountValidity::Keys(keys)) => {
+                if rows.is_some() || keys.len() != self.len() {
+                    return Err(failed("COUNT group ordinals changed row count"));
+                }
+                return self.count_by(
+                    context,
+                    |row| {
+                        let (values, position) = keys.at(row)?;
+                        Ok(!values.is_null(position)?)
+                    },
+                    emit,
+                );
+            }
+            Some(CountValidity::Mask(mask)) => Some(mask),
+            None => None,
+        };
+        if rows.is_some_and(|rows| rows.len() != self.len())
+            || (rows.is_none() && validity.is_some_and(|mask| mask.len() != self.len()))
+        {
+            return Err(failed("COUNT group ordinals changed row count"));
+        }
         if let Self::Scalar(len) = self
             && (rows.is_none() || validity.is_none())
         {
@@ -108,6 +138,28 @@ impl GroupOrdinals<'_> {
             return context.check_cancelled();
         }
 
+        self.count_by(
+            context,
+            |row| {
+                let Some(validity) = validity else {
+                    return Ok(true);
+                };
+                let source = rows.map_or(row, |rows| rows[row]);
+                if source >= validity.len() {
+                    return Err(failed("COUNT source row exceeds validity"));
+                }
+                Ok(validity.value(source))
+            },
+            emit,
+        )
+    }
+
+    fn count_by(
+        &self,
+        context: &NativeExecutionContext<'_>,
+        present: impl Fn(usize) -> Result<bool>,
+        mut emit: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
         let mut current = 0;
         // The weight is bounded by the number of ordinals in this batch.
         let mut weight = 0;
@@ -122,15 +174,7 @@ impl GroupOrdinals<'_> {
                 current = group;
                 weight = 0;
             }
-            if let Some(validity) = validity {
-                let source = rows.map_or(row, |rows| rows[row]);
-                if source >= validity.len() {
-                    return Err(failed("COUNT source row exceeds validity"));
-                }
-                weight += usize::from(validity.value(source));
-            } else {
-                weight += 1;
-            }
+            weight += usize::from(present(row)?);
         }
         if weight != 0 {
             emit(current, weight)?;

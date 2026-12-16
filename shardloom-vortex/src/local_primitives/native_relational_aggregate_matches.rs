@@ -1,11 +1,10 @@
 //! Matched source references enter the existing group, state and finalizer.
 
 use super::{
-    Aggregate, Function, GroupOrdinals, KeyColumn, NativeExecutionContext, Result, Spec,
-    accumulate_numeric, failed, update,
+    Aggregate, CountValidity, Function, GroupOrdinals, KeyColumn, NativeExecutionContext, Result,
+    Spec, accumulate_numeric, failed, update,
 };
 use crate::local_primitives::{
-    native_numeric_owner::NativeNumericOwner,
     native_relational_matches::{Input, Origin},
     native_relational_rows::Rows,
 };
@@ -28,6 +27,21 @@ impl Spec {
                 && (measure.function == Function::Count
                     || measure.input_ptype.is_some_and(|ptype| ptype != PType::F16))
         })
+    }
+}
+
+impl super::Program {
+    /// A verified position join emits at most one row per probe. Every
+    /// partial sum of up to `u64::MAX` signed 64-bit or narrower unsigned
+    /// values fits i128. Never reorder a compensated or floating sum.
+    pub(in crate::local_primitives) fn merges_match_ranges(&self) -> bool {
+        self.mergeable
+            && self.measures.iter().all(|measure| {
+                !matches!(measure.function, Function::Sum | Function::Avg)
+                    || measure
+                        .input_ptype
+                        .is_some_and(|ptype| ptype.is_int() && ptype != PType::U64)
+            })
     }
 }
 
@@ -64,17 +78,20 @@ impl Aggregate<'_> {
                 }
                 continue;
             }
-            let (values, rows) = match origin {
+            let (values, rows, validity) = match origin {
                 Some(origin) => {
-                    let (values, rows) = input.flat_column(origin)?;
-                    (Some(values), rows)
+                    let view = input.view(origin)?;
+                    match view.flat() {
+                        Some((key @ KeyColumn::Numeric(owner), rows)) => {
+                            (Some(key), rows, Some(CountValidity::Mask(owner.validity())))
+                        }
+                        _ if measure.function == Function::Count => {
+                            (None, None, Some(CountValidity::Keys(view)))
+                        }
+                        _ => return Err(failed("matched aggregate measure is not numeric")),
+                    }
                 }
-                None => (None, None),
-            };
-            let owner = match values {
-                Some(KeyColumn::Numeric(owner)) => Some(owner),
-                None => None,
-                _ => return Err(failed("matched aggregate measure is not numeric")),
+                None => (None, None, None),
             };
             if let Some(table) = &mut self.compact {
                 table.consume_selection(
@@ -82,7 +99,7 @@ impl Aggregate<'_> {
                     measure,
                     &ordinals,
                     values,
-                    owner.map(NativeNumericOwner::validity),
+                    validity,
                     rows,
                     context,
                 )?;
@@ -91,7 +108,7 @@ impl Aggregate<'_> {
                 // including floating inputs and hidden join fields, in order.
                 ordinals.count_runs(
                     measure.column.is_some(),
-                    owner.map(NativeNumericOwner::validity),
+                    validity,
                     rows,
                     context,
                     |group, run| {
@@ -99,7 +116,9 @@ impl Aggregate<'_> {
                     },
                 )?;
             } else if matches!(measure.function, Function::Sum | Function::Avg) {
-                let owner = owner.ok_or_else(|| failed("matched numeric measure is absent"))?;
+                let Some(KeyColumn::Numeric(owner)) = values else {
+                    return Err(failed("matched numeric measure is absent"));
+                };
                 accumulate_numeric(
                     &mut self.states.values,
                     &ordinals,

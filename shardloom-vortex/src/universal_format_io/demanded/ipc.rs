@@ -307,6 +307,35 @@ pub(super) fn file_batch_count(files: &[super::generic::File]) -> Option<usize> 
     })
 }
 
+/// Use the largest physical record block as an estimate for independent
+/// read buffers. Decoder allocations still use the live memory grant. A
+/// directory whose headers cost at least the entire payload stays serial.
+pub(super) fn range_workspace(
+    files: &[super::generic::File],
+    context: &super::NativeExecutionContext<'_>,
+) -> Result<Option<u64>> {
+    let mut headers = 0;
+    let mut payload = 0;
+    let mut largest = 0;
+    for file in files {
+        context.check_cancelled()?;
+        let Layout::File { batches, .. } = &file.ipc_metadata()?.layout else {
+            return Ok(None);
+        };
+        for (index, block) in batches.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                context.check_cancelled()?;
+            }
+            let header = u64::try_from(block.metaDataLength()).map_err(failed)?;
+            let body = u64::try_from(block.bodyLength()).map_err(failed)?;
+            headers = add(headers, header)?;
+            payload = add(payload, body)?;
+            largest = largest.max(add(header, body)?);
+        }
+    }
+    Ok((payload >= 64 * 1024 && payload > headers).then_some(largest))
+}
+
 /// A cheap impossibility proof can avoid even the directory walk. If F
 /// denotes the complete projected read, the largest k of n batches cost
 /// at least F*k/n. Ranking reads all headers twice before any payload.

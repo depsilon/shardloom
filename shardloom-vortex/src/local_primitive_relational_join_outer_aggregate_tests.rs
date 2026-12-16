@@ -4,6 +4,9 @@ use super::*;
 use serde_json::Value;
 use vortex::array::arrays::{BoolArray, VarBinArray};
 
+#[path = "local_primitive_relational_join_nullable_tests.rs"]
+mod nullable_tests;
+
 type Probe = (Option<i64>, Option<bool>, Option<i64>);
 type Build = (Option<i64>, &'static str, Option<i64>);
 

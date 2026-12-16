@@ -51,30 +51,12 @@ impl PreparedColumnarSource {
     }
 
     fn rank_group_count(&self) -> Option<usize> {
-        if self.max_rows.is_some() {
+        // Range delivery uses each file's projection. The cost proof must
+        // additionally know that physical and logical root ordinals agree.
+        if self.is_parquet() && !self.source.physical_parquet {
             return None;
         }
-        let source = &self.source;
-        if source.physical_parquet {
-            return Some(self.row_groups.len()).filter(|&n| n > 1);
-        }
-        if source.format != "arrow-ipc" || source.table.is_some() {
-            return None;
-        }
-        // The byte bound uses physical root ordinals. Virtual columns and
-        // per-file remappings continue through the ordinary alignment path.
-        if source.files.iter().any(|file| {
-            let local = file.schema.fields();
-            let fields = source.schema.fields();
-            local.len() != fields.len()
-                || local
-                    .iter()
-                    .zip(fields)
-                    .any(|(a, b)| a.name() != b.name() || a.data_type() != b.data_type())
-        }) {
-            return None;
-        }
-        ipc::file_batch_count(&source.files).filter(|&n| n > 1)
+        self.independent_group_count()
     }
 
     fn parquet_cost(
@@ -114,47 +96,6 @@ impl PreparedColumnarSource {
             }
         }
         Ok(())
-    }
-
-    fn indexed_groups(
-        &self,
-        count: usize,
-        projection: &[usize],
-        context: &NativeExecutionContext<'_>,
-        cost: &mut ReadCost,
-        directory_bytes: &mut u64,
-    ) -> Result<Vec<SourceGroup>> {
-        let width = self.source.schema.fields().len();
-        let mut sizes = Vec::new();
-        sizes.try_reserve_exact(width).map_err(failed)?;
-        sizes.resize(width, 0);
-        let mut groups = Vec::new();
-        groups.try_reserve_exact(count).map_err(failed)?;
-        self.source
-            .validate_generation_controlled(context.cancellation())?;
-        let (_, bytes) = ipc::visit_directories(
-            &self.source.files,
-            context,
-            Some(&mut sizes),
-            |group, block, sizes| {
-                if groups.len() >= count {
-                    return Err(failed("IPC directory exceeds its admitted batch count"));
-                }
-                cost.group(
-                    ipc::projected_bytes(block, sizes, projection)?,
-                    ipc::projected_bytes(block, sizes, &self.projection)?,
-                )?;
-                groups.push(group);
-                Ok(())
-            },
-        )?;
-        self.source
-            .validate_generation_controlled(context.cancellation())?;
-        if groups.len() != count {
-            return Err(failed("incomplete IPC directory"));
-        }
-        *directory_bytes = bytes;
-        Ok(groups)
     }
 
     fn ranking_bytes(&self, count: usize) -> Result<u64> {
@@ -237,7 +178,22 @@ impl PreparedColumnarSource {
         let mut cost = ReadCost::new(count)?;
         let indexed = !self.source.physical_parquet;
         let indexed_groups = if indexed {
-            Some(self.indexed_groups(count, &projection, context, &mut cost, directory_bytes)?)
+            let width = self.source.schema.fields().len();
+            let mut sizes = Vec::new();
+            sizes.try_reserve_exact(width).map_err(failed)?;
+            sizes.resize(width, 0);
+            Some(self.indexed_groups(
+                count,
+                Some(&mut sizes),
+                context,
+                |block, sizes| {
+                    cost.group(
+                        ipc::projected_bytes(block, sizes, &projection)?,
+                        ipc::projected_bytes(block, sizes, &self.projection)?,
+                    )
+                },
+                directory_bytes,
+            )?)
         } else {
             self.parquet_cost(&projection, context, &mut cost)?;
             None

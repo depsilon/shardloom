@@ -18,6 +18,9 @@ mod membership_tests;
 #[path = "local_primitive_relational_join_outer_aggregate_tests.rs"]
 mod outer_tests;
 
+#[path = "local_primitive_relational_join_aggregate_range_tests.rs"]
+mod range_tests;
+
 fn uri(name: &str) -> DatasetUri {
     DatasetUri::new(format!("memory://join-aggregate/{name}")).unwrap()
 }

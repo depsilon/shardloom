@@ -219,7 +219,7 @@ struct NativeExtreme {
 
 #[path = "native_relational_aggregate_ordinals.rs"]
 mod ordinals;
-use ordinals::GroupOrdinals;
+use ordinals::{CountValidity, GroupOrdinals};
 
 /// Only adjacent compatible measures share this owner, including exact native
 /// aliases of a completed projection result. A different column or
@@ -1285,9 +1285,15 @@ impl<'a> Aggregate<'a> {
             }
             if measure.function == Function::Count {
                 let width = self.spec.measures.len();
-                ordinals.count_runs(column.is_some(), validity, None, context, |group, run| {
-                    run.apply(&mut self.states.values[group * width + measure_index].count)
-                })?;
+                ordinals.count_runs(
+                    column.is_some(),
+                    validity.map(CountValidity::Mask),
+                    None,
+                    context,
+                    |group, run| {
+                        run.apply(&mut self.states.values[group * width + measure_index].count)
+                    },
+                )?;
                 continue;
             }
             if let Some(distinct) = self.distinct.values[measure_index].as_mut() {
