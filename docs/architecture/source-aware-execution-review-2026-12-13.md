@@ -1552,9 +1552,24 @@ supplies block offsets, but the row coordinates live in the message
 headers. Use the same checked directory visitor as exact counting and
 ranking. Charge the directory before allocating it, count the extra
 metadata reads even on a decline and recheck the held generation.
-Keep one physical order across files and empty batches. The adapter
-can estimate workspace from the blocks. Actual reads, decompression
-and native handoff retain their own live memory checks.
+Keep one physical order across files and empty batches.
+
+The wire block can only rule out a worker grant. For compressed record
+batches the [directory](../../shardloom-vortex/src/universal_format_io/demanded/ipc_workspace.rs)
+also reads the eight-byte size prefix of each selected nonempty buffer.
+The checked root sizes include child buffers. A raw frame is already
+part of the wire block. A compressed frame adds its full decoded length.
+Include the largest codec workspace in the batch. LZ4 needs six more
+bytes to size block storage and history. Use the largest combined
+extent for the common worker decision. Count these prefix reads as
+directory traffic even when the grant leaves one
+reader. Ranking and metadata counts read no compression prefixes.
+
+The [compressed file tests](../../shardloom-vortex/src/local_primitive_relational_source_demand_indexed_tests.rs)
+exercise LZ4 at 16 MiB and Zstandard at 12 MiB. At those limits a wide
+projection keeps one reader, while a narrow projection can use two.
+With 128 MiB both wide batches can be admitted. The decoder and the
+native handoff keep their live memory checks.
 
 The common source controller decides the row threshold, worker grant,
 task order, backpressure and cancellation. Lend one bounded reader to

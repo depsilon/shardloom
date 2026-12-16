@@ -54,6 +54,53 @@ impl Indexed {
             .sum()
     }
 
+    // Inspect the bytes produced by the writer, independently of the
+    // demand reader's choice of roots. Primitive fields have two buffers.
+    fn frame_bytes(&self, name: &str, first_primitive_only: bool) -> u64 {
+        let bytes = fs::read(self.0.join(name)).unwrap();
+        let end = bytes.len() - 10;
+        let size = arrow_ipc::reader::read_footer_length(bytes[end..].try_into().unwrap()).unwrap();
+        let batches = arrow_ipc::root_as_footer(&bytes[end - size..end])
+            .unwrap()
+            .recordBatches()
+            .unwrap();
+        batches
+            .iter()
+            .map(|block| {
+                let start = usize::try_from(block.offset()).unwrap();
+                let end = start + usize::try_from(block.metaDataLength()).unwrap();
+                assert_eq!(&bytes[start..start + 4], &[255; 4]);
+                let message = arrow_ipc::root_as_message(&bytes[start + 8..end]).unwrap();
+                let batch = message.header_as_record_batch().unwrap();
+                assert!(batch.compression().is_some());
+                let buffers = batch.buffers().unwrap();
+                let count = if first_primitive_only {
+                    2
+                } else {
+                    buffers.len()
+                };
+                buffers
+                    .iter()
+                    .take(count)
+                    .filter(|buffer| buffer.length() > 0)
+                    .map(|buffer| {
+                        let prefix = end + usize::try_from(buffer.offset()).unwrap();
+                        let size =
+                            i64::from_le_bytes(bytes[prefix..prefix + 8].try_into().unwrap());
+                        if batch.compression().unwrap().codec() == CompressionType::LZ4_FRAME
+                            && size >= 0
+                            && buffer.length() > 8
+                        {
+                            14_u64
+                        } else {
+                            8_u64
+                        }
+                    })
+                    .sum::<u64>()
+            })
+            .sum()
+    }
+
     pub(super) fn prepare(
         &self,
         plan: impl FnOnce(VortexRelationalPlan) -> VortexRelationalPlan,
@@ -158,6 +205,97 @@ fn independent_ipc_checks_workspace_before_any_header_read() {
         })
         .unwrap();
     assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+}
+
+#[test]
+fn compressed_ipc_ranges_fit_the_decoded_grant_before_scheduling() {
+    use shardloom_core::{ExecutionResourceOrigin, ExecutionResources};
+
+    // Each file exceeds the directory threshold on the wire, but the
+    // repeating text alone expands to four MiB in each batch.
+    let ids = Int64Array::from_iter_values(
+        (0_i64..8192).map(|i| i.wrapping_mul(6_364_136_223_846_793_005)),
+    );
+    let unit = "z".repeat(512);
+    let wide = StringArray::from_iter_values(std::iter::repeat_n(&unit, 8192));
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(ids) as arrow_array::ArrayRef),
+        ("wide", Arc::new(wide)),
+    ])
+    .unwrap();
+    for (codec, tight) in [
+        (CompressionType::ZSTD, 12),
+        (CompressionType::LZ4_FRAME, 16),
+    ] {
+        let files = Indexed::new();
+        let headers = files.write("wide.arrow", &[batch.clone(), batch.clone()], Some(codec));
+        let wire = fs::metadata(files.0.join("wide.arrow")).unwrap().len();
+        assert!(wire > headers + 64 * 1024 && wire < 512 * 1024);
+        let mut reference = [None; 2];
+        for (lanes, mib, workers, narrow) in [
+            (1, tight, 0, false),
+            (2, tight, 0, false),
+            (2, 128, 2, false),
+            (1, tight, 0, true),
+            (2, tight, 2, true),
+        ] {
+            let policy = VortexLocalPrimitiveExecutionPolicy::from_resources(
+                ExecutionResources::from_bytes(
+                    mib << 20,
+                    lanes,
+                    ExecutionResourceOrigin::ExecutionCall,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let prepared = files.with_policy(policy, |mut plan| {
+                if narrow {
+                    let VortexRelationalPlan::Scan(ref mut scan) = plan else {
+                        unreachable!()
+                    };
+                    scan.projection =
+                        ProjectionRequest::Columns(vec![ColumnRef::new("id").unwrap()]);
+                }
+                plan
+            });
+            let before = prepared.snapshot().memory.reserved_bytes;
+            let mut rows = 0;
+            let report = prepared
+                .for_each_batch(&CancellationToken::default(), |batch, _| {
+                    rows += batch.len();
+                    Ok(())
+                })
+                .unwrap_or_else(|error| panic!("{codec:?} {lanes} {mib} {narrow}: {error}"));
+            let input = report.input.as_ref().unwrap();
+            assert_eq!(rows, 16_384);
+            let serial = &mut reference[usize::from(narrow)];
+            if lanes == 1 {
+                *serial = Some((
+                    input.columnar_metadata_read_bytes,
+                    input.columnar_data_read_bytes,
+                ));
+            } else {
+                let (metadata, payload) = serial.unwrap();
+                assert_eq!(
+                    input.columnar_metadata_read_bytes,
+                    metadata + headers + files.frame_bytes("wide.arrow", narrow)
+                );
+                assert_eq!(input.columnar_data_read_bytes, payload);
+            }
+            assert_eq!(
+                input.parallel_range_workers, workers,
+                "{codec:?} {lanes} {mib}"
+            );
+            assert_eq!(
+                input.parallel_range_declined_sources,
+                u64::from(lanes == 2 && workers == 0)
+            );
+            assert!(report.native_io_certificate.is_certified());
+            assert!(!report.native_io_certificate.fallback_attempted);
+            drop(report);
+            assert_eq!(prepared.snapshot().memory.reserved_bytes, before);
+        }
+    }
 }
 
 #[test]
@@ -361,7 +499,9 @@ fn indexed_ranges_keep_file_batch_and_group_order_and_charge_one_directory() {
             assert_eq!(report.columnar_rows_decoded, 16387);
             assert_eq!(
                 report.columnar_metadata_read_bytes,
-                expected.columnar_metadata_read_bytes + headers
+                expected.columnar_metadata_read_bytes
+                    + headers
+                    + files.frame_bytes("b.arrow", false)
             );
             assert_eq!(
                 report.columnar_data_read_bytes,

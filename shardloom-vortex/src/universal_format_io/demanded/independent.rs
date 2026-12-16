@@ -42,7 +42,7 @@ impl PreparedColumnarSource {
     pub(super) fn indexed_groups(
         &self,
         count: usize,
-        sizes: Option<&mut [u64]>,
+        directory: ipc::Directory<'_>,
         context: &NativeExecutionContext<'_>,
         mut inspect: impl FnMut(&Block, &[u64]) -> Result<()>,
         directory_bytes: &mut u64,
@@ -51,15 +51,19 @@ impl PreparedColumnarSource {
         groups.try_reserve_exact(count).map_err(failed)?;
         self.source
             .validate_generation_controlled(context.cancellation())?;
-        let (_, bytes) =
-            ipc::visit_directories(&self.source.files, context, sizes, |group, block, sizes| {
+        let (_, bytes) = ipc::visit_directories(
+            &self.source.files,
+            context,
+            directory,
+            |group, block, sizes| {
                 if groups.len() >= count {
                     return Err(failed("IPC directory exceeds its admitted batch count"));
                 }
                 inspect(block, sizes)?;
                 groups.push(group);
                 Ok(())
-            })?;
+            },
+        )?;
         self.source
             .validate_generation_controlled(context.cancellation())?;
         if groups.len() != count {
@@ -92,7 +96,7 @@ impl PreparedColumnarSource {
         // No coordinates are inferred from a footer. Reject an unproductive
         // directory before opening it. Reserve the projected declaration
         // and the exact number of additional group slots together.
-        let Some(workspace) = ipc::range_workspace(&self.source.files, context)? else {
+        let Some(mut workspace) = ipc::range_workspace(&self.source.files, context)? else {
             return Ok(None);
         };
         let bytes = count
@@ -108,8 +112,31 @@ impl PreparedColumnarSource {
         if !can_open(count, workspace) {
             return Ok(None);
         }
-        let row_groups =
-            self.indexed_groups(count, None, context, |_, _| Ok(()), directory_bytes)?;
+        let row_groups = {
+            let width = self.source.schema.fields().len();
+            let Some(bytes) = width.checked_mul(size_of::<u64>()) else {
+                return Ok(None);
+            };
+            let Ok(_credit) = context.memory().reserve(bytes as u64) else {
+                return Ok(None);
+            };
+            let mut sizes = Vec::new();
+            if sizes.try_reserve_exact(width).is_err() || sizes.capacity() > width {
+                return Ok(None);
+            }
+            sizes.resize(width, 0);
+            self.indexed_groups(
+                count,
+                ipc::Directory::Ranges {
+                    sizes: &mut sizes,
+                    roots: &self.projection,
+                    workspace: &mut workspace,
+                },
+                context,
+                |_, _| Ok(()),
+                directory_bytes,
+            )?
+        };
         Ok(Some(IndependentRead {
             source: Arc::new(Self {
                 source: Arc::clone(&self.source),

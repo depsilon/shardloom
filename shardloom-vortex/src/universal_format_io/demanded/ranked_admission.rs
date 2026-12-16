@@ -184,7 +184,7 @@ impl PreparedColumnarSource {
             sizes.resize(width, 0);
             Some(self.indexed_groups(
                 count,
-                Some(&mut sizes),
+                ipc::Directory::Costs(&mut sizes),
                 context,
                 |block, sizes| {
                     cost.group(
