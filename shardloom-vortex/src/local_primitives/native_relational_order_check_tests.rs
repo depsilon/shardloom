@@ -197,13 +197,15 @@ fn integer_subsequence_proof_checks_every_width_block_and_mask_without_extra_cre
         for key in 0..12 {
             for descending in [false, true] {
                 let expected = match key {
-                    0 | 4 => true,
-                    1 | 6 | 7 => descending,
-                    2 | 3 | 5 => !descending,
-                    _ => false,
+                    0 | 4 => Some(false),
+                    1 | 6 | 7 => Some(!descending),
+                    2 | 3 => Some(descending),
+                    5 if !descending => Some(false),
+                    _ => None,
                 };
                 assert_eq!(
-                    OrderedSubsequences::prove(&table, key, descending, ctx)?.is_some(),
+                    OrderedSubsequences::prove(&table, key, descending, ctx)?
+                        .map(|proof| proof.reversed()),
                     expected,
                     "key {key}, descending {descending}"
                 );
