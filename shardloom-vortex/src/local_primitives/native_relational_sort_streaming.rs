@@ -19,18 +19,23 @@ pub(in crate::local_primitives) struct StreamingPrefix<'a> {
     retained_buffer_bytes: u64,
 }
 
+impl Spec {
+    pub(in crate::local_primitives) fn permits_streaming_prefix(&self, cap: usize) -> bool {
+        cap <= native_order::MAX_PREFIX
+            && self.copy_policy == CopyPolicy::ValidateValues
+            && self.unobserved_fields.is_empty()
+    }
+}
+
 impl<'a> StreamingPrefix<'a> {
     pub(in crate::local_primitives) fn try_new(
         spec: &'a Spec,
         cap: Option<usize>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
-        let Some(cap) = cap.filter(|cap| *cap <= native_order::MAX_PREFIX) else {
+        let Some(cap) = cap.filter(|cap| spec.permits_streaming_prefix(*cap)) else {
             return Ok(None);
         };
-        if spec.copy_policy != CopyPolicy::ValidateValues || !spec.unobserved_fields.is_empty() {
-            return Ok(None);
-        }
         Ok(Some(Self {
             cap,
             sort: Sort::new(spec, context.memory())?,

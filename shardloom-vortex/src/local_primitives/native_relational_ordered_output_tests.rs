@@ -186,20 +186,15 @@ fn ordered_input_window_domain_proof_is_shared_across_order_groups() {
     for output_rows in [1, 7, 33] {
         let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
         let memory = session.memory().clone();
+        let rank = DType::Primitive(PType::I64, Nullability::NonNullable);
         let spec = window::Spec {
             fields: vec![
                 (
                     "id".into(),
                     DType::Primitive(PType::U64, Nullability::NonNullable),
                 ),
-                (
-                    "forward".into(),
-                    DType::Primitive(PType::I64, Nullability::NonNullable),
-                ),
-                (
-                    "backward".into(),
-                    DType::Primitive(PType::I64, Nullability::NonNullable),
-                ),
+                ("forward".into(), rank.clone()),
+                ("backward".into(), rank),
             ],
             columns: vec!["id".into()],
             keys: vec!["id".into()],
@@ -221,6 +216,7 @@ fn ordered_input_window_domain_proof_is_shared_across_order_groups() {
             frames: vec![None, None],
             fills: vec![None, None],
             ordering_keys: 1,
+            prefix: None,
         };
         session
             .with_native_execution_context(&CancellationToken::default(), |context| {

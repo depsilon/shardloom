@@ -5,6 +5,10 @@ use shardloom_core::Result;
 use shardloom_exec::compute_pool::CancellationToken;
 use std::cmp::Ordering;
 
+#[path = "native_relational_order_completed.rs"]
+mod completed;
+pub(super) use completed::{CompletedKey, CompletedPrefix, OrderColumn};
+
 #[path = "native_relational_order_source.rs"]
 mod source;
 pub(super) use source::{OrderedSubsequences, Ordinals, Rows, order_source, order_with_view};

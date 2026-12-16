@@ -2,7 +2,13 @@
 //! and finite IEEE observations in units of 2^-1074 until final rounding.
 
 use shardloom_core::{FloatPolicy, Result, ShardLoomError, float_policy::CANONICAL_F64_NAN_BITS};
-use std::cmp::Ordering;
+
+#[path = "native_float_coefficient.rs"]
+mod coefficient;
+use coefficient::Coefficient;
+
+#[path = "native_float_rounding.rs"]
+mod rounding;
 
 // A finite F64 coefficient uses at most 2098 bits. Multiplication by a u64
 // observation count needs at most 2162, covered by 34 limbs (2176 bits).
@@ -94,23 +100,11 @@ impl Specials {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Total {
-    magnitude: [u64; LIMBS],
-    negative: bool,
+    coefficient: Coefficient,
     count: u64,
     specials: Specials,
-}
-
-impl Default for Total {
-    fn default() -> Self {
-        Self {
-            magnitude: [0; LIMBS],
-            negative: false,
-            count: 0,
-            specials: Specials::default(),
-        }
-    }
 }
 
 impl Total {
@@ -145,7 +139,8 @@ impl Total {
         let magnitude = u64::try_from(value.unsigned_abs())
             .map_err(|_| failed("integer observation exceeds 64 bits"))?;
         self.update(add, |next| {
-            next.add_coefficient(magnitude, 1074, value.is_negative() ^ !add)
+            next.coefficient
+                .add_term(magnitude, 1074, value.is_negative() ^ !add)
         })
     }
 
@@ -161,10 +156,7 @@ impl Total {
         };
         let mut next = *self;
         apply(&mut next)?;
-        if count == 0
-            && (next.magnitude.iter().any(|&limb| limb != 0)
-                || next.specials != Specials::default())
-        {
+        if count == 0 && (!next.coefficient.is_zero() || next.specials != Specials::default()) {
             return Err(failed("empty frame retained a nonzero total"));
         }
         next.count = count;
@@ -173,12 +165,14 @@ impl Total {
     }
 
     pub(super) fn merge(&mut self, other: &Self) -> Result<()> {
+        #[cfg(all(test, debug_assertions))]
+        super::native_relational_observation::record(|counts| counts.window_total_merges += 1);
         let count = self
             .count
             .checked_add(other.count)
             .ok_or_else(|| failed("count overflow"))?;
         let mut next = *self;
-        next.signed_add(&other.magnitude, other.negative)?;
+        next.coefficient.merge(&other.coefficient)?;
         next.specials.merge(other.specials)?;
         next.count = count;
         *self = next;
@@ -192,50 +186,11 @@ impl Total {
         let bits = value.to_bits();
         let exponent = ((bits >> 52) & 0x7ff) as usize;
         let mantissa = (bits & FRACTION_MASK) | if exponent == 0 { 0 } else { 1 << 52 };
-        self.add_coefficient(
+        self.coefficient.add_term(
             mantissa,
             exponent.saturating_sub(1),
             (bits >> 63 != 0) ^ subtract,
         )
-    }
-
-    fn add_coefficient(&mut self, mantissa: u64, shift: usize, negative: bool) -> Result<()> {
-        let mut coefficient = [0; LIMBS];
-        coefficient[shift / 64] = mantissa << (shift % 64);
-        if !shift.is_multiple_of(64) {
-            coefficient[shift / 64 + 1] = mantissa >> (64 - shift % 64);
-        }
-        self.signed_add(&coefficient, negative)
-    }
-
-    fn signed_add(&mut self, other: &[u64; LIMBS], negative: bool) -> Result<()> {
-        if self.negative == negative {
-            let mut carry = false;
-            for (left, right) in self.magnitude.iter_mut().zip(other) {
-                let (sum, first) = left.overflowing_add(*right);
-                let (sum, second) = sum.overflowing_add(u64::from(carry));
-                *left = sum;
-                carry = first || second;
-            }
-            if carry {
-                return Err(failed("wide total overflow"));
-            }
-        } else {
-            match self.magnitude.iter().rev().cmp(other.iter().rev()) {
-                Ordering::Greater => subtract(&mut self.magnitude, other),
-                Ordering::Less => {
-                    let mut magnitude = *other;
-                    subtract(&mut magnitude, &self.magnitude);
-                    self.magnitude = magnitude;
-                    self.negative = negative;
-                }
-                Ordering::Equal => {
-                    self.magnitude = [0; LIMBS];
-                    self.negative = false;
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn finish(&self, average: bool) -> Result<Option<f64>> {
@@ -246,74 +201,13 @@ impl Total {
             return Ok(Some(value));
         }
         let divisor = if average { self.count } else { 1 };
-        let mut quotient = self.magnitude;
-        let mut remainder = 0u64;
-        for limb in quotient.iter_mut().rev() {
-            let numerator = (u128::from(remainder) << 64) | u128::from(*limb);
-            // remainder < divisor, so both results fit their destination limb.
-            *limb = u64::try_from(numerator / u128::from(divisor))
-                .map_err(|_| failed("wide division overflow"))?;
-            remainder = u64::try_from(numerator % u128::from(divisor))
-                .map_err(|_| failed("wide division remainder overflow"))?;
-        }
-        let top = quotient
-            .iter()
-            .rposition(|&limb| limb != 0)
-            .map(|index| index * 64 + (63 - quotient[index].leading_zeros() as usize));
-        let mut shift = top.unwrap_or(0).saturating_sub(52);
-        let mut mantissa = quotient[shift / 64] >> (shift % 64);
-        if shift % 64 != 0 && shift / 64 + 1 < LIMBS {
-            mantissa |= quotient[shift / 64 + 1] << (64 - shift % 64);
-        }
-        let round_up = if shift == 0 {
-            let half = (u128::from(remainder) * 2).cmp(&u128::from(divisor));
-            half == Ordering::Greater || (half == Ordering::Equal && mantissa & 1 != 0)
-        } else {
-            let guard = bit(&quotient, shift - 1);
-            guard && (any_below(&quotient, shift - 1) || remainder != 0 || mantissa & 1 != 0)
-        };
-        if round_up {
-            mantissa += 1;
-            if mantissa == 1 << 53 {
-                mantissa >>= 1;
-                shift += 1;
-            }
-        }
-        let magnitude = if shift == 0 && mantissa < 1 << 52 {
-            mantissa
-        } else {
-            let exponent =
-                u64::try_from(shift + 1).map_err(|_| failed("result exponent overflow"))?;
-            if exponent >= 0x7ff {
-                return Err(failed("final result is not finite"));
-            }
-            (exponent << 52) | (mantissa & FRACTION_MASK)
-        };
+        let (value, negative) = self.coefficient.parts();
+        let magnitude = rounding::rounded_bits(value, divisor)?;
         // Exact cancellation is +0. Tiny negative means may round to -0.
         Ok(Some(f64::from_bits(
-            magnitude | (u64::from(self.negative) << 63),
+            magnitude | (u64::from(negative) << 63),
         )))
     }
-}
-
-fn subtract(left: &mut [u64; LIMBS], right: &[u64; LIMBS]) {
-    let mut borrow = false;
-    for (left, right) in left.iter_mut().zip(right) {
-        let (difference, first) = left.overflowing_sub(*right);
-        let (difference, second) = difference.overflowing_sub(u64::from(borrow));
-        *left = difference;
-        borrow = first || second;
-    }
-    debug_assert!(!borrow, "magnitude comparison precedes subtraction");
-}
-
-fn bit(value: &[u64; LIMBS], position: usize) -> bool {
-    value[position / 64] & (1 << (position % 64)) != 0
-}
-
-fn any_below(value: &[u64; LIMBS], end: usize) -> bool {
-    value[..end / 64].iter().any(|&limb| limb != 0)
-        || value[end / 64] & ((1u64 << (end % 64)) - 1) != 0
 }
 
 fn failed(message: &str) -> ShardLoomError {
@@ -325,6 +219,25 @@ fn failed(message: &str) -> ShardLoomError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn native_float_total_divides_once_only_for_a_remaining_odd_factor() {
+        let mut value = Total::default();
+        value.add(0.5, FloatPolicy::Strict).unwrap();
+        let session = crate::local_primitives::native_relational_observation::Session::start();
+        let mut total = Total::default();
+        for n in 1..=8 {
+            total.merge(&value).unwrap();
+            assert_eq!(total.finish(false).unwrap(), Some(f64::from(n) / 2.0));
+            assert_eq!(total.finish(true).unwrap(), Some(0.5));
+        }
+        let counts = session.finish();
+        assert_eq!(counts.window_total_merges, 8);
+        // Counts 3, 5, 6 and 7 each require a division. The other
+        // counts are powers of two, and no sum needs division.
+        assert_eq!(counts.window_wide_divisions, 4);
+    }
 
     #[test]
     fn native_float_total_retains_all_unsigned_bits_across_merge_and_removal() {

@@ -82,6 +82,7 @@ pub(super) struct Spec {
     pub(super) frames: Vec<Option<frame::Spec>>,
     pub(super) fills: Vec<Option<fill::Spec>>,
     pub(super) ordering_keys: usize,
+    pub(super) prefix: Option<native_relational_order::CompletedPrefix>,
 }
 
 pub(super) fn input_key(
@@ -218,10 +219,15 @@ impl<'a> Window<'a> {
                 context,
             )?;
         }
-        for start in (0..self.table.rows()).step_by(batch_rows) {
+        let selected = self.select_output(&values.values, context)?;
+        let rows = selected.as_ref().map_or_else(
+            || native_relational_order::Rows::all(self.table.rows()),
+            native_relational_order::Ordinals::rows,
+        );
+        for start in (0..rows.len()).step_by(batch_rows) {
             context.check_cancelled()?;
-            let end = self.table.rows().min(start.saturating_add(batch_rows));
-            consume(self.output(start..end, &values.values, context)?)?;
+            let end = rows.len().min(start.saturating_add(batch_rows));
+            consume(self.output(rows.slice(start..end), &values.values, context)?)?;
             context.check_cancelled()?;
         }
         Ok(())

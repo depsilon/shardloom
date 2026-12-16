@@ -218,7 +218,7 @@ def check_window_order(test):
 
 
 def check_rolling_order(test, source, data, extension, binding):
-    """Only a bounded result survives, but every window row contributes to the order."""
+    """Every row contributes to its frame. Only completed winners reach ordering."""
     import shardloom as sl
     from shardloom import functions as f
 
@@ -251,7 +251,8 @@ def check_rolling_order(test, source, data, extension, binding):
     def check(get):
         assert_source_fields(test, get, extension, data, ["id", "region", "priority"])
         proof = get("local_primitive_native_io_pushdown_proof_basis").split()
-        test.assertIn(f"streaming_ordering_prefix_rows_validated={data.num_rows}", proof)
+        test.assertIn(f"streaming_ordering_prefix_rows_validated={expected.num_rows}", proof)
+        test.assertIn(f"streaming_ordering_rows_detached={expected.num_rows}", proof)
         detached = 0 if extension == "vortex" else data.num_rows
         test.assertIn(f"streaming_window_rows_detached={detached}", proof)
 

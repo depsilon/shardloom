@@ -475,6 +475,70 @@ crosses the next width boundary, checks every nullable count in first-seen
 order and checks the 31 winners under a total ordering. These checks
 establish memory use and correctness. The last timing pass predates them.
 
+### Carrying a bounded order into completed groups
+
+For an ordered range, the [binder](../../shardloom-vortex/src/local_primitive_relational_transform_bind.rs)
+can resolve each key through column projections to a slot in the grouped
+result. Only integer keys and exact counts qualify. Every input and merge
+finishes first. A predicate, computed projection, grouping set or missing
+null placement on a nullable key prevents this reduction. A sum, decimal
+conversion or unchecked text value can fail in a losing group. All such
+finalizers and the spill owner keep their original output.
+
+The [completed groups](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_prefix.rs)
+borrow their original keys and count columns. They use the ordinary order
+comparison and bounded selector for at most 16,384 positions and at most
+one quarter of the population. The offset counts toward both limits.
+Original group ordinals break ties. The [result buffers](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_output.rs)
+receive the survivors in encounter order. Sort still owns final ordering
+and the range still owns offset and limit. An unavailable grant for keys,
+heap or positions leaves the groups intact for ordinary publication.
+
+The Vortex-first decision is `implement_shardloom_kernel` for the binding
+between existing ShardLoom state and its order selector. Vortex 0.93.0
+owns native key arrays, validity, slicing and gathers.
+
+The [batch controls](../../shardloom-vortex/src/local_primitive_relational_group_order_tests.rs)
+consume nine chunks and all 12,297 input rows. The ordinary grouped
+operator previously published all 4,099 counts to Sort. It now publishes
+31, 30 or 16 according to each range. Nullable compound keys and three
+counts agree with the complete stable order and the existing Vortex
+file kernel. A [larger control](../../shardloom-vortex/src/local_primitive_relational_aggregate_tests.rs)
+publishes 31 counts from 32,769 groups. These are work counts from
+correctness tests. The December 15 timing pass predates this change.
+
+### Sharing bounded output with completed windows
+
+In the December 15 large rolling sum, the outer ordering received all
+five million rows for a limit of 31. The window must evaluate all five
+million frames. It need not build five million output rows to find the
+same 31 winners.
+
+[Completed ordering](../../shardloom-vortex/src/local_primitives/native_relational_order_completed.rs)
+provides the bound, selector, comparison policy, memory admission and
+source order tie break for both producers. Only direct column projections
+can carry the bound. A [window](../../shardloom-vortex/src/local_primitives/native_relational_window_prefix.rs)
+borrows validated integer input keys and completed numeric results once
+all partitions have finished. It checks every result domain first. Unsupported conversions,
+nonfinite values, deferred payloads, nested or selected sources and
+unproved key domains require ordinary publication. Spill keeps its
+existing ownership. Preserve final ordering, offsets and release through
+the normal range and ordered result builders.
+
+Vortex 0.93.0 owns arrays, validity and the final gathers. A take cannot
+determine the visible subset of completed frame or group state. The
+Vortex-first decision is `implement_shardloom_kernel` in the shared
+native ordering owner. Admission, source evidence and public requests
+are unchanged.
+
+[Rolling sum controls](../../shardloom-vortex/src/local_primitive_relational_window_frame_tests.rs)
+still compute 8,197 frames, including all departures and nulls. The
+outer sort now receives 31 rows instead of 8,197. Both entry points
+return the same ordered result. [Additional controls](../../shardloom-vortex/src/local_primitive_relational_window_prefix_tests.rs)
+compare the selected rows with a complete stable order for multiple
+functions, aliases, signed values, nullable keys, ties and offset.
+These controls measure work. The timing pass predates this change.
+
 ### Merging completed counts as weights
 
 The same Parquet request at position 742 produced 3,934,515 groups
@@ -2007,6 +2071,42 @@ computed 31 winners. [Public cases](../../python/tests/native_optimization_bread
 check ordering, results, schema and input ownership for 1,031 rows
 across five interfaces on Vortex, Arrow IPC and Parquet. These are
 work and correctness observations only.
+
+### Finalizing exact window totals
+
+SUM and AVG use the same [reversible total](../../shardloom-vortex/src/local_primitives/native_float_total.rs)
+as a window moves. Integer and finite floating values contribute to
+one signed [coefficient](../../shardloom-vortex/src/local_primitives/native_float_coefficient.rs)
+in units of the least positive subnormal. Its 34 words still cover the
+full range. An observation supplies at most two words. The accumulator
+tracks the first and last nonzero words and propagates a carry or borrow
+as far as needed, including gaps and a change of sign. A failed update
+leaves the original state intact.
+
+[Frame finalization](../../shardloom-vortex/src/local_primitives/native_relational_window_frame_state.rs)
+borrows the only populated interval when it can. Exclusions that leave
+several populated intervals combine them in their original order. This
+applies to both floating and decimal totals. The decimal output scale
+and rounding policy still belong to the decimal reducer.
+
+For floating output, [rounding](../../shardloom-vortex/src/local_primitives/native_float_rounding.rs)
+uses 53 significant bits, the next bit, and evidence of any lower
+remainder. A sum needs no division. For a mean, powers of two move the
+binary point. The remaining odd divisor is at most 64 bits, so the
+numerator needed to recover 54 quotient bits fits in 118 bits. A single
+integer division suffices. Discarded bits and a nonzero remainder still
+distinguish an exact tie from a value just above it.
+
+In each plan form of the [rolling sum control](../../shardloom-vortex/src/local_primitive_relational_window_frame_tests.rs),
+8,197 frame results used to require 24,591 interval merges and 257,244
+wide division steps. Both counts are now zero. The 14,128 nonzero
+integer updates each change one coefficient word in this fixture.
+Both plans still return the same 31 winners. The
+[midpoint tests](../../shardloom-vortex/src/local_primitives/native_float_rounding_tests.rs)
+check the values immediately below, at and above a tie across every
+finite exponent, including the transition to overflow. These checks
+measure work and verify results. The change came after the December 15
+shared execution comparison.
 
 ### Carrying the same rows through retained operators
 

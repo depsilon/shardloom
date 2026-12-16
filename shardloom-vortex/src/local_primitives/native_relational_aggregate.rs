@@ -17,6 +17,10 @@ mod numeric_reuse_tests;
 #[path = "native_relational_aggregate_numeric_reuse.rs"]
 mod numeric_reuse;
 
+#[path = "native_relational_aggregate_prefix.rs"]
+mod prefix;
+use super::native_relational_order::CompletedPrefix;
+
 #[path = "native_relational_aggregate_output.rs"]
 mod output;
 
@@ -253,6 +257,7 @@ pub(super) struct Program {
     spec: Arc<Spec>,
     slots: Option<Arc<[usize]>>,
     pub(super) mergeable: bool,
+    pub(super) prefix: Option<CompletedPrefix>,
 }
 
 impl std::ops::Deref for Program {
@@ -271,6 +276,7 @@ impl Program {
             spec: Arc::new(spec),
             slots,
             mergeable,
+            prefix: None,
         }
     }
 

@@ -377,6 +377,64 @@ fn count_partial_declines_nullability_unique_tiny_and_empty_without_state_change
 }
 
 #[test]
+fn group_order_releases_partial_credit_and_retries_from_unchanged_groups() {
+    use super::super::ReservedVec;
+    use crate::local_primitives::native_relational_order::{CompletedPrefix, OrderColumn};
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let spec = binding(
+        &DType::Primitive(PType::I64, Nullability::NonNullable),
+        true,
+    );
+    let token = CancellationToken::default();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            let array = input(PrimitiveArray::from_iter(0_i64..256).into_array());
+            let mut aggregate = Aggregate::new(&spec, context.memory())?;
+            aggregate.consume(&array, context, 128)?;
+            let expected = values(&aggregate, context)?;
+            let mut order = ReservedVec::new(context.memory())?;
+            order.push(OrderColumn {
+                slot: 0,
+                descending: true,
+                nulls: None,
+            })?;
+            let prefix = CompletedPrefix {
+                limit: 7,
+                order: std::sync::Arc::new(order),
+            };
+            let before = memory.snapshot();
+            for available in [1, 128] {
+                let blocked =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - available)?;
+                assert!(aggregate.select_groups(&prefix, context)?.is_none());
+                assert_eq!(
+                    memory.snapshot().reserved_bytes,
+                    before.reserved_bytes + blocked.bytes()
+                );
+                drop(blocked);
+                assert_eq!(values(&aggregate, context)?, expected);
+            }
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations + 2
+            );
+            let selected = aggregate.select_groups(&prefix, context)?.unwrap();
+            assert!(selected.rows().iter().eq(249..256));
+            drop(selected);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            token.cancel();
+            let cancelled = aggregate.select_groups(&prefix, context).map(drop);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            cancelled
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"));
+    drop(session);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn count_partial_optional_capacity_denial_precedes_state_mutation() {
     let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
     let memory = session.memory().clone();

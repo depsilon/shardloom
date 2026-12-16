@@ -50,6 +50,7 @@ impl Binder<'_> {
             frames: vec![],
             fills: vec![],
             ordering_keys: 0,
+            prefix: None,
         };
         for expression in &window.expressions {
             self.charge_name(&expression.output_column)?;

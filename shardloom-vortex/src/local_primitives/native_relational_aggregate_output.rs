@@ -6,12 +6,68 @@ use super::{
     NativeExecutionContext, Nullability, PType, ReservedVec, Result, RowSet, StructArray, Validity,
     Value, failed, final_value, native_payload, result_batch, vortex_error,
 };
+use crate::local_primitives::native_relational_order::Rows;
 use std::ops::Range;
 use vortex::array::{IntoArray as _, memory::HostMemorySessionExt as _};
 
+/// A count slot has the same owner during ordering and publication.
+/// Keep the contiguous page copy when the consumer requests a range.
+pub(super) enum CompletedCounts<'a> {
+    Pages(super::compact::CountColumn<'a>),
+    Records {
+        states: &'a [super::State],
+        width: usize,
+        slot: usize,
+    },
+}
+
+impl CompletedCounts<'_> {
+    pub(super) fn at(&self, group: usize) -> u64 {
+        match self {
+            Self::Pages(column) => column.at(group),
+            Self::Records {
+                states,
+                width,
+                slot,
+            } => states[group * width + slot].count,
+        }
+    }
+
+    fn copy_into(&self, groups: Rows<'_>, output: &mut [u64]) {
+        if let (Self::Pages(column), Rows::Range { first, .. }) = (self, groups) {
+            column.copy_into(first, output);
+        } else {
+            for (value, group) in output.iter_mut().zip(groups.iter()) {
+                *value = self.at(group);
+            }
+        }
+    }
+}
+
 impl Aggregate<'_> {
+    pub(super) fn completed_counts(&self, slot: usize) -> Result<CompletedCounts<'_>> {
+        match &self.compact {
+            Some(table) => table.count_column(slot).map(CompletedCounts::Pages),
+            None => Ok(CompletedCounts::Records {
+                states: &self.states.values,
+                width: self.spec.measures.len(),
+                slot,
+            }),
+        }
+    }
+
     pub(in crate::local_primitives) fn finish(
         &self,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        self.finish_with_prefix(None, context, batch_rows, consume)
+    }
+
+    pub(in crate::local_primitives) fn finish_with_prefix(
+        &self,
+        prefix: Option<&super::CompletedPrefix>,
         context: &NativeExecutionContext<'_>,
         batch_rows: usize,
         consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
@@ -20,7 +76,15 @@ impl Aggregate<'_> {
         let _cost = crate::local_primitives::native_relational_grouped_cost::scope(
             crate::local_primitives::native_relational_grouped_cost::Phase::Finalization,
         );
-        let count = self.groups.as_ref().map_or(1, RowSet::rows);
+        let positions = prefix
+            .map(|order| self.select_groups(order, context))
+            .transpose()?
+            .flatten();
+        let rows = positions.as_ref().map_or_else(
+            || Rows::all(self.groups.as_ref().map_or(1, RowSet::rows)),
+            |order| order.rows(),
+        );
+        let count = rows.len();
         let collection_comparisons_prevalidated = if let Some(collections) = &self.collections {
             collections.order_domains_prevalidated(&self.spec, context)?
         } else {
@@ -29,12 +93,14 @@ impl Aggregate<'_> {
         for start in (0..count).step_by(batch_rows) {
             context.check_cancelled()?;
             let end = count.min(start.saturating_add(batch_rows));
+            let batch = rows.slice(start..end);
             let mut columns = ReservedVec::new(context.memory())?;
             columns.reserve(self.spec.fields.len())?;
             if let Some(groups) = &self.groups {
-                // Group ordinals are dense and follow first occurrence. The
-                // endpoints describe the batch even across source segments.
-                let gather = groups.source_range(start..end)?;
+                let gather = match batch {
+                    Rows::Range { first, len } => groups.source_range(first..first + len)?,
+                    _ => groups.table().gather_ordered(batch, context)?,
+                };
                 for (name, dtype) in self.spec.groups.iter() {
                     columns.values.push(gather.column(name, dtype, context)?);
                 }
@@ -75,13 +141,9 @@ impl Aggregate<'_> {
                     decimal_index += 1;
                     (index, source)
                 });
-                columns.values.push(self.finish_scalar_column(
-                    index,
-                    measure,
-                    start..end,
-                    decimal,
-                    context,
-                )?);
+                columns
+                    .values
+                    .push(self.finish_scalar_column(index, measure, batch, decimal, context)?);
             }
             let (columns, _ownership) = columns.into_parts();
             let output = StructArray::try_new(
@@ -112,7 +174,7 @@ impl Aggregate<'_> {
         &self,
         index: usize,
         measure: &Measure,
-        groups: Range<usize>,
+        groups: Rows<'_>,
         decimal: Option<(usize, DecimalDType)>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
@@ -132,7 +194,7 @@ impl Aggregate<'_> {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
-                let group = groups.start + row;
+                let group = groups.at(row);
                 if let Some((index, source)) = decimal {
                     let totals = self
                         .decimal_totals
@@ -160,32 +222,20 @@ impl Aggregate<'_> {
         &self,
         slot: usize,
         measure: &Measure,
-        groups: Range<usize>,
+        groups: Rows<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
-        let column = self
-            .compact
-            .as_ref()
-            .map(|table| table.count_column(slot))
-            .transpose()?;
+        let column = self.completed_counts(slot)?;
         let allocator = context.native_session().host_allocator();
         result_batch::build_primitive_buffers::<u64>(
             &measure.dtype,
             groups.len(),
             &allocator,
             |output, _| {
-                let mut first = groups.start;
+                let mut first = 0;
                 for block in output.chunks_mut(1024) {
                     context.check_cancelled()?;
-                    if let Some(column) = &column {
-                        column.copy_into(first, block);
-                    } else {
-                        for (row, value) in block.iter_mut().enumerate() {
-                            *value = self.states.values
-                                [(first + row) * self.spec.measures.len() + slot]
-                                .count;
-                        }
-                    }
+                    column.copy_into(groups.slice(first..first + block.len()), block);
                     first += block.len();
                 }
                 #[cfg(all(test, debug_assertions))]

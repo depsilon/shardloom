@@ -205,7 +205,7 @@ impl Binder<'_> {
             .ok_or_else(|| failed("output range overflow"))?;
         self.bound_limits = true;
         let mut input = Box::new(input);
-        cap_ordering_prefix(&mut input, if count == 0 { 0 } else { prefix });
+        cap_ordering_prefix(self, &mut input, if count == 0 { 0 } else { prefix })?;
         if count != 0 {
             cap_rolling_prefix(&mut input, prefix)?;
         }
@@ -234,56 +234,136 @@ fn projection_source<'a>(
     }
 }
 
-fn admit_count_partial(node: &mut Node, name: &str) {
-    // A total order containing the sole group key hides partial construction's
-    // insertion order. Pure projections preserve that proof after binding all
-    // fields; leave every stage in place and stop at any value/cardinality work.
-    match &mut node.kind {
-        NodeKind::Aggregate {
-            input,
-            spec,
-            expansion: None,
-            count_partial,
-        } if spec.admits_count_partial(&input.fields) && spec.group_names[0] == name => {
-            *count_partial = true;
+/// Bind every ordered consumer through the same pure column projections.
+/// A computed expression or a cardinality-changing stage must observe all rows.
+fn ordered_producer<'a>(
+    mut node: &'a mut Node,
+    mut name: &'a str,
+) -> Option<(&'a mut Node, &'a str)> {
+    loop {
+        if matches!(
+            &node.kind,
+            NodeKind::Aggregate {
+                expansion: None,
+                ..
+            } | NodeKind::Window { .. }
+        ) {
+            return Some((node, name));
         }
-        NodeKind::Project { input, expressions } if column_projection(expressions) => {
-            if let Some(source) = projection_source(&node.fields, expressions, name) {
-                admit_count_partial(input, source);
+        node = match &mut node.kind {
+            NodeKind::Project { input, expressions } if column_projection(expressions) => {
+                name = projection_source(&node.fields, expressions, name)?;
+                input
             }
-        }
-        NodeKind::Pipeline { input, stages }
-            if stages.iter().all(|stage| {
-                matches!(&stage.kind, PipelineKind::Project(expressions)
-                    if column_projection(expressions))
-            }) =>
-        {
-            let mut source = name;
-            for stage in stages.iter().rev() {
-                let PipelineKind::Project(expressions) = &stage.kind else {
-                    return;
-                };
-                let Some(column) = projection_source(&stage.fields, expressions, source) else {
-                    return;
-                };
-                source = column;
+            NodeKind::Pipeline { input, stages } => {
+                for stage in stages.iter().rev() {
+                    let PipelineKind::Project(expressions) = &stage.kind else {
+                        return None;
+                    };
+                    if !column_projection(expressions) {
+                        return None;
+                    }
+                    name = projection_source(&stage.fields, expressions, name)?;
+                }
+                input
             }
-            admit_count_partial(input, source);
-        }
-        _ => {}
+            _ => return None,
+        };
     }
 }
 
-fn cap_ordering_prefix(mut node: &mut Node, rows: usize) {
+fn admit_count_partial(node: &mut Node, name: &str) {
+    // A total order containing the sole group key hides partial construction's
+    // insertion order. This proof is independent of final output demand.
+    if let Some((producer, source)) = ordered_producer(node, name)
+        && let NodeKind::Aggregate {
+            input,
+            spec,
+            count_partial,
+            ..
+        } = &mut producer.kind
+        && spec.admits_count_partial(&input.fields)
+        && spec.group_names[0] == source
+    {
+        *count_partial = true;
+    }
+}
+
+fn bind_completed_prefix(
+    binder: &mut Binder<'_>,
+    input: &mut Node,
+    sort: &native_relational_sort::Spec,
+    limit: usize,
+) -> Result<()> {
+    use crate::local_primitives::native_relational_order::{CompletedPrefix, OrderColumn};
+    if limit == 0 || !sort.permits_streaming_prefix(limit) || sort.keys.is_empty() {
+        return Ok(());
+    }
+    let first = sort.keys[0].column.as_str();
+    let Some((producer, _)) = ordered_producer(input, first) else {
+        return Ok(());
+    };
+    match &producer.kind {
+        NodeKind::Aggregate { spec, .. } if spec.admits_group_prefix() => {}
+        NodeKind::Window { spec, .. } if spec.admits_window_prefix() => {}
+        _ => return Ok(()),
+    }
+    // A missing null placement is observable even on a losing row.
+    if sort.keys.iter().any(|key| {
+        key.nulls.is_none()
+            && sort
+                .fields
+                .iter()
+                .any(|(name, dtype)| name == key.column.as_str() && dtype.is_nullable())
+    }) {
+        return Ok(());
+    }
+    let Some(mut order) =
+        super::ReservedVec::try_with_capacity(&binder.shared_memory_pool(), sort.keys.len())?
+    else {
+        return Ok(());
+    };
+    for key in &sort.keys {
+        let Some((producer, source)) = ordered_producer(input, key.column.as_str()) else {
+            return Ok(());
+        };
+        let Some(slot) = producer.fields.iter().position(|(name, _)| name == source) else {
+            return Ok(());
+        };
+        order.values.push(OrderColumn {
+            slot,
+            descending: key.descending,
+            nulls: key.nulls,
+        });
+    }
+    if let Some((producer, _)) = ordered_producer(input, first) {
+        let bound = Some(CompletedPrefix {
+            limit,
+            order: std::sync::Arc::new(order),
+        });
+        match &mut producer.kind {
+            NodeKind::Aggregate { spec, .. } => spec.prefix = bound,
+            NodeKind::Window { spec, .. } => spec.prefix = bound,
+            _ => unreachable!("only a completed producer receives an ordering bound"),
+        }
+    }
+    Ok(())
+}
+
+fn cap_ordering_prefix(binder: &mut Binder<'_>, mut node: &mut Node, rows: usize) -> Result<()> {
     // Bound column selections only rename, duplicate, reorder or remove fields.
     // Sorting still validates the complete incoming payload before retaining
     // its prefix. Computed projections and all other stages remain observation
     // barriers, including ranges that have their own input-domain semantics.
     loop {
         match &mut node.kind {
-            NodeKind::Sort { output_prefix, .. } => {
+            NodeKind::Sort {
+                input,
+                spec,
+                output_prefix,
+            } => {
                 *output_prefix = Some(rows);
-                break;
+                return bind_completed_prefix(binder, input, spec, rows);
             }
             NodeKind::Project { input, expressions } if column_projection(expressions) => {
                 node = input;
@@ -296,7 +376,7 @@ fn cap_ordering_prefix(mut node: &mut Node, rows: usize) {
             {
                 node = input;
             }
-            _ => break,
+            _ => return Ok(()),
         }
     }
 }

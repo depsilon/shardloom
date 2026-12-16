@@ -831,6 +831,13 @@ impl KeyColumn {
     }
 }
 
+/// Ordered native keys share one policy for signed zero and NaNs.
+pub(super) fn compare_float_keys(left: f64, right: f64) -> Ordering {
+    let left = f64::from_bits(float_key_bits(left));
+    let right = f64::from_bits(float_key_bits(right));
+    left.total_cmp(&right)
+}
+
 pub(super) fn compare_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
     use Cell::{
         Binary, Boolean, Date, Decimal, Float, NegativeInteger, NonnegativeInteger, Null, Temporal,
@@ -857,9 +864,7 @@ pub(super) fn compare_cells(left: &Cell, right: &Cell) -> Result<Ordering> {
             integer_float_order(i128::from(*right), f64::from_bits(*left)).reverse()
         }
         (Float(left), Float(right)) => {
-            let left = f64::from_bits(float_key_bits(f64::from_bits(*left)));
-            let right = f64::from_bits(float_key_bits(f64::from_bits(*right)));
-            left.total_cmp(&right)
+            compare_float_keys(f64::from_bits(*left), f64::from_bits(*right))
         }
         (Boolean(left), Boolean(right)) => left.cmp(right),
         (Utf8(left), Utf8(right)) | (Binary(left), Binary(right)) => {
