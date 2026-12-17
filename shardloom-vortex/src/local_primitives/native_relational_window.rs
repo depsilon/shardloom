@@ -21,7 +21,7 @@ use crate::{
 };
 use shardloom_core::Result;
 use shardloom_exec::live_memory::LiveMemoryPool;
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 use vortex::array::{
     ArrayRef, VortexSessionExecute as _, dtype::DType, memory::HostMemorySessionExt as _,
 };
@@ -36,6 +36,8 @@ mod partition_order;
 mod peers;
 #[path = "native_relational_window_shared.rs"]
 mod shared;
+#[path = "native_relational_window_workers.rs"]
+mod workers;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct OrderKey {
@@ -171,15 +173,32 @@ pub(super) fn input_batch(
 
 pub(super) struct Window<'a> {
     spec: &'a Spec,
-    table: Table,
+    table: Arc<Table>,
+    grant: Option<workers::Grant<'a>>,
 }
 
 impl<'a> Window<'a> {
     pub(super) fn new(spec: &'a Spec, memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             spec,
-            table: Table::new(memory)?,
+            table: Arc::new(Table::new(memory)?),
+            grant: None,
         })
+    }
+
+    pub(super) fn start(
+        spec: &'a Arc<Spec>,
+        session: &'a crate::resident_session::ResidentVortexSession,
+        operator_workers: &'a std::cell::Cell<u64>,
+        memory: &LiveMemoryPool,
+    ) -> Result<Self> {
+        let mut window = Self::new(spec, memory)?;
+        window.grant = Some(workers::Grant {
+            spec,
+            session,
+            operator_workers,
+        });
+        Ok(window)
     }
 
     pub(super) fn build(
@@ -188,7 +207,9 @@ impl<'a> Window<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let batch = input_batch(self.spec, array, context)?;
-        self.table.push(batch)?;
+        Arc::get_mut(&mut self.table)
+            .ok_or_else(|| failed("window input changed after partitioning"))?
+            .push(batch)?;
         Ok(())
     }
 
@@ -216,30 +237,56 @@ impl<'a> Window<'a> {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         let order = partition_order::order(self, group, comparison_domains_prevalidated, context)?;
-        let ordinals = order.rows();
         let domain = if comparison_domains_prevalidated {
             peers::Domain::ValidatedResident
         } else {
             peers::Domain::Unproven
         };
+        if domain == peers::Domain::ValidatedResident
+            && let Some(grant) = &self.grant
+            && let Some(work) = grant.admit(self, group, order.rows(), values, context)?
+        {
+            return work.run(grant, self, order, values, context);
+        }
+        self.evaluate_partitions(group, domain, order.rows(), values, context)
+    }
+
+    fn partition_end(
+        &self,
+        group: &Group,
+        domain: peers::Domain,
+        ordinals: native_relational_order::Rows<'_>,
+        start: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<usize> {
+        if group.partition.is_empty() {
+            return Ok(ordinals.len());
+        }
+        let first = ordinals.at(start);
+        domain.run_end(start, ordinals.len(), context, |at| {
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|counts| {
+                counts.window_boundary_comparisons += 1;
+            });
+            Ok(self
+                .compare_partition(group, first, ordinals.at(at))?
+                .is_eq())
+        })
+    }
+
+    fn evaluate_partitions(
+        &self,
+        group: &Group,
+        domain: peers::Domain,
+        ordinals: native_relational_order::Rows<'_>,
+        values: &mut Writer<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         let evaluation = group.evaluation(self.spec, domain)?;
         let mut start = 0;
         while start < ordinals.len() {
             context.check_cancelled()?;
-            let end = if group.partition.is_empty() {
-                ordinals.len()
-            } else {
-                let first = ordinals.at(start);
-                domain.run_end(start, ordinals.len(), context, |at| {
-                    #[cfg(all(test, debug_assertions))]
-                    super::native_relational_observation::record(|counts| {
-                        counts.window_boundary_comparisons += 1;
-                    });
-                    Ok(self
-                        .compare_partition(group, first, ordinals.at(at))?
-                        .is_eq())
-                })?
-            };
+            let end = self.partition_end(group, domain, ordinals, start, context)?;
             self.evaluate_partition(
                 group,
                 evaluation,

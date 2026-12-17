@@ -1,7 +1,7 @@
 //! Ordered range execution for independently readable source units. The
 //! reader supplies its unit count and workspace estimate. The same controller
 //! owns credits, admission, cancellation and ordered publication for scans,
-//! aggregate partials and join output.
+//! aggregate partials, join output and whole window partitions.
 
 use super::{NativeExecutionContext, Result, failed};
 use crate::resident_session::{ResidentVortexSession, WorkerExecutionDelta};
@@ -21,11 +21,11 @@ use std::{
 
 const TASK_RESERVATION_BYTES: u64 = 4096;
 const BOUNDED_CHANNEL_DEPTH: usize = 2;
-const MIN_PARALLEL_ROWS: u64 = 16_384;
+pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 
-pub(super) struct Admission {
+pub(in crate::local_primitives) struct Admission {
     pool: Arc<ComputePool>,
-    pub(super) workers: usize,
+    pub(in crate::local_primitives) workers: usize,
     ranges: Vec<Range<usize>>,
 }
 
@@ -40,7 +40,7 @@ pub(super) fn worker_capacity(
     context.cpu_lanes().min(units).min(by_memory)
 }
 
-pub(super) fn admit(
+pub(in crate::local_primitives) fn admit(
     session: &ResidentVortexSession,
     rows: u64,
     units: usize,
@@ -163,7 +163,7 @@ impl Admission {
 
     /// No output channel is allocated for a worker returning only a partial.
     /// Worker failures travel through the task result, in source order.
-    pub(super) fn run<B, T, W>(
+    pub(in crate::local_primitives) fn run<B, T, W>(
         self,
         session: &ResidentVortexSession,
         context: &NativeExecutionContext<'_>,

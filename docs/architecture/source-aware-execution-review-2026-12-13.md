@@ -651,6 +651,23 @@ The Vortex-first decision is `implement_shardloom_kernel` for retention
 in the existing order selector. Native arrays, masks and gathering
 remain with the original window input and output owners.
 
+### Sharing a bounded frame across workers
+
+A single validated resident window can lend the ordered positions, bound
+program and immutable input batches to the shared range controller. Split
+only between whole partitions. Each worker runs the existing frame cursor
+and retains its own bounded winners. A row rejected within a range already
+has a full prefix of rows ahead of it in the global order. Merge the
+survivors with that same comparison, including the original row on ties.
+Also merge the earliest deferred error and require complete row coverage.
+
+Admit only one bounded positional integer SUM or AVG with validated keys,
+an existing result heap and enough credit for the additional frame and
+heap storage. One worker, a single partition, a short input or insufficient
+headroom keeps the original traversal. No scheduler runs in the file
+adapter. The caller counts toward the same grant and all work drains
+before the owning window publishes a batch.
+
 ### Sharing bounded output with completed windows
 
 In the December 15 large rolling sum, the outer ordering received all

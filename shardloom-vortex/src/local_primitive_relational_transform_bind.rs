@@ -343,7 +343,11 @@ fn bind_completed_prefix(
         });
         match &mut producer.kind {
             NodeKind::Aggregate { spec, .. } => spec.prefix = bound,
-            NodeKind::Window { spec, .. } => spec.prefix = bound,
+            NodeKind::Window { spec, .. } => {
+                std::sync::Arc::get_mut(spec)
+                    .ok_or_else(|| failed("window order changed after binding"))?
+                    .prefix = bound;
+            }
             _ => unreachable!("only a completed producer receives an ordering bound"),
         }
     }

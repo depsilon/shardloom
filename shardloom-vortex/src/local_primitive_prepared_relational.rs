@@ -92,7 +92,7 @@ mod plan_observation;
 #[path = "local_primitive_relational_provider.rs"]
 mod provider;
 #[path = "local_primitive_relational_ranges.rs"]
-mod ranges;
+pub(super) mod ranges;
 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
 #[path = "local_primitive_relational_ranked.rs"]
 mod ranked;
@@ -694,7 +694,7 @@ enum NodeKind {
     },
     Window {
         input: Box<Node>,
-        spec: native_relational_window::Spec,
+        spec: std::sync::Arc<native_relational_window::Spec>,
     },
     GapFill {
         input: Box<Node>,
@@ -2395,7 +2395,7 @@ impl PreparedVortexRelational {
     fn run_window_node(
         &self,
         input: &Node,
-        spec: &native_relational_window::Spec,
+        spec: &std::sync::Arc<native_relational_window::Spec>,
         context: &NativeExecutionContext<'_>,
         metrics: &Metrics<'_>,
         batch_rows: usize,
@@ -2441,7 +2441,12 @@ impl PreparedVortexRelational {
             }
             return Ok(());
         }
-        let mut window = native_relational_window::Window::new(spec, context.memory())?;
+        let mut window = native_relational_window::Window::start(
+            spec,
+            &self.session,
+            &metrics.operator_workers,
+            context.memory(),
+        )?;
         self.run(
             input,
             context,
