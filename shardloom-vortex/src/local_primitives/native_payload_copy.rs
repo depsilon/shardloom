@@ -499,9 +499,6 @@ fn enter_list<'a, const RETAIN: bool>(
 ) -> Result<Start<'a>> {
     let rows = inputs.get(visit.rows);
     let mut inner_execution = context.native_session().create_execution_ctx();
-    let selected = selected
-        .map(|array| native_list::Column::new(array, &mut inner_execution))
-        .transpose()?;
     let mut children = Coordinates::Missing(0);
     let mut offsets = ReservedVec::new(context.memory())?;
     let mut valid = OutputValidity::new::<RETAIN>(&visit.dtype, rows.len(), context.memory())?;
@@ -516,6 +513,25 @@ fn enter_list<'a, const RETAIN: bool>(
         })?;
         offsets.values.push(0usize);
     }
+    // When every possible element has already been proved, only the
+    // list extents matter. Finish the same empty result without expanding
+    // overlapping views or constructing indices for gaps under nulls.
+    if !RETAIN
+        && visit.copy.policy == CopyPolicy::ValidateValues
+        && let DType::List(element, _) = &visit.dtype
+        && let Rows::All(len) = rows
+        && let Some(column) = &selected
+        && column.len() == len
+        && column.dtype() == &visit.dtype
+        && super::validation::prove_nested(column, rows, context)?
+    {
+        let child = super::validated_leaf(element, &visit.allocator)?;
+        return finish_list::<false>(&visit, child, &offsets, &valid, len, context)
+            .map(Start::Complete);
+    }
+    let selected = selected
+        .map(|array| native_list::Column::new(array, &mut inner_execution))
+        .transpose()?;
     for (row, original) in rows.iter().enumerate() {
         check(row, context)?;
         let coordinates = if original.is_some() {

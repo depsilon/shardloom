@@ -518,6 +518,118 @@ fn observe_validation(array: &ArrayRef) -> super::super::native_relational_obser
 }
 
 #[test]
+fn complete_decimal_validation_proves_only_strictly_narrower_storage() {
+    // Each pair straddles the signed width boundary, including the
+    // asymmetric negative endpoint. An equal width still needs checks.
+    macro_rules! boundary {
+        ($ty:ty, $precision:literal) => {{
+            let values = [<$ty>::MIN, 0, <$ty>::MAX];
+            for wide in [false, true] {
+                let precision = $precision + u8::from(wide);
+                let column = DecimalArray::try_new(
+                    Buffer::from(values.to_vec()),
+                    DecimalDType::new(precision, i8::try_from(precision).unwrap()),
+                    Validity::from_iter([true, false, true]),
+                )
+                .unwrap()
+                .into_array();
+                let array = record(vec![("amount", column)], Validity::NonNullable);
+                check_copy_agreement(&array, (!wide).then_some("precision"));
+                #[cfg(debug_assertions)]
+                if wide {
+                    let work = observe_validation(&array);
+                    assert_eq!(work.decimal_width_proved_rows, 3);
+                    assert_eq!(work.decimal_precision_checks, 0);
+                }
+            }
+        }};
+    }
+    boundary!(i8, 2);
+    boundary!(i16, 4);
+    boundary!(i32, 9);
+    boundary!(i64, 18);
+
+    let array = record(
+        vec![(
+            "amount",
+            DecimalArray::try_new(
+                Buffer::from(vec![i128::MIN, i128::MAX]),
+                DecimalDType::new(38, 0),
+                Validity::NonNullable,
+            )
+            .unwrap()
+            .into_array(),
+        )],
+        Validity::NonNullable,
+    );
+    check_copy_agreement(&array, Some("precision"));
+}
+
+#[test]
+fn discarded_records_share_native_width_and_list_proofs_under_pressure() {
+    use vortex::encodings::decimal_byte_parts::DecimalByteParts;
+    let rows = 4099_usize;
+    let parts = DecimalByteParts::try_new(
+        PrimitiveArray::from_option_iter((0..rows).map(|i| match i % 3 {
+            0 => Some(i32::MIN),
+            1 => None,
+            _ => Some(i32::MAX),
+        }))
+        .into_array(),
+        DecimalDType::new(18, 2),
+    )
+    .unwrap()
+    .into_array();
+    let items = list(
+        PrimitiveArray::from_option_iter(
+            (0..rows * 4 + 3).map(|i| (i % 2 == 0).then(|| i64::try_from(i).unwrap())),
+        )
+        .into_array(),
+        &(0..=rows).map(|i| (4 * i + 1) as u64).collect::<Vec<_>>(),
+        Validity::from_iter((0..rows).map(|i| i % 2 == 0)),
+    );
+    let array = record(
+        vec![("amount", parts), ("items", items)],
+        Validity::NonNullable,
+    );
+    check_copy_agreement(&array, None);
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let error = session
+        .with_native_execution_context(&token, |context| {
+            let memory = context.memory();
+            let before = memory.snapshot();
+            let pressure =
+                memory.reserve(before.limit_bytes - before.reserved_bytes - (64 << 10))?;
+            #[cfg(debug_assertions)]
+            let observed = super::super::native_relational_observation::Session::start();
+            validate_record(&array, &fields(&array), context)?;
+            #[cfg(debug_assertions)]
+            {
+                let work = observed.finish();
+                assert_eq!(work.decimal_provider_calls, 1);
+                assert_eq!(work.decimal_provider_rows, rows as u64);
+                assert_eq!(work.decimal_width_proved_rows, rows as u64);
+                assert_eq!(work.decimal_precision_checks, 0);
+                assert_eq!(work.payload_validation_nested_proved_rows, rows as u64);
+                assert_eq!(work.payload_numeric_validation_rows, 0);
+                assert_eq!(work.list_coordinate_scalar_calls, 0);
+            }
+            drop(pressure);
+            assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);
+            assert_eq!(
+                memory.snapshot().denied_reservations,
+                before.denied_reservations
+            );
+            token.cancel();
+            validate_record(&array, &fields(&array), context)
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"), "{error}");
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn recursive_payload_leaves_reuse_complete_typed_validation_for_all_flat_widths() {
     let mut arrays = Vec::new();
     macro_rules! integer {

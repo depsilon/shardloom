@@ -10,8 +10,9 @@ use crate::local_primitives::{
 use vortex::array::{
     ArrayRef, ExecutionCtx, VortexSessionExecute as _,
     arrays::{
-        Bool, Dict, Primitive, Struct, VarBin, VarBinView,
+        Bool, Decimal, Dict, Primitive, Struct, VarBin, VarBinView,
         bool::BoolArrayExt,
+        decimal::DecimalArrayExt as _,
         struct_::StructArrayExt as _,
         varbin::{VarBinArrayExt as _, VarBinArraySlotsExt as _},
         varbinview::VarBinViewArrayExt as _,
@@ -31,6 +32,39 @@ fn admitted(column: &ArrayRef, validity: &Validity) -> bool {
         && (column.dtype().is_nullable() || validity.definitely_no_nulls())
         && !matches!(validity, Validity::Array(mask)
             if mask.len() != column.len() || mask.dtype().is_nullable())
+}
+
+/// Once Vortex has resolved the observed domain, a strictly narrower
+/// signed buffer cannot contain an out-of-precision coefficient. At each
+/// admitted width transition even the previous signed minimum fits (e.g.
+/// `i32::MIN` has ten digits). Equal widths have no such guarantee.
+pub(in super::super) fn prove_decimal(
+    column: &ArrayRef,
+    rows: Rows<'_>,
+    dtype: &DType,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    let (Rows::All(len), DType::Decimal(decimal, _), Some(values)) =
+        (rows, dtype, column.as_opt::<Decimal>())
+    else {
+        return Ok(false);
+    };
+    if column.dtype() != dtype
+        || column.len() != len
+        || values.values_type() >= decimal.canonical_values_type()
+        || !values.buffer_handle().as_host_opt().is_some_and(|bytes| {
+            len.checked_mul(values.values_type().byte_width()) == Some(bytes.len())
+        })
+        || !admitted(column, &column.validity().map_err(vortex_error)?)
+    {
+        return Ok(false);
+    }
+    check_blocks(len, context)?;
+    #[cfg(all(test, debug_assertions))]
+    super::super::super::native_relational_observation::record(|counts| {
+        counts.decimal_width_proved_rows += len as u64;
+    });
+    Ok(true)
 }
 
 /// A complete leaf proof is independent of which valid positions a parent
@@ -157,7 +191,7 @@ fn prove_offsets(
 /// Inspect at most the immediate physical children. Deeper, deferred or
 /// value-dependent inputs stay with the ordered payload traversal. No
 /// selected child vector is needed when every reachable leaf is total.
-fn prove_nested(
+pub(in super::super) fn prove_nested(
     column: &ArrayRef,
     rows: Rows<'_>,
     context: &NativeExecutionContext<'_>,
@@ -200,9 +234,12 @@ fn prove_nested(
         if element.as_ref() != lists.elements.dtype() || !complete_leaf(&lists.elements, bound)? {
             return Ok(false);
         }
+        // Resident checks above exclude deferred coordinates and masks.
+        // Bind the provider's existing integer buffers once per domain.
+        let (_, coordinates) = lists.into_indexed(&mut execution)?;
         for (i, row) in rows.iter().enumerate() {
             check(i, context)?;
-            lists.coordinates(row.expect("all coordinates are present"), &mut execution)?;
+            coordinates.at(row.expect("all coordinates are present"))?;
         }
     } else {
         return Ok(false);

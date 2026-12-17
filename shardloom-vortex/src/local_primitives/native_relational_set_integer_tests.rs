@@ -65,6 +65,136 @@ fn integer_membership_handles_new_and_repeated_groups_without_hashing_a_second_b
 }
 
 #[test]
+fn bound_directory_inputs_serve_both_sides_with_different_minima_and_holes() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let fields = [(
+        "k0".into(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let mut members = RowSet::new(&fields, &names, ctx.memory())?;
+            members.intern_batch(keys((0..2048).map(|i| Some(i * 2)).chain([None])), ctx, 277)?;
+            members.intern_batch(keys([None, Some(0)]), ctx, 277)?;
+            assert!(matches!(members.index, Index::Direct(_)));
+            for want in [true, false] {
+                let mut target = RowSet::new(&fields, &names, ctx.memory())?;
+                target.intern_batch(keys((-1024..0).map(Some).chain([Some(4095)])), ctx, 377)?;
+                target.intern_batch(keys([Some(-1)]), ctx, 377)?;
+                assert!(matches!(target.index, Index::Direct(_)));
+                let rows = (0..4096).map(Some).chain([None]);
+                let query = keys(rows.clone().chain(rows));
+                let mut emitted = Vec::new();
+                #[cfg(debug_assertions)]
+                let observed =
+                    crate::local_primitives::native_relational_observation::Session::start();
+                let inserted = target.insert_batch(
+                    query,
+                    Some((&members, want)),
+                    ctx,
+                    101,
+                    Some(&mut |array| {
+                        emitted.push(array);
+                        Ok(())
+                    }),
+                )?;
+                #[cfg(debug_assertions)]
+                {
+                    let work = observed.finish();
+                    assert_eq!(work.integer_directory_bindings, 1);
+                    assert_eq!(work.integer_directory_input_rows, 8194);
+                    assert_eq!(work.row_index_lookups, 0);
+                }
+                let selected = (0..4095).filter(|i| (i % 2 == 0) == want).map(Some);
+                let expected = Batch::new(keys(selected.chain(want.then_some(None))), &names, ctx)?;
+                assert_eq!(inserted, expected.len() as u64);
+                let mut ordinal = 0;
+                for array in emitted {
+                    let actual = Batch::new(array, &names, ctx)?;
+                    for row in 0..actual.len() {
+                        assert!(actual.equal(row, &expected, ordinal, true)?);
+                        ordinal += 1;
+                    }
+                }
+                assert_eq!(ordinal, expected.len());
+                assert_eq!(target.rows(), 1025 + ordinal);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn bound_directory_inputs_keep_all_physical_integer_widths_and_sliced_validity() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            const N: usize = 33 * 65;
+            let names = ["k0".to_owned(), "k1".to_owned()];
+            macro_rules! verify {
+                ($t:ty, $ptype:ident) => {{
+                    let fields = [
+                        (
+                            "k0".into(),
+                            DType::Primitive(PType::$ptype, Nullability::Nullable),
+                        ),
+                        (
+                            "k1".into(),
+                            DType::Primitive(PType::I16, Nullability::Nullable),
+                        ),
+                    ];
+                    let batch = |reverse: bool| {
+                        let rows = (0..N + 7).map(|i| {
+                            let j = i.saturating_sub(7);
+                            if reverse { N - 1 - j } else { j }
+                        });
+                        let first = PrimitiveArray::from_option_iter(rows.clone().map(|row| {
+                            (row / 65 != 32).then(|| <$t>::MAX - <$t>::try_from(row / 65).unwrap())
+                        }))
+                        .into_array();
+                        let second = PrimitiveArray::from_option_iter(rows.map(|row| {
+                            (row % 65 != 64).then(|| i16::MIN + i16::try_from(row % 65).unwrap())
+                        }))
+                        .into_array();
+                        record(vec![
+                            first.slice(7..N + 7).unwrap(),
+                            second.slice(7..N + 7).unwrap(),
+                        ])
+                    };
+                    let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+                    assert!(
+                        set.intern_batch(batch(false), ctx, 231)?
+                            .values
+                            .into_iter()
+                            .eq(0..N)
+                    );
+                    assert!(
+                        set.intern_batch(batch(true), ctx, 231)?
+                            .values
+                            .into_iter()
+                            .eq((0..N).rev())
+                    );
+                    assert_eq!(set.rows(), N);
+                    assert!(matches!(set.index, Index::Direct(_)));
+                }};
+            }
+            verify!(i8, I8);
+            verify!(u8, U8);
+            verify!(i16, I16);
+            verify!(u16, U16);
+            verify!(i32, I32);
+            verify!(u32, U32);
+            verify!(i64, I64);
+            verify!(u64, U64);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn source_group_directory_requires_a_large_distinct_sample_and_survives_an_outlier() {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let fields = [(

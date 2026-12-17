@@ -4,6 +4,7 @@ use super::{Batch, NativeExecutionContext, ReservedVec, Result, RowIndex, Rows, 
 use crate::local_primitives::{
     NativeNumericOwner,
     native_capacity::{bytes, has_headroom},
+    native_numeric_owner::{BoundNumericCell, BoundNumericColumn},
     native_relational_keys::KeyColumn,
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
@@ -53,10 +54,13 @@ pub(super) enum Index {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Columns<'a> {
-    first: &'a NativeNumericOwner,
-    second: Option<&'a NativeNumericOwner>,
+pub(super) struct KeyColumns<T> {
+    first: T,
+    second: Option<T>,
 }
+
+pub(super) type Columns<'a> = KeyColumns<&'a NativeNumericOwner>;
+pub(super) type Bound<'a> = KeyColumns<BoundNumericColumn<'a>>;
 
 impl<'a> Columns<'a> {
     pub(super) fn bind(batch: &'a Batch) -> Option<Self> {
@@ -73,6 +77,29 @@ impl<'a> Columns<'a> {
             _ => return None,
         };
         Some(Self { first, second })
+    }
+
+    // The owners prove the range of each axis before any insertion.
+    // Both sides of a filtered set can borrow the same input views,
+    // even when their directories have different bounds.
+    pub(super) fn values(self) -> Bound<'a> {
+        #[cfg(all(test, debug_assertions))]
+        crate::local_primitives::native_relational_observation::record(|work| {
+            work.integer_directory_bindings += 1;
+        });
+        Bound {
+            first: self.first.bind_column(),
+            second: self.second.map(NativeNumericOwner::bind_column),
+        }
+    }
+}
+
+#[inline]
+fn ordinal(column: BoundNumericColumn<'_>, row: usize) -> Result<Option<i128>> {
+    match column.exact_at(row)? {
+        Some(BoundNumericCell::Integer(n)) => Ok(Some(n)),
+        None => Ok(None),
+        Some(BoundNumericCell::Float(_)) => Err(failed("integer membership changed key type")),
     }
 }
 
@@ -225,14 +252,15 @@ impl Directory {
             rows: 0,
         };
         for (start, batch) in table.batches() {
-            let keys =
-                Columns::bind(batch).ok_or_else(|| failed("retained integer keys changed"))?;
+            let keys = Columns::bind(batch)
+                .ok_or_else(|| failed("retained integer keys changed"))?
+                .values();
             for row in 0..batch.len() {
                 if row.is_multiple_of(1024) {
                     context.check_cancelled()?;
                 }
                 let ordinal = start + row;
-                let assigned = directory.intern(keys, row, ordinal, || Ok(()))?;
+                let assigned = directory.intern(&keys, row, ordinal, || Ok(()))?;
                 if assigned != ordinal {
                     return Err(failed("retained integer keys must be unique"));
                 }
@@ -259,21 +287,21 @@ impl Directory {
     }
 
     #[inline]
-    fn slot(&self, keys: Columns<'_>, row: usize) -> Result<Option<usize>> {
-        let Some(first) = self.first.position(keys.first.integer_ordinal(row)?) else {
+    fn slot(&self, keys: &Bound<'_>, row: usize) -> Result<Option<usize>> {
+        let Some(first) = self.first.position(ordinal(keys.first, row)?) else {
             return Ok(None);
         };
         match (&self.second, keys.second) {
             (None, None) => Ok(Some(first)),
             (Some(axis), Some(values)) => {
-                let second = axis.position(values.integer_ordinal(row)?);
+                let second = axis.position(ordinal(values, row)?);
                 Ok(second.map(|second| first * axis.slots + second))
             }
             _ => Err(failed("integer membership arity changed")),
         }
     }
 
-    pub(super) fn contains(&self, keys: Columns<'_>, row: usize) -> Result<bool> {
+    pub(super) fn contains(&self, keys: &Bound<'_>, row: usize) -> Result<bool> {
         Ok(self
             .slot(keys, row)?
             .is_some_and(|slot| self.slots.values[slot] != 0))
@@ -281,7 +309,7 @@ impl Directory {
 
     pub(super) fn intern(
         &mut self,
-        keys: Columns<'_>,
+        keys: &Bound<'_>,
         row: usize,
         ordinal: usize,
         admit: impl FnOnce() -> Result<()>,
