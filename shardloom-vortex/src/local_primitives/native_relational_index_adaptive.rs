@@ -70,7 +70,7 @@ impl ProbeBloomFilter {
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum JoinKeys {
-    Membership,
+    Membership(Option<Ordinals>),
     Rows(Option<Ordinals>),
     Consecutive(Ordinals, usize),
 }
@@ -180,7 +180,10 @@ impl RowIndex {
         work.runtime_filter.build_keys = count as u64;
         if count < FILTER_MIN_KEYS {
             work.runtime_filter.declined_small = 1;
-        } else if let JoinKeys::Rows(Some(ordinals)) | JoinKeys::Consecutive(ordinals, _) = keys {
+        } else if let JoinKeys::Membership(Some(ordinals))
+        | JoinKeys::Rows(Some(ordinals))
+        | JoinKeys::Consecutive(ordinals, _) = keys
+        {
             state.filter = Some(Arc::new(ProbeMembership::Ordinals(ordinals)));
             work.runtime_filter.admitted = 1;
         } else {
@@ -192,7 +195,7 @@ impl RowIndex {
                 work.runtime_filter.declined_memory = 1;
             }
         }
-        if !matches!(keys, JoinKeys::Membership) {
+        if !matches!(keys, JoinKeys::Membership(_)) {
             work.skew.considered = 1;
             let mut groups = 0usize;
             let mut rows = 0usize;

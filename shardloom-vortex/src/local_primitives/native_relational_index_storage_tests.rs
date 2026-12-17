@@ -72,7 +72,7 @@ fn compact_index_widens_only_when_the_next_entry_domain_needs_it() {
     );
     assert_eq!(index.buckets.bytes() as u64, new_bytes);
     assert_eq!(index.representative_rows().len(), n + 1);
-    index.seal_join(JoinKeys::Membership, &token).unwrap();
+    index.seal_join(JoinKeys::Membership(None), &token).unwrap();
     for row in 0..=n {
         assert_eq!(index.entry_hash(row), Some(hash(row)));
         assert_eq!(

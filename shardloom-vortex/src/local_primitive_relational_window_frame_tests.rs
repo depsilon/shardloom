@@ -340,14 +340,14 @@ fn check_rolling_sum_work(
             counts.window_add_observation_attempts + counts.window_remove_observation_attempts
         )
     );
-    // Each nonzero integer update here touches a single 64-bit
-    // word, including departures and exact cancellation.
+    // Every present observation fits exactly in the integer numerator,
+    // including zero, departures and exact cancellation.
     let updates = (0..population)
         .chain(0..population - 4 * partitions)
         .filter_map(value)
-        .filter(|v| *v != 0)
         .count();
-    assert_eq!(counts.window_coefficient_words, updates as u64);
+    assert_eq!(counts.window_integer_total_updates, updates as u64);
+    assert_eq!(counts.window_coefficient_words, 0);
     assert_eq!(counts.window_resident_frame_writes, rows);
     assert_eq!(counts.sort_streaming_prefix_rows_validated, 31);
     assert_eq!(counts.sort_streaming_prefix_peak_rows, 31);

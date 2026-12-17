@@ -45,7 +45,13 @@ pub(super) fn checked_ordinals(
     left_fields: Option<&[(String, DType)]>,
     context: &NativeExecutionContext<'_>,
 ) -> Result<Option<Ordinals>> {
-    if !eligible(spec) || !left_fields.is_some_and(|fields| signed_probe(spec, fields)) {
+    let membership = spec.short_circuit()
+        && spec.condition.is_none()
+        && spec.asof.is_none()
+        && spec.right_keys.len() == 1;
+    if !(eligible(spec) || membership)
+        || !left_fields.is_some_and(|fields| signed_probe(spec, fields))
+    {
         return Ok(None);
     }
     index.prove_ordinals(|row| representative(right, row), context.cancellation())
@@ -184,6 +190,22 @@ impl State {
     ) -> Result<()> {
         self.considered = true;
         let admission = Directory::prepare(spec, right, index, left_is_i64, context)?;
+        self.install(index, admission);
+        Ok(())
+    }
+
+    /// The sealed membership index remains the authority for all physical
+    /// representations. Only its exact ordinal proof can replace a lookup.
+    pub(super) fn reuse_membership(&mut self, index: &RowIndex) {
+        if let Some(order) = index.ordinals() {
+            self.considered = true;
+            self.install(index, Admission::Admitted(Directory::Ordered(order)));
+        }
+    }
+
+    fn install(&mut self, index: &RowIndex, admission: Admission) {
+        #[cfg(not(test))]
+        let _ = index;
         #[cfg(test)]
         super::super::native_relational_join_cost::integer_lookup_record(|work| {
             work.considered += 1;
@@ -205,7 +227,6 @@ impl State {
         if let Admission::Admitted(directory) = admission {
             self.directory = Some(directory);
         }
-        Ok(())
     }
 
     pub(super) fn probe<'a>(&'a self, left: &'a impl ProbeRows) -> Result<Option<Probe<'a>>> {

@@ -4,7 +4,7 @@ use super::{
     native_capacity::ReservedVec,
     native_local_selection::{LocalSelection, OrderedSelection},
     native_relational_batch::{Batch, Gather, Table, failed},
-    native_relational_index::RowIndex,
+    native_relational_index::{JoinKeys, Ordinals, RowIndex},
     native_relational_rows::Rows,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -314,15 +314,16 @@ impl<'a> RowSet<'a> {
         self.table.rows()
     }
 
-    pub(super) fn seal_join(&mut self, context: &NativeExecutionContext<'_>) -> Result<()> {
+    pub(super) fn seal_join(
+        &mut self,
+        order: Option<Ordinals>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         self.epoch_domain = None;
         let Index::Hash { index, .. } = &mut self.index else {
             return Err(failed("join keys cannot use null-equal integer groups"));
         };
-        index.seal_join(
-            super::native_relational_index::JoinKeys::Membership,
-            context.cancellation(),
-        )
+        index.seal_join(JoinKeys::Membership(order), context.cancellation())
     }
 
     pub(super) fn release_transient_caches(&mut self) {
