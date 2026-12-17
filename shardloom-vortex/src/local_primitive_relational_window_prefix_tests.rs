@@ -96,6 +96,16 @@ fn verify_storage(
     admitted: bool,
     slots: Option<u64>,
 ) {
+    verify_storage_work(input, keys, admitted, slots, None);
+}
+
+fn verify_storage_work(
+    input: VortexRelationalPlan,
+    keys: Vec<OrderKey>,
+    admitted: bool,
+    slots: Option<u64>,
+    skipped: Option<u64>,
+) {
     let sort = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort { input, keys }));
     let complete = prepare_relational(&sort, policy())
         .unwrap()
@@ -127,18 +137,46 @@ fn verify_storage(
                 if admitted { 19 } else { ROWS as u64 }
             );
             assert_eq!(work.window_rank_value_slots, slots.unwrap_or(0));
+            if let Some(expected) = skipped {
+                assert_eq!(work.window_rank_skipped_writes, expected);
+            }
             assert_eq!(
                 work.window_rank_candidates,
                 slots.map_or(0, |_| ROWS as u64)
             );
         }
         #[cfg(not(debug_assertions))]
-        let _ = (admitted, slots);
+        let _ = (admitted, slots, skipped);
         drop(result);
         assert_eq!(
             prepared.snapshot().reserved_without_source_segment_cache(),
             before
         );
+    }
+}
+
+#[test]
+fn deferred_candidate_rejects_only_strict_losers_after_the_heap_fills() {
+    let fixture = input();
+    let plan = VortexRelationalPlan::Window(Box::new(Window {
+        input: fixture.scan(),
+        columns: vec![column("id")],
+        expressions: vec![WindowExpression {
+            output_column: "ranked".into(),
+            partition_by: vec![],
+            order_by: vec![key("id", true, NullOrder::Last)],
+            function: VortexRelationalWindowFunction::RowNumber,
+            frame: None,
+        }],
+    }));
+    let rank = || key("ranked", false, NullOrder::Last);
+    let input = || key("id", true, NullOrder::Last);
+    for (keys, skipped) in [
+        (vec![rank(), input()], ROWS as u64 - 19),
+        (vec![key("ranked", true, NullOrder::First)], 0),
+        (vec![input(), rank()], 0),
+    ] {
+        verify_storage_work(plan.clone(), keys, true, Some(20), Some(skipped));
     }
 }
 

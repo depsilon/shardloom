@@ -146,12 +146,16 @@ fn inline_cache_sample_is_not_proof_and_bucket_collision_is_only_a_miss() {
     cache.insert(first, 17);
     assert_eq!(cache.probe(511).unwrap().unwrap().group(), Some(17));
     let collision = cache.probe(512).unwrap().unwrap();
-    assert_eq!(first.slot, collision.slot);
+    assert_eq!(
+        bucket(first.exact.unwrap()),
+        bucket(collision.exact.unwrap())
+    );
+    assert_eq!((first.slot + 1) % SLOTS, collision.slot);
     assert_ne!(first.exact, collision.exact);
     assert_eq!(collision.group(), None);
     cache.insert(collision, 29);
     assert_eq!(cache.probe(512).unwrap().unwrap().group(), Some(29));
-    assert_eq!(cache.probe(513).unwrap().unwrap().group(), None);
+    assert_eq!(cache.probe(513).unwrap().unwrap().group(), Some(17));
     drop(cache);
     assert_eq!(memory.snapshot().reserved_bytes, prior);
     let fresh = KeyLookupCache::for_columns(&keys, &memory, &token)
@@ -161,6 +165,170 @@ fn inline_cache_sample_is_not_proof_and_bucket_collision_is_only_a_miss() {
     assert!(fresh.probe(1024).is_err());
     drop(fresh);
     drop(keys);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn neighboring_probe_wraps_at_the_last_slot_and_checks_a_third_collision() {
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let collisions = (0..=u16::MAX)
+        .filter(|&number| bucket([u128::from(number), 0]) == SLOTS - 1)
+        .take(3)
+        .collect::<Vec<_>>();
+    assert_eq!(collisions.len(), 3);
+    let source = PrimitiveArray::from_iter((0..1024).map(|row| {
+        collisions[match row {
+            0..=511 => 0,
+            512 => 1,
+            _ => 2,
+        }]
+    }))
+    .into_array();
+    let bound = keys(&[source], &memory);
+    let before = memory.snapshot().reserved_bytes;
+    let mut cache = Cache::from_views(KeyView::Direct(&bound[0]), None, &memory, &token)
+        .unwrap()
+        .unwrap();
+    let first = cache.probe(0).unwrap().unwrap();
+    assert_eq!((first.slot, first.group()), (SLOTS - 1, None));
+    cache.insert(first, 73);
+    let second = cache.probe(512).unwrap().unwrap();
+    assert_eq!((second.slot, second.group()), (0, None));
+    cache.insert(second, 79);
+    let third = cache.probe(513).unwrap().unwrap();
+    assert_eq!((third.slot, third.group()), (0, None));
+    assert_eq!(cache.probe(512).unwrap().unwrap().group(), Some(79));
+    cache.insert(third, 83);
+    assert_eq!(cache.probe(512).unwrap().unwrap().group(), None);
+    assert_eq!(cache.probe(1).unwrap().unwrap().group(), Some(73));
+    assert_eq!(cache.probe(1023).unwrap().unwrap().group(), Some(83));
+    assert_eq!(
+        memory.snapshot().reserved_bytes - before,
+        bytes::<Entry>(SLOTS).unwrap()
+    );
+    drop(cache);
+    drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn neighboring_probe_retains_both_sides_of_repeating_matched_pairs() {
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let mut values = (0..=u16::MAX).map(|i| format!("tag-{i:05}"));
+    let mut first = vec![None; SLOTS];
+    let pair = values
+        .find_map(|value| {
+            let tag = BinaryView::new_inlined(value.as_bytes()).as_u128();
+            let slot = bucket([17, tag]);
+            first[slot]
+                .replace(value.clone())
+                .map(|earlier| [earlier, value])
+        })
+        .unwrap();
+    let mut bound = keys(
+        &[
+            VarBinViewArray::from_iter_str([pair[0].as_str()]).into_array(),
+            VarBinViewArray::from_iter_str([pair[1].as_str()]).into_array(),
+            PrimitiveArray::from_iter(std::iter::repeat_n(17_i64, 4096)).into_array(),
+        ],
+        &memory,
+    );
+    let left = bound.pop().unwrap();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, 2)
+        .unwrap()
+        .unwrap();
+    for (start, column) in bound.into_iter().enumerate() {
+        column.validate_at(0).unwrap();
+        segments.push(start, column).unwrap();
+    }
+    let visits = (0..4096).map(|n| n % 2).collect::<Vec<_>>();
+    let right = KeyView::Matched {
+        segments: &segments,
+        positions: &visits,
+    };
+    let mut cache =
+        KeyLookupCache::for_validated_matches(KeyView::Direct(&left), Some(right), &memory, &token)
+            .unwrap()
+            .unwrap();
+    let mut exact = 0;
+    for (row, &ordinal) in visits.iter().enumerate() {
+        let probe = cache.probe(row).unwrap().unwrap();
+        if let Some(group) = probe.group() {
+            assert_eq!(group, ordinal);
+        } else {
+            exact += 1;
+            cache.insert(probe, ordinal);
+        }
+    }
+    assert_eq!(exact, 2);
+    drop(cache);
+    drop((segments, left));
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn neighboring_probe_resolves_repeated_integer_text_domains_without_false_hits() {
+    use crate::local_primitives::native_relational_keys::SegmentedKeys;
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let token = CancellationToken::default();
+    let labels = (0..8).map(|i| format!("region-{i}")).collect::<Vec<_>>();
+    let group = |row: usize| (row * 37 + 3) % 80;
+    let visits = (0..2048).map(|row| group(row) % 8).collect::<Vec<_>>();
+    let mut bound = keys(
+        &[
+            VarBinViewArray::from_iter_str(labels.iter().map(String::as_str)).into_array(),
+            PrimitiveArray::from_iter(
+                (0..visits.len()).map(|row| i64::try_from(group(row) / 8).unwrap()),
+            )
+            .into_array(),
+        ],
+        &memory,
+    );
+    let left = bound.pop().unwrap();
+    let right = bound.pop().unwrap();
+    let mut segments = SegmentedKeys::try_with_capacity(&memory, 1)
+        .unwrap()
+        .unwrap();
+    for row in 0..labels.len() {
+        right.validate_at(row).unwrap();
+    }
+    segments.push(0, right).unwrap();
+    let view = KeyView::Matched {
+        segments: &segments,
+        positions: &visits,
+    };
+    let mut cache = Cache::from_views(KeyView::Direct(&left), Some(view), &memory, &token)
+        .unwrap()
+        .unwrap();
+    let mut occupancy = [0_usize; SLOTS];
+    for row in 0..80 {
+        occupancy[bucket(cache.identity(row).unwrap().unwrap())] += 1;
+    }
+    let mut misses = 0;
+    for row in 0..visits.len() {
+        let probe = cache.probe(row).unwrap().unwrap();
+        if let Some(index) = probe.group() {
+            assert_eq!(index, group(row));
+        } else {
+            misses += 1;
+            cache.insert(probe, group(row));
+        }
+    }
+    // Bucket positions can change across targets. When every collision
+    // has a free neighbor only the first visit to each pair may miss.
+    if occupancy
+        .iter()
+        .enumerate()
+        .all(|(i, &count)| count < 2 || (count == 2 && occupancy[(i + 1) % SLOTS] == 0))
+    {
+        assert_eq!(misses, 80);
+    }
+    assert!((80..visits.len()).contains(&misses));
+    drop(cache);
+    drop((segments, left));
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
