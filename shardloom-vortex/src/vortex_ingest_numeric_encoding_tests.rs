@@ -242,6 +242,233 @@ fn omitted_primitive_probe_keeps_persisted_bytes_statistics_and_complete_values(
     }
 }
 
+#[test]
+fn integer_probe_requires_an_exact_lower_bound_and_keeps_ineligible_samples() {
+    use std::hash::{Hash, Hasher};
+
+    // Even distinct keys can map to one bit. No collision may cause a skip.
+    #[derive(PartialEq, Eq)]
+    struct Colliding(u32);
+    impl Hash for Colliding {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            0_u32.hash(state);
+        }
+    }
+
+    let half = (0..4096).map(|n| n / 2).collect::<Vec<i32>>();
+    assert!(!more_than_half_distinct(&half));
+    assert!(!more_than_half_distinct(&[u8::MAX; 8192]));
+    assert!(!more_than_half_distinct(&[9_i32; 63]));
+    assert!(!more_than_half_distinct(&(0..8193_i32).collect::<Vec<_>>()));
+    assert!(more_than_half_distinct(&(0..4096_i64).collect::<Vec<_>>()));
+    assert!(!more_than_half_distinct(
+        &(0..4096).map(Colliding).collect::<Vec<_>>()
+    ));
+
+    let nulls =
+        PrimitiveArray::from_option_iter((0..4096).map(|n| (n != 10).then_some(n))).into_array();
+    assert!(!excludes_integer_dictionary(&nulls).unwrap());
+    let floats = PrimitiveArray::new(
+        (0..4096).map(f64::from).collect::<Vec<_>>(),
+        Validity::NonNullable,
+    )
+    .into_array();
+    assert!(!excludes_integer_dictionary(&floats).unwrap());
+    let array =
+        PrimitiveArray::new((0..5000_i64).collect::<Vec<_>>(), Validity::AllValid).into_array();
+    let slice = array.slice(321..4417).unwrap();
+    assert!(excludes_integer_dictionary(&slice).unwrap());
+    let chunked = vortex::array::arrays::ChunkedArray::try_new(
+        vec![slice.clone(), slice.clone()],
+        slice.dtype().clone(),
+    )
+    .unwrap()
+    .into_array();
+    assert!(!excludes_integer_dictionary(&chunked).unwrap());
+}
+
+#[test]
+fn integer_probe_matches_provider_decisions_for_all_integer_widths_and_dictionaries() {
+    let session = VortexSession::default();
+    let candidate = default_layout_probe(&session);
+    let original = BtrBlocksCompressor::from_session(&session);
+    let mut ctx = session.create_execution_ctx();
+    let mut samples = primitive_probe_inputs();
+    macro_rules! add_width {
+        ($t:ty) => {{
+            let values = (0..=127).map(|n: $t| <$t>::MAX - n).collect::<Vec<_>>();
+            samples.push(PrimitiveArray::new(values, Validity::NonNullable).into_array());
+        }};
+    }
+    add_width!(u8);
+    add_width!(i8);
+    add_width!(u16);
+    add_width!(i16);
+    add_width!(u32);
+    add_width!(i32);
+    add_width!(u64);
+    add_width!(i64);
+    let low = PrimitiveArray::new(
+        (0..4096)
+            .map(|n| if n % 2 == 0 { i64::MIN } else { i64::MAX })
+            .collect::<Vec<_>>(),
+        Validity::NonNullable,
+    )
+    .into_array();
+    let dictionary = restricted_compressor(&session, &HashSet::from([Dict.id()]))
+        .compress(&low, &mut ctx)
+        .unwrap();
+    assert!(dictionary.is::<Dict>());
+    assert!(!excludes_integer_dictionary(&dictionary).unwrap());
+    samples.extend([low, dictionary]);
+    let mut bypassed = 0;
+    for sample in samples {
+        let skip = excludes_integer_dictionary(&sample).unwrap();
+        let expected = original.compress(&sample, &mut ctx).unwrap();
+        let actual = candidate.compress_chunk(&sample, &mut ctx).unwrap();
+        assert_eq!(actual.is::<Dict>(), expected.is::<Dict>());
+        if skip {
+            assert!(ArrayRef::ptr_eq(&actual, &sample));
+            assert!(!expected.is::<Dict>());
+            bypassed += 1;
+        } else {
+            assert_eq!(actual.encoding_id(), expected.encoding_id());
+        }
+    }
+    assert!(bypassed >= 8);
+}
+
+fn text_probe_inputs(len: usize) -> Vec<ArrayRef> {
+    use vortex::array::arrays::VarBinViewArray;
+    let word = |i: usize| format!("北京/long/common/prefix-{i:08}/{}λ", "ab-cde-".repeat(5));
+    let sparse = |i: usize| (!i.is_multiple_of(3)).then(|| word(i % 27));
+    vec![
+        VarBinViewArray::from_iter_str((0..len).map(word)).into_array(),
+        VarBinViewArray::from_iter_str((0..len).map(|i| word(i % 5))).into_array(),
+        VarBinViewArray::from_iter_nullable_str((0..len).map(sparse)).into_array(),
+        VarBinViewArray::from_iter_nullable_str((0..len).map(|_| None::<&str>)).into_array(),
+        VarBinViewArray::from_iter_str(std::iter::repeat_n("fixed", len)).into_array(),
+        VarBinViewArray::from_iter_bin((0..len).map(|i| {
+            let mut bytes = word(i).into_bytes();
+            bytes.extend([255, 0, 254]);
+            bytes
+        }))
+        .into_array(),
+        VarBinViewArray::from_iter_nullable_bin((0..len).map(|i| {
+            (!i.is_multiple_of(4)).then(|| vec![255, u8::try_from(i % 12).unwrap(), 0, 253])
+        }))
+        .into_array(),
+    ]
+}
+
+#[test]
+fn layout_probe_retains_real_estimates_and_dictionary_children() {
+    let session = VortexSession::default();
+    let ordinary = BtrBlocksCompressor::from_session(&session);
+    let probe = default_layout_probe(&session);
+    let mut context = session.create_execution_ctx();
+    let mut dictionaries = 0;
+    let mut omitted = 0;
+    for size in [17, 1024, 1025, 4096] {
+        for column in text_probe_inputs(size + 2) {
+            let column = column.slice(1..size + 1).unwrap();
+            let expected = ordinary.compress(&column, &mut context).unwrap();
+            let actual = probe.compress_chunk(&column, &mut context).unwrap();
+            assert_eq!(actual.is::<Dict>(), expected.is::<Dict>());
+            assert_eq!(actual.dtype(), expected.dtype());
+            assert_eq!(actual.len(), expected.len());
+            if expected.is::<Dict>() {
+                dictionaries += 1;
+                assert_eq!(actual.nbytes(), expected.nbytes());
+                for i in 0..size {
+                    assert_eq!(
+                        actual.execute_scalar(i, &mut context).unwrap(),
+                        column.execute_scalar(i, &mut context).unwrap()
+                    );
+                }
+            } else if matches!(
+                expected.encoding_id().as_ref(),
+                "vortex.onpair" | "vortex.fsst"
+            ) {
+                assert!(
+                    actual.is::<vortex::array::arrays::VarBinView>(),
+                    "expected a discarded {} probe at {size} rows, found {}",
+                    expected.encoding_id(),
+                    actual.encoding_id(),
+                );
+                omitted += 1;
+            } else {
+                assert_eq!(actual.encoding_id(), expected.encoding_id());
+            }
+        }
+    }
+    assert!(dictionaries > 0 && omitted > 0);
+}
+
+#[test]
+fn layout_probe_preserves_default_text_and_binary_files() {
+    use vortex::file::WriteStrategyBuilder;
+    let runtime = CurrentThreadRuntime::new();
+    let session = VortexSession::default().with_handle(runtime.handle());
+    let writer = || WriteStrategyBuilder::from_session(&session).with_row_block_size(4096);
+    for column in text_probe_inputs(8193) {
+        let expected = write_bytes(&column, writer().build(), &session, &runtime);
+        let modified = writer()
+            .with_probe_compressor(default_layout_probe(&session))
+            .build();
+        let bytes = write_bytes(&column, modified, &session, &runtime);
+        assert!(bytes == expected, "probe changed the stored representation");
+        let file = session.open_options().open_buffer(bytes).unwrap();
+        round_trip(&column, &file, &runtime);
+    }
+}
+
+#[test]
+fn integer_probe_preserves_the_default_writer_bytes_and_readback() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use vortex::file::WriteStrategyBuilder;
+    let runtime = CurrentThreadRuntime::new();
+    let session = VortexSession::default().with_handle(runtime.handle());
+    for domain in [2_u64, 2048, 4096, 8192] {
+        let sample = || {
+            PrimitiveArray::new(
+                (0..8193_u64)
+                    .map(|n| (n % domain).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                    .collect::<Vec<_>>(),
+                Validity::NonNullable,
+            )
+            .into_array()
+        };
+        let writer = || WriteStrategyBuilder::from_session(&session).with_row_block_size(4096);
+        let expected = write_bytes(&sample(), writer().build(), &session, &runtime);
+        let actual = sample();
+        let bypassed = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&bypassed);
+        let probe = default_layout_probe(&session);
+        let tracing_probe = move |chunk: &ArrayRef, ctx: &mut ExecutionCtx| {
+            let output = probe.compress_chunk(chunk, ctx)?;
+            if excludes_integer_dictionary(chunk)? {
+                assert!(ArrayRef::ptr_eq(chunk, &output));
+                observed.store(true, Ordering::Relaxed);
+            }
+            Ok(output)
+        };
+        let bytes = write_bytes(
+            &actual,
+            writer().with_probe_compressor(tracing_probe).build(),
+            &session,
+            &runtime,
+        );
+        assert_eq!(bypassed.load(Ordering::Relaxed), domain > 2048);
+        assert!(
+            bytes == expected,
+            "default writer bytes changed for domain {domain}"
+        );
+        let file = session.open_options().open_buffer(bytes).unwrap();
+        round_trip(&actual, &file, &runtime);
+    }
+}
+
 fn round_trip(array: &ArrayRef, file: &vortex::file::VortexFile, runtime: &CurrentThreadRuntime) {
     let mut ctx = file.session().create_execution_ctx();
     let mut offset = 0;

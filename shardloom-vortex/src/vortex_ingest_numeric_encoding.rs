@@ -178,6 +178,84 @@ pub(super) fn restricted_compressor(
         .build()
 }
 
+/// `DictStrategy` uses only the root encoding of a discarded probe. In the
+/// pinned provider, `IntDictScheme` cannot win above half distinct non-nulls.
+/// Count occupied bits as a lower bound: collisions can only defer to the
+/// original compressor. Never infer eligibility from approximate statistics.
+fn more_than_half_distinct<T: std::hash::Hash>(values: &[T]) -> bool {
+    use std::hash::BuildHasher as _;
+
+    // One KiB of stack, independent of the row count and key width. Restrict
+    // this to the ordinary bounded writer's samples.
+    const BITS: usize = 8192;
+    if !(64..=BITS).contains(&values.len()) {
+        return false;
+    }
+    let mut occupied = [0_u64; BITS / 64];
+    let mut count = 0;
+    let threshold = values.len() / 2;
+    for value in values {
+        let [a, b, ..] = rustc_hash::FxBuildHasher.hash_one(value).to_le_bytes();
+        let index = usize::from(u16::from_le_bytes([a, b])) & (BITS - 1);
+        let word = &mut occupied[index / 64];
+        let bit = 1_u64 << (index % 64);
+        count += usize::from(*word & bit == 0);
+        *word |= bit;
+        if count > threshold {
+            return true;
+        }
+    }
+    false
+}
+
+fn excludes_integer_dictionary(chunk: &ArrayRef) -> VortexResult<bool> {
+    use vortex::array::{match_each_integer_ptype, validity::Validity};
+
+    let Some(array) = chunk.as_opt::<Primitive>() else {
+        return Ok(false);
+    };
+    let ptype = array.data().ptype();
+    if !ptype.is_int()
+        || !chunk.is_host()
+        || !matches!(
+            chunk.validity()?,
+            Validity::AllValid | Validity::NonNullable
+        )
+    {
+        return Ok(false);
+    }
+    Ok(match_each_integer_ptype!(ptype, |P| {
+        more_than_half_distinct(array.as_slice::<P>())
+    }))
+}
+
+#[path = "vortex_ingest_layout_probe.rs"]
+mod layout_probe;
+
+pub(super) fn default_layout_probe(session: &VortexSession) -> impl CompressorPlugin {
+    use vortex_compressor::builtins::{
+        BinaryDictScheme, FloatDictScheme, IntDictScheme, StringDictScheme,
+    };
+
+    let known = [
+        IntDictScheme.id(),
+        FloatDictScheme.id(),
+        StringDictScheme.id(),
+        BinaryDictScheme.id(),
+    ];
+    let known_dictionary_rules = session.compression().schemes().iter().all(|scheme| {
+        known.contains(&scheme.id()) || !scheme.produced_encodings().contains(&Dict.id())
+    });
+    let provider = layout_probe::compressor(session);
+    move |chunk: &ArrayRef, ctx: &mut ExecutionCtx| {
+        if known_dictionary_rules && excludes_integer_dictionary(chunk)? {
+            Ok(chunk.clone())
+        } else {
+            provider.compress(chunk, ctx)
+        }
+    }
+}
+
 pub(super) fn measured_probe(
     session: &VortexSession,
     allowed_encodings: &HashSet<ArrayId>,

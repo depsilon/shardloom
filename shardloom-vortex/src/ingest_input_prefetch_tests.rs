@@ -1,4 +1,4 @@
-//! Deterministic lifecycle tests for the private one-input lookahead prototype.
+//! Deterministic lifecycle tests for bounded source and writer progress.
 //!
 //! The child returns layout metadata without writing segments. Source arrays do
 //! use the retained native allocator, so buffer ownership and denial are real.
@@ -462,6 +462,132 @@ fn immediately_failing_child_does_not_pull_next_input() {
 }
 
 #[test]
+fn concurrent_child_makes_progress_while_the_next_input_is_pending() {
+    let memory = LiveMemoryPool::new(4096).unwrap();
+    let trace = trace(vec![Outcome::Pending, Outcome::Complete]);
+    let strategy = strategy(&memory, &trace, false).with_max_in_flight(2, memory.clone());
+    let session = VortexSession::default();
+    let mut future = write(
+        &strategy,
+        &session,
+        &memory,
+        &trace,
+        vec![
+            SourceStep::Batch(vec![10]),
+            SourceStep::PendingBatch(vec![20, 30]),
+        ],
+    );
+    assert!(poll_write(&mut future).is_pending());
+    let events = std::mem::take(&mut trace.lock().unwrap().events);
+    assert_eq!(
+        events,
+        [Event::Source(0), Event::ChildStart(0), Event::Source(1)]
+    );
+    trace.lock().unwrap().outcomes[0] = Outcome::Complete;
+    assert!(poll_write(&mut future).is_pending());
+    assert_eq!(trace.lock().unwrap().live_children, 0);
+    assert!(
+        trace
+            .lock()
+            .unwrap()
+            .events
+            .contains(&Event::ChildComplete(0))
+    );
+    trace.lock().unwrap().release_source = true;
+    let root = ready(&mut future).unwrap();
+    assert_eq!(root.row_count(), 3);
+    assert_eq!(root.nchildren(), 2);
+    assert_eq!(root.children().unwrap()[0].row_count(), 1);
+    assert_eq!(root.children().unwrap()[1].row_count(), 2);
+    assert_eq!(trace.lock().unwrap().rows, [10, 20, 30]);
+    assert_eq!(trace.lock().unwrap().eof_polls, 1);
+    drop(future);
+    drop(root);
+    drop(strategy);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn concurrent_child_failure_stops_admission_and_cancels_blocked_input() {
+    for immediate in [true, false] {
+        let memory = LiveMemoryPool::new(4096).unwrap();
+        let trace = trace(vec![if immediate {
+            Outcome::Fail
+        } else {
+            Outcome::Pending
+        }]);
+        let strategy = strategy(&memory, &trace, false).with_max_in_flight(3, memory.clone());
+        let session = VortexSession::default();
+        let mut future = write(
+            &strategy,
+            &session,
+            &memory,
+            &trace,
+            vec![
+                SourceStep::Batch(vec![1]),
+                SourceStep::PendingBatch(vec![2]),
+            ],
+        );
+        if !immediate {
+            assert!(poll_write(&mut future).is_pending());
+            trace.lock().unwrap().outcomes[0] = Outcome::Fail;
+        }
+        assert!(
+            ready(&mut future)
+                .unwrap_err()
+                .to_string()
+                .contains("child failure")
+        );
+        assert_eq!(trace.lock().unwrap().pulls, if immediate { 1 } else { 2 });
+        assert_eq!(trace.lock().unwrap().live_children, 0);
+        drop(future);
+        drop(strategy);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn concurrent_later_failure_stops_pulls_while_earlier_child_finishes() {
+    let memory = LiveMemoryPool::new(4096).unwrap();
+    let trace = trace(vec![Outcome::Pending, Outcome::Fail]);
+    let strategy = strategy(&memory, &trace, false).with_max_in_flight(3, memory.clone());
+    let session = VortexSession::default();
+    let mut future = write(
+        &strategy,
+        &session,
+        &memory,
+        &trace,
+        vec![
+            SourceStep::Batch(vec![1]),
+            SourceStep::Batch(vec![2]),
+            SourceStep::Error,
+        ],
+    );
+    assert!(poll_write(&mut future).is_pending());
+    assert!(poll_write(&mut future).is_pending());
+    let pulls = trace.lock().unwrap().pulls;
+    assert_eq!(pulls, 2);
+    trace.lock().unwrap().outcomes[0] = Outcome::Complete;
+    assert!(
+        ready(&mut future)
+            .unwrap_err()
+            .to_string()
+            .contains("child failure")
+    );
+    assert!(
+        trace
+            .lock()
+            .unwrap()
+            .events
+            .contains(&Event::ChildComplete(0))
+    );
+    assert_eq!(trace.lock().unwrap().pulls, 2);
+    drop(future);
+    drop(strategy);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn next_input_error_waits_for_prior_child_completion() {
     let memory = LiveMemoryPool::new(4096).unwrap();
     let trace = trace(vec![Outcome::Pending]);
@@ -637,8 +763,8 @@ fn bounded_layout_with_max_in_flight_runs_concurrently_preserves_order_and_throt
     }
     // Occupy > 75% of LiveMemoryPool headroom so the controller throttles in-flight to 1.
     let pressure = memory.reserve(3200).unwrap();
-    // Complete child 1 BEFORE child 0: FuturesOrdered holds child 1 until child 0 finishes,
-    // preserving FIFO child layout ordering, and high pressure keeps concurrency throttled at 1.
+    // Complete child 1 first. It retains its slot behind child 0 and the
+    // pool keeps concurrency at one until both slots have cleared.
     trace.lock().unwrap().outcomes[1] = Outcome::Complete;
     assert!(poll_write(&mut future).is_pending());
     assert_eq!(trace.lock().unwrap().children_started, 2);

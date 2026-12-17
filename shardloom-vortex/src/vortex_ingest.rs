@@ -15093,7 +15093,10 @@ impl LocalVortexWriteContext {
                     .with_field_writers(nested_fields),
                 )
             } else {
-                builder.with_row_block_size(row_block_size).build()
+                builder
+                    .with_row_block_size(row_block_size)
+                    .with_probe_compressor(numeric_encoding::default_layout_probe(writer_session))
+                    .build()
             }
         } else {
             builder.build()

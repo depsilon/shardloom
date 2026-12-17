@@ -10,6 +10,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Context, Poll},
 };
 
 use futures::{StreamExt as _, future::BoxFuture, stream};
@@ -39,6 +40,41 @@ pub(crate) struct BoundedIngestLayout {
     prefetch_input: bool,
     max_in_flight: usize,
     memory: Option<LiveMemoryPool>,
+}
+
+enum Slot<'a> {
+    Pending(BoxFuture<'a, VortexResult<LayoutRef>>),
+    Ready(VortexResult<LayoutRef>),
+}
+
+/// Poll every admitted writer at most once per wake. Release the completed
+/// prefix in source order, even when a later writer was ready first. A
+/// failed slot behind a pending writer closes admission until the earlier
+/// writer completes and determines which error to return.
+fn poll_children(
+    slots: &mut VecDeque<Slot<'_>>,
+    polled: usize,
+    cx: &mut Context<'_>,
+    children: &mut Vec<LayoutRef>,
+) -> VortexResult<bool> {
+    let mut can_admit = true;
+    for slot in slots.iter_mut().skip(polled) {
+        if let Slot::Pending(future) = slot
+            && let Poll::Ready(result) = future.as_mut().poll(cx)
+        {
+            *slot = Slot::Ready(result);
+        }
+        if matches!(slot, Slot::Ready(Err(_))) {
+            can_admit = false;
+            break;
+        }
+    }
+    while let Some(Slot::Ready(_)) = slots.front() {
+        if let Some(Slot::Ready(child)) = slots.pop_front() {
+            children.push(child?);
+        }
+    }
+    Ok(can_admit)
 }
 
 struct ReservedLayoutChildren {
@@ -153,7 +189,7 @@ impl BoundedIngestLayout {
         Ok(())
     }
 
-    async fn write_stream_serial(
+    async fn write_children(
         &self,
         ctx: &LayoutWriterContext,
         sink: &SegmentSinkRef,
@@ -162,120 +198,69 @@ impl BoundedIngestLayout {
         children: &mut Vec<LayoutRef>,
     ) -> VortexResult<u64> {
         let dtype = input.dtype().clone();
-        let prefetch = self.prefetch_input;
+        let mut slots = VecDeque::new();
         let mut rows = 0_u64;
-        let mut next = input.next().await;
-        while let Some(item) = next.take() {
-            let (sequence, array) = item?;
-            if array.is_empty() {
-                drop(array);
-                drop(sequence);
-                next = input.next().await;
-                continue;
-            }
-            if children.len() == children.capacity() {
-                let capacity = children
-                    .capacity()
-                    .checked_mul(2)
-                    .ok_or_else(|| {
-                        vortex_err!("bounded ingest layout-reference capacity overflow")
-                    })?
-                    .max(1);
-                self.grow_references(children, capacity)?;
-            }
-            rows = rows
-                .checked_add(
-                    u64::try_from(array.len())
-                        .map_err(|_| vortex_err!("bounded ingest row overflow"))?,
-                )
-                .ok_or_else(|| vortex_err!("bounded ingest row overflow"))?;
-            // [item,0,...] < [item,1] < [next_item]. No child EOF
-            // depends on polling a later parent item or the global EOF.
-            let (start, child_eof) = sequence.descend().split();
-            let child = self.child.write_stream(
-                ctx.clone(),
-                Arc::clone(sink),
-                SequentialStreamAdapter::new(
-                    dtype.clone(),
-                    stream::iter([Ok((start.downgrade(), array))]),
-                )
-                .sendable(),
-                child_eof,
-                session,
-            );
-            let child = if prefetch {
-                // Poll the child first, then prepare exactly one next input.
-                // Keep one serial statistics accumulator and one live child.
-                // Child failure drops the pending pull; an input error remains
-                // ordered after completion of the current child.
-                let (child, following) = futures::future::try_join(child, async {
-                    Ok::<_, vortex::error::VortexError>(input.next().await)
-                })
-                .await?;
-                next = following;
-                child
-            } else {
-                child.await?
-            };
-            children.push(child);
-            if !prefetch {
-                next = input.next().await;
-            }
-        }
-        Ok(rows)
-    }
-
-    async fn write_stream_concurrent<'a, 'b, 'future>(
-        &'a self,
-        ctx: &LayoutWriterContext,
-        sink: &SegmentSinkRef,
-        input: &mut SendableSequentialStream,
-        session: &'b VortexSession,
-        children: &mut Vec<LayoutRef>,
-    ) -> VortexResult<u64>
-    where
-        'a: 'future,
-        'b: 'future,
-    {
-        enum InFlightSlot<'future> {
-            Pending(BoxFuture<'future, VortexResult<LayoutRef>>),
-            Ready(VortexResult<LayoutRef>),
-        }
-
-        let dtype = input.dtype().clone();
-        let mut in_flight: VecDeque<InFlightSlot<'future>> = VecDeque::new();
-        let mut rows = 0_u64;
-        let mut input_exhausted = false;
-        let mut input_error: Option<vortex::error::VortexError> = None;
-        while !input_exhausted || !in_flight.is_empty() || input_error.is_some() {
-            while !input_exhausted {
-                let limit = crate::ingest_cpu_lanes::governed_layout_in_flight(
-                    self.max_in_flight,
-                    self.memory.as_ref(),
-                );
-                if in_flight.len() >= limit {
-                    break;
+        let mut exhausted = false;
+        let mut input_error = None;
+        let mut lookahead = None;
+        let serial = self.max_in_flight == 1;
+        futures::future::poll_fn(|cx| {
+            // Visit each admitted child once per wake, including any we start
+            // below. A slow source must never strand a child behind its pull.
+            let mut polled = 0;
+            loop {
+                if !poll_children(&mut slots, polled, cx, children)? {
+                    return Poll::Pending;
                 }
-                let Some(item) = input.next().await else {
-                    input_exhausted = true;
-                    break;
+                polled = slots.len();
+                if exhausted {
+                    if !slots.is_empty() {
+                        return Poll::Pending;
+                    }
+                    return Poll::Ready(input_error.take().map_or(Ok(rows), Err));
+                }
+
+                let limit = if serial {
+                    1
+                } else {
+                    crate::ingest_cpu_lanes::governed_layout_in_flight(
+                        self.max_in_flight,
+                        self.memory.as_ref(),
+                    )
                 };
-                let (sequence, array) = match item {
-                    Ok(pair) => pair,
-                    Err(error) => {
-                        input_exhausted = true;
-                        input_error = Some(error);
-                        break;
+                let full = slots.len() >= limit;
+                if full && !(serial && self.prefetch_input && lookahead.is_none()) {
+                    return Poll::Pending;
+                }
+                let (sequence, array) = if let Some(item) = lookahead.take() {
+                    item
+                } else {
+                    match input.poll_next_unpin(cx) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(None) => {
+                            exhausted = true;
+                            continue;
+                        }
+                        Poll::Ready(Some(Err(error))) => {
+                            input_error = Some(error);
+                            exhausted = true;
+                            continue;
+                        }
+                        Poll::Ready(Some(Ok(item))) if full => {
+                            // The serial statistics owner can hold one input
+                            // but never a second child, even for empty batches.
+                            lookahead = Some(item);
+                            return Poll::Pending;
+                        }
+                        Poll::Ready(Some(Ok(item))) => item,
                     }
                 };
                 if array.is_empty() {
-                    drop(array);
-                    drop(sequence);
                     continue;
                 }
                 let needed = children
                     .len()
-                    .checked_add(in_flight.len())
+                    .checked_add(slots.len())
                     .and_then(|count| count.checked_add(1))
                     .ok_or_else(|| {
                         vortex_err!("bounded ingest layout-reference capacity overflow")
@@ -296,8 +281,8 @@ impl BoundedIngestLayout {
                             .map_err(|_| vortex_err!("bounded ingest row overflow"))?,
                     )
                     .ok_or_else(|| vortex_err!("bounded ingest row overflow"))?;
-                // [item,0,...] < [item,1] < [next_item]. No child EOF
-                // depends on polling a later parent item or the global EOF.
+                // [item,0,...] < [item,1] < [next_item]. A child's EOF
+                // never depends on polling another input or the global EOF.
                 let (start, child_eof) = sequence.descend().split();
                 let child = self.child.write_stream(
                     ctx.clone(),
@@ -310,34 +295,10 @@ impl BoundedIngestLayout {
                     child_eof,
                     session,
                 );
-                in_flight.push_back(InFlightSlot::Pending(child));
+                slots.push_back(Slot::Pending(child));
             }
-            let next_ready = futures::future::poll_fn(|cx| {
-                for slot in &mut in_flight {
-                    if let InFlightSlot::Pending(fut) = slot
-                        && let std::task::Poll::Ready(result) = fut.as_mut().poll(cx)
-                    {
-                        *slot = InFlightSlot::Ready(result);
-                    }
-                }
-                if matches!(in_flight.front(), Some(InFlightSlot::Ready(_)))
-                    && let Some(InFlightSlot::Ready(result)) = in_flight.pop_front()
-                {
-                    return std::task::Poll::Ready(Some(result));
-                }
-                if in_flight.is_empty() {
-                    return std::task::Poll::Ready(None);
-                }
-                std::task::Poll::Pending
-            })
-            .await;
-            if let Some(child) = next_ready {
-                children.push(child?);
-            } else if let Some(error) = input_error.take() {
-                return Err(error);
-            }
-        }
-        Ok(rows)
+        })
+        .await
     }
 }
 
@@ -364,13 +325,9 @@ impl LayoutStrategy for BoundedIngestLayout {
             let dtype = input.dtype().clone();
             let mut children = Vec::new();
             self.grow_references(&mut children, self.initial_chunks)?;
-            let rows = if self.max_in_flight <= 1 {
-                self.write_stream_serial(&ctx, &sink, &mut input, session, &mut children)
-                    .await?
-            } else {
-                self.write_stream_concurrent(&ctx, &sink, &mut input, session, &mut children)
-                    .await?
-            };
+            let rows = self
+                .write_children(&ctx, &sink, &mut input, session, &mut children)
+                .await?;
             // Keep the enclosing EOF alive until all locally scoped children
             // finish. Child strategies may emit metadata at their own EOF.
             drop(eof);
