@@ -68,9 +68,8 @@ impl Binder<'_> {
                 crate::local_primitives::native_relational_subquery::Kind::In
             ) =>
             {
-                (self.projection_scope(outer) == Some(Local)
-                    && self.projection_scope(inner) == Some(Local))
-                .then_some(Local)
+                let scope = self.projection_scope(outer)?;
+                (self.projection_scope(inner) == Some(scope)).then_some(scope)
             }
             _ => None,
         }

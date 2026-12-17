@@ -66,17 +66,34 @@ impl<'a> Ready<'a> {
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
-        match self {
-            Self::Resident(resident) => values.push(resident, left, row, context),
+        self.push_bound_result(values, left, row, None, context)
+    }
+
+    fn push_bound_result(
+        &mut self,
+        values: &mut Results,
+        left: &Batch,
+        row: usize,
+        key: Option<&super::IntegerKey<'_>>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        match (self, values) {
+            (Self::Resident(resident), Results::Predicate(values)) => {
+                values.set(row, resident.result(left, row, key, context)?)?;
+            }
+            (Self::Resident(resident), Results::Scalar(values)) => {
+                values.values[row] = resident.scalar_value(context)?;
+            }
             #[cfg(feature = "vortex-write")]
-            Self::Ordered(ordered) => {
-                let Results::Predicate(values) = values else {
-                    return Err(super::failed("ordered predicate cannot produce a scalar"));
-                };
-                values.values[row] = ordered.result(left, row, context)?;
-                Ok(())
+            (Self::Ordered(ordered), Results::Predicate(values)) => {
+                values.set(row, ordered.result(left, row, context)?)?;
+            }
+            #[cfg(feature = "vortex-write")]
+            (Self::Ordered(_), Results::Scalar(_)) => {
+                return Err(super::failed("ordered predicate cannot produce a scalar"));
             }
         }
+        Ok(())
     }
 
     fn spec(&self) -> &'a Spec {
@@ -110,12 +127,18 @@ impl<'a> Ready<'a> {
             return context.check_cancelled();
         }
         let left = Batch::new(array, &spec.left_keys, context)?;
-        let mut values = Results::new(spec, left.array.len(), context.memory())?;
+        let mut values = Results::new(spec, left.array.len(), context)?;
+        let key = match &mut *self {
+            Self::Resident(resident) if !selected.is_empty() => {
+                resident.bind_membership(&left, context)?
+            }
+            _ => None,
+        };
         for row in selected.iter() {
             if row.is_multiple_of(1024) {
                 context.check_cancelled()?;
             }
-            self.push_result(&mut values, &left, row, context)?;
+            self.push_bound_result(&mut values, &left, row, key.as_ref(), context)?;
         }
         consume(values.finish(spec, &left.array, context)?)?;
         context.check_cancelled()

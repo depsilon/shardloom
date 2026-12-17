@@ -1,6 +1,7 @@
 //! Bind subquery arity, exact key domains, scalar dtype and selected evaluation.
 
 use super::super::SubqueryRelation;
+use super::source_demand::ProjectionScope;
 use super::{
     Binder, DType, Node, NodeKind, Nullability, Result, failed, field, validate_key_pair,
     validate_name, validate_unique, validate_width,
@@ -11,6 +12,7 @@ use crate::{
         VortexRelationalJoinKey, VortexRelationalSubquery, VortexRelationalSubqueryKind,
     },
 };
+use std::collections::BTreeSet;
 
 #[path = "local_primitive_relational_decorrelate.rs"]
 mod decorrelate;
@@ -22,32 +24,7 @@ impl Binder<'_> {
         depth: usize,
         parameterized: bool,
     ) -> Result<Node> {
-        validate_name(&query.output_column)?;
-        if query.correlation.len() > 128 {
-            return Err(failed("subquery correlation exceeds 128 keys"));
-        }
-        if parameterized && !query.correlation.is_empty() {
-            return Err(failed(
-                "parameterized correlation belongs in the inner tree before grouping and limit",
-            ));
-        }
-        if matches!(query.kind, VortexRelationalSubqueryKind::Scalar)
-            && (query.negated || !query.correlation.is_empty())
-        {
-            return Err(failed(
-                "scalar subqueries require unnegated values and explicit parameterized correlation",
-            ));
-        }
-        let columns = match &query.kind {
-            VortexRelationalSubqueryKind::In { columns } => {
-                validate_width(columns.len())?;
-                columns.as_slice()
-            }
-            VortexRelationalSubqueryKind::Quantified { columns, .. } => {
-                std::slice::from_ref(columns)
-            }
-            VortexRelationalSubqueryKind::Exists | VortexRelationalSubqueryKind::Scalar => &[],
-        };
+        let columns = declared_keys(query, parameterized)?;
         self.charge_names(
             columns
                 .iter()
@@ -104,6 +81,7 @@ impl Binder<'_> {
             kind,
             guard,
             fields: fields.clone(),
+            retained: None,
             left_keys,
             right_keys,
             correlation: query.correlation.len(),
@@ -122,6 +100,72 @@ impl Binder<'_> {
                 initialize_on_demand,
             },
         })
+    }
+
+    /// Distinguish the fields the parent consumes from the values the
+    /// subquery must still check before publishing its membership marker.
+    pub(super) fn narrow_membership_inputs<'name>(
+        &mut self,
+        outer: &mut Node,
+        inner: &mut Node,
+        spec: &mut Spec,
+        needed: impl IntoIterator<Item = &'name str>,
+        scope: ProjectionScope,
+    ) -> Result<()> {
+        self.charge_named_fields(&spec.fields)?;
+        let marker = spec
+            .fields
+            .last()
+            .ok_or_else(|| failed("missing subquery result field"))?
+            .clone();
+        let visible: BTreeSet<_> = needed
+            .into_iter()
+            .filter(|name| *name != marker.0)
+            .collect();
+        let mut columns: BTreeSet<String> = visible
+            .iter()
+            .map(|name| (*name).to_owned())
+            .chain(spec.left_keys.iter().cloned())
+            .collect();
+        if let Some(guard) = &spec.guard {
+            guard.visit_columns(&mut |name| {
+                columns.insert(name.to_owned());
+                Ok(())
+            })?;
+        }
+        if scope == ProjectionScope::Held {
+            for (name, _) in &outer.fields {
+                if !columns.contains(name) && !self.infallible_held_field(outer, name) {
+                    columns.insert(name.clone());
+                }
+            }
+        }
+        self.narrow_source_demand(outer, columns.iter().map(String::as_str))?;
+        if scope == ProjectionScope::Local {
+            self.narrow_source_demand(inner, spec.right_keys.iter().map(String::as_str))?;
+            spec.fields.clone_from(&outer.fields);
+            spec.fields.push(marker);
+        } else {
+            // A source can return the surviving fields in physical or sorted
+            // order. Keep the original validation order even through aliases.
+            let supplied: BTreeSet<_> =
+                outer.fields.iter().map(|(name, _)| name.as_str()).collect();
+            if columns.iter().any(|name| !supplied.contains(name.as_str())) {
+                return Err(failed("membership projection lost a required outer field"));
+            }
+            spec.fields
+                .retain(|(name, _)| name == &marker.0 || supplied.contains(name.as_str()));
+        }
+        let mut retained = Vec::with_capacity(spec.fields.len());
+        for (name, dtype) in &spec.fields[..spec.fields.len() - 1] {
+            retained.push(
+                visible.contains(name.as_str())
+                    || !crate::native_payload_schema::supported(dtype, self.schema_scope())?,
+            );
+        }
+        retained.push(true); // The final field is the bound membership marker.
+        spec.retained = (!retained.iter().all(|&keep| keep)).then_some(retained);
+        Ok(())
     }
 
     fn subquery_relation(
@@ -152,6 +196,36 @@ impl Binder<'_> {
         };
         Ok(SubqueryRelation::Bound(Box::new(relation)))
     }
+}
+
+fn declared_keys(
+    query: &VortexRelationalSubquery,
+    parameterized: bool,
+) -> Result<&[VortexRelationalJoinKey]> {
+    validate_name(&query.output_column)?;
+    if query.correlation.len() > 128 {
+        return Err(failed("subquery correlation exceeds 128 keys"));
+    }
+    if parameterized && !query.correlation.is_empty() {
+        return Err(failed(
+            "parameterized correlation belongs in the inner tree before grouping and limit",
+        ));
+    }
+    if matches!(query.kind, VortexRelationalSubqueryKind::Scalar)
+        && (query.negated || !query.correlation.is_empty())
+    {
+        return Err(failed(
+            "scalar subqueries require unnegated values and explicit parameterized correlation",
+        ));
+    }
+    Ok(match &query.kind {
+        VortexRelationalSubqueryKind::In { columns } => {
+            validate_width(columns.len())?;
+            columns.as_slice()
+        }
+        VortexRelationalSubqueryKind::Quantified { columns, .. } => std::slice::from_ref(columns),
+        VortexRelationalSubqueryKind::Exists | VortexRelationalSubqueryKind::Scalar => &[],
+    })
 }
 
 fn output_signature(

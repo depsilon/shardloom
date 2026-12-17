@@ -17,6 +17,9 @@ const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 mod adaptive;
 pub(super) use adaptive::{JoinKeys, Ordinals, ProbeBloomFilter, ProbeMembership};
 
+#[path = "native_relational_index_integer.rs"]
+pub(super) mod integer;
+
 #[path = "native_relational_index_storage.rs"]
 mod storage;
 use storage::{Buckets, Entries};

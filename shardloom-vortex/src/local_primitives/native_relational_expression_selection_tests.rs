@@ -36,6 +36,7 @@ fn lazy_guard_keeps_an_unguarded_or_contiguous_subquery_inside_a_small_grant() {
             kind: QueryKind::Exists,
             guard,
             fields: vec![],
+            retained: None,
             left_keys: vec![],
             right_keys: vec![],
             correlation: 0,

@@ -40,6 +40,7 @@ fn spec(array: &ArrayRef, field: &str, kind: &str, negated: bool) -> Spec {
         kind,
         guard: None,
         fields,
+        retained: None,
         left_keys: keys.clone(),
         right_keys: keys,
         correlation,
@@ -101,6 +102,78 @@ fn consume(array: &ArrayRef, spec: &Spec, spill: bool) -> Vec<Value> {
     drop(retained);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
     output
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn signed_membership_declined_credit_keeps_exact_probes_after_headroom_returns() {
+    use crate::local_primitives::native_relational_observation::Session;
+    use vortex::array::{
+        IntoArray as _,
+        arrays::{PrimitiveArray, StructArray},
+    };
+
+    let batch = |values: Vec<Option<i64>>| {
+        StructArray::from_fields(&[("v", PrimitiveArray::from_option_iter(values).into_array())])
+            .unwrap()
+            .into_array()
+    };
+    let right = batch((0..8192).map(Some).collect());
+    let left = batch(vec![Some(0), None, Some(8191), Some(8192)]);
+    let mut spec = spec(&left, "v", "in", false);
+    spec.left_keys.truncate(1);
+    spec.right_keys.truncate(1);
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    for constrained in [false, true] {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut ready =
+                    Ready::build(&spec, &spec.fields[..1], context, 16, None, |push| {
+                        push(right.clone())
+                    })?;
+                // Retain room for the exact lookup and output while declining the
+                // optional 8,192-slot directory under the same sixteenfold rule.
+                let snapshot = memory.snapshot();
+                let mut pressure = constrained
+                    .then(|| {
+                        memory.reserve(snapshot.limit_bytes - snapshot.reserved_bytes - (256 << 10))
+                    })
+                    .transpose()?;
+                let observed = Session::start();
+                for _ in 0..2 {
+                    let mut actual = Vec::new();
+                    ready.consume(left.clone(), context, &mut |output| {
+                        actual.extend(
+                            values(&output, context)?
+                                .into_iter()
+                                .map(|row| row["answer"].clone()),
+                        );
+                        Ok(())
+                    })?;
+                    assert_eq!(json!(actual), json!([true, null, true, false]));
+                    drop(pressure.take());
+                }
+                let work = observed.finish();
+                let expected = if constrained { (0, 0, 6) } else { (1, 8, 0) };
+                assert_eq!(
+                    (
+                        work.membership_directories,
+                        work.membership_direct_probes,
+                        work.row_index_lookups
+                    ),
+                    expected
+                );
+                ready.finish(context)?;
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    snapshot.denied_reservations
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
 }
 
 #[test]

@@ -73,6 +73,21 @@ impl Usage {
         self.replay != ReplayRequirement::None
     }
 
+    /// Only for an engine-owned descriptor whose entire pair of direct
+    /// scans became one physical scan under a complete static consumer.
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    pub(super) fn shared_read(self) -> Option<Self> {
+        let pair = Self {
+            uses: 2,
+            replay: ReplayRequirement::Record,
+            ..Self::default()
+        };
+        (self == pair).then_some(Self {
+            uses: 1,
+            ..Self::default()
+        })
+    }
+
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(super) fn admits_independent_read(self) -> bool {
         self.uses == 1

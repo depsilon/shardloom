@@ -1,11 +1,16 @@
 //! SQL subquery predicates and cardinality-checked values over native row owners.
 
 use super::{
+    logical_field_from_native_array,
     native_capacity::ReservedVec,
     native_local_selection::LocalSelection,
-    native_relational_batch::{Batch, SourceRow, Table, copy_columns, failed},
+    native_relational_batch::{Batch, SourceRow, Table, failed, take_column},
     native_relational_expression::Expression,
-    native_relational_index::RowIndex,
+    native_relational_index::{
+        RowIndex,
+        integer::{Admission, Directory},
+    },
+    native_relational_matches::IntegerKey,
     result_batch, vortex_error,
 };
 use crate::{
@@ -44,7 +49,9 @@ pub(super) enum Kind {
 pub(super) struct Spec {
     pub(super) kind: Kind,
     pub(super) guard: Option<Expression>,
+    // Fields stay in observable validation order, including the last marker.
     pub(super) fields: Vec<(String, DType)>,
+    pub(super) retained: Option<Vec<bool>>,
     pub(super) left_keys: Vec<String>,
     pub(super) right_keys: Vec<String>,
     pub(super) correlation: usize,
@@ -57,46 +64,48 @@ pub(super) struct Subquery<'a> {
     correlation: RowIndex,
     matches: RowIndex,
     nullable: ReservedVec<usize>,
+    integer: Option<Admission>,
 }
 
 /// Per-outer-batch results. Scalar values remain native columns in outer order;
 /// the existing retained-payload owner compacts them for bounded delivery.
 pub(super) enum Results {
-    Predicate(ReservedVec<Option<bool>>),
+    Predicate(result_batch::BooleanOutput),
     Scalar(ReservedVec<Option<ArrayRef>>),
 }
 
 impl Results {
-    pub(super) fn new(spec: &Spec, rows: usize, memory: &LiveMemoryPool) -> Result<Self> {
+    pub(super) fn new(
+        spec: &Spec,
+        rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
         if matches!(spec.kind, Kind::Scalar { .. }) {
-            let mut values = ReservedVec::new(memory)?;
+            let mut values = ReservedVec::new(context.memory())?;
             values.reserve(rows)?;
             values.values.resize(rows, None);
             Ok(Self::Scalar(values))
         } else {
-            let mut values = ReservedVec::new(memory)?;
-            values.reserve(rows)?;
-            values.values.resize(rows, spec.inactive_value());
+            let dtype = spec.output_dtype()?;
+            if !matches!(dtype, DType::Bool(_)) {
+                return Err(failed("subquery predicate requires a Boolean output"));
+            }
+            // Inactive EXISTS rows start false. The other predicates start
+            // unknown. Guarded rows can be visited in any physical order.
+            let values = result_batch::BooleanOutput::new(
+                dtype.is_nullable(),
+                rows,
+                spec.inactive_value(),
+                &context.native_session().host_allocator(),
+            )?;
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|work| {
+                work.subquery_marker_rows += rows as u64;
+                work.subquery_marker_bytes +=
+                    rows.div_ceil(8) as u64 * (1 + u64::from(dtype.is_nullable()));
+            });
             Ok(Self::Predicate(values))
         }
-    }
-
-    pub(super) fn push(
-        &mut self,
-        subquery: &Subquery<'_>,
-        input: &Batch,
-        row: usize,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<()> {
-        match self {
-            Self::Predicate(values) => {
-                values.values[row] = subquery.result(input, row, context)?;
-            }
-            Self::Scalar(values) => {
-                values.values[row] = subquery.scalar_value(context)?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn finish(
@@ -106,7 +115,10 @@ impl Results {
         context: &NativeExecutionContext<'_>,
     ) -> Result<ArrayRef> {
         match self {
-            Self::Predicate(values) => spec.output(input, &values.values, context),
+            Self::Predicate(values) => {
+                let column = values.finish(&context.native_session().host_allocator())?;
+                spec.append(input, column, context)
+            }
             Self::Scalar(mut values) => {
                 let column = super::native_payload::retained_column(
                     spec.output_dtype()?,
@@ -128,6 +140,7 @@ impl<'a> Subquery<'a> {
             correlation: RowIndex::new(memory)?,
             matches: RowIndex::new(memory)?,
             nullable: ReservedVec::new(memory)?,
+            integer: None,
         })
     }
 
@@ -149,6 +162,7 @@ impl<'a> Subquery<'a> {
             self.right.push(Batch::new(array, &[], context)?)?;
             return context.check_cancelled();
         }
+        self.integer = None;
         let batch = Batch::new(array, &self.spec.right_keys, context)?;
         let rows = self.right.push(batch)?;
         for row in rows {
@@ -222,18 +236,61 @@ impl<'a> Subquery<'a> {
             .map(Some)
     }
 
-    pub(super) fn result(
+    /// Wait for a real outer batch. Parameterized single-row consumers never
+    /// pay for a directory, and an inactive guard cannot trigger admission.
+    fn bind_membership<'b>(
+        &mut self,
+        left: &'b Batch,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Option<IntegerKey<'b>>> {
+        if !matches!(self.spec.kind, Kind::In)
+            || self.spec.correlation != 0
+            || self.spec.left_keys.len() != 1
+            || self.spec.right_keys.len() != 1
+            || !matches!(self.integer, None | Some(Admission::Admitted(_)))
+        {
+            return Ok(None);
+        }
+        let Some(key) = IntegerKey::bind(left)? else {
+            return Ok(None);
+        };
+        if self.integer.is_none() {
+            self.integer = Some(Directory::prepare(&self.right, &self.matches, context)?);
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|work| {
+                work.membership_directories +=
+                    u64::from(matches!(self.integer, Some(Admission::Admitted(_))));
+            });
+        }
+        Ok(matches!(self.integer, Some(Admission::Admitted(_))).then_some(key))
+    }
+
+    fn result(
         &self,
         left: &Batch,
         row: usize,
+        key: Option<&IntegerKey<'_>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<bool>> {
         context.check_cancelled()?;
         if matches!(self.spec.kind, Kind::Scalar { .. }) {
             return Err(failed("scalar subquery cannot produce a predicate value"));
         }
-        left.hash(row, true)?;
-        let value = self.evaluate(left, row, context)?;
+        let value = if let (Some(key), Some(Admission::Admitted(directory))) = (key, &self.integer)
+        {
+            // A directory proves a nonempty, complete single-column domain.
+            // One null on either side makes a miss UNKNOWN, never a match.
+            #[cfg(all(test, debug_assertions))]
+            super::native_relational_observation::record(|work| work.membership_direct_probes += 1);
+            match key.value(row) {
+                Some(value) if directory.entry(value).is_some() => Some(true),
+                Some(_) if self.nullable.values.is_empty() => Some(false),
+                _ => None,
+            }
+        } else {
+            left.hash(row, true)?;
+            self.evaluate(left, row, context)?
+        };
         Ok(if self.spec.negated {
             value.map(|value| !value)
         } else {
@@ -403,27 +460,22 @@ impl Spec {
         matches!(self.kind, Kind::Exists).then_some(false)
     }
 
+    fn retains(&self, index: usize) -> bool {
+        self.retained.as_ref().is_none_or(|keep| keep[index])
+    }
+
+    pub(super) fn visible_fields(&self) -> impl Iterator<Item = &(String, DType)> {
+        self.fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| self.retains(index).then_some(field))
+    }
+
     pub(super) fn output_dtype(&self) -> Result<&DType> {
         self.fields
             .last()
             .map(|(_, dtype)| dtype)
             .ok_or_else(|| failed("subquery output field is absent"))
-    }
-
-    pub(super) fn output(
-        &self,
-        array: &ArrayRef,
-        values: &[Option<bool>],
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<ArrayRef> {
-        let column = result_batch::build_column_with_float_policy(
-            self.output_dtype()?,
-            values.len(),
-            &context.native_session().host_allocator(),
-            context.float_policy(),
-            |row| Ok(values[row].map_or(result_batch::Value::Null, result_batch::Value::Bool)),
-        )?;
-        self.append(array, column, context)
     }
 
     pub(super) fn append(
@@ -439,20 +491,25 @@ impl Spec {
         }
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(self.fields.len())?;
-        copy_columns(
-            array,
-            &self.fields[..self.fields.len() - 1],
-            None,
-            super::native_payload::CopyPolicy::ValidateValues,
-            &[],
-            &mut columns,
-            context,
-        )?;
+        for (index, (name, dtype)) in self.fields[..self.fields.len() - 1].iter().enumerate() {
+            let source = logical_field_from_native_array(array, name)?;
+            if self.retains(index) {
+                columns
+                    .values
+                    .push(take_column(&source, None, dtype, context)?);
+            } else {
+                // Even a row discarded by a later filter is observable here.
+                super::native_payload::validate_selection(&source, None, dtype, context)?;
+                #[cfg(all(test, debug_assertions))]
+                super::native_relational_observation::record(|counts| {
+                    counts.subquery_hidden_values_checked += array.len() as u64;
+                });
+            }
+        }
         columns.values.push(column);
         let (columns, _ownership) = columns.into_parts();
         StructArray::try_new(
-            self.fields
-                .iter()
+            self.visible_fields()
                 .map(|(name, _)| name.as_str())
                 .collect::<FieldNames>(),
             columns,

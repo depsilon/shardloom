@@ -8,6 +8,9 @@ use shardloom_core::ComparisonOp;
 #[path = "local_primitive_relational_subquery_observation_tests.rs"]
 mod observation_tests;
 
+#[path = "local_primitive_relational_subquery_demand_tests.rs"]
+mod demand_tests;
+
 fn key(left: &str, right: &str) -> VortexRelationalJoinKey {
     VortexRelationalJoinKey {
         left: ColumnRef::new(left).unwrap(),
@@ -32,6 +35,10 @@ fn plan(
         output_column: "predicate".into(),
     }))
 }
+
+#[cfg(debug_assertions)]
+#[path = "local_primitive_relational_subquery_integer_tests.rs"]
+mod integer_tests;
 
 fn predicates(plan: &VortexRelationalPlan) -> Vec<serde_json::Value> {
     predicate_observations(plan).0

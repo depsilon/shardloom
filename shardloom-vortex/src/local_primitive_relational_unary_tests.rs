@@ -15,6 +15,9 @@ use shardloom_core::{ExprId, Expression};
 use shardloom_plan::ProjectionRequest;
 use vortex::array::arrays::VarBinViewArray;
 
+#[path = "local_primitive_relational_ordered_distinct_tests.rs"]
+mod ordered_distinct_tests;
+
 fn columns(names: &[&str]) -> ProjectionRequest {
     ProjectionRequest::columns(
         names
