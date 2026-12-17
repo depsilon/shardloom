@@ -1,0 +1,21 @@
+{
+  "prior_digest": "c2c64b36f8c9de5598bf329d00ea88eaca61b5d59bfb8a54f5f305ddc2c0a046",
+  "current_digest": "d5ba8805e11473d5939a1f8165c753392de6477f65ba6755945908e17f597414",
+  "prior_files": 56,
+  "current_files": 61,
+  "changed": [
+    "python/src/shardloom/_input_schema.py",
+    "python/src/shardloom/_memory_sources.py",
+    "python/src/shardloom/_projection_sql.py",
+    "python/src/shardloom/_subquery_predicates.py",
+    "python/src/shardloom/_workflow_columns.py",
+    "python/src/shardloom/_workflow_quality.py",
+    "python/src/shardloom/_workflow_reports.py",
+    "python/src/shardloom/_workflow_stages.py",
+    "python/src/shardloom/_workflow_targets.py",
+    "python/src/shardloom/query.py"
+  ],
+  "lifecycle_sha256": "6286197225c3c1252bc5b4e8bce79cc751b113f950a0ac00dbe259241a591bc0",
+  "prior_observations_sha256": "6fd7a41e50d83a4d8a481e7f81ef55e9a4e551a94e29d585dc03016c851278ac",
+  "current_observations_sha256": "14cde7bdf0b50d7be9dfa232e087adbdd225584ae082262eb48b944165850291"
+}

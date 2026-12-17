@@ -1,0 +1,16 @@
+role,field,encoding,outcome,frames,batch_rows,selected_rows,present,conversions
+build,entity_label,vortex.chunked,covered,427,855978,0,0,0
+build,entity_label,vortex.chunked,mask,2006,4027104,3558907,498288,2006
+build,entity_label,vortex.chunked,value,9,18055,4227,4227,9
+probe,category,vortex.dict/vortex.shared,proved,2442,4901137,4901137,4901137,0
+probe,detail,vortex.struct,proved,2442,4901137,4901137,4901137,0
+probe,items,vortex.list,proved,2442,4901137,4901137,4901137,0
+probe,json_text,vortex.dict/vortex.shared,proved,2442,4901137,4901137,4901137,0
+probe,long_text,vortex.dict/vortex.onpair,value,4,8028,8028,8028,4
+probe,long_text,vortex.dict/vortex.shared,proved,1,2013,2013,2013,0
+probe,long_text,vortex.dict/vortex.shared,value,2437,4891096,4891096,4891096,2437
+probe,optional_text,vortex.dict/vortex.shared,proved,2442,4901137,4901137,4901137,0
+probe,short_text,vortex.dict/vortex.shared,proved,2442,4901137,4901137,4901137,0
+probe,unicode_text,vortex.dict/vortex.shared,proved,2442,4901137,4901137,4901137,0
+probe,unique_text,vortex.fsst,value,962,1929924,1929924,1929924,962
+probe,unique_text,vortex.onpair,value,1480,2971213,2971213,2971213,1480

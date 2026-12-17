@@ -1,0 +1,22 @@
+{
+  "prior_digest": "c2c64b36f8c9de5598bf329d00ea88eaca61b5d59bfb8a54f5f305ddc2c0a046",
+  "current_digest": "908a015d6524cc6d1a4bd420f323b9a7369eea8551e689901df91737b049428d",
+  "prior_files": 56,
+  "current_files": 57,
+  "changed": [
+    "python/src/shardloom/_client_fields.py",
+    "python/src/shardloom/_client_process.py",
+    "python/src/shardloom/_deferred_expression.py",
+    "python/src/shardloom/_exports.py",
+    "python/src/shardloom/_window.py",
+    "python/src/shardloom/client.py",
+    "python/src/shardloom/query.py"
+  ],
+  "lifecycle_sha256": "77243ec9dd17707f728a4a7d98a97873dff83c1edf41be468e555835de391b5b",
+  "prior_observations_sha256": "50037a0021920af70c0162d6827f1d9f5c9d95e861109c930419dc73d8dd56c2",
+  "current_observations_sha256": "25b39e260c33fc3850783e0f48e9ba201a95f1a1d1d6171e1cf500a4e05fb1a3",
+  "native_sha256": {
+    "binary": "6cf659ae0dd46e2ffd5b5703be65769c677ed8d4b2f37cac9e9375f931cc11e6",
+    "library": "4f22ab65c2d81b810e0a1ea40727818563e797f60fd9cd174ef98b5152b1a9cc"
+  }
+}

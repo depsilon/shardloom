@@ -1,0 +1,83 @@
+{
+  "checks": {
+    "cli_ignored": 3,
+    "cli_tests": 1692,
+    "competitive_claim": false,
+    "component_heads": {
+      "271-measured-set-decisions": "b19a0d5f17f4552423e1a14d868ec9f362745157",
+      "289-measured-set-probes": "83dac3b3e27f7b59cc3621acc70b5a56c706c7ed"
+    },
+    "installed_tests": 620,
+    "main_base": "b19a0d5f17f4552423e1a14d868ec9f362745157",
+    "mode": "local_integration",
+    "native_ignored": 42,
+    "native_inventory": 5147,
+    "public_tests": 475,
+    "unmodified_reference_checks": 153,
+    "workspace_tests": 3427
+  },
+  "comparison_sha256": "b85d8798ee8052c108e887e10e6992750de4a7bc648de86cdcbc514ef8bca462",
+  "current": {
+    "receipt_manifest_sha256": "5d898671c2d504ec518249e9fe114ec7a5d5d111bd3c087f52d9686b7a8925de",
+    "revision": "83dac3b3e27f7b59cc3621acc70b5a56c706c7ed",
+    "runtime_sha256": {
+      "binary": "ff1d93f4f013ee2ce23652224f87011deee6912b1747a236eb98616c2626c1c7",
+      "library": "02404d4fb8ca8178597066cb92d06da8fb3a0daa97ce7692c33a4ab567c71f60"
+    },
+    "seal_sha256": "d3af59b91d95c9ac0b9b0655a25f71ccc0dce952c217b90a15cbfe3164d5a609"
+  },
+  "environment": {
+    "cpu": [
+      "Mac17,3",
+      "10",
+      "17179869184",
+      "Apple M5"
+    ],
+    "packages": {
+      "polars": "2.1.0",
+      "polars-runtime-32": "2.1.0",
+      "pyarrow": "25.0.1"
+    },
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "profile": "cargo build --offline --locked --release -p shardloom-cli -p shardloom-python --features shardloom-cli/release-user-surfaces,shardloom-python/python-native",
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7eb6a299eb4bfeb8e34901bc051e7ac4\ncommit-date: 2026-09-28\nhost: aarch64-apple-darwin\nrelease: 1.99.0\nLLVM version: 23.1.1\n",
+    "sqlite": "3.54.1"
+  },
+  "limits": {
+    "expected_max_rows": 10000,
+    "external_rss_limit_bytes": 2684354560,
+    "native_memory_gb": 2,
+    "no_fallback": true,
+    "polars_internal_memory_limit": null,
+    "retries": 0,
+    "threads": 2,
+    "timeout_seconds": 120
+  },
+  "observations_sha256": "868a9b56441d54ec34f5d1457168e4dbff87881551474a32ad4806fa55e0e96b",
+  "prior_observations_sha256": "0521ae6bbe313933775f555def97c3d25786b7b730bac81814fe9011104be0d9",
+  "prior_requests_sha256": "ecc76941c7beb9257e7c9c27c4bf4c34af6ea1fbea066cbd0c93a1302ebb9441",
+  "prior_revision": "b19a0d5f17f4552423e1a14d868ec9f362745157",
+  "procedure": {
+    "cache": "Uncontrolled filesystem cache. Preflight hashes read all files outside query intervals. The earlier alternating engine order cannot be repeated when reusing Polars.",
+    "clocks": {
+      "both": "collect_call_seconds",
+      "native": "engine_execution_seconds",
+      "polars_engine": null
+    },
+    "competitive_claim": false,
+    "populations": {
+      "interface_controls": 12,
+      "matched": 318,
+      "prepared": 159
+    },
+    "result_rules": "Validate exact inputs, full typed reference, complete consumption, runtime, grants and no fallback. Withhold incomplete totals and never substitute an engine clock.",
+    "selection": "All native entries of the original schedule in original relative order, keeping original slot numbers. No Polars calls."
+  },
+  "protocol_sha256": "3a5c9d1241d0e8ce2f5d2da8a0ec0e4bd3af3b3566a776f0750e53203b882457",
+  "receipt_audit_sha256": "6c0917f5c7a2e8ca7db8c9c36e4a4ecc779e39479d8519b3aa2f462282b3ef60",
+  "schema": "native_requests_integrated.v2",
+  "tree": "61efaea76920cb7c72dc8e0bdf79fb9502ea2e37",
+  "validation_sha256": "5c3c68fd896f87cd51d64f66d1db0ebf02c63c07af7529f2f6876bb18fa8ff8c",
+  "work_sha256": "a48929d0e79d71f05040294770e130c4a0fc863b24bdb02a508d8fc5c7f141e3"
+}

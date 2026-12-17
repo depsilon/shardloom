@@ -24,6 +24,7 @@ class Snapshot(NamedTuple):
     ranked_formats: tuple[str, ...] = ()
     operator_work: str | None = None
     disposition: str | None = None
+    public_tests: int = 475
 
 
 ROOT = Path(__file__).resolve().parent
@@ -337,8 +338,467 @@ SERIES = (
         operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
         disposition="drop",
     ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-right-ordinals",
+        "739a48a0fac2d1668b560809f08da69a7454bf3ee801b14254b383b4433ab4ef",
+        "83dac3b3e27f7b59cc3621acc70b5a56c706c7ed",
+        "61efaea76920cb7c72dc8e0bdf79fb9502ea2e37",
+        "289-measured-set-probes", 2, 5147,
+        "fc8e9bedee0d3ccea524a5c67442e570baa7a82cd748f5e5abec53f204b944c1",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/projected-replay",
+        "0a59bfdfb1bb74dd7692373748911b4a33b44572d806fb0e05a3038821725717",
+        "e0e043e5c1498e86c44a35a7daf8f71d7591e748",
+        "5162b71d87113a26987e5e322fb5e3098103681a",
+        "291-measured-projected-replay", 2, 5147,
+        "e70fb5cec656a006c92bac4d04b8b34f6c1c2446d85bcda86a53e9fe12ab6124",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/held-membership-demand",
+        "fa263342c1a2881125d95b207635f3181eeca20148c7e96f3452daeac4a962ad",
+        "6f6faf65041d4c0c768dbc59320d6391c7f72f93",
+        "3c13f607eef05fd2880b2ef395f2492716610c3b",
+        "294-measured-membership-demand", 2, 5148,
+        "0931cc894110aa1ddb3040ef604fe73ca952debf8a89f8e6a6c7c7749dda5572",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/signed-membership-directory",
+        "c0c7a31ca664f2d4d159838eccd6a740ce0dc8384f8fc9609b8a8125e88bb4ba",
+        "d965a214d1d91445a8e9c21270b3a20ef785c2d7",
+        "ef57ecb6df5b3645e00dea11c69deb33075054c2",
+        "296-measured-membership-directory", 2, 5149,
+        "b1a2000c44e44bec5c6a7ea6110bbf5571713a6ae6ff717dbb741babd8f7f9ed",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/reverse-partition-scatter",
+        "d8f0c43cf80cd580f80759e6b3b15caa4dd027331a836f01fc66596a0dc67f50",
+        "b0223073c050298947eeb0b409bebc5a79ea67a4",
+        "b9af0fecacb1f4142cf40a3df9837db4941274c3",
+        "298-measured-reverse-scatter", 2, 5143,
+        "b47ecfa112494d3d2d97b03f61e7cc4fc999f34e774a0b8fd0ce232b859111c8",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/moving-window-edges",
+        "99179110814909f54edb537e222e67c5e0975096b4a60dd6c1213817c04cfc7b",
+        "d06b933a13b8574751e43fc91bf118e430e2483f",
+        "a691b9aa764d8479ffa80a8961eb17211ad399ea",
+        "300-measured-window-edges", 2, 5146,
+        "6455dc29281bfa8b00d5d93e3200fce594b92fccf8ca429f17a6baee874d09c1",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/source-sized-group-directory",
+        "df91f7e4a57df9f151f0934249708c0e3a054de4c1c2b7f7a0e2c74d4bcd383c",
+        "21de19cc4cb6f458d20bfdc5472a005343c1976f",
+        "271a9485ec39cc4a68e5eeb1d9eeeeffb3816f24",
+        "302-measured-source-group-sizing", 2, 5146,
+        "2ec11251e0c0b09337cb83214f15fe0f41807aa81ec23c1a94380eaae3de3bef",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/length-filter-masks",
+        "77c7b1b314f22fbb57e1c594e1f6213537624d45d8bdac07d0229bde9a8187b4",
+        "992bd42abbfbdf2cf6fc00f821fd21c9d15330c2",
+        "17aba1cb7790efebac3b28f9b6ca7e849ca5dc7a",
+        "304-measured-dictionary-filter", 2, 5150,
+        "19f7b042beeeeeb733407178bd08fa3a8f56139272445c5efb8d6e3d04371b67",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/local-file-read-gaps",
+        "da46451c6a0ad9dc086c977977809b7c44d3d90558c6d7cab17cb4d69f7bf18a",
+        "faff005f2f5dac8e570b81d324a60d89878df9c0",
+        "95782601ff625978904f677024a356dcc2fa69b9",
+        "306-measured-local-file-gaps", 2, 5145,
+        "91c81ff332931de64708526ae5758121ac03b4817af0882d0d9e3bf6c77b8084",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/exact-integer-frame-totals",
+        "d4f417f3b8a2e36c19f42216c5ea5bb2acaf3263ad9609bf69f947825ef80791",
+        "7e8540d01ddffa1acaa6650efe301a6c3ea03810",
+        "3200dd0cbf95e349d8a48336599f72090c3901dd",
+        "308-measured-integer-frame-totals", 2, 5147,
+        "cdfcf72173168fc037c6e207c9619edb5e9e3d689a19cf0f51e7f70f95d2e55e",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/sealed-existence-orders",
+        "fac3a418547d450f57b4c419d5546dc673555420c5ad219316cf07565a6676ac",
+        "4a9210e655a315364a2388ae387f0001415d9671",
+        "8c3903aeb02ac34086e40e9cd9b18d82a0317343",
+        "310-measured-existence-orders", 2, 5151,
+        "12125739d3e88458243e52da55d546c31003d0ff07c64747f183d82289b456d9",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/bound-list-coordinates",
+        "6d6d52e79b8ad169b9410c5d64313bd4fdbe1b0e58ef46765a07f3033128db6c",
+        "0629bdda42a808d5c8d0bc295383c4ea4dfb01bc",
+        "2261b781999fda3c860edaa6a0b38974a72635fe",
+        "312-measured-bound-list-coordinates", 2, 5153,
+        "b923fb265a65daf25f5abe21f7784707c257ebdb36d1b38d003209ff35937c62",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/neighboring-key-probes",
+        "aacc37e91514f338293a0aeed53336cbbf6075af845bad2556dd93de10049cbf",
+        "dc23f599c86f9ac73dec7ddac53954b6f9804a48",
+        "45b133bfb88c7e2217d199f82a38fb864596080c",
+        "314-measured-neighboring-probes", 2, 5154,
+        "ab57f0890399f335f9ab076e6833117677cdc0c5db275d6c332cf841f3b5b28f",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/deferred-window-candidates",
+        "eb859dc8ad979bcb41352b8a91874faa0a048258ca6d8382e784bbe32b64174e",
+        "1bb8a4f3dc02e0d87f1cd1a44cc29c7244059500",
+        "daa5044c8e48f25c6cfddc525dbe2245c0fc1abf",
+        "316-measured-deferred-window-candidates", 2, 5156,
+        "4c379b33728717666fe2d298baee87c0bd7187c830b341866fd03184e277c7f2",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/navigation-winners",
+        "9826192708d40f12a70a1205ccda9f9b23ee4d9d30aa0ed5d5f1d1c670d397f6",
+        "34a826aa25fa7a71db7f054e9123ea45d785e0d3",
+        "58fe87077c7d43722c9c92368bbd2c6b2badb118",
+        "320-measured-navigation-winners", 2, 5161,
+        "c2cbe8d8cbf107c0b4ece071b7edb5f36c82dd1042081259074b361c6477244a",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="2f7b06f80e91b50ea453549a9862997982065f19152e0ce79bc07af4edf9238b",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-subset-grouping",
+        "56f548b46bd2fb894e399086060ec37db2a94e15441172d1c3d68fad2ad82ae8",
+        "672a123786c96a4aeac141eb4f2da90544b36a33",
+        "3868541c6cfcfe0a266c55d1814f60f62d3c790e",
+        "322-measured-shared-subset-grouping", 2, 5164,
+        "26bc677fd10e374e5e755b16c4297d261840d508eaa5550e283321426a97b0d3",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/complete-membership-markers",
+        "e1913d4aeea35c2702aba9df3726ef19887859ddddb575340842258422b3727e",
+        "843950f153a622e8fcbe79476c179a4e689035be",
+        "3971027dfbfe62af2dcaa1bd0f8d02759d5fbff8",
+        "324-measured-complete-membership-markers", 2, 5180,
+        "14f8266f384203a04daa52d8b8941b6764d3fbe535c488d254973fcbc0b7ede0",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="f34d5edac530807de219fd50c96168f4619dbfeb3e65c44b539107c735a2a277",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/ordered-distinct-groups",
+        "e03b2a64f236befd3ae0ae9cf61f316705a6b0c83a348f075cc77865a87676dc",
+        "ca78a8e0365be038fa79a00990ea2793ae41b43f",
+        "f293cacb0b1489089956ea025b801c4290eff1ac",
+        "326-measured-ordered-distinct-groups", 2, 5184,
+        "755acfe2135115d1ae8a27e90a3c568e115f890df7b148dbacc8af3cbbcabf6e",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="a2ef02433d9b004d72a019411f215c1bb156d6f8dfa0c6ace5fa9d93b3809ab9",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-file-bounds",
+        "15a7eb4538c1f6f8542ed3e5be6cf6b6c754c4f0ea5fdafa2bee42755071fd9a",
+        "e67de7987374a5caa4dd664c087b8ba760ea0cf3",
+        "a4c3e89a4676b0caeee034b51f6bc98a56a5f815",
+        "328-measured-shared-read-bounds", 2, 5187,
+        "e917e3728261a96c99822d4ad4de0aa158958c763af26cfec65aa7d9a14599bc",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/whole-partition-workers",
+        "1ebab2bf5efbbabc14f6dbed1320a2f5a77e258d1fd2559085d691c239789bfe",
+        "b45052f395ec9129721f45591c1a83cc0b7cd25d",
+        "457c0684a87dce9733dbb727d27ec7b219999217",
+        "330-measured-partition-workers", 2, 5187,
+        "3269ee89534a72e2504e8b08de59be8f4a54c220c7c85eba65a80c51456a4ede",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/deferred-python-owners",
+        "3f23a9e5693955b3c5f8a50f5c86e83f93e71c80fd5150edc524949b1e3a0123",
+        "ad04a30c96dc5e2297ebf7dc5129e08271ff9f58",
+        "2a9b3927ee084bde7263000443980e4ab64c8320",
+        "332-measured-python-workflow-declarations", 2, 5187,
+        "95ca668cf4d1ece0ec6f730acd3b3cbe05e79fd8c23f0e20630b2dafae606fdd",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+        public_tests=557,
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/compact-resident-ranks",
+        "60432959ccbfc9f969cb6f6ceabcc4f7e33d128d5fe051bd9c01fc37d28b5c7e",
+        "7e32ae44692249862819409c2919386ef499a38b",
+        "947a6ed178c3eb2c86763479001ff886a67e16d3",
+        "334-measured-compact-resident-ranks", 2, 5190,
+        "1eca2c2c6bb2ff8ba3946f697e965cd1e77a51478be7a5d233f9d79445c2f165",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/footer-reservations",
+        "46d59e05a6d4f110308d45f0e377b09297764ebd724b474abf5f7a600f8c5be1",
+        "af15fc7593741752046a816ce9cb63f517005def",
+        "ec7dd1542fa2275af0bebd5390b4dc0f4385a175",
+        "336-measured-footer-reservations", 2, 5191,
+        "bf42b86fcdd5acac3f7f42d2e7112bd9c54892c7c5872fd3fe1799521236e999",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/range-prefixes",
+        "3962a1bbe99258bac2e4a4e44af0ceef6a2fe2eb92a9f81fe70fe7b7b4639a0e",
+        "43a167c2700de5c00386e45d3ddd4c4992cc597b",
+        "5fc2b1dc9cec64578df350eec23d412608fc61ae",
+        "338-measured-range-prefixes", 2, 5192,
+        "1c70bb80f114a980727871c7dcfb864ee85882d1bacc0812ff59314784a86f29",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/compact-partition-scatter",
+        "0a2433ea29b0f6f39388352ad7df12ac9bcac4e9f3be58c22865d92a9a6b8338",
+        "30e35f782cf58d1c5af46834da9ab38985c699f3",
+        "c1fd1efbc412e1fe33d8a39de867d1ed62e20391",
+        "340-measured-compact-scatter", 2, 5194,
+        "6d5902348f01eb2d60d6d14dba40e2f04c08f81cba80e5360a8ebae142faeb33",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/optional-client-operations",
+        "c368708f1689b1e199edd1611593c2a3d37dd82cb9e6432815f9b75125dff895",
+        "694f94b8e8d20cf9588f5fc91ab52ace3ad8e752",
+        "43a35703ae09d4f8c56723bc211c34c120255636",
+        "342-measured-optional-client", 2, 5192,
+        "499de9fd97a9d878ebcb71839694d097093b124d08c25a42ced75176a611bbc8",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+        public_tests=491,
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/borrowed-inline-inputs",
+        "5ded44a67cd11273117e9184cb7462e2ebc630a01460d32fdb80862eb02ac7a1",
+        "74c0ffa08239c5ce252016c0f71310dfa35f295f",
+        "af486f7463500b54078bc8ebfff81981f6a70fd1",
+        "346-measured-borrowed-identity", 2, 5195,
+        "cfcd08a15102883dd8ea733480f9bc635491acf1de37946c8f39fc31734d6ce3",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/compressed-text-mask",
+        "e27aae46fc5be2977c8835ba67301410cfbf1c4e7fff2b4194ed1c7d3784774f",
+        "37af0d3b72a44672330cfa24457f6a28a1c6c674",
+        "f856517a276296b816ad00b20216a53f2cf7f1d7",
+        "350-measured-compressed-mask", 2, 5199,
+        "10992eabd05c269b545bec7b5e2a8be6cdbc65a3593241c6eb44638cb9d570af",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/selected-offset-runs",
+        "96be31bb4433fb805e5802e804ed8268cc90f6ad5245da921d132922a6ff0817",
+        "98a08a5cb33b09cd407425da4bcfd799d7eb9eba",
+        "20d6f96652e538d287dde621fc66a04859e57f9d",
+        "352-measured-selected-offset-runs", 2, 5197,
+        "5a54f2e65ca74c01e658696918af028272660becf3c3a2f4d9cff2cf7bfce0ca",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/first-count-domain",
+        "a2a8e1bd811b9d1a028d201c726db67cdb50f05f748b659a7af3a8c5eb8639b6",
+        "d285bbcf0f359273e0c21937f60c384a01ac84e5",
+        "5f9a4a1498daffd0fe63f274c8ffc63ec475c59d",
+        "354-measured-first-count-domain", 2, 5201,
+        "d604dc16f9839f60088820e3dfbd8884f5cec90770237ce337a818bbb26e822e",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/boolean-key-directories",
+        "dd6565b3ffcc8087020a3eb24fb3cb06ad685ec1f166c38e7013a0135b2a1893",
+        "ee645c2bb5cb66e5a0468f143867d24b9b009378",
+        "8e923c1ae97cb4e0c4a17c4e18dddce66d9b1254",
+        "356-measured-boolean-keys", 2, 5204,
+        "0dfbe851736ae1163f42599e409302a848e86d126fe042a42e92358d4a4a9591",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/bound-integer-group-keys",
+        "5cddf4a48a83a019985c09d6ed4f37488d8e5ffe123a04dddcec6831dff49392",
+        "7cb1cff2a9b66078cf279c5fe1fa4f6c8c64e55c",
+        "80c0c1b5bd092ea4f9afe30fd054f5bd2526ab9c",
+        "360-measured-bound-integer-group-keys", 2, 5206,
+        "09c1cb22d58868ac85355b7a4bd2c4bf450292a1ee239c45624bcead021172c4",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/checked-integer-extents",
+        "62fcab077e2734c475ef0ea9345e5e1cc085964c07761bb19ac55ac03672b526",
+        "1e9262d897afcbe3672521bfec1bcbc1d1b03577",
+        "d579971cce3c1e478fd7c1dc6141b9e510f159d5",
+        "362-measured-checked-integer-extents", 2, 5210,
+        "74886ac0b6f69c3a08401ae15e32353a74c7508b9da09aab4738ffb51d734646",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/checked-text-chunks",
+        "d249489edff634dd54fc5e5e998122eb68536d4a316e46c0ebe9f3f75225d9bc",
+        "e298c1a7c6b426115ee4ea4d948eed1a8cc56046",
+        "c7e820e79cc94d7e922ae0b6740f25634d110279",
+        "364-measured-checked-text-references", 2, 5212,
+        "4a1984168ac516dead69dfc1d2d998924edbaeaae9b1bed1b7ee8e51db453075",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/native-domain-proofs",
+        "78ada854ab450672d528865404aa740b0d0c6a89c4fcc6a36142d89f99d20c47",
+        "4cfb042b7698e327d1346eb40aef961b020cbb00",
+        "4bb161e57aae8029b856531a68041e5ec01dfd08",
+        "366-measured-native-domain-proofs", 2, 5208,
+        "9e8a408dcfa0c563cb161121e9d909ade055c626c6e0d695b52514af905abf80",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/borrowed-frame-observations",
+        "3caca508e1bd34f42b569f9d6a31b7e7931b87301a0f1d5aa4fbe9d047d19be0",
+        "4b09bd8cfec9f952aec4ea365b06c3d284424f98",
+        "24e29a576761b1be09ff856def4ecee1a47d2c2f",
+        "368-measured-borrowed-frame-observations", 2, 5209,
+        "bbeec58db3d032e3ea575c352589e375013992d27a4dde912bb702233e7c7296",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/validated-ordering-keys",
+        "add8550032dc937e8b18189f35f59dda7ed04d1aaffacbc536ea31a006bc62f1",
+        "1395a19c7cafa54de1598d85a1da8868e2544cea",
+        "c529e339962e81fdc077003d7ccd9caa860cdbdb",
+        "370-measured-validated-order-keys", 2, 5213,
+        "99e3f2428bf34379d331ee1ea9b2e5c9dbd867a36e630125bdc852b4dc94516c",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        disposition="drop",
+    ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
+
+
+# Revision -> paired lifecycle identity, module counts and faster setup count.
+DECLARATION_TRIALS = {
+    "ad04a30c96dc5e2297ebf7dc5129e08271ff9f58": (
+        "f4f2a17caff30ca28767dbdc2dccf1598e06fc856b7b8db6f3c40b5d54887f35",
+        56, 61, 10, 459,
+    ),
+    "694f94b8e8d20cf9588f5fc91ab52ace3ad8e752": (
+        "d35944f94d1e67c7501e60fcc75254ead0f459bf2a384136754c9a642f8da517",
+        56, 57, 7, 459,
+    ),
+}
 
 
 def previous():
@@ -364,20 +824,24 @@ def observations(read, snapshot, baseline, baseline_digest, old):
     for key in ("environment", "limits", "procedure"):
         assert current[key] == baseline[key], key
     for key in ("binary", "library"):
-        assert current["current"]["runtime_sha256"][key] != baseline["current"]["runtime_sha256"][key]
+        same = current["current"]["runtime_sha256"][key] == baseline["current"]["runtime_sha256"][key]
+        assert same == (snapshot.revision in DECLARATION_TRIALS)
     checks = current["checks"]
     assert checks["mode"] == "local_integration" and not checks["competitive_claim"]
     assert checks["main_base"] == current["prior_revision"]
     assert len(checks["component_heads"]) == snapshot.components
     assert checks["component_heads"][snapshot.final_component] == current["current"]["revision"]
-    is_trial = snapshot.directory.startswith("native-requests-operator-trials-2026-12-16/")
+    is_trial = snapshot.directory.startswith((
+        "native-requests-operator-trials-2026-12-16/",
+        "native-requests-source-reuse-2026-12-16/",
+    ))
     assert (snapshot.disposition is not None) == is_trial
     if is_trial:
         assert snapshot.disposition in {"repair", "ship", "drop"}
         assert snapshot.operator_work and snapshot.surfaces
         assert snapshot.components == len(set(checks["component_heads"].values())) == 2
         assert set(checks["component_heads"].values()) == {current["prior_revision"], snapshot.revision}
-        assert checks["public_tests"] == 475 and checks["workspace_tests"] == 3427
+        assert checks["public_tests"] == snapshot.public_tests and checks["workspace_tests"] == 3427
         assert checks["cli_tests"] == 1692 and checks["cli_ignored"] == 3
     assert checks["native_inventory"] == snapshot.inventory and checks["native_ignored"] == 42
     assert checks["unmodified_reference_checks"] == 153 and checks["installed_tests"] == snapshot.installed_tests
@@ -401,6 +865,55 @@ def observations(read, snapshot, baseline, baseline_digest, old):
         assert engine * 10**9 == int(engine * 10**9)
         assert bool(row["fact_projected_field_count"]) == bool(prev["fact_projected_field_count"])
     return current, rows, read(folder, "work.csv", current["work_sha256"])
+
+
+def check_declarations(read, folder, baseline, current, old, rows):
+    """Account for a Python-only change without treating setup as engine time."""
+    revision = current["current"]["revision"]
+    pin, prior_files, current_files, changed, faster = DECLARATION_TRIALS[revision]
+    identity = read(folder, "python-identity.json", pin)
+    if revision == "694f94b8e8d20cf9588f5fc91ab52ace3ad8e752":
+        assert identity["native_sha256"] == current["current"]["runtime_sha256"]
+        cache = read(folder, "bytecode.json",
+                     "15ecaf1a68d4b68ce5e9c80fb6e435a50923c423ec683fee9a0eb5fb2fe83989")
+        assert cache["revision"] == revision and cache["parent"] == current["prior_revision"]
+        assert cache["disposition"] == "exclude client timing from conclusions"
+        assert len(cache["files"]) == 30
+        assert {"query.py", "client.py", "_connected.py"} <= cache["files"].keys()
+        for module in cache["files"].values():
+            assert all(len(bytes.fromhex(module[key])) == 32
+                       for key in ("source_sha256", "bytecode_sha256"))
+        print("Client bytecode differed. Preserve clocks for audit only.")
+    assert identity["prior_observations_sha256"] == baseline["observations_sha256"]
+    assert identity["current_observations_sha256"] == current["observations_sha256"]
+    assert (identity["prior_files"], identity["current_files"]) == (prior_files, current_files)
+    assert identity["prior_digest"] != identity["current_digest"]
+    assert len(set(identity["changed"])) == len(identity["changed"]) == changed
+    clocks = read(folder, "lifecycle.csv", identity["lifecycle_sha256"])
+    samples = {"prior": [], "current": []}
+    totals = Counter()
+    for clock, previous, row in zip(clocks, old, rows, strict=True):
+        assert clock["seq"] == previous["seq"] == row["seq"]
+        assert clock["prior_packet_sha256"] == previous["current_packet_sha256"]
+        for side in ("prior", "current", "polars"):
+            fields = [clock[f"{side}_{k}_s"] for k in ("setup", "delivery", "workflow")]
+            if side == "polars" and row["role"] != "matched":
+                assert fields == ["", "", ""]
+                continue
+            setup, delivery, workflow = map(Decimal, fields)
+            collect = Decimal(row[f"{side}_collect_s"])
+            assert min(setup, delivery, workflow, collect) >= 0
+            assert abs(workflow - setup - collect - delivery) < Decimal("1e-8")
+            if row["role"] != "interface":
+                totals[side, row["role"]] += workflow
+                if row["surface"] == "dataframe" and side in samples:
+                    samples[side].append(setup)
+    before, after = samples.values()
+    assert len(before) == len(after) == 459
+    assert sum(a > b for a, b in zip(before, after, strict=True)) == faster
+    print("Fresh DataFrame setup", len(before), "medians", median(before), median(after))
+    for role in ("matched", "prepared"):
+        print(role, "public workflow seconds", totals["prior", role], totals["current", role])
 
 
 def check_audits(read, folder, snapshot, current, rows):
@@ -766,6 +1279,194 @@ def check_matched_join_demands(rows, work, operators):
     return totals
 
 
+def check_local_read_gaps(folder, rows, work):
+    """Distinguish Vortex segment demand from completed local I/O."""
+    if folder.name != "local-file-read-gaps":
+        return
+    columns = ("vortex_segment_requests", "vortex_completed_read_requests", "vortex_completed_read_bytes")
+    by_key = {
+        (x["seq"], x["side"]): tuple(int(x[k] or 0) for k in columns)
+        for x in work
+    }
+    assert len(by_key) == len(work) == 978
+    changes = []
+    samples = {r["seq"] for r in rows if r["role"] == "prepared"}
+    assert len(samples) == 159
+    for r in rows:
+        seq = r["seq"]
+        before, after = (by_key[seq, s] for s in ("prior", "current"))
+        if seq not in samples:
+            assert before == after == (0, 0, 0)
+            continue
+        for segments, requests, size in (before, after):
+            assert segments >= requests >= 0
+            assert size >= 0 and bool(segments) == bool(requests) == bool(size)
+        assert before[0] == after[0]
+        if before != after:
+            changes.append((before, after))
+    for side, expected in (("prior", (80334, 30126, 2661848568)), ("current", (80334, 36816, 1768177144))):
+        actual = [by_key[seq, side] for seq in samples]
+        assert sum(bool(s) for s, _, _ in actual) == 142
+        assert tuple(map(sum, zip(*actual, strict=True))) == expected
+    assert len(changes) == 52
+    assert sum(b[1] > a[1] for a, b in changes) == 50
+    assert sum(b[2] < a[2] for a, b in changes) == 49
+    assert sum(b[2] == a[2] for a, b in changes) == 1
+    assert by_key["791", "prior"] == (11245, 622, 577943792)
+    assert by_key["791", "current"] == (11245, 3086, 334653840)
+    assert by_key["792", "prior"] == (4888, 2444, 235677492)
+    assert by_key["792", "current"] == (4888, 3054, 144821780)
+
+
+def check_dictionary_masks(read, folder, previous, rows, work):
+    """Reconcile complete text evaluations, including projection and non-dictionary controls."""
+    if folder.name != "length-filter-masks":
+        return
+    details = read(folder.parent, "dictionary-masks.csv",
+                   "c6972b24e22842ca4a69580bcaffa4247a1698bf54ecf8eb039b0256b35ce8bf")
+    observations = {
+        (r["seq"], side): r
+        for side, group in (("prior", previous), ("current", rows)) for r in group
+        if r["query"] in {"string_filter", "text_expression_order"}
+    }
+    scans = {(r["seq"], r["side"]): int(r["relational_scan_rows_delivered"] or 0) for r in work}
+    by_key = {(r["seq"], r["side"]): r for r in details}
+    assert len(details) == len(by_key) == 42 and by_key.keys() == observations.keys()
+    totals = {"prior": 0, "current": 0}
+    masks = dictionary_masks = mask_rows = packed = 0
+    for key, row in by_key.items():
+        seq, side = key
+        request = observations[key]
+        assert row["packet_sha256"] == request["current_packet_sha256"]
+        population = scans[key]
+        assert int(row["logical_rows"]) == population > 0
+        batches = (population + 2047) // 2048
+        assert int(row["batches"]) == batches
+        native = request["format"] == "vortex"
+        # Only the single-row tail of the small Vortex file lacks domain reduction.
+        tail = int(native and population == 4097)
+        dictionaries = batches - tail if native else 0
+        encoded = population - tail if native else 0
+        assert int(row["dictionary_batches"]) == dictionaries
+        assert int(row["no_dictionary_batches"]) == (0 if native else batches)
+        assert int(row["no_reduction_batches"]) == tail
+        assert int(row["capacity_declines"]) == 0
+        assert int(row["domain_slots"]) == int(row["referenced_values"]) == 6 * dictionaries
+        assert int(row["dictionary_kernel_calls"]) == 6 * dictionaries
+        assert int(row["code_rows_inspected"]) == encoded
+        assert int(row["row_kernel_calls"]) == population - encoded
+        mask_fields = ("mask_output_rows", "mask_dictionary_rows", "mask_packed_bytes")
+        if side == "prior":
+            assert all(row[field] == "" for field in mask_fields)
+            selected, borrowed, size = 0, 0, 0
+        else:
+            selected, borrowed, size = (int(row[field]) for field in mask_fields)
+        active = side == "current" and request["query"] == "string_filter"
+        assert selected == (population if active else 0)
+        assert borrowed == (encoded if active else 0)
+        # Every non-final 2,048-row batch ends on an exact byte boundary.
+        assert size == (selected + 7) // 8
+        copied = int(row["code_rows_copied"])
+        assert copied == int(row["retained_dictionary_rows"]) == encoded - borrowed
+        assert int(row["row_output_rows"]) == population - selected - copied
+        masks += selected > 0
+        dictionary_masks += borrowed > 0
+        mask_rows += selected
+        packed += size
+        totals[side] += copied
+    assert (masks, dictionary_masks, mask_rows, packed) == (12, 4, 18_312_300, 2_289_042)
+    assert totals == {"prior": 7_208_198, "current": 1_104_099}
+    # Matching work counters do not identify the cause of a timing difference.
+    counters = {(item["seq"], item["side"]): item for item in work}
+    controls = {}
+    for role in ("matched", "prepared", "interface"):
+        paired = [
+            item for item in rows if item["role"] == role and item["query"] != "string_filter"
+            and all(counters[item["seq"], "current"][key] == counters[item["seq"], "prior"][key]
+                    for key in work[0] if key != "side")
+        ]
+        slower = sum(Decimal(item["current_engine_s"]) > Decimal(item["prior_engine_s"])
+                     for item in paired)
+        controls[role] = (len(paired), slower)
+    assert controls == {"matched": (308, 280), "prepared": (132, 128), "interface": (12, 12)}
+    print("Other requests with unchanged recorded work and slower execution", controls)
+    print("Length masks", masks, "dictionary masks", dictionary_masks, "packed bytes", packed,
+          "codes copied on all text requests", totals["prior"], totals["current"])
+
+
+def check_source_reuse(read, folder, previous, rows, work):
+    """Bind compact packet extracts to both observed revisions and recompute the affected work."""
+    if folder.name not in {"projected-replay", "held-membership-demand"}:
+        return
+    observations = {
+        (r["seq"], side): r
+        for side, group in (("prior", previous), ("current", rows)) for r in group
+    }
+    by_key = {(w["seq"], w["side"]): w for w in work}
+    if folder.name == "projected-replay":
+        details = read(folder.parent, "replay-work.csv",
+                       "8a949f478edcd9792e85cdbb5d969f19d948a50c02d81868cb183f72e1721b58")
+        eligible = {key for key, w in by_key.items() if w["native_replay_executed"] not in ("", "0")}
+        replay = {(r["seq"], r["side"]): r for r in details}
+        assert len(details) == len(replay) == 84 and eligible == replay.keys()
+        for key, row in replay.items():
+            assert observations[key]["current_packet_sha256"] == row["packet_sha256"]
+        totals = [0, 0]
+        missing = changed = 0
+        same = ("rows_detached", "batches_detached", "spilled_sources", "prefilled_sources")
+        for seq, side in sorted(replay):
+            if side != "current":
+                continue
+            old, new = replay[seq, "prior"], replay[seq, side]
+            request = observations[seq, side]
+            if request["role"] == "prepared" and request["family"] == "cte_composition":
+                assert all(r[k] == "" for r in (old, new) for k in (*same, "buffer_bytes_copied"))
+                missing += 1
+                continue
+            assert all(old[k] == new[k] and int(old[k]) >= 0 for k in same)
+            a, b = (int(r["buffer_bytes_copied"]) for r in (old, new))
+            totals[0] += a
+            totals[1] += b
+            assert 0 <= b <= a
+            assert (b < a) == (request["query"] in {"set_except_reduction", "set_intersect_reduction"})
+            changed += b < a
+        assert (totals, missing, changed) == ([292_345_044, 257_013_844], 6, 12)
+        print("Replay requests with copy counts", 42 - missing, "lower", changed, "bytes", *totals)
+        return
+
+    details = read(folder.parent, "membership-fields.csv",
+                   "0e13f3cccc213942cdcce12f72789a45f074ebc448a8e0fbc9c47dd6fecd19f8")
+    eligible = {key for key, r in observations.items()
+                if r["role"] == "prepared" and r["query"] in {"subquery_null_aware_anti", "subquery_membership"}}
+    scans = {}
+    for row in details:
+        key = row["seq"], row["side"]
+        assert row["packet_sha256"] == observations[key]["current_packet_sha256"]
+        projected = row["projected_columns"].split()
+        assert projected and len(set(projected)) == len(projected)
+        group = scans.setdefault(key, [])
+        assert len(group) + 1 == int(row["scan"])
+        group.append(projected)
+    assert len(scans) == 12 and scans.keys() == eligible and all(len(g) == 2 for g in scans.values())
+    narrower = []
+    for seq, side in sorted(scans):
+        if side != "current":
+            continue
+        old, new = scans[seq, "prior"], scans[seq, side]
+        if observations[seq, side]["query"] == "subquery_membership":
+            assert old == new
+            continue
+        assert old[0] == new[0] == ["entity_id"]
+        assert (len(old[1]), len(new[1])) == (38, 12)
+        assert new[1] == [name for name in old[1] if name in new[1]]
+        narrower.append(seq)
+    assert set(narrower) == {"239", "484", "729"}
+    reads = [sum(int(by_key[seq, side]["vortex_completed_read_bytes"]) for seq in narrower)
+             for side in ("prior", "current")]
+    assert reads == [128_325_440, 104_670_148]
+    print("Narrower membership scans", len(narrower), "completed Vortex read bytes", *reads)
+
+
 def source_work(rows, work):
     for fmt in ("arrow-ipc", "parquet", "vortex"):
         ids = {r["seq"] for r in rows if r["format"] == fmt and r["role"] != "interface"}
@@ -871,27 +1572,63 @@ def report_collection(rows, role):
         )
 
 
+def check_window_trials(folder, rows):
+    """Recompute the targeted observations separately from both ship decisions."""
+    if folder.name == "reverse-partition-scatter":
+        queries = {"window_lag", "window_lead"}
+        expected = (
+            ("matched", 12, 10, "0.921907001", "0.827168292"),
+            ("prepared", 6, 6, "0.397938875", "0.343760540"),
+        )
+    elif folder.name == "moving-window-edges":
+        queries = {"window"}
+        expected = (
+            ("matched", 8, 0, "1.723863043", "1.781179583"),
+            ("prepared", 4, 0, "0.832183708", "0.859637957"),
+        )
+    else:
+        return
+    for role, size, faster, before, after in expected:
+        calls = [r for r in rows if r["role"] == role and r["query"] in queries]
+        assert len(calls) == len({r["seq"] for r in calls}) == size
+        assert {r["query"] for r in calls} == queries
+        assert all(r["family"] == "windows" for r in calls)
+        old = [Decimal(r["prior_engine_s"]) for r in calls]
+        new = [Decimal(r["current_engine_s"]) for r in calls]
+        assert (sum(old), sum(new)) == (Decimal(before), Decimal(after))
+        assert sum(a < b for a, b in zip(new, old, strict=True)) == faster
+        if folder.name == "moving-window-edges":
+            assert all(a > b for a, b in zip(new, old, strict=True))
+        print(folder.name, role, "engine seconds", before, after, faster, "of", size, "faster")
+
+
 def common_slowdowns(history):
     """Count recurring increases without adjusting any observed duration."""
-    names = {"decimal-coefficient-binding", "integer-rank-frequencies", "bounded-window-ranges"}
-    siblings = {s.revision for s in SERIES if Path(s.directory).name in names}
-    assert len(siblings) == 3
-    if not siblings.issubset(dict(history)):
-        return
-    parent = next(rev for rev, _ in history if rev.startswith("1fb9cf5e0"))
-    original = {r["seq"]: r["current_engine_s"] for r in dict(history)[parent]}
-    for role, expected, shared in (("matched", 296, 229), ("prepared", 148, 118)):
-        slow = []
-        for revision, rows in history:
-            if revision in siblings:
-                assert all(r["prior_engine_s"] == original[r["seq"]] for r in rows)
-                rest = [r for r in rows if r["role"] == role and
-                        r["query"] not in {"top_k", "median_reduction", "window"}]
-                assert len(rest) == expected
-                slow.append({r["seq"] for r in rest
-                             if Decimal(r["current_engine_s"]) > Decimal(r["prior_engine_s"])})
-        assert len(set.intersection(*slow)) == shared
-        print(role, shared, "of", expected, "slower in all three trials")
+    def check(names, base, excluded, counts, label):
+        siblings = {s.revision for s in SERIES if Path(s.directory).name in names}
+        assert len(siblings) == len(names)
+        if not siblings.issubset(dict(history)):
+            return
+        parent, = [rev for rev, _ in history if rev.startswith(base)]
+        original = {r["seq"]: r["current_engine_s"] for r in dict(history)[parent]}
+        for role, expected, shared in counts:
+            slow = []
+            for revision, rows in history:
+                if revision in siblings:
+                    assert all(r["prior_engine_s"] == original[r["seq"]] for r in rows)
+                    rest = [r for r in rows if r["role"] == role and r["query"] not in excluded]
+                    assert len(rest) == expected
+                    slow.append({r["seq"] for r in rest
+                                 if Decimal(r["current_engine_s"]) > Decimal(r["prior_engine_s"])})
+            assert len(set.intersection(*slow)) == shared
+            print(role, shared, "of", expected, label)
+
+    check({"decimal-coefficient-binding", "integer-rank-frequencies", "bounded-window-ranges"},
+          "1fb9cf5e0", {"top_k", "median_reduction", "window"},
+          (("matched", 296, 229), ("prepared", 148, 118)), "slower in all three trials")
+    check({"held-membership-demand", "signed-membership-directory"},
+          "b19a0d5f1", {"subquery_null_aware_anti", "subquery_membership"},
+          (("matched", 306, 255), ("prepared", 153, 128)), "slower in both membership trials")
 
 
 def retained_breakdown(history):
@@ -959,6 +1696,12 @@ def verify(directory):
     for snapshot in SERIES:
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
         check_work(prior, rows, before, work)
+        check_local_read_gaps(ROOT / snapshot.directory, rows, work)
+        check_dictionary_masks(prior["read"], ROOT / snapshot.directory, old, rows, work)
+        check_source_reuse(prior["read"], ROOT / snapshot.directory, old, rows, work)
+        check_window_trials(ROOT / snapshot.directory, rows)
+        if snapshot.revision in DECLARATION_TRIALS:
+            check_declarations(prior["read"], ROOT / snapshot.directory, baseline, current, old, rows)
         if snapshot.ranked_formats:
             check_ranked_formats(rows, work, snapshot.ranked_formats)
         if snapshot.surfaces:

@@ -336,7 +336,7 @@ We retained 6 changes that lowered both complete engine totals
 and dropped 13. The retained build at `b19a0d5f1` took
 11.725196 s for the 318 same-file requests and 8.933115 s for the
 159 prepared requests.
-Use the exact totals in the linked record as the next performance reference.
+The next series starts from this measured build.
 
 The largest observed change came from using the caller's share of
 the existing grant. All 94 same-file requests with two admitted
@@ -348,6 +348,15 @@ The reader still decodes an extra 6,354 rows across Parquet requests
 Reduced early filtering accounts for those positions without a change
 in input data bytes. Preserve those observations before changing read
 policy.
+
+The [source reuse and operator record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
+covers the following 37 single passes. Sixteen lowered both complete
+engine totals and 21 were dropped. The retained reference is
+[`4cfb042b7`](../benchmarks/native-requests-source-reuse-2026-12-16/native-domain-proofs/observations.csv),
+with 9.033484581 s for the 318 matched requests and 6.862603664 s
+for the 159 prepared requests. Keep the other 12 requests as interface
+controls. The [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
+records completed decisions, including the regressions within these totals.
 
 ### Remaining work within item 20
 
@@ -365,11 +374,18 @@ policy.
     consumption. PulseWeave advice needs an applied grant and evidence of
     imbalance. Preserve separate diagnostic, engine and public clocks.
   - Execution checklist:
-    - [ ] **Validate hidden values in place.** For prepared join 791, tie
-      the 6,898 text conversions under hidden validation to the owning
-      field, encoding, generation and live rows. Test a shared validation
-      proof in the [value validator](../../shardloom-vortex/src/local_primitives/native_payload_validation.rs).
-      Demonstrate fewer conversions or explain the exact obstruction.
+    - [x] **Attribute the hidden conversions.** The [separate field trace](request-costs-2026-12-17.md#which-values-converted)
+      reconciles all 6,898 calls in join 791. One build label accounts
+      for 2,015 of them and 911.473 ms of active conversion. Limit reuse
+      to that immutable column and the positions actually proved.
+    - [ ] **Validate hidden values in place.** Test a shared proof in
+      the [value validator](../../shardloom-vortex/src/local_primitives/native_payload_validation.rs).
+      [Whole-chunk coverage](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#hidden-build-text-coverage)
+      lost on the matched files. Try a selection-only proof for a
+      resident OnPair value, including a nullable index mask over a
+      required source. A split UTF-8 character or an inconclusive
+      token range must still reach ordered validation. Count present
+      positions, distinct checked rows and ordinary conversions.
       Compare first errors for late bad values, masks, duplicate and
       unmatched rows, changed generations and both join orders.
     - [ ] **Collapse redundant declarations.** Account for three typed and
@@ -379,22 +395,35 @@ policy.
       requests 20, 797 and 798 and the two other interface triples.
       Check one action, matching plans, fields and rows, parameters,
       alias errors, fresh resource overrides and one-shot ownership.
-    - [ ] **Separate validation from retained output.** On top-k 792
-      measure gathers for discarded and retained rows. Extend the same
-      selected-value proof to rich records only with ordered validation
-      before key errors. Test masked lists, decimals and invalid late rows.
-    - [ ] **Reduce first-use work.** Record source bytecode availability
-      and the loaded modules before comparing fresh and reused clients.
-      Separate query construction from optional client imports. Check
-      public exports, installed wheels and first errors. Preserve the
-      previously declined import changes and their original decisions.
+    - [x] **Separate validation from retained output.** The [14 top-k traces](request-costs-2026-12-17.md#what-the-top-k-copies-did)
+      reconcile every copier call. In 792, checking rich records took
+      430.665 ms and gathering the changed prefix took 147.885 ms.
+    - [x] **Check rich records before reading keys.** The
+      [complete decimal and list proofs](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#resident-decimal-and-list-validation)
+      preserve validation before prefix comparison. All four prepared
+      top-k requests improved. Reusing validated integer keys in the
+      ordering binder [lost on both totals](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#validated-ordering-keys).
+    - [ ] **Reduce first-use work.** The [declaration](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#first-python-declaration)
+      and [optional import](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-imports)
+      changes remain dropped. A later inventory found unequal bytecode
+      availability in the second comparison. Verify the package and
+      loaded modules on both sides before attributing startup costs.
+      Separate query construction, fresh and reused clients. Check
+      public exports, installed wheels and first errors.
+    - [ ] **Test shared operator work.** The [thirty experiments](operator-experiments-2026-12-17.md)
+      give five tests per family with current owners, earlier losses,
+      expected work removed and controls. Begin with ordering shuffled
+      integer keys, borrowing accepted match positions and checking
+      exact ownership of groups. Preserve the matched and prepared
+      controls even when a change has only one intended target.
     - [ ] **Check the remaining shared costs.** Use the [owner map](request-costs-2026-12-17.md#where-the-work-belongs)
       to test group and frame state, source generation checks, footer
       reads, scheduling, report conversion and writer probes at their
       callers. Record a decision and a negative control for each.
-    - [ ] **Record dispositions.** Keep full results, local regressions
-      and refusals with the relevant operator evidence. Move completed
-      details to the [ledger](phased-execution-completed-ledger.md).
+    - [x] **Record decisions through validated ordering keys.** The
+      [offline verifier](../benchmarks/native-requests-source-reuse-2026-12-16/verify.py) checks the retained
+      parent, complete totals, work counters, public comparison and
+      individual regressions. Preserve later trials as separate records.
   - Next outcome and verification: count work at its owner and compare
     ordinary DataFrame, Python SQL and typed calls. Run the [focused checks](request-costs-2026-12-17.md#verification)
     and workspace gates. For authorized performance trials retain only
@@ -405,31 +434,35 @@ policy.
     `external_engine_invoked=false`. Do not change benchmark declarations,
     trust a type as a validity proof or suppress errors on discarded rows.
 
-Windows, joins and grouped aggregates account for 68.70% of the
-remaining same-file public collection gap. Use that gap to prioritize
-the shared operators. Only the two complete engine cohorts decide a
-performance change. The [trial record](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#what-changed)
+Windows, joins and grouped aggregates account for 66.06% of the
+[same-file public collection gap](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#public-collection)
+on `4cfb042b7`. Sum the differences between the public calls for
+those three families and divide by the total difference for all 318
+requests. Use that gap to prioritize operators. Only the two complete
+engine cohorts decide a performance change. The [trial record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#what-the-trials-tested)
 lists the measured preconditions and negative controls. Keep discarded
 mechanisms retired unless an input or ownership condition changes.
 
-1. **Exact joins.** Prepared request 791 took 1.411 s of the
-   8.933 s prepared total. Its 4,901,137 matches in
+1. **Exact joins.** Prepared request 791 took 1.300 s of the
+   6.863 s prepared total. Its 4,901,137 matches in
    2,442 batches required 63,714,781 logical validations.
    Use the debug counters for UTF-8 checks, gathered rows and proved
    rows after binding each key view.
    Across [25 joins with equal match counts](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#what-the-join-checks-count),
    prepared Vortex recorded 129,782,786 additional logical checks
-   compared with either file format. Trace the eight extra text fields
-   and two nested fields in 791. Prove validity on the owning input
-   before reuse. Do not scan unselected rows for proof or change when
+   compared with either file format in the earlier record. The
+   [field trace](request-costs-2026-12-17.md#which-values-converted) resolved
+   those ten hidden fields. Prove validity on the owning input before
+   reuse. Do not scan unselected rows for proof or change when
    an error becomes visible. Check both input orders, unmatched rows,
    residuals and duplicates. A changed generation invalidates proof.
 2. **Window partitions.** The two five-million-row rolling sums took
-   1.311 s together on the matched files and the corresponding
-   prepared window took 0.628 s. Each returned 31 rows.
-   Splitting work at partition boundaries improved all nine rolling sums that
-   gained a second lane. Both complete engine totals rose. Check partition skew
-   before changing the assignment again.
+   0.696 s together on the matched files and the corresponding
+   prepared window took 0.325 s. Each returned 31 rows.
+   [Whole-partition workers](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#whole-window-partitions)
+   passed both totals after preserving a short sequential tail.
+   [Borrowing frame observations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#borrowed-frame-observations)
+   lost on the prepared total. Check skew before changing assignment.
    Count partition assignment, movement of retained input, arithmetic
    and comparison work separately. Preserve the first error even on a
    losing row, peer ties, NULL order, signed zero and retreating bounds.
@@ -438,26 +471,29 @@ mechanisms retired unless an input or ownership condition changes.
    on the actual request before changing the coefficient storage.
 3. **Grouping, sets and rank selection.** Request 742 emitted
    3,934,515 partial groups and finished with 3,161,324
-   groups for a 31-row result in 0.293 s. Trace key storage, remapping,
-   count updates and ranking through partial merge. Across the matched
-   files, 12 intersections and differences took 0.671 s and the
-   six median reductions took 0.442 s.
+   groups for a 31-row result in the earlier trace. It now takes
+   0.255 s. The [first count batch](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#first-count-batch)
+   and [bound keys](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#bound-integer-group-keys)
+   are retained. Trace remapping and ranking through partial merge.
+   Across the matched files, 12 intersections and differences took
+   0.435 s and the six median reductions took 0.220 s.
    Keep the batch-local membership proof and count the remaining misses.
    Require exact interpolation, deletion and order after a sparse outlier.
-   The prepared NULL-aware anti join in request 729 still took 0.657 s.
+   The prepared NULL-aware anti join in request 729 took 0.295 s.
    A separate range check improved all nine negated cases but missed
    both engine totals. In the million-row case 22,405 of 139,241 keys
    inside the endpoints missed the set. Before reconsidering the index,
    identify how many full probes the shared operator actually performs.
    Preserve three-valued logic and holes in a bounded domain.
 4. **Source-aware reads.** Requests 521, 541, 602, 614 and 759 took
-   0.836 s on the retained revision. Check the cost of ending
+   0.603 s on the retained revision. Check the cost of ending
    a weak filter early against the extra rows sent to the operator.
    Follow one field request from the logical plan to the file reader,
    through the owned selection and into the final consumer.
-   Trace `unique_text` and `entity_label` on request 791 to the arrays
-   presented for validation. Separate direct fields, dictionary values
-   and zone metadata. The declined FSST change requires new evidence.
+   The [observed layouts](../benchmarks/evidence/native-request-costs-2026-12-17/hidden-layouts.csv)
+   distinguish direct probe fields from a repeated build owner.
+   Preserve that distinction and separate dictionary values from zone
+   metadata. The declined FSST change requires new evidence.
    The [physical inventory](../benchmarks/native-requests-operator-trials-2026-12-16/README.md#selected-fsst-validation) records presence only.
    A narrow projection must still account for compressed lengths,
    validity and the decoder workspace of every selected field.
