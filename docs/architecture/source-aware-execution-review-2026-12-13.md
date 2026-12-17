@@ -2194,6 +2194,20 @@ both the live grant and a limit relative to the number of distinct
 groups. A multi-column slot compares the complete key by construction.
 Only complete integer keys with NULL equality can use this storage.
 
+The [directory](../../shardloom-vortex/src/local_primitives/native_relational_set_integer.rs)
+uses the same typed slices and validity masks as the other numeric
+consumers. Bind each incoming batch once after checking the domain,
+including retained keys during a rebuild. A filtered set can lend the
+same slices to both membership and insertion. Each index still maps an
+exact value to its own bounds. A hit on the right cannot supply the
+ordinal on the left. No input view survives the call.
+
+The [directory controls](../../shardloom-vortex/src/local_primitives/native_relational_set_integer_tests.rs)
+check sliced validity and reversed inputs for all eight integer widths.
+An input with 8,194 positions, NULLs, holes and repeats uses one
+binding across two directories that start at different minima. Check
+first-seen output separately for a required match and a required miss.
+
 The first completed batch of an unfiltered parallel `COUNT` can provide
 a stronger reason to review storage. For one integer key, require at
 least 1,024 groups and no more than one repeat per eight input rows.
@@ -2886,6 +2900,35 @@ values and failures. The admitted examples each check 2,053 positions
 without gathering discarded children. Another checks 65,537 list parents
 with 64 KiB left after reserving the input and selection. These checks
 establish work and ownership, with no timing claim.
+
+### Proving discarded values in a complete record
+
+A bounded sort must check its input before a key can fail, even when
+only a few rows survive. The same rule applies to hidden values in
+other operators. Keep the recursive copy order. Two physical proofs
+can discharge part of this work without building the selected values.
+
+- The [decimal owner](../../shardloom-vortex/src/local_primitives/native_payload_storage.rs)
+  resolves the exact selected byte parts first. A resident buffer
+  strictly narrower than the [canonical Vortex width](../../vendor/vortex-array/src/dtype/decimal/mod.rs)
+  cannot hold an out-of-precision coefficient. The narrowest precisions
+  for the complete signed 8, 16, 32 and 64-bit domains are 3, 5, 10
+  and 19 respectively. The scale and nullability checks still apply.
+  Equal and wider buffers must visit the selected values in order.
+- The [shared validator](../../shardloom-vortex/src/local_primitives/native_payload_validation_typed.rs)
+  checks reachable list intervals against the native element extent
+  after the parent mask. For a complete resident element domain with
+  a physical proof, overlapping or disjoint views need no expanded
+  positions. Deferred offsets, missing parents, float values and
+  unproved text keep their ordinary traversal.
+
+The provider decision is `implement_shardloom_kernel` for the proof,
+using Vortex's declared widths, arrays, masks and offsets. No retained
+output changes. The [record tests](../../shardloom-vortex/src/local_primitives/native_payload_validation_tests.rs)
+compare failures with retained copies. Under 64 KiB of headroom one
+4,099-row mixed record resolves its decimal parts once and needs no
+individual coefficient checks or numeric list gathers. Those counts
+describe a correctness fixture. No query speed follows from them.
 
 ### Carrying only the validation state the result needs
 

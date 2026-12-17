@@ -185,7 +185,16 @@ impl<'a> RowSet<'a> {
         row: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<bool> {
-        self.membership(batch, row, context).map(|(found, _)| found)
+        let integer = self.direct_columns(batch).map(Columns::values);
+        self.membership(batch, row, integer.as_ref(), context)
+            .map(|(found, _)| found)
+    }
+
+    fn direct_columns<'input>(&self, batch: &'input impl Rows) -> Option<Columns<'input>> {
+        match &self.index {
+            Index::Direct(_) => batch.key_batch().and_then(Columns::bind),
+            Index::Hash { .. } => None,
+        }
     }
 
     /// A successful lookup may also lend its hash to the output index.
@@ -194,14 +203,13 @@ impl<'a> RowSet<'a> {
         &self,
         batch: &impl Rows,
         row: usize,
+        integer: Option<&integer::Bound<'_>>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<(bool, Option<u64>)> {
         let index = match &self.index {
             Index::Hash { index, .. } => index,
             Index::Direct(directory) => {
-                let keys = batch
-                    .key_batch()
-                    .and_then(Columns::bind)
+                let keys = integer
                     .ok_or_else(|| failed("integer membership requires the bound key columns"))?;
                 context.check_cancelled()?;
                 return Ok((directory.contains(keys, row)?, None));
@@ -529,6 +537,9 @@ impl<'a> RowSet<'a> {
         } else {
             batch.key_cache(context)?
         };
+        let bound = integer
+            .or_else(|| other.and_then(|(members, _)| members.direct_columns(batch)))
+            .map(Columns::values);
         // Either side can stop at a leading NULL. Never inspect a later
         // dictionary code just to establish an optional cache identity.
         let cache_nulls = self.nulls_equal && other.is_none_or(|(set, _)| set.nulls_equal);
@@ -551,7 +562,7 @@ impl<'a> RowSet<'a> {
             }
             let mut hash = None;
             if let Some((members, want_match)) = other {
-                let (found, computed) = members.membership(batch, row, context)?;
+                let (found, computed) = members.membership(batch, row, bound.as_ref(), context)?;
                 // The right set is immutable for this batch. Duplicates
                 // cannot emit another row, regardless of this decision.
                 // Leave uncacheable keys on the ordinary exact lookup.
@@ -565,7 +576,8 @@ impl<'a> RowSet<'a> {
                     hash = computed;
                 }
             }
-            let Some(group) = self.intern_row(batch, row, &mut selected, integer, hash, context)?
+            let Some(group) =
+                self.intern_row(batch, row, &mut selected, bound.as_ref(), hash, context)?
             else {
                 continue;
             };
@@ -585,7 +597,7 @@ impl<'a> RowSet<'a> {
         batch: &impl Rows,
         row: usize,
         selected: &mut OrderedSelection,
-        integer: Option<Columns<'_>>,
+        integer: Option<&integer::Bound<'_>>,
         hash: Option<u64>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<usize>> {

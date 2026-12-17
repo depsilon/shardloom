@@ -159,6 +159,13 @@ pub(super) fn decimal<const RETAIN: bool>(
     } else {
         (source, rows)
     };
+    if !RETAIN
+        && policy == CopyPolicy::ValidateValues
+        && let Some(column) = source
+        && super::validation::prove_decimal(column, rows, dtype, context)?
+    {
+        return super::validated_leaf(dtype, allocator);
+    }
     decimal_with::<RETAIN>(
         source,
         rows.iter(),
