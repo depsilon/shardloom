@@ -562,6 +562,23 @@ pub(super) fn run_parallel_aggregate(
         return Ok(None);
     };
     if spec.mergeable {
+        // Only a plain scan has a population estimate in the domain being
+        // grouped. Never lend an upstream population to a selective operator.
+        let unfiltered = chain.plan.filter.is_none()
+            && chain.plan.pushdown_predicate.is_none()
+            && chain.plan.residual_predicate.is_none()
+            && chain.plan.source_order_offset == 0
+            && chain.residual.is_none()
+            && chain.probes.is_empty()
+            && !chain
+                .steps
+                .iter()
+                .any(|step| matches!(step, source_path::Step::Filter(..)));
+        let range_rows = if unfiltered {
+            admitted.ranges.mean_rows
+        } else {
+            0
+        };
         return admitted
             .reduce(
                 &chain,
@@ -571,7 +588,13 @@ pub(super) fn run_parallel_aggregate(
                 batch_rows,
                 spec,
                 move |state, array, context, batch_rows| {
-                    state.consume_batch(&array, context, batch_rows, count_partial)
+                    state.consume_range_batch(
+                        &array,
+                        context,
+                        batch_rows,
+                        count_partial,
+                        range_rows,
+                    )
                 },
             )
             .map(Some);

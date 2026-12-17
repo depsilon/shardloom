@@ -88,6 +88,97 @@ fn repeated_groups(groups: u32) -> Fixture {
     )
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn source_group_directory_is_sized_only_by_unfiltered_parallel_vortex_inputs() {
+    use crate::local_primitives::native_relational_observation::Session;
+
+    // JSON collection delivers 2,048 rows at a time. The first delivery
+    // covers only half the keys. The next extends the span to 131,041,
+    // too wide at 16 slots per key but within the 65,536-row allowance.
+    const GROUPS: i64 = 4096;
+    const COPIES: i64 = 32;
+    let values = PrimitiveArray::from_iter((0..GROUPS * COPIES).map(|i| (i % GROUPS) * 32));
+    // Count a nullable column so this exercises the bound group state.
+    // COUNT(*) alone can be answered by an equivalent file provider.
+    let payload = PrimitiveArray::from_option_iter(
+        (0..GROUPS * COPIES).map(|i| (i % GROUPS != 0 && (i / GROUPS) % 4 != 0).then_some(i)),
+    );
+    let source = Fixture::new(
+        StructArray::from_fields(&[
+            ("key", values.into_array()),
+            ("value", payload.into_array()),
+        ])
+        .unwrap()
+        .into_array(),
+        4096,
+    );
+    for (lanes, filtered) in [(1, false), (2, false), (2, true)] {
+        let mut scan = source.scan();
+        if filtered && let VortexRelationalPlan::Scan(scan) = &mut scan {
+            scan.predicate = Some(shardloom_core::PredicateExpr::Compare {
+                column: ColumnRef::new("key").unwrap(),
+                op: shardloom_core::ComparisonOp::Gt,
+                value: shardloom_core::StatValue::Int64(0),
+            });
+        }
+        let plan = aggregate(scan, &["key"], vec![measure("count", Some("value"), "n")]);
+        let mut resources =
+            VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+        resources.resource_envelope.memory_budget_bytes = 64 << 20;
+        let prepared = prepare_relational(&plan, resources).unwrap();
+        assert!(!prepared.root_has_file_kernel());
+        let parallel = prepared
+            .session
+            .shared_compute_pool(lanes)
+            .unwrap()
+            .is_some();
+        let before = prepared.snapshot().reserved_without_source_segment_cache();
+        let observation = Session::start();
+        let collected = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let work = observation.finish();
+        assert_eq!(
+            json_rows(&collected),
+            (i64::from(filtered)..GROUPS)
+                .map(|g| serde_json::json!({"key": g * 32, "n": if g == 0 { 0 } else { COPIES * 3 / 4 }}))
+                .collect::<Vec<_>>()
+        );
+        assert!(collected.execution.native_io_certificate.is_certified());
+        assert!(
+            !collected
+                .execution
+                .native_io_certificate
+                .side_effects
+                .fallback_attempted
+        );
+        // Debug counters are local to the caller, which owns the last
+        // range as well as the merge of every partial.
+        assert_eq!(work.caller_range_partials, u64::from(parallel));
+        assert_eq!(
+            work.integer_directory_builds,
+            u64::from(parallel && !filtered)
+        );
+        if parallel && !filtered {
+            assert_eq!(work.integer_directory_seed_rows, 2048);
+            // The caller also looks up one key per group when merging its
+            // partial into the first range's completed directory.
+            let merged = u64::try_from(GROUPS).unwrap();
+            assert_eq!(work.aggregate_merged_count_weights, merged);
+            assert_eq!(
+                work.integer_directory_input_rows,
+                65_536 - work.integer_directory_seed_rows + merged
+            );
+        }
+        drop(collected);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            before
+        );
+    }
+}
+
 #[test]
 fn compact_index_grouped_nullable_count_preserves_every_first_seen_key_across_growth() {
     const GROUPS: u32 = 32_769;

@@ -2,9 +2,13 @@
 //! Sampling admits a cache; only the caller's exact row index admits a group.
 
 use super::{EMPTY, KeyColumn, KeyView, Probe, ReservedVec, Result, bytes, failed};
+use crate::local_primitives::AggregateDirectIntegerKeySlice;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
 use std::hash::Hasher as _;
-use vortex::array::arrays::bool::BoolArrayExt as _;
+use vortex::{
+    array::arrays::{bool::BoolArrayExt as _, varbinview::BinaryView},
+    mask::Mask,
+};
 
 #[cfg(test)]
 #[path = "native_relational_key_cache_inline_tests.rs"]
@@ -36,9 +40,71 @@ const VACANT: Entry = Entry {
     group: EMPTY,
 };
 
+/// Borrow the already validated physical input for this cache's lifetime.
+/// An indirect key still resolves each selected value in its own domain.
+enum Input<'a> {
+    Integers(AggregateDirectIntegerKeySlice<'a>),
+    Views(&'a [BinaryView], &'a Mask),
+    Other(KeyView<'a>),
+}
+
+impl<'a> Input<'a> {
+    fn bind(key: KeyView<'a>) -> Self {
+        match key {
+            KeyView::Direct(KeyColumn::Numeric(values)) => {
+                if let Some(slice) = values.integer_key_slice() {
+                    return Self::Integers(slice);
+                }
+            }
+            KeyView::Direct(KeyColumn::Variable(column)) if column.codes.is_none() => {
+                if let Some(values) = column.values.views()
+                    && values.len() == column.rows
+                    && column.valid.len() == column.rows
+                {
+                    return Self::Views(values.views(), &column.valid);
+                }
+            }
+            _ => {}
+        }
+        Self::Other(key)
+    }
+
+    fn at(&self, row: usize) -> Result<Option<u128>> {
+        match self {
+            Self::Integers(values) => {
+                if row >= values.len() {
+                    return Err(outside());
+                }
+                let bits = values.bits(row, "inline identity")?;
+                Ok(Some(if values.signed() {
+                    i128::from(bits.cast_signed()).cast_unsigned()
+                } else {
+                    u128::from(bits)
+                }))
+            }
+            Self::Views(views, valid) => {
+                let view = views.get(row).ok_or_else(outside)?;
+                Ok(if valid.value(row) {
+                    inline(view)
+                } else {
+                    Some(NULL)
+                })
+            }
+            Self::Other(key) => {
+                let (column, position) = key.at(row)?;
+                identity(column, position)
+            }
+        }
+    }
+}
+
+fn outside() -> shardloom_core::ShardLoomError {
+    failed("inline key cache row exceeds its native owner")
+}
+
 pub(in crate::local_primitives) struct Cache<'a> {
-    first: KeyView<'a>,
-    second: Option<KeyView<'a>>,
+    first: Input<'a>,
+    second: Option<Input<'a>>,
     entries: ReservedVec<Entry>,
 }
 
@@ -79,8 +145,8 @@ impl<'a> Cache<'a> {
         };
         entries.values.resize(SLOTS, VACANT);
         let mut cache = Self {
-            first,
-            second,
+            first: Input::bind(first),
+            second: second.map(Input::bind),
             entries,
         };
         let mut hits = 0;
@@ -110,18 +176,19 @@ impl<'a> Cache<'a> {
     }
 
     fn identity(&self, row: usize) -> Result<Option<[u128; 2]>> {
-        let mut exact = [0; 2];
-        for (part, key) in exact
-            .iter_mut()
-            .zip(std::iter::once(self.first).chain(self.second))
-        {
-            let (key, position) = key.at(row)?;
-            let Some(value) = identity(key, position)? else {
-                return Ok(None);
-            };
-            *part = value;
-        }
-        Ok(Some(exact))
+        let Some(first) = self.first.at(row)? else {
+            return Ok(None);
+        };
+        let second = match &self.second {
+            Some(key) => {
+                let Some(value) = key.at(row)? else {
+                    return Ok(None);
+                };
+                value
+            }
+            None => 0,
+        };
+        Ok(Some([first, second]))
     }
 
     // Use the existing adjacent entry on a collision. The table is
@@ -183,7 +250,7 @@ fn eligible(key: &KeyColumn) -> bool {
 
 fn identity(key: &KeyColumn, row: usize) -> Result<Option<u128>> {
     if row >= key.len() {
-        return Err(failed("inline key cache row exceeds its native owner"));
+        return Err(outside());
     }
     Ok(Some(match key {
         KeyColumn::Null(_) => NULL,
@@ -207,26 +274,27 @@ fn identity(key: &KeyColumn, row: usize) -> Result<Option<u128>> {
                 // Borrow offset-backed text and binary without allocating a
                 // view array. Use Vortex's identical length + inline bytes.
                 let bytes = values.values.borrowed_bytes(row)?;
-                return Ok((bytes.len() <= 12).then(|| {
-                    vortex::array::arrays::varbinview::BinaryView::new_inlined(bytes).as_u128()
-                }));
+                return Ok((bytes.len() <= 12).then(|| BinaryView::new_inlined(bytes).as_u128()));
             };
-            let view = &views.views()[row];
-            if !view.is_inlined() {
-                return Ok(None);
-            }
-            // Unused inline padding is not logical data. Native sources may
-            // contain nonzero padding, so mask it before proving identity.
-            let bits = 32 + view.len() * 8;
-            let mask = if bits == 128 {
-                u128::MAX
-            } else {
-                (1_u128 << bits) - 1
-            };
-            view.as_u128() & mask
+            return Ok(inline(&views.views()[row]));
         }
         _ => return Err(failed("inline key cache encountered an unbound domain")),
     }))
+}
+
+fn inline(view: &BinaryView) -> Option<u128> {
+    if !view.is_inlined() {
+        return None;
+    }
+    // Unused padding is outside the value. Mask it for both direct and
+    // mapped inputs before the first comparison or publication.
+    let bits = 32 + view.len() * 8;
+    let mask = if bits == 128 {
+        u128::MAX
+    } else {
+        (1_u128 << bits) - 1
+    };
+    Some(view.as_u128() & mask)
 }
 
 fn bucket(exact: [u128; 2]) -> usize {

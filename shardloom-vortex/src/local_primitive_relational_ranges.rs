@@ -31,6 +31,8 @@ pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 pub(in crate::local_primitives) struct Admission {
     pool: Arc<ComputePool>,
     pub(in crate::local_primitives) workers: usize,
+    // This is a sizing estimate only. Actual units can have unequal lengths.
+    pub(super) mean_rows: usize,
     ranges: Vec<Range<usize>>,
 }
 
@@ -81,6 +83,7 @@ pub(in crate::local_primitives) fn admit(
     Ok(Some(Admission {
         pool,
         workers,
+        mean_rows: usize::try_from(rows.div_ceil(count as u64)).unwrap_or(usize::MAX),
         ranges,
     }))
 }

@@ -326,7 +326,18 @@ impl<'a> RowSet<'a> {
         index.seal_join(JoinKeys::Membership(order), context.cancellation())
     }
 
+    pub(super) fn review_count_sample(
+        &mut self,
+        input_rows: usize,
+        range_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        self.index
+            .review_count_sample(&self.table, input_rows, range_rows, context)
+    }
+
     pub(super) fn release_transient_caches(&mut self) {
+        self.index.discard_count_sample();
         self.epoch_domain = None;
     }
 

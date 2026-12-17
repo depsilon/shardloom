@@ -4,6 +4,7 @@ use super::{KeyColumn, KeyView, NativeNumericOwner, VariableColumn, failed};
 use crate::local_primitives::native_capacity::{ReservedVec, bytes, has_headroom};
 use shardloom_core::Result;
 use shardloom_exec::{compute_pool::CancellationToken, live_memory::LiveMemoryPool};
+use vortex::{array::arrays::bool::BoolArrayExt as _, buffer::BitBufferView, mask::Mask};
 
 const EMPTY: usize = usize::MAX;
 const MAX_SLOTS: usize = 16_384;
@@ -94,8 +95,10 @@ impl<'a> KeyLookupCache<'a> {
             return Ok(None);
         }
         if second.is_none()
-            && (matches!(first, KeyColumn::Numeric(_))
-                || matches!(first, KeyColumn::Variable(values) if values.codes.is_some()))
+            && (matches!(
+                first,
+                KeyColumn::Numeric(_) | KeyColumn::Boolean { .. } | KeyColumn::Null(_)
+            ) || matches!(first, KeyColumn::Variable(values) if values.codes.is_some()))
         {
             return Self::new(first, memory, cancellation);
         }
@@ -179,6 +182,11 @@ impl<'a> KeyLookupCache<'a> {
 }
 
 enum Domain<'a> {
+    Null(usize),
+    Boolean {
+        values: BitBufferView<'a>,
+        valid: &'a Mask,
+    },
     Integer {
         values: &'a NativeNumericOwner,
         min: i128,
@@ -194,6 +202,7 @@ struct Field<'a> {
 impl<'a> Field<'a> {
     fn eligible(key: &KeyColumn) -> bool {
         match key {
+            KeyColumn::Null(_) | KeyColumn::Boolean { .. } => true,
             KeyColumn::Numeric(column) => column.is_integer(),
             KeyColumn::Variable(column) => column.codes.is_some(),
             _ => false,
@@ -210,6 +219,20 @@ impl<'a> Field<'a> {
             return Ok(None);
         };
         let (domain, span) = match key {
+            KeyColumn::Null(len) => (Domain::Null(*len), 0),
+            // The validity slot is independent of the stored bit, including
+            // when either bitmap starts in the middle of a byte.
+            KeyColumn::Boolean { values, valid }
+                if span_limit >= 2 && values.len() == valid.len() && values.as_ref().is_host() =>
+            {
+                (
+                    Domain::Boolean {
+                        values: values.bit_buffer_view(),
+                        valid,
+                    },
+                    2,
+                )
+            }
             KeyColumn::Numeric(values) if values.is_integer() => {
                 let Some((min, span)) = values.bounded_integer_range(span_limit, cancellation)?
                 else {
@@ -234,6 +257,19 @@ impl<'a> Field<'a> {
 
     fn slot(&self, row: usize) -> Result<usize> {
         match self.domain {
+            Domain::Null(len) => (row < len)
+                .then_some(0)
+                .ok_or_else(|| failed("null key exceeds its native owner")),
+            Domain::Boolean { values, valid } => {
+                if row >= values.len() {
+                    return Err(failed("boolean key exceeds its native owner"));
+                }
+                Ok(if valid.value(row) {
+                    1 + usize::from(values.value(row))
+                } else {
+                    0
+                })
+            }
             Domain::Dictionary(values) => Ok(values.index(row)?.map_or(0, |index| index + 1)),
             Domain::Integer { values, min } => {
                 let Some(value) = values.integer_ordinal(row)? else {
