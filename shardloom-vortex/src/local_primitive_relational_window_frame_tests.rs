@@ -14,6 +14,9 @@ use vortex::array::arrays::{DictArray, VarBinViewArray};
 #[path = "local_primitive_relational_window_prefix_tests.rs"]
 mod prefix_tests;
 
+#[path = "local_primitive_relational_window_worker_tests.rs"]
+mod worker_tests;
+
 const DATA: [(u8, Option<i64>, Option<i64>); 10] = [
     (0, Some(3), Some(7)),
     (1, Some(1), Some(4)),

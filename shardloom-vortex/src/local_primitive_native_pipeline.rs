@@ -265,7 +265,12 @@ fn absorb_output_aliases(node: &mut Node) {
     }
     let (output, retained) = match &mut input.kind {
         NodeKind::Join { spec, .. } => (spec.fields.as_mut_slice(), spec.retained.as_deref()),
-        NodeKind::Window { spec, .. } => (spec.fields.as_mut_slice(), None),
+        NodeKind::Window { spec, .. } => {
+            let Some(spec) = std::sync::Arc::get_mut(spec) else {
+                return;
+            };
+            (spec.fields.as_mut_slice(), None)
+        }
         NodeKind::Aggregate {
             input,
             spec,

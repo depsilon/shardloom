@@ -76,6 +76,8 @@ impl Binder<'_> {
                     .clone_from(stages.last().map_or(&child.fields, |stage| &stage.fields));
             }
             NodeKind::Window { input: child, spec } => {
+                let spec = std::sync::Arc::get_mut(spec)
+                    .ok_or_else(|| failed("window source demand changed after binding"))?;
                 self.charge_named_fields(&input.fields)?;
                 let needed: BTreeSet<_> = needed.into_iter().collect();
                 let columns = spec.columns.len();

@@ -213,14 +213,42 @@ pub(in crate::local_primitives::native_relational_window) struct Writer<'a> {
     retained: Option<Retained<'a>>,
 }
 
+/// Only winners and the first failure escape a complete partition range.
+pub(in crate::local_primitives::native_relational_window) struct Partial {
+    values: super::Nullable<f64>,
+    heap: ReservedVec<Position>,
+    writes: usize,
+    deferred: Deferred,
+    #[cfg(all(test, debug_assertions))]
+    rejected: u64,
+}
+
 impl<'a> Writer<'a> {
     pub(in crate::local_primitives::native_relational_window) fn new(
         window: &'a Window<'_>,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Self> {
+        Self::allocate(window, context, false)
+    }
+
+    pub(in crate::local_primitives::native_relational_window) fn worker(
+        window: &'a Window<'_>,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<Self> {
+        Self::allocate(window, context, true)
+    }
+
+    fn allocate(
+        window: &'a Window<'_>,
+        context: &NativeExecutionContext<'_>,
+        bounded: bool,
+    ) -> Result<Self> {
         let mut columns = ReservedVec::new(context.memory())?;
         columns.reserve(window.spec.functions.len())?;
         let retained = Retained::admit(window, context)?;
+        if bounded && retained.is_none() {
+            return Err(failed("window range lost its admitted result bound"));
+        }
         let rows = retained
             .as_ref()
             .map_or(window.table.rows(), |r| r.prefix.limit + 1);
@@ -233,6 +261,74 @@ impl<'a> Writer<'a> {
             )?);
         }
         Ok(Self { columns, retained })
+    }
+
+    pub(in crate::local_primitives::native_relational_window) fn range_limit(
+        &self,
+    ) -> Option<usize> {
+        if !matches!(&self.columns.values[..], [Values::NullableFraction { .. }]) {
+            return None;
+        }
+        Some(self.retained.as_ref()?.prefix.limit)
+    }
+
+    pub(in crate::local_primitives::native_relational_window) fn partial(
+        mut self,
+        rows: usize,
+    ) -> Result<Partial> {
+        let Some(retained) = self.retained else {
+            return Err(failed("window range lacks a bounded writer"));
+        };
+        if retained.writes != rows || retained.heap.values.len() != rows.min(retained.prefix.limit)
+        {
+            return Err(failed("window range did not cover its partitions"));
+        }
+        let Some(Values::NullableFraction { values, .. }) = self.columns.values.pop() else {
+            return Err(failed("window range requires nullable numeric results"));
+        };
+        Ok(Partial {
+            values,
+            heap: retained.heap,
+            writes: retained.writes,
+            deferred: retained.deferred,
+            #[cfg(all(test, debug_assertions))]
+            rejected: retained.rejected,
+        })
+    }
+
+    pub(in crate::local_primitives::native_relational_window) fn merge(
+        &mut self,
+        partial: Partial,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        let Some(retained) = self.retained.as_mut() else {
+            return Err(failed("window merge requires a bounded writer"));
+        };
+        // Every non-winner already has a full prefix ahead of it. Keep
+        // its coverage and validation, even when the row itself is gone.
+        retained.writes += partial.writes - partial.heap.values.len();
+        if let Some((row, error)) = partial.deferred.0
+            && retained
+                .deferred
+                .0
+                .as_ref()
+                .is_none_or(|(first, _)| row < *first)
+        {
+            retained.deferred.0 = Some((row, error));
+        }
+        #[cfg(all(test, debug_assertions))]
+        {
+            retained.rejected += partial.rejected;
+            crate::local_primitives::native_relational_observation::record(|counts| {
+                counts.window_rank_value_slots += (retained.prefix.limit + 1) as u64;
+            });
+        }
+        for position in partial.heap.values {
+            context.check_cancelled()?;
+            let value = frame::Value::Float(partial.values.get(position.slot));
+            retained.write(&mut self.columns.values[0], position.row, value)?;
+        }
+        Ok(())
     }
 
     pub(in crate::local_primitives::native_relational_window) fn set_frame(

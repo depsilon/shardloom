@@ -95,7 +95,10 @@ impl Binder<'_> {
         self.narrow_source_demand(&mut input, input_columns(&spec))?;
         Ok(Node {
             fields,
-            kind: NodeKind::Window { input, spec },
+            kind: NodeKind::Window {
+                input,
+                spec: std::sync::Arc::new(spec),
+            },
         })
     }
 
