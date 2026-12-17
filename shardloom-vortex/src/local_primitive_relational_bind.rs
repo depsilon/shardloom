@@ -21,8 +21,12 @@ mod aggregate;
 mod dynamic;
 #[path = "local_primitive_relational_expression_bind.rs"]
 mod expression;
+#[path = "local_primitive_relational_filtered_set.rs"]
+mod filtered_set;
 #[path = "local_primitive_relational_grouping_bind.rs"]
 mod grouping;
+#[path = "local_primitive_relational_held_demand.rs"]
+mod held_demand;
 #[path = "local_primitive_relational_join_demand.rs"]
 mod join_demand;
 pub(in crate::local_primitives) use expression::{arithmetic_dtype, literal_dtype};
@@ -446,7 +450,18 @@ impl<'a> Binder<'a> {
     }
 
     pub(super) fn bind_root(&mut self, plan: &VortexRelationalPlan) -> Result<Node> {
+        self.bind_root_with_spill(plan, None)
+    }
+
+    pub(super) fn bind_root_with_spill(
+        &mut self,
+        plan: &VortexRelationalPlan,
+        spill: Option<&VortexQueryPrimitiveRequest>,
+    ) -> Result<Node> {
         let mut root = self.bind(plan, 0)?;
+        if self.execution.is_none() && spill.is_none() {
+            self.share_filtered_set(&mut root)?;
+        }
         self.apply_source_demand(&mut root)?;
         Ok(root)
     }

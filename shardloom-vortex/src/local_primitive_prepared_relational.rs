@@ -1025,7 +1025,9 @@ pub fn prepare_relational_with_owner(
     let plan = lower(&mut preparation)?;
     cancellation.check()?;
     preparation.binding.validate_batch_plan(&plan)?;
-    let mut root = preparation.binding.bind_root(&plan)?;
+    let mut root = preparation
+        .binding
+        .bind_root_with_spill(&plan, spill_request)?;
     let bind::BoundSources {
         sources,
         source_paths,

@@ -1,16 +1,15 @@
 //! Optional direct addressing into the existing sealed, duplicate-preserving index.
 
+#[cfg(test)]
+use super::super::native_capacity::bytes;
 use super::super::{
-    native_capacity::bytes,
-    native_relational_index::Ordinals,
+    native_relational_index::{
+        Ordinals,
+        integer::{Admission, Directory, MIN_KEYS, representative},
+    },
     native_relational_matches::{IntegerKey, ProbeRows},
 };
-use super::{
-    DType, Kind, NativeExecutionContext, ReservedVec, Result, RowIndex, Spec, Table, failed,
-};
-
-const MIN_KEYS: usize = 128;
-const EMPTY: usize = usize::MAX;
+use super::{DType, Kind, NativeExecutionContext, Result, RowIndex, Spec, Table, failed};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -119,36 +118,6 @@ impl Sequence {
     }
 }
 
-enum Directory {
-    Ordered(Ordinals),
-    Slots {
-        minimum: i64,
-        entries: ReservedVec<usize>,
-    },
-}
-
-impl Directory {
-    fn entry(&self, value: i64) -> Option<usize> {
-        match self {
-            Self::Ordered(order) => order.entry(value),
-            Self::Slots { minimum, entries } => {
-                usize::try_from(i128::from(value) - i128::from(*minimum))
-                    .ok()
-                    .and_then(|offset| entries.values.get(offset).copied())
-                    .filter(|entry| *entry != EMPTY)
-            }
-        }
-    }
-}
-
-enum Admission {
-    Shape,
-    Small,
-    Range,
-    Memory,
-    Admitted(Directory),
-}
-
 impl State {
     pub(super) fn prepare_from_fields(
         &mut self,
@@ -189,7 +158,12 @@ impl State {
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
         self.considered = true;
-        let admission = Directory::prepare(spec, right, index, left_is_i64, context)?;
+        let admission = if eligible(spec) && left_is_i64 {
+            Directory::prepare(right, index, context)?
+        } else {
+            context.check_cancelled()?;
+            Admission::Shape
+        };
         self.install(index, admission);
         Ok(())
     }
@@ -245,87 +219,6 @@ impl State {
             work: std::cell::Cell::new((0, 0, 0)),
         }))
     }
-}
-
-impl Directory {
-    fn prepare(
-        spec: &Spec,
-        right: &Table,
-        index: &RowIndex,
-        left_is_i64: bool,
-        context: &NativeExecutionContext<'_>,
-    ) -> Result<Admission> {
-        context.check_cancelled()?;
-        if !eligible(spec) || !left_is_i64 {
-            return Ok(Admission::Shape);
-        }
-        if let Some(ordinals) = index.ordinals() {
-            return Ok(Admission::Admitted(Self::Ordered(ordinals)));
-        }
-        let keys = index.unique_rows();
-        if keys < MIN_KEYS {
-            return Ok(Admission::Small);
-        }
-        // Ordinary joins do not populate membership-only right_key_fields.
-        // Prove the actual build domain from each existing typed representative.
-        let mut minimum = i64::MAX;
-        let mut maximum = i64::MIN;
-        for (entry, row) in index.representative_rows() {
-            if entry.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let Some(value) = representative(right, row)? else {
-                return Ok(Admission::Shape);
-            };
-            minimum = minimum.min(value);
-            maximum = maximum.max(value);
-        }
-        // Widen before subtraction: MIN..MAX is a legitimate sparse decline.
-        let Ok(span) = usize::try_from(i128::from(maximum) - i128::from(minimum) + 1) else {
-            return Ok(Admission::Range);
-        };
-        if span as u128 > keys as u128 * 2 {
-            return Ok(Admission::Range);
-        }
-        let capacity = bytes::<usize>(span)?;
-        if !index.has_adaptive_headroom(capacity) {
-            return Ok(Admission::Memory);
-        }
-        let Some(mut entries) = ReservedVec::try_with_capacity(context.memory(), span)? else {
-            return Ok(Admission::Memory);
-        };
-        entries.values.resize(span, EMPTY);
-        for (entry, row) in index.representative_rows() {
-            if entry.is_multiple_of(1024) {
-                context.check_cancelled()?;
-            }
-            let value = representative(right, row)?
-                .ok_or_else(|| failed("integer join build domain changed during admission"))?;
-            let offset = usize::try_from(i128::from(value) - i128::from(minimum))
-                .map_err(|_| failed("integer join directory offset overflow"))?;
-            let slot = entries
-                .values
-                .get_mut(offset)
-                .ok_or_else(|| failed("integer join key exceeds its completed bounds"))?;
-            if *slot != EMPTY {
-                return Err(failed("integer join directory repeats a distinct key"));
-            }
-            *slot = entry;
-        }
-        context.check_cancelled()?;
-        Ok(Admission::Admitted(Self::Slots { minimum, entries }))
-    }
-}
-
-fn representative(right: &Table, row: usize) -> Result<Option<i64>> {
-    let (batch, local) = right.locate_batch(row)?;
-    let Some(key) = IntegerKey::bind(batch)? else {
-        return Ok(None);
-    };
-    let value = key
-        .value(local)
-        .ok_or_else(|| failed("integer join index retained a null representative"))?;
-    Ok(Some(value))
 }
 
 pub(super) struct Probe<'a> {

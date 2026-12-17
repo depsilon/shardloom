@@ -149,7 +149,6 @@ impl Binder<'_> {
     ) -> Result<Node> {
         validate_width(keys.len())?;
         self.charge_names(keys.iter().map(|key| key.column.as_str()))?;
-        let mut input = Box::new(input);
         self.charge_named_fields(&input.fields)?;
         for key in keys {
             validate_name(key.column.as_str())?;
@@ -158,6 +157,7 @@ impl Binder<'_> {
                 self.schema_scope(),
             )?;
         }
+        let mut input = Box::new(self.group_ordered_distinct(input)?);
         for key in keys {
             admit_count_partial(&mut input, key.column.as_str());
         }

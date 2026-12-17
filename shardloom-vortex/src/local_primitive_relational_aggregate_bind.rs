@@ -32,6 +32,18 @@ pub(super) fn filter_column(
         .transpose()
 }
 
+fn plain_aggregate(input: Box<Node>, spec: kernel::Spec) -> Node {
+    Node {
+        fields: spec.fields.clone(),
+        kind: NodeKind::Aggregate {
+            input,
+            spec: kernel::Program::new(spec),
+            expansion: None,
+            count_partial: false,
+        },
+    }
+}
+
 impl Binder<'_> {
     /// An unfiltered file COUNT(*) binds cardinality, even if the root
     /// array is scalar. No value or field needs to be admitted or decoded.
@@ -159,15 +171,32 @@ impl Binder<'_> {
         if let Some(grouping) = &aggregate.grouping_sets {
             return self.grouping_aggregate(input, spec, grouping);
         }
-        Ok(Node {
-            fields: spec.fields.clone(),
-            kind: NodeKind::Aggregate {
-                input,
-                spec: kernel::Program::new(spec),
-                expansion: None,
-                count_partial: false,
-            },
-        })
+        Ok(plain_aggregate(input, spec))
+    }
+
+    /// Ordering consumes every row before publishing. Only cross this
+    /// immediate boundary, never a prefix, a projection or a streaming sink.
+    /// The selector has already bound its field order and source demand.
+    pub(super) fn group_ordered_distinct(&mut self, node: Node) -> Result<Node> {
+        match node.kind {
+            NodeKind::Unary { input, operation }
+                if operation.is_whole_group_key() && self.group_binding_fits(&node.fields)? =>
+            {
+                drop(operation);
+                let groups = node.fields.iter().map(|(name, _)| name.as_str());
+                let spec = self.aggregate_names(&input.fields, groups, &[])?;
+                Ok(plain_aggregate(input, spec))
+            }
+            _ => Ok(node),
+        }
+    }
+
+    // Leave ample room for execution when considering an optional rebind.
+    fn group_binding_fits(&self, fields: &[(String, DType)]) -> Result<bool> {
+        let bytes = super::names_bytes(fields.iter().map(|(name, _)| name.as_str()))?
+            .saturating_add(fields.len().saturating_mul(16_384));
+        let capacity = self.session.memory().snapshot();
+        Ok(bytes as u64 <= capacity.limit_bytes.saturating_sub(capacity.reserved_bytes) / 8)
     }
 
     pub(super) fn aggregate_spec(
@@ -176,7 +205,20 @@ impl Binder<'_> {
         group_by: &[shardloom_core::ColumnRef],
         input_measures: &[crate::query_primitive::VortexSimpleAggregateMeasure],
     ) -> Result<kernel::Spec> {
-        if input_measures.is_empty() && group_by.is_empty() {
+        self.aggregate_names(
+            input_fields,
+            group_by.iter().map(shardloom_core::ColumnRef::as_str),
+            input_measures,
+        )
+    }
+
+    fn aggregate_names<'name>(
+        &mut self,
+        input_fields: &[(String, DType)],
+        group_by: impl ExactSizeIterator<Item = &'name str>,
+        input_measures: &[crate::query_primitive::VortexSimpleAggregateMeasure],
+    ) -> Result<kernel::Spec> {
+        if input_measures.is_empty() && group_by.len() == 0 {
             return Err(failed("aggregate requires a group key or measure"));
         }
         let width = group_by
@@ -187,12 +229,10 @@ impl Binder<'_> {
         self.charge_items(width, 16_384)?;
         let mut groups = Vec::new();
         for column in group_by {
-            self.charge_name(column.as_str())?;
-            validate_key(field(input_fields, column.as_str())?, self.schema_scope())?;
-            groups.push((
-                column.as_str().to_owned(),
-                field(input_fields, column.as_str())?.clone(),
-            ));
+            self.charge_name(column)?;
+            let dtype = field(input_fields, column)?;
+            validate_key(dtype, self.schema_scope())?;
+            groups.push((column.to_owned(), dtype.clone()));
         }
         validate_unique(&groups)?;
         let mut fields = groups.clone();

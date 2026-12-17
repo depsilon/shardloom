@@ -217,7 +217,7 @@ fn unary_key_reuse_ordered_projection_on_stored_number_and_dictionary_pairs() {
     let input = project(file.scan(), &[("n", names[0]), ("s", names[1])]);
     let distinct = unary(input, request(Kind::DistinctRows, &names));
     let sorted = VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
-        input: distinct,
+        input: distinct.clone(),
         keys: names
             .map(|name| VortexRelationalOrderKey {
                 column: ColumnRef::new(name).unwrap(),
@@ -241,8 +241,32 @@ fn unary_key_reuse_ordered_projection_on_stored_number_and_dictionary_pairs() {
     assert_eq!(json_rows(&output), expected);
     assert!(output.execution.native_io_certificate.is_certified());
     assert!(!output.execution.native_io_certificate.fallback_attempted);
-    // A fresh physical batch can have a different codebook. Only the
-    // selector's exact owned keys persist across that boundary.
+    // The ordered consumer shares the exact native group table. Only
+    // first occurrences are retained and no row-to-group map is requested.
+    assert_eq!((counts.unary_key_writes, counts.unary_key_copies), (0, 0));
+    assert_eq!(counts.group_ordinal_rows, 0);
+    assert!(counts.key_exact_lookups >= 60);
+    assert!(counts.key_cache_hits > 7200, "{}", counts.key_cache_hits);
+    drop(output);
+    assert_eq!(
+        prepared.snapshot().reserved_without_source_segment_cache(),
+        before
+    );
+
+    // Without the blocking sort, the selector publishes first occurrences
+    // immediately. Its key copies can survive a change of codebook.
+    let prepared = prepare_relational(&distinct, policy()).unwrap();
+    let before = prepared.snapshot().reserved_without_source_segment_cache();
+    let session = Session::start();
+    let output = prepared
+        .collect_jsonl(&CancellationToken::default())
+        .unwrap();
+    let counts = session.finish();
+    let first = labels
+        .into_iter()
+        .flat_map(|s| (0..10).map(move |n| json!({"group_key":n, "short_text":s})))
+        .collect::<Vec<_>>();
+    assert_eq!(json_rows(&output), first);
     let batches = counts.key_cache_batches;
     assert!(batches > 0);
     assert_eq!(

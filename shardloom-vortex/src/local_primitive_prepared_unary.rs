@@ -594,6 +594,22 @@ impl BoundUnary {
         &self.fields
     }
 
+    /// A completed distinct over these fields has the same equivalence
+    /// classes as a null-equal group. Strict unary keys distinguish signed
+    /// zero, even inside a nested value. Prefixes and predicates determine
+    /// which input errors the selector is allowed to observe.
+    pub(super) fn is_whole_group_key(&self) -> bool {
+        self.request.kind == VortexQueryPrimitiveKind::DistinctRows
+            && self.request.source_order_limit.is_none()
+            && self.predicate.is_none()
+            && self.key_indices() == self.output_indices
+            && self.fields.iter().all(|(_, dtype)| match dtype {
+                DType::Primitive(ptype, _) => ptype.is_int(),
+                DType::Bool(_) | DType::Utf8(_) | DType::Binary(_) => true,
+                _ => false,
+            })
+    }
+
     pub(super) fn accepts_output_demand(&self) -> bool {
         self.explode.is_some()
     }

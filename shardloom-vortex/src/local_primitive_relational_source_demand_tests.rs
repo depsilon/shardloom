@@ -42,6 +42,9 @@ mod join_tests;
 #[path = "local_primitive_relational_source_demand_membership_tests.rs"]
 mod membership_tests;
 
+#[path = "local_primitive_relational_filtered_set_tests.rs"]
+mod filtered_set_tests;
+
 #[path = "local_primitive_relational_source_demand_transfer_tests.rs"]
 mod transfer_tests;
 

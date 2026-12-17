@@ -48,11 +48,8 @@ impl PreparedVortexRelational {
             &mut |array| {
                 let left = Batch::new(array, &spec.left_keys, context)?;
                 let selected = spec.selected_rows(&left.array, context)?;
-                let mut values = native_relational_subquery::Results::new(
-                    spec,
-                    left.array.len(),
-                    context.memory(),
-                )?;
+                let mut values =
+                    native_relational_subquery::Results::new(spec, left.array.len(), context)?;
                 for row in selected.iter() {
                     context.check_cancelled()?;
                     let parameter = take_batch(&left.array, &input.fields, &[row], context)?;

@@ -563,31 +563,22 @@ pub(super) fn build_expression_column<'a>(
 }
 
 #[cfg(unix)]
+#[path = "local_primitive_boolean_output.rs"]
+mod boolean_output;
+#[cfg(unix)]
+pub(in crate::local_primitives) use boolean_output::BooleanOutput;
+
+#[cfg(unix)]
 pub(in crate::local_primitives) fn build_bool_buffers(
     nullable: bool,
     rows: usize,
     allocator: &HostAllocatorRef,
     mut fill: impl FnMut(&mut [u8], Option<&mut [u8]>) -> Result<()>,
 ) -> Result<ArrayRef> {
-    let bytes = rows.div_ceil(8);
-    let mut validity = nullable
-        .then(|| allocate(allocator, bytes, 1))
-        .transpose()?;
-    let mut data = allocate(allocator, bytes, 1)?;
-    fill(
-        data.as_mut_slice(),
-        validity.as_mut().map(WritableHostBuffer::as_mut_slice),
-    )?;
-    let validity = validity
-        .map(|buffer| finish_validity(buffer.freeze(), rows, allocator))
-        .transpose()?
-        .unwrap_or(Validity::NonNullable);
-    let dtype = DType::Bool(if nullable {
-        vortex::array::dtype::Nullability::Nullable
-    } else {
-        vortex::array::dtype::Nullability::NonNullable
-    });
-    finish_column(&dtype, rows, data.freeze(), validity, None, allocator)
+    let mut output = BooleanOutput::new(nullable, rows, (!nullable).then_some(false), allocator)?;
+    let (data, validity) = output.buffers();
+    fill(data, validity)?;
+    output.finish(allocator)
 }
 
 #[cfg(unix)]

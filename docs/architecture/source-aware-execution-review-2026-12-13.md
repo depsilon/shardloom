@@ -336,6 +336,50 @@ executes a 4,097-row request through all five interfaces on Parquet,
 Arrow IPC and Vortex, checking the file projection and complete typed
 answer. Work counts have a separate scope from the December 14 timings.
 
+### Carrying source demand through a membership marker
+
+A parent can ask for a group and a measure after filtering on `IN` or
+`NOT IN`. An intervening projection may name every input column. The
+[bound membership operator](../../shardloom-vortex/src/local_primitive_relational_subquery_bind.rs)
+separates what the parent needs, what the keys and guard need and
+what must still be checked before publishing each Boolean marker.
+
+A held source can omit an unused outer field only under the
+[same proof as a join](../../shardloom-vortex/src/local_primitive_relational_held_demand.rs).
+The proof follows actual column references through aliases. A file
+fact belongs to its generation, name and complete logical type. A
+declared text type alone cannot discharge UTF-8 validation. Preserve
+the original field order through narrowing, even when the physical
+reader returns the remaining fields in another order.
+
+[Boolean output](../../shardloom-vortex/src/local_primitive_boolean_output.rs)
+reserves native values and validity once per batch. The predicate writes
+each answer at its outer row. A skipped `EXISTS` starts false. A skipped
+`IN`, `NOT IN` or quantified predicate starts unknown. A later write
+replaces both bits. The same buffers serve resident, correlated and
+ordered probes. Scalar subqueries keep their typed value owner.
+
+The grouped exclusion test uses 4,099 rows, 38 outer fields and a
+signed build with duplicates and gaps. It checks the four input fields
+left after narrowing, the exact lookup on every row, the two hidden
+fields that still require checks, the packed marker size and the final
+group answers. Separate tests cover sparsely visited rows, overwritten
+positions, empty batches and refusal of a second buffer allocation.
+
+At [marker output](../../shardloom-vortex/src/local_primitives/native_relational_subquery.rs),
+check the remaining hidden values on every outer row before the next
+filter. The existing selected-value validator checks them without
+constructing columns for the parent. A false guard can suppress a
+predicate evaluation. It cannot hide an invalid outer value that
+observation of the original record would have rejected. Keep the inner
+held input, scalar and quantified relations, dynamic discovery,
+parameterized evaluation and mixed ownership under their existing rules.
+
+The [controls](../../shardloom-vortex/src/local_primitive_relational_subquery_demand_tests.rs)
+include a 38-column Vortex input, nullable keys, duplicate matches,
+a gap between present integers, swapped aliases, inactive guards,
+late nonfinite values, spill, cancellation, pressure and reuse.
+
 ### Keeping membership as probe positions
 
 For a left semi or anti equijoin, the completed native membership set
@@ -665,6 +709,29 @@ boundary and borrowed updates with all spare credit held. A
 checks the 31 winners on all five interfaces for Parquet, IPC and Vortex
 and requires actual Parquet worker-state merging. The historical counts
 identify the work affected. They do not measure the new runtime.
+
+### Sharing exact integer membership
+
+For one signed 64-bit key, a completed, uncorrelated `IN` or `NOT IN`
+can use the [same directory](../../shardloom-vortex/src/local_primitives/native_relational_index_integer.rs)
+as a join. The directory maps each present value to the exact entry
+in the existing index. A missing slot between two keys is a miss.
+The presence of a null on the right turns a miss into UNKNOWN. A null
+probe is UNKNOWN against a nonempty relation, including a relation with
+only nulls. An empty relation keeps the ordinary empty-set result.
+
+[Batch evaluation](../../shardloom-vortex/src/local_primitives/native_relational_subquery_ready.rs)
+waits for the first selected outer batch. It borrows a checked signed
+key once per batch. Admission examines every distinct build representative.
+The existing density, memory and cancellation checks still apply. Sparse
+ranges, cross-width keys, correlations, tuple comparisons and ordered
+runs keep their current exact comparisons. Parameterized execution
+never constructs a directory for a single outer row.
+
+The [prepared-query tests](../../shardloom-vortex/src/local_primitive_relational_subquery_integer_tests.rs)
+compare integer widths, duplicates, holes, extreme values, guards,
+cancellation and spill. Count hash probes separately from the work
+needed to build the index.
 
 ### Reusing exact join coordinates
 
@@ -2026,6 +2093,36 @@ improvement established here is smaller retained state. The earlier
 table had no extra misses on this input. Separate [boundary tests](../../shardloom-vortex/src/local_primitives/native_relational_key_cache_inline_tests.rs)
 exercise signed extremes, changes after the sample, NULLs, allocation
 denial and cancellation. These are work and correctness checks.
+
+### Sharing a complete set and its filtered subset
+
+When an aggregate consumes the entire set, the two sides of a local
+`INTERSECT` or `EXCEPT` can represent the same input and a filtered subset
+of that input. Binding first checks both scans, their schemas, direct
+projections, source identity, predicate and any replay obligations. A
+matching URI alone cannot establish this relationship.
+
+Group on every left key before applying the selection. The ordinary
+filtered count records how often each group passed the predicate. Keep a
+group for intersection if the count is positive and for exclusion if the
+count is zero. Null comparisons are unknown and do not increment the
+count. A duplicate whose first qualifying row arrives late still keeps
+its earliest left position. The private count and predicate columns leave
+the plan before the outer aggregate sees the keys.
+
+This proof admits integer keys and one direct signed or unsigned 64-bit
+comparison. Exclusion also admits text and binary keys because the
+ordinary operation already retains matching and surviving distinct keys.
+Intersection keeps variable-width keys on the original plan. The estimate
+charges every row as a possible group before replacing either scan.
+Actual group state, keys and output keep their individual memory charges.
+
+An engine-owned columnar descriptor with exactly these two uses can
+release its replay requirement. Stored Vortex inputs use the bound file
+generation. Both retain the original completion and replacement checks.
+One-shot producers, spill plans, changed fields, additional retained
+definitions, early consumers, different sources and insufficient memory
+keep their existing execution contract.
 
 ### Reusing an exact decision within a set input
 
