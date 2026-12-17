@@ -131,6 +131,7 @@ fn summary_only_ranges_use_the_calling_lane_under_a_single_pool_worker_grant() {
                 return Ok(());
             };
             assert_eq!(plan.workers, 2);
+            assert_eq!(plan.mean_rows, 8192);
             let mut merged = Vec::new();
             let before = memory.snapshot().reserved_bytes;
             plan.run::<(), _, _>(

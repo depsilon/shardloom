@@ -64,6 +64,99 @@ fn integer_membership_handles_new_and_repeated_groups_without_hashing_a_second_b
     assert_eq!(session.memory().snapshot().reserved_bytes, 0);
 }
 
+#[test]
+fn source_group_directory_requires_a_large_distinct_sample_and_survives_an_outlier() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let fields = [(
+        "k0".to_owned(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            for (rows, groups, expected) in [
+                (1023, 1023, false),
+                (1024, 1024, true),
+                (2048, 1791, false),
+                (2048, 1792, true),
+                (2048, 2048, true),
+            ] {
+                let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+                let first =
+                    keys((0..rows).map(|i| {
+                        (i % groups != 0).then_some(i64::try_from(i % groups).unwrap() * 64)
+                    }));
+                let mapping = set.intern_batch(first.clone(), ctx, 257)?;
+                assert!(mapping.values.into_iter().eq((0..rows).map(|i| i % groups)));
+                assert_eq!(set.rows(), groups);
+                assert!(matches!(set.index, Index::Hash { .. }));
+                set.review_count_sample(rows, 65_536, ctx)?;
+                assert!(matches!(set.index, Index::Hash { .. }));
+                let again = set.intern_batch(first, ctx, 257)?;
+                assert!(again.values.into_iter().eq((0..rows).map(|i| i % groups)));
+                assert_eq!(matches!(set.index, Index::Direct(_)), expected);
+                let late = keys([
+                    Some(i64::MIN),
+                    None,
+                    Some(64),
+                    Some(i64::MIN),
+                    Some(i64::MAX),
+                ]);
+                assert_eq!(
+                    set.intern_batch(late, ctx, 2)?.values,
+                    [groups, 0, 1, groups, groups + 1]
+                );
+                assert!(matches!(set.index, Index::Hash { .. }));
+                assert_eq!(set.rows(), groups + 2);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn source_group_directory_keeps_the_hash_table_on_pressure_and_cancellation() {
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let token = CancellationToken::default();
+    let fields = [(
+        "k0".to_owned(),
+        DType::Primitive(PType::I64, Nullability::Nullable),
+    )];
+    let names = ["k0".to_owned()];
+    let error = session
+        .with_native_execution_context(&token, |ctx| {
+            let mut set = RowSet::new(&fields, &names, ctx.memory())?;
+            let data = keys((0..2048).map(|row| Some(row * 64)));
+            set.intern_batch(data.clone(), ctx, 257)?;
+            let batch = Batch::new(data, &names, ctx)?;
+            let before = ctx.memory().snapshot();
+            let hold = ctx
+                .memory()
+                .reserve(before.limit_bytes - before.reserved_bytes - 4096)?;
+            set.review_count_sample(2048, 65_536, ctx)?;
+            assert!(set.index.prepare(&set.table, Some(&batch), ctx)?.is_none());
+            drop(hold);
+            assert!(matches!(set.index, Index::Hash { .. }));
+            assert!(set.contains(&batch, 1567, ctx)?);
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            token.cancel();
+            let result = set.review_count_sample(2048, 65_536, ctx);
+            assert!(matches!(set.index, Index::Hash { .. }));
+            assert_eq!(
+                ctx.memory().snapshot().reserved_bytes,
+                before.reserved_bytes
+            );
+            result
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("cancel"));
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 fn pair_fields() -> [(String, DType); 2] {
     [
         (

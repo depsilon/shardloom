@@ -834,6 +834,35 @@ impl<'a> Aggregate<'a> {
         self.consume_inner(array, context, batch_rows, true)
     }
 
+    /// An admitted range contributes only a capacity estimate. Key bounds,
+    /// order and uniqueness come from the first completed input batch.
+    pub(super) fn consume_range_batch(
+        &mut self,
+        array: &ArrayRef,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        count_partial: bool,
+        range_rows: usize,
+    ) -> Result<()> {
+        let first = range_rows != 0
+            && self
+                .groups
+                .as_ref()
+                .is_some_and(|groups| groups.rows() == 0);
+        self.consume_batch(array, context, batch_rows, count_partial)?;
+        if first
+            && let [(_, DType::Primitive(ptype, _))] = &self.spec.groups[..]
+            && ptype.is_int()
+            && let [measure] = &self.spec.measures[..]
+            && measure.function == Function::Count
+            && measure.filter_column.is_none()
+            && let Some(groups) = &mut self.groups
+        {
+            groups.review_count_sample(array.len(), range_rows, context)?;
+        }
+        Ok(())
+    }
+
     /// Ordinary and range-local producers honor the same bound ordering proof.
     pub(super) fn consume_batch(
         &mut self,

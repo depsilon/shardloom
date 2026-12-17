@@ -28,7 +28,38 @@ pub(super) fn record(arrays: Vec<ArrayRef>) -> ArrayRef {
     .into_array()
 }
 
-fn verify_batches(arrays: Vec<Vec<ArrayRef>>, expect_cache: &[bool]) {
+#[derive(Debug)]
+enum ExpectedCache {
+    Inline,
+    BooleanDirectory,
+    None,
+}
+
+#[cfg(debug_assertions)]
+impl ExpectedCache {
+    fn check(&self, counts: &super::super::native_relational_observation::Counts, rows: u64) {
+        match self {
+            ExpectedCache::Inline => {
+                assert!(counts.key_inline_cache_batches > 0);
+                assert!(counts.key_inline_cache_hits > 0);
+                assert!(counts.key_exact_lookups < rows);
+            }
+            ExpectedCache::BooleanDirectory => {
+                assert_eq!(counts.key_inline_cache_batches, 0);
+                assert_eq!(counts.key_cache_batches, 1);
+                assert_eq!(counts.key_cache_slots, 3);
+                assert_eq!(counts.key_exact_lookups, 3);
+                assert_eq!(counts.key_cache_hits, rows - 3);
+            }
+            ExpectedCache::None => {
+                assert_eq!(counts.key_inline_cache_batches, 0);
+                assert_eq!(counts.key_inline_cache_hits, 0);
+            }
+        }
+    }
+}
+
+fn verify_batches(arrays: Vec<Vec<ArrayRef>>, expect_cache: &[ExpectedCache]) {
     let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
     let memory = session.memory().clone();
     let fields = arrays[0]
@@ -81,19 +112,13 @@ fn verify_batches(arrays: Vec<Vec<ArrayRef>>, expect_cache: &[bool]) {
                 let actual = set.intern_batch(record(sources.clone()), context, 7)?;
                 assert_eq!(
                     actual.values, expected,
-                    "expected key cache use = {expect_cache}"
+                    "expected key cache use = {expect_cache:?}"
                 );
                 assert_eq!(set.rows(), first.len());
                 #[cfg(debug_assertions)]
                 {
                     let counts = observation.finish();
-                    assert_eq!(counts.key_inline_cache_batches > 0, *expect_cache);
-                    if *expect_cache {
-                        assert!(counts.key_inline_cache_hits > 0);
-                        assert!(counts.key_exact_lookups < sources[0].len() as u64);
-                    } else {
-                        assert_eq!(counts.key_inline_cache_hits, 0);
-                    }
+                    expect_cache.check(&counts, sources[0].len() as u64);
                     assert_eq!(counts.group_ordinal_rows, sources[0].len() as u64);
                 }
             }
@@ -155,7 +180,10 @@ fn inline_cache_complete_text_and_binary_results_survive_changed_batches() {
                 VarBinViewArray::from_iter_nullable_str(values).into_array()
             }]
         });
-        verify_batches(Vec::from(arrays), &[true, true]);
+        verify_batches(
+            Vec::from(arrays),
+            &[ExpectedCache::Inline, ExpectedCache::Inline],
+        );
     }
     let bytes: [Option<&[u8]>; 5] = [
         None,
@@ -173,7 +201,7 @@ fn inline_cache_complete_text_and_binary_results_survive_changed_batches() {
             )
             .into_array(),
         ]],
-        &[true],
+        &[ExpectedCache::Inline],
     );
 }
 
@@ -283,7 +311,7 @@ fn inline_cache_complete_composite_integer_keys_preserve_all_widths_and_limits()
                     VarBinViewArray::from_iter_nullable_str((0..1025).map(|row| [Some("a"), None, Some(""), Some("b\0")][(row / 5 + offset) % 4])).into_array(),
                 ]);
             }
-            verify_batches(batches, &[true, true]);
+            verify_batches(batches, &[ExpectedCache::Inline, ExpectedCache::Inline]);
         )+ };
     }
     check!(u8, u16, u32, u64, i8, i16, i32, i64);
@@ -293,7 +321,7 @@ fn inline_cache_complete_composite_integer_keys_preserve_all_widths_and_limits()
                 .into_array(),
             NullArray::new(1025).into_array(),
         ]],
-        &[true],
+        &[ExpectedCache::BooleanDirectory],
     );
 }
 
@@ -311,14 +339,14 @@ fn inline_cache_repeat_prefix_cannot_hide_unique_or_long_tail_values() {
         }
     }))
     .into_array();
-    verify_batches(vec![vec![array]], &[true]);
+    verify_batches(vec![vec![array]], &[ExpectedCache::Inline]);
     let unique =
         VarBinViewArray::from_iter_str((0..1025).map(|row| format!("key-{row}"))).into_array();
-    verify_batches(vec![vec![unique]], &[false]);
+    verify_batches(vec![vec![unique]], &[ExpectedCache::None]);
     let tiny = VarBinViewArray::from_iter_nullable_str([None, Some(""), Some("x")]).into_array();
     verify_batches(
         vec![vec![tiny.clone()], vec![tiny.slice(1..1).unwrap()]],
-        &[false, false],
+        &[ExpectedCache::None, ExpectedCache::None],
     );
 }
 
@@ -428,7 +456,12 @@ fn inline_cache_composite_dictionary_keeps_late_failure_order_and_releases_credi
             {
                 let counts = observation.finish();
                 assert_eq!(counts.key_inline_cache_batches, 0);
-                assert_eq!(counts.key_exact_lookups, 1024);
+                // The first 1,024 valid codes share one identity. The last
+                // code must still fail before it can be used as a slot.
+                assert_eq!(counts.key_cache_batches, 1);
+                assert_eq!(counts.key_cache_slots, 6);
+                assert_eq!(counts.key_cache_hits, 1023);
+                assert_eq!(counts.key_exact_lookups, 1);
             }
             Ok(())
         })

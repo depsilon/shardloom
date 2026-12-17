@@ -24,6 +24,134 @@ fn filtered(groups: &[i64], pass: i64) -> ArrayRef {
     .into_array()
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn source_group_directory_reuses_checked_ordinals_in_partial_count_merge() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let program = Program::new(binding(
+        &DType::Primitive(PType::I64, Nullability::NonNullable),
+        true,
+    ));
+    let input_rows = |groups: std::ops::Range<i64>| {
+        input(PrimitiveArray::from_iter(groups.map(|g| g * 32)).into_array())
+    };
+    for estimate in [0, 65536] {
+        session
+            .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                let mut target = program.start(ctx.memory())?;
+                let observed = Session::start();
+                target.consume_range_batch(&input_rows(0..4096), ctx, 257, false, estimate)?;
+                let first = observed.finish();
+                assert_eq!(first.integer_directory_builds, 0);
+                assert_eq!(first.integer_directory_seed_rows, 0);
+                let observed = Session::start();
+                target.consume_range_batch(&input_rows(0..4096), ctx, 257, false, estimate)?;
+                let work = observed.finish();
+                assert_eq!(work.integer_directory_builds, u64::from(estimate > 0));
+                if estimate == 0 {
+                    assert_eq!(work.integer_directory_input_rows, 0);
+                    assert!(work.row_index_lookups > 0);
+                } else {
+                    assert_eq!(work.integer_directory_seed_rows, 4096);
+                    assert_eq!(work.integer_directory_input_rows, 4096);
+                    assert_eq!(work.row_index_lookups, 0);
+                }
+                let mut other = program.start(ctx.memory())?;
+                other.consume_range_batch(&input_rows(2048..4224), ctx, 263, false, estimate)?;
+                assert_eq!(target.merge_from(other, ctx, 257)?, 2176);
+                let expected = (0..4224)
+                    .map(|group| {
+                        let count = if group < 2048 {
+                            2
+                        } else if group < 4096 {
+                            3
+                        } else {
+                            1
+                        };
+                        (i128::from(group) * 32, count)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(values(&target, ctx)?, expected);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn source_group_directory_does_not_spend_an_unused_range_allowance_on_merge() {
+    use crate::local_primitives::native_relational_observation::Session;
+
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let program = Program::new(binding(
+        &DType::Primitive(PType::I64, Nullability::NonNullable),
+        true,
+    ));
+    let rows = input(PrimitiveArray::from_iter((0_i64..4096).map(|g| g * 32)).into_array());
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let observed = Session::start();
+            let mut left = program.start(ctx.memory())?;
+            let mut right = program.start(ctx.memory())?;
+            left.consume_range_batch(&rows, ctx, 257, false, 65_536)?;
+            right.consume_range_batch(&rows, ctx, 257, false, 65_536)?;
+            assert_eq!(left.merge_from(right, ctx, 257)?, 4096);
+            assert_eq!(observed.finish().integer_directory_builds, 0);
+            assert_eq!(
+                values(&left, ctx)?,
+                (0..4096)
+                    .map(|g| (i128::from(g) * 32, 2))
+                    .collect::<Vec<_>>()
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn source_group_directory_ignores_measure_filters_and_does_not_resample() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let dtype = DType::Primitive(PType::I64, Nullability::NonNullable);
+    let mut spec = binding(&dtype, true);
+    spec.measures[0].filter_column = Some("keep".into());
+    let filtered_program = Program::new(spec);
+    let plain = Program::new(binding(&dtype, true));
+    session
+        .with_native_execution_context(&CancellationToken::default(), |ctx| {
+            let observed = Session::start();
+            let keys = (0..4096).map(|i| i64::from(i) * 64).collect::<Vec<_>>();
+            let mut excluded = filtered_program.start(ctx.memory())?;
+            excluded.consume_range_batch(&filtered(&keys, 0), ctx, 257, false, 131_072)?;
+            let mut repeated = plain.start(ctx.memory())?;
+            let initial =
+                PrimitiveArray::from_iter(keys[..1024].iter().copied().cycle().take(4096));
+            repeated.consume_range_batch(&input(initial.into_array()), ctx, 257, false, 131_072)?;
+            let next = PrimitiveArray::from_iter(keys[1024..].iter().copied());
+            repeated.consume_range_batch(&input(next.into_array()), ctx, 257, false, 131_072)?;
+            assert_eq!(observed.finish().integer_directory_builds, 0);
+            assert_eq!(
+                values(&excluded, ctx)?,
+                keys.iter().map(|&v| (i128::from(v), 0)).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                values(&repeated, ctx)?,
+                keys.iter()
+                    .enumerate()
+                    .map(|(i, &v)| (i128::from(v), if i < 1024 { 4 } else { 1 }))
+                    .collect::<Vec<_>>()
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn count_weights_merge_filtered_nullable_groups_in_retained_order_across_pages() {
     let mut spec = binding(

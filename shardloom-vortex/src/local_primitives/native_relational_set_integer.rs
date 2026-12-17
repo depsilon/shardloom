@@ -8,13 +8,47 @@ use crate::local_primitives::{
 };
 use shardloom_exec::live_memory::LiveMemoryPool;
 
-const FIRST_REVIEW: usize = 1024;
+const FIRST_REVIEW: u32 = 1024;
 const MAX_SLOTS: usize = 1 << 23;
+
+// Only one review is due at any point. Both the next useful group
+// threshold and the optional range allowance are bounded by MAX_SLOTS.
+// A larger population cannot have one slot per distinct key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Review {
+    At(u32),
+    CountSample(u32),
+    Done,
+}
+
+impl Review {
+    const FIRST: Self = Self::At(FIRST_REVIEW);
+
+    fn allowance(self, groups: usize) -> Option<usize> {
+        match self {
+            Self::At(at) if groups >= at as usize => Some(0),
+            Self::CountSample(slots) => Some(slots as usize),
+            _ => None,
+        }
+    }
+
+    fn after(groups: usize) -> Self {
+        let next = groups.saturating_mul(2);
+        if next > MAX_SLOTS {
+            Self::Done
+        } else {
+            Self::At(u32::try_from(next).expect("bounded directory size"))
+        }
+    }
+}
 
 // Promotion does not allocate an uncharged box for each set.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum Index {
-    Hash { index: RowIndex, next_review: usize },
+    Hash {
+        index: RowIndex,
+        next_review: Review,
+    },
     Direct(Directory),
 }
 
@@ -135,10 +169,17 @@ impl Directory {
         table: &Table,
         incoming: Columns<'_>,
         prior: Option<&Self>,
+        range_slots: usize,
         context: &NativeExecutionContext<'_>,
     ) -> Result<Option<Self>> {
-        // Bound optional memory by actual group count as well as free credit.
-        let limit = table.rows().saturating_mul(16).min(MAX_SLOTS);
+        // The estimate affects only the first review. Both retained and
+        // incoming keys must fit before any directory can replace the index.
+        let limit = table
+            .rows()
+            .saturating_mul(16)
+            .max(range_slots)
+            .min(MAX_SLOTS);
+        let paired = incoming.second.is_some();
         let mut left = Bounds::default();
         let mut right = Bounds::default();
         for candidate in std::iter::once(Some(incoming))
@@ -148,9 +189,7 @@ impl Directory {
             let Some(columns) = candidate else {
                 return Ok(None);
             };
-            if columns.second.is_some() != incoming.second.is_some()
-                || !left.include(columns.first, limit, context)?
-            {
+            if columns.second.is_some() != paired || !left.include(columns.first, limit, context)? {
                 return Ok(None);
             }
             if let Some(column) = columns.second
@@ -160,9 +199,8 @@ impl Directory {
             }
         }
         let first = left.axis(prior.map(|directory| &directory.first));
-        let second = incoming
-            .second
-            .map(|_| right.axis(prior.and_then(|directory| directory.second.as_ref())));
+        let second =
+            paired.then(|| right.axis(prior.and_then(|directory| directory.second.as_ref())));
         let Some(len) = first
             .slots
             .checked_mul(second.as_ref().map_or(1, |axis| axis.slots))
@@ -270,7 +308,7 @@ impl Index {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self::Hash {
             index: RowIndex::for_set(memory)?,
-            next_review: FIRST_REVIEW,
+            next_review: Review::FIRST,
         })
     }
 
@@ -312,8 +350,42 @@ impl Index {
         context.check_cancelled()?;
         Ok(Self::Hash {
             index,
-            next_review: usize::MAX,
+            next_review: Review::Done,
         })
+    }
+
+    /// Wait for the next real batch before allocating. The first sample
+    /// alone may cover only a prefix of an ordered integer domain.
+    pub(super) fn review_count_sample(
+        &mut self,
+        table: &Table,
+        input_rows: usize,
+        range_rows: usize,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
+        context.check_cancelled()?;
+        let groups = table.rows();
+        let slots_per_row = 1 + size_of::<u64>() / size_of::<u32>();
+        let slots = range_rows.saturating_mul(slots_per_row).min(MAX_SLOTS);
+        if let Self::Hash { next_review, .. } = self
+            && *next_review == Review::FIRST
+            && groups >= FIRST_REVIEW as usize
+            && groups <= input_rows
+            && input_rows - groups <= input_rows / 8
+            && slots > groups.saturating_mul(16)
+        {
+            *next_review =
+                Review::CountSample(u32::try_from(slots).expect("bounded directory size"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn discard_count_sample(&mut self) {
+        if let Self::Hash { next_review, .. } = self
+            && matches!(next_review, Review::CountSample(_))
+        {
+            *next_review = Review::FIRST;
+        }
     }
 
     pub(super) fn prepare<'a>(
@@ -328,7 +400,8 @@ impl Index {
                     if directory.covers(columns, context)? {
                         return Ok(Some(columns));
                     }
-                    if let Some(next) = Directory::build(table, columns, Some(directory), context)?
+                    if let Some(next) =
+                        Directory::build(table, columns, Some(directory), 0, context)?
                     {
                         *directory = next;
                         return Ok(Some(columns));
@@ -336,18 +409,21 @@ impl Index {
                 }
                 *self = Self::reindex(table, context)?;
             }
-            Self::Hash { next_review, .. } if table.rows() >= *next_review => {
+            Self::Hash { next_review, .. } => {
+                let Some(allowance) = next_review.allowance(table.rows()) else {
+                    return Ok(None);
+                };
                 // At most one review per doubling, never a scan on every
                 // batch of a growing sparse domain.
-                *next_review = table.rows().saturating_mul(2);
+                *next_review = Review::after(table.rows());
                 if let Some(columns) = batch.and_then(Columns::bind)
-                    && let Some(directory) = Directory::build(table, columns, None, context)?
+                    && let Some(directory) =
+                        Directory::build(table, columns, None, allowance, context)?
                 {
                     *self = Self::Direct(directory);
                     return Ok(Some(columns));
                 }
             }
-            Self::Hash { .. } => {}
         }
         Ok(None)
     }

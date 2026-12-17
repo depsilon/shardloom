@@ -453,6 +453,132 @@ fn paired_dictionaries_reuse_only_exact_visits_and_charge_the_product() {
 }
 
 #[test]
+fn boolean_directory_borrows_unaligned_bits_and_separates_null_from_false() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    for offset in 0..8 {
+        let make = |row: usize| [None, Some(false), Some(true)][row % 3];
+        let array = BoolArray::from_iter((0..1032).map(make))
+            .into_array()
+            .slice(offset..offset + 1024)
+            .unwrap();
+        let bound = keys(&[array], &memory);
+        let initial = memory.snapshot().reserved_bytes;
+        let mut cache = KeyLookupCache::for_columns(&bound, &memory, &token)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            memory.snapshot().reserved_bytes - initial,
+            bytes::<usize>(8).unwrap()
+        );
+        for row in 0..1024 {
+            let value = make(row + offset);
+            let code = value.map_or(0, |bit| 1 + usize::from(bit));
+            let probe = cache.probe(row).unwrap().unwrap();
+            assert!(probe.exact.is_none());
+            assert_eq!(probe.slot, code);
+            if row < 3 {
+                assert_eq!(probe.group(), None);
+                cache.insert(probe, 10 + code);
+            } else {
+                assert_eq!(probe.group(), Some(10 + code));
+            }
+            assert_eq!(
+                cache.probe_with_nulls(row, false).unwrap().is_some(),
+                value.is_some()
+            );
+        }
+        assert!(cache.probe(1024).is_err());
+        drop(cache);
+        assert_eq!(memory.snapshot().reserved_bytes, initial);
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn boolean_directory_tuple_slots_follow_key_order_and_all_null_domains() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    let left = BoolArray::from_iter((0..1024).map(|i| [None, Some(false), Some(true)][i % 3]))
+        .into_array();
+    let right =
+        BoolArray::from_iter((0..1024).map(|i| [None, Some(false), Some(true)][(i / 3) % 3]))
+            .into_array();
+    let bound = keys(&[left, right], &memory);
+    let missing = KeyColumn::Null(1024);
+    for (fields, expected) in [
+        (vec![&bound[0], &bound[1]], 9),
+        (vec![&bound[0], &missing], 3),
+        (vec![&missing, &bound[0]], 3),
+        (vec![&missing], 1),
+    ] {
+        let before = memory.snapshot().reserved_bytes;
+        let mut cache = KeyLookupCache::for_columns(fields, &memory, &token)
+            .unwrap()
+            .unwrap();
+        for row in 0..1024 {
+            let probe = cache.probe(row).unwrap().unwrap();
+            assert!(probe.exact.is_none());
+            if row < expected {
+                assert_eq!(probe.group(), None);
+                cache.insert(probe, row);
+            } else {
+                assert_eq!(probe.group(), Some(row % expected));
+            }
+        }
+        assert!(cache.probe(1024).is_err());
+        drop(cache);
+        assert_eq!(memory.snapshot().reserved_bytes, before);
+    }
+    drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn boolean_directory_spends_only_admitted_credit_and_drops_prior_bindings() {
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    let source = BoolArray::from_iter((0..512).map(|i| i % 2 == 0)).into_array();
+    let bound = keys(std::slice::from_ref(&source), &memory);
+    let before = memory.snapshot().reserved_bytes;
+    let hold = memory
+        .reserve(memory.snapshot().limit_bytes - before - 64)
+        .unwrap();
+    assert!(
+        KeyLookupCache::for_columns(&bound, &memory, &token)
+            .unwrap()
+            .is_none()
+    );
+    drop(hold);
+    assert_eq!(memory.snapshot().reserved_bytes, before);
+    for reversal in [false, true] {
+        let mut cache = KeyLookupCache::for_columns(&bound, &memory, &token)
+            .unwrap()
+            .unwrap();
+        for row in 0..2 {
+            let probe = cache.probe(row).unwrap().unwrap();
+            assert_eq!(probe.group(), None);
+            cache.insert(probe, row ^ usize::from(reversal));
+        }
+        assert_eq!(
+            cache.probe(17).unwrap().unwrap().group(),
+            Some(usize::from(!reversal))
+        );
+    }
+    let small = keys(&[source.slice(0..63).unwrap()], &memory);
+    assert!(
+        KeyLookupCache::for_columns(&small, &memory, &token)
+            .unwrap()
+            .is_none()
+    );
+    drop(small);
+    token.cancel();
+    assert!(KeyLookupCache::for_columns(&bound, &memory, &token).is_err());
+    drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn key_directory_pairs_retain_nulls_and_both_integer_extremes_under_one_credit() {
     // The first 256 pairs are all distinct. Bounded domains still prove
     // that there can be at most 512 different pairs in the whole batch.
@@ -618,6 +744,106 @@ fn nullable_cache_first_absence_cannot_admit_a_floating_domain() {
         );
     }
     assert_eq!(memory.snapshot().reserved_bytes, before);
+}
+
+#[test]
+fn bound_identity_preserves_sign_and_width_without_observing_missing_values() {
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    macro_rules! check {
+        ($($ty:ty),+) => { $(
+            let source = PrimitiveArray::from_iter([1 as $ty, <$ty>::MIN, 0, <$ty>::MAX, 1]).into_array().slice(1..5).unwrap();
+            let bound = keys(&[source], &memory);
+            let reader = Input::bind(KeyView::Direct(&bound[0]));
+            assert!(matches!(reader, Input::Integers(_)));
+            for row in 0..4 {
+                assert_eq!(reader.at(row).unwrap(), identity(&bound[0], row).unwrap());
+            }
+            assert_eq!(reader.at(4).unwrap_err().to_string(), identity(&bound[0],4).unwrap_err().to_string());
+            let nullable = PrimitiveArray::from_option_iter([Some(<$ty>::MIN),None,Some(<$ty>::MAX)]).into_array();
+            let nullable = keys(&[nullable],&memory);
+            let reader = Input::bind(KeyView::Direct(&nullable[0]));
+            assert!(matches!(reader,Input::Other(_)));
+            assert_eq!(reader.at(1).unwrap(),Some(NULL));
+        )+ };
+    }
+    check!(u8, u16, u32, u64, i8, i16, i32, i64);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn bound_identity_borrows_sliced_views_and_preserves_long_values_as_misses() {
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let input = VarBinViewArray::from_iter_nullable_str([
+        Some("ignored"),
+        Some(""),
+        None,
+        Some("abcdefghijkl"),
+        Some("abcdefghijklm"),
+        Some("ß"),
+        Some("\0"),
+    ])
+    .into_array()
+    .slice(1..7)
+    .unwrap();
+    let bound = keys(&[input], &memory);
+    let reader = Input::bind(KeyView::Direct(&bound[0]));
+    let Input::Views(values, _) = &reader else {
+        panic!("direct variable inputs must borrow their views")
+    };
+    let KeyColumn::Variable(column) = &bound[0] else {
+        unreachable!()
+    };
+    assert_eq!(
+        values.as_ptr(),
+        column.values.views().unwrap().views().as_ptr()
+    );
+    for row in 0..6 {
+        assert_eq!(reader.at(row).unwrap(), identity(&bound[0], row).unwrap());
+    }
+    assert_eq!(reader.at(0).unwrap(), Some(0));
+    assert_eq!(reader.at(1).unwrap(), Some(NULL));
+    assert_eq!(reader.at(3).unwrap(), None);
+    assert!(reader.at(6).is_err());
+    drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn bound_identity_sample_never_seeds_the_pair_and_the_second_key_still_matters() {
+    let memory = LiveMemoryPool::new(4 << 20).unwrap();
+    let numbers =
+        PrimitiveArray::from_iter((0..8192).map(|i| if i == 8191 { i64::MIN } else { -1 }))
+            .into_array();
+    let text = VarBinViewArray::from_iter_str((0..8192).map(|i| match i {
+        8190 => "a different key",
+        8189 => "β",
+        _ => "a",
+    }))
+    .into_array();
+    let bound = keys(&[numbers, text], &memory);
+    let prior = memory.snapshot().reserved_bytes;
+    for swap in [false, true] {
+        let order = if swap {
+            [&bound[1], &bound[0]]
+        } else {
+            [&bound[0], &bound[1]]
+        };
+        let mut cache = KeyLookupCache::for_columns(order, &memory, &CancellationToken::default())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&cache, KeyLookupCache::Inline(_)));
+        let first = cache.probe(0).unwrap().unwrap();
+        assert_eq!(first.group(), None);
+        cache.insert(first, 17);
+        assert_eq!(cache.probe(8188).unwrap().unwrap().group(), Some(17));
+        assert_eq!(cache.probe(8189).unwrap().unwrap().group(), None);
+        assert!(cache.probe(8190).unwrap().is_none());
+        assert_eq!(cache.probe(8191).unwrap().unwrap().group(), None);
+        drop(cache);
+        assert_eq!(memory.snapshot().reserved_bytes, prior);
+    }
+    drop(bound);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
 
 #[test]

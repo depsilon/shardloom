@@ -1986,6 +1986,16 @@ A cache miss still builds the selector's exact key and checks the index.
 Only the resulting entry can serve a repeat. The policy determines
 whether that repeat changes a surviving position or mask.
 
+The [inline cache](../../shardloom-vortex/src/local_primitives/native_relational_key_cache_inline.rs)
+borrows original-width, all-valid integer slices and direct byte views
+with their original validity. It resolves each physical owner once per
+batch. A nullable integer, a mapped build position, an offset domain or
+a dictionary still goes through the existing selected key reader.
+[Identity tests](../../shardloom-vortex/src/local_primitives/native_relational_key_cache_inline_tests.rs)
+compare both input orders, signed extremes, sliced views, NULLs and
+values too long for the inline representation. Sampling never publishes
+a group. The same reservation and exact comparison govern cache hits.
+
 The prepared files store both a grouping number and a text dictionary
 position in Vortex bit-packed blocks. For resident, unpatched integer
 blocks of one width from one to eight bits, the [Vortex block iterator](../../shardloom-vortex/src/local_primitives/native_bitpacked.rs)
@@ -2184,6 +2194,32 @@ both the live grant and a limit relative to the number of distinct
 groups. A multi-column slot compares the complete key by construction.
 Only complete integer keys with NULL equality can use this storage.
 
+The first completed batch of an unfiltered parallel `COUNT` can provide
+a stronger reason to review storage. For one integer key, require at
+least 1,024 groups and no more than one repeat per eight input rows.
+The [scan](../../shardloom-vortex/src/local_primitive_relational_scan_parallel.rs)
+supplies the selected source population divided across admitted ranges.
+Use at most one hash and one bucket per estimated row for this review.
+The estimate cannot certify a value or predict the number of groups.
+
+The [directory](../../shardloom-vortex/src/local_primitives/native_relational_set_integer.rs)
+waits for the next batch. It checks the union of its bounds and the
+first batch's retained keys before allocating. The original hash table
+remains live until every ordinal passes. A 4,096-key ordered block
+delivered in two 2,048-row batches exposed the cost of building on
+the first half alone. The second half exceeded those bounds and the
+new directory was immediately discarded. The revised review includes
+both halves and keeps the original slot limit, headroom, reservation
+and cancellation checks.
+
+A partial with no further input releases its pending allowance before
+merging. Filtered, joined and serial input, other aggregates and later
+growth retain the ordinary capacity rule. The
+[stored control](../../shardloom-vortex/src/local_primitive_relational_aggregate_tests.rs)
+checks all 4,096 groups including one with no present values. The
+[merge control](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_count_weights_tests.rs)
+checks every ordinal and count after overlapping ranges combine.
+
 Change representation only between batches. Build the replacement
 with both generations charged, check all retained keys against their
 first-seen positions, and drop the old storage only on success. Expand
@@ -2236,6 +2272,14 @@ Only the exact index can establish a group. Two codes for the same label
 may point at one group. The directory expires with the batch, even
 when the next dictionary has the same size. Mixed borrowed sources use
 logical values across dictionaries.
+
+A Boolean key can also borrow the original Vortex bit view and its
+validity mask. Three logical slots keep NULL, false and true distinct.
+A column of type Null needs only one. The same [key directory](../../shardloom-vortex/src/local_primitives/native_relational_key_cache.rs)
+handles single fields and bounded pairs. The minimum allocation is
+eight positions. There is no sample of the input and no separate
+Boolean grouping operator. The exact index still establishes each
+first group. Changing the source batch retires every association.
 
 No code is sampled to admit the directory. The lookup reads fields
 in key order after selection. For a membership test where NULLs never
