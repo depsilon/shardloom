@@ -351,6 +351,60 @@ policy.
 
 ### Remaining work within item 20
 
+- [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
+  - Source and current state: the [request traces and research decisions](request-costs-2026-12-17.md)
+    identify where to start. One plan ran per action. The cost of
+    constructing its inputs and validating hidden values remains open.
+    The operator figures below describe earlier builds.
+  - Intake and scope: extend the existing join, reader, ordered output
+    and public request work. Correctness and ownership are
+    `required_for_v1`. Speed changes are `v1_candidate_pending_feasibility`.
+    Preserve CG-5, CG-6, CG-19, CG-20 and CG-21 requirements.
+  - ShardLoom technique review: use source demand, selected coordinates
+    and Vortex encodings before conversion. Keep Capillary credit until
+    consumption. PulseWeave advice needs an applied grant and evidence of
+    imbalance. Preserve separate diagnostic, engine and public clocks.
+  - Execution checklist:
+    - [ ] **Validate hidden values in place.** For prepared join 791, tie
+      the 6,898 text conversions under hidden validation to the owning
+      field, encoding, generation and live rows. Test a shared validation
+      proof in the [value validator](../../shardloom-vortex/src/local_primitives/native_payload_validation.rs).
+      Demonstrate fewer conversions or explain the exact obstruction.
+      Compare first errors for late bad values, masks, duplicate and
+      unmatched rows, changed generations and both join orders.
+    - [ ] **Collapse redundant declarations.** Account for three typed and
+      three SQL declarations on each traced DataFrame join. Distinguish
+      required stages from rendering and rebinding in the [graph binder](../../python/src/shardloom/_connected.py).
+      Carry representable arguments to the same Rust binder. Compare
+      requests 20, 797 and 798 and the two other interface triples.
+      Check one action, matching plans, fields and rows, parameters,
+      alias errors, fresh resource overrides and one-shot ownership.
+    - [ ] **Separate validation from retained output.** On top-k 792
+      measure gathers for discarded and retained rows. Extend the same
+      selected-value proof to rich records only with ordered validation
+      before key errors. Test masked lists, decimals and invalid late rows.
+    - [ ] **Reduce first-use work.** Record source bytecode availability
+      and the loaded modules before comparing fresh and reused clients.
+      Separate query construction from optional client imports. Check
+      public exports, installed wheels and first errors. Preserve the
+      previously declined import changes and their original decisions.
+    - [ ] **Check the remaining shared costs.** Use the [owner map](request-costs-2026-12-17.md#where-the-work-belongs)
+      to test group and frame state, source generation checks, footer
+      reads, scheduling, report conversion and writer probes at their
+      callers. Record a decision and a negative control for each.
+    - [ ] **Record dispositions.** Keep full results, local regressions
+      and refusals with the relevant operator evidence. Move completed
+      details to the [ledger](phased-execution-completed-ledger.md).
+  - Next outcome and verification: count work at its owner and compare
+    ordinary DataFrame, Python SQL and typed calls. Run the [focused checks](request-costs-2026-12-17.md#verification)
+    and workspace gates. For authorized performance trials retain only
+    when both complete engine totals fall after correctness and resource
+    checks. Keep ingest separate. Trace durations cannot establish a gain.
+  - Boundaries: all surfaces use the same admitted plan, Vortex-native
+    operators and sink. Require `fallback_attempted=false` and
+    `external_engine_invoked=false`. Do not change benchmark declarations,
+    trust a type as a validity proof or suppress errors on discarded rows.
+
 Windows, joins and grouped aggregates account for 68.70% of the
 remaining same-file public collection gap. Use that gap to prioritize
 the shared operators. Only the two complete engine cohorts decide a

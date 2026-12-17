@@ -1,0 +1,3727 @@
+seq,families,elapsed_ns
+4,engine.outer,173378
+4,join,83
+4,keys,18792
+4,ordering,61958
+4,rust.certify,26460
+4,rust.delivery,625
+4,rust.runtime,291
+4,source.batch,30205
+4,source.bytes,2292
+4,source.convert,8292
+4,source.decode,161000
+4,source.identity,16332
+4,source.io_support,1375
+4,source.metadata,8459
+4,values.gather,72249
+4,values.other,28126
+4,values.validate,832
+4,window,713001
+20,engine.outer,321000
+20,group,330127
+20,join,119667
+20,keys,10749
+20,ordering,82333
+20,rust.certify,21875
+20,rust.delivery,500
+20,rust.runtime,292
+20,source.batch,322124
+20,source.bytes,8625
+20,source.convert,36208
+20,source.decode,197001
+20,source.identity,30585
+20,source.io_support,2164
+20,source.metadata,35416
+20,values.gather,89000
+20,values.other,2583
+20,values.text,68001
+20,values.validate,80542
+23,engine.outer,989463
+23,expression,7958
+23,group,390291
+23,join,166
+23,keys,2958
+23,ordering,15333
+23,rust.certify,28916
+23,rust.delivery,1542
+23,rust.runtime,334
+23,source.batch,37831
+23,source.bytes,5333
+23,source.convert,7043
+23,source.decode,2166
+23,source.identity,27249
+23,source.io_support,2793
+23,source.ipc_batch,29875
+23,source.metadata,26167
+23,values.gather,136711
+23,values.other,12622
+23,values.validate,1499
+36,engine.outer,127000
+36,expression,1249
+36,group,344251
+36,join,83
+36,keys,8207
+36,ordering,20626
+36,rust.certify,25168
+36,rust.delivery,459
+36,rust.runtime,292
+36,source.batch,8333
+36,source.bytes,5500
+36,source.convert,7124
+36,source.decode,2167
+36,source.identity,21041
+36,source.io_support,1918
+36,source.ipc_batch,12208
+36,source.metadata,2417
+36,values.gather,33416
+36,values.validate,333
+63,engine.outer,155793
+63,expression,1458
+63,join,83
+63,keys,5167
+63,ordering,291126
+63,rust.certify,28666
+63,rust.delivery,1084
+63,rust.runtime,333
+63,source.batch,14375
+63,source.bytes,6749
+63,source.convert,71459
+63,source.decode,335291
+63,source.identity,24582
+63,source.io_support,2753
+63,source.metadata,35500
+63,values.gather,1067539
+63,values.other,45874
+63,values.text,42293
+63,values.validate,2167
+76,engine.outer,189583
+76,group,224499
+76,join,63792
+76,keys,44086
+76,ordering,47416
+76,rust.certify,22375
+76,rust.delivery,541
+76,rust.runtime,293
+76,source.batch,10959
+76,source.bytes,10916
+76,source.convert,12042
+76,source.decode,2417
+76,source.identity,42501
+76,source.io_support,3499
+76,source.ipc_batch,15875
+76,source.metadata,2708
+76,values.gather,76083
+76,values.other,2625
+76,values.text,14499
+76,values.validate,89874
+87,engine.outer,119961
+87,join,83
+87,keys,4042
+87,ordering,23624
+87,rust.certify,25833
+87,rust.delivery,542
+87,rust.runtime,251
+87,source.batch,9207
+87,source.bytes,7084
+87,source.convert,7833
+87,source.decode,2166
+87,source.identity,23751
+87,source.io_support,2084
+87,source.ipc_batch,11833
+87,source.metadata,2417
+87,values.gather,63873
+87,values.other,15875
+87,values.validate,833
+87,window,480083
+99,engine.outer,122042
+99,expression,1250
+99,group,39751
+99,join,84
+99,keys,7624
+99,rust.certify,28584
+99,rust.delivery,458
+99,rust.runtime,250
+99,source.batch,9208
+99,source.bytes,8332
+99,source.convert,5875
+99,source.decode,2167
+99,source.identity,17040
+99,source.io_support,1127
+99,source.ipc_batch,11042
+99,source.metadata,2375
+99,values.gather,17958
+99,values.other,2000
+99,values.validate,333
+103,engine.outer,121083
+103,expression,1376
+103,group,335039
+103,join,83
+103,keys,8419
+103,ordering,20208
+103,rust.certify,25000
+103,rust.delivery,542
+103,rust.runtime,251
+103,source.batch,29665
+103,source.bytes,2000
+103,source.convert,7416
+103,source.decode,93292
+103,source.identity,15291
+103,source.io_support,1584
+103,source.metadata,9126
+103,values.gather,33875
+103,values.validate,250
+115,engine.outer,101084
+115,group,12499
+115,join,125
+115,keys,4959
+115,rust.certify,27585
+115,rust.delivery,458
+115,rust.runtime,332
+115,source.batch,91334
+115,source.bytes,7458
+115,source.convert,10333
+115,source.decode,138291
+115,source.identity,17667
+115,source.io_support,2541
+115,source.metadata,13417
+115,values.gather,13876
+115,values.other,833
+115,values.validate,208
+128,engine.outer,111333
+128,expression,4125
+128,group,26917
+128,join,84
+128,keys,7333
+128,rust.certify,24707
+128,rust.delivery,459
+128,rust.runtime,333
+128,source.batch,28208
+128,source.bytes,1250
+128,source.convert,4917
+128,source.decode,56250
+128,source.identity,12084
+128,source.io_support,624
+128,source.metadata,8250
+128,values.gather,17209
+128,values.other,1875
+128,values.validate,292
+131,engine.outer,138626
+131,expression,1457
+131,join,83
+131,keys,4918
+131,ordering,190540
+131,rust.certify,25666
+131,rust.delivery,1041
+131,rust.runtime,250
+131,source.batch,8998
+131,source.bytes,20664
+131,source.convert,61375
+131,source.decode,2209
+131,source.identity,38957
+131,source.io_support,5382
+131,source.ipc_batch,24498
+131,source.metadata,2458
+131,values.gather,845504
+131,values.other,32541
+131,values.text,24207
+131,values.validate,2084
+176,engine.outer,152999
+176,group,13376
+176,join,125
+176,keys,33083
+176,rust.certify,25124
+176,rust.delivery,416
+176,rust.runtime,291
+176,source.batch,8294
+176,source.bytes,7502
+176,source.convert,7833
+176,source.decode,2166
+176,source.identity,22586
+176,source.io_support,2120
+176,source.ipc_batch,12501
+176,source.metadata,2333
+176,values.gather,14791
+176,values.other,542
+176,values.validate,209
+184,engine.outer,445958
+184,expression,1333
+184,group,376876
+184,join,124
+184,keys,2876
+184,ordering,14208
+184,rust.certify,29459
+184,rust.delivery,2375
+184,rust.runtime,291
+184,source.batch,30209
+184,source.bytes,2376
+184,source.convert,7583
+184,source.decode,90750
+184,source.identity,15542
+184,source.io_support,1873
+184,source.metadata,8292
+184,values.gather,119583
+184,values.other,21667
+184,values.validate,1333
+200,engine.outer,1488459
+200,engine.outer + source.bytes,5542
+200,engine.outer + source.identity,29377
+200,engine.outer + source.io_support,6998
+200,rust.certify,9583
+200,rust.delivery,541
+200,rust.runtime,293
+200,source.identity,9791
+203,engine.outer,299583
+203,rust.certify,9126
+203,rust.delivery,584
+203,rust.runtime,166
+203,source.identity,10249
+206,engine.outer,355711
+206,engine.outer + source.bytes,3375
+206,engine.outer + source.bytes + source.identity,167
+206,engine.outer + source.bytes + source.io_support,166
+206,engine.outer + source.identity,10041
+206,engine.outer + source.identity + source.io_support,625
+206,engine.outer + source.io_support,3251
+206,group,319541
+206,keys,50042
+206,ordering,21541
+206,rust.certify,19750
+206,rust.delivery,458
+206,rust.runtime,207
+206,source.identity,7583
+206,values.gather,36501
+206,values.validate,208
+214,engine.outer,578584
+214,engine.outer + source.bytes,1208
+214,engine.outer + source.identity,5833
+214,engine.outer + source.io_support,1501
+214,group,206083
+214,join,100167
+214,keys,72083
+214,ordering,43417
+214,rust.certify,16456
+214,rust.delivery,584
+214,rust.runtime,208
+214,source.bytes + vortex.scan_wait,20333
+214,source.identity,15167
+214,source.identity + vortex.scan_wait,3542
+214,source.io_support + vortex.scan_wait,8167
+214,values.gather,213120
+214,values.other,959
+214,values.text,198627
+214,values.validate,435170
+214,vortex.scan_wait,186541
+229,engine.outer,224834
+229,expression,1458
+229,join,83
+229,keys,5250
+229,ordering,232918
+229,rust.certify,19625
+229,rust.delivery,916
+229,rust.runtime,167
+229,source.bytes + source.identity + vortex.scan_wait,5834
+229,source.bytes + source.io_support + vortex.scan_wait,334
+229,source.bytes + vortex.scan_wait,9457
+229,source.identity,10209
+229,source.identity + source.io_support + vortex.scan_wait,2415
+229,source.identity + vortex.scan_wait,12250
+229,source.io_support + vortex.scan_wait,8627
+229,values.gather,690582
+229,values.other,28750
+229,values.text,50417
+229,values.validate,1999
+229,vortex.scan_wait,189417
+234,engine.outer,297832
+234,engine.outer + source.bytes,2917
+234,engine.outer + source.bytes + source.identity,1125
+234,engine.outer + source.bytes + source.io_support,166
+234,engine.outer + source.identity,12584
+234,engine.outer + source.identity + source.io_support,667
+234,engine.outer + source.io_support,4292
+234,keys,36543
+234,ordering,23832
+234,rust.certify,19292
+234,rust.delivery,500
+234,rust.runtime,125
+234,source.identity,8042
+234,values.gather,16708
+234,values.other,417
+234,values.validate,250
+234,window,521500
+240,engine.outer,510709
+240,engine.outer + source.bytes,3584
+240,engine.outer + source.identity,10292
+240,engine.outer + source.io_support,3624
+240,group,359167
+240,join,84
+240,keys,2959
+240,ordering,13790
+240,rust.certify,21667
+240,rust.delivery,1583
+240,rust.runtime,208
+240,source.identity,7750
+240,values.gather,74458
+240,values.other,25874
+240,values.validate,1042
+252,engine.outer,221416
+252,engine.outer + expression,2046
+252,engine.outer + group,456870
+252,engine.outer + join,166
+252,engine.outer + keys,5333
+252,engine.outer + source.batch,23665
+252,engine.outer + source.bytes,3583
+252,engine.outer + source.convert,3208
+252,engine.outer + source.decode,114210
+252,engine.outer + source.identity,10126
+252,engine.outer + source.io_support,1166
+252,engine.outer + source.metadata,1042
+252,engine.outer + values.gather,26336
+252,expression,1166
+252,expression + group,4837
+252,expression + source.decode,751
+252,expression + values.gather,125
+252,group,2908291
+252,group + join,84
+252,group + keys,31167
+252,group + source.batch,22916
+252,group + source.bytes,13957
+252,group + source.convert,24417
+252,group + source.decode,114581
+252,group + source.identity,25999
+252,group + source.io_support,3545
+252,group + source.metadata,6167
+252,group + values.gather,158622
+252,join + source.decode,125
+252,keys,10459
+252,keys + source.batch,125
+252,keys + source.bytes,84
+252,keys + source.decode,3751
+252,keys + source.identity,125
+252,keys + source.metadata,167
+252,keys + values.gather,2541
+252,ordering,21958
+252,rust.certify,23290
+252,rust.delivery,458
+252,rust.runtime,251
+252,source.batch,5959
+252,source.batch + source.convert,1792
+252,source.batch + source.decode,23957
+252,source.batch + source.identity,6542
+252,source.batch + source.io_support,208
+252,source.batch + source.metadata,1417
+252,source.batch + values.gather,3498
+252,source.bytes,1834
+252,source.bytes + source.decode,15792
+252,source.bytes + source.identity,5751
+252,source.bytes + source.io_support,999
+252,source.bytes + values.gather,2541
+252,source.convert,12458
+252,source.convert + source.decode,22542
+252,source.decode,423498
+252,source.decode + source.identity,36335
+252,source.decode + source.io_support,5500
+252,source.decode + source.metadata,10459
+252,source.decode + values.gather,3750
+252,source.identity,12582
+252,source.identity + source.io_support,2999
+252,source.identity + source.metadata,1250
+252,source.identity + values.gather,7251
+252,source.io_support,584
+252,source.io_support + source.metadata,125
+252,source.io_support + values.gather,959
+252,source.metadata,9750
+252,source.metadata + values.gather,334
+252,values.gather,76374
+252,values.validate,334
+253,engine.outer,210039
+253,engine.outer + expression,2793
+253,engine.outer + group,469379
+253,engine.outer + join,84
+253,engine.outer + keys,6459
+253,engine.outer + source.batch,3247
+253,engine.outer + source.bytes,13666
+253,engine.outer + source.convert,13793
+253,engine.outer + source.decode,250
+253,engine.outer + source.identity,27837
+253,engine.outer + source.io_support,6207
+253,engine.outer + source.ipc_batch,9042
+253,engine.outer + values.gather,29792
+253,expression,167
+253,expression + group,4541
+253,expression + keys,334
+253,expression + source.convert,125
+253,expression + source.identity,791
+253,expression + values.gather,291
+253,group,2954910
+253,group + join,41
+253,group + keys,29085
+253,group + source.batch,3874
+253,group + source.bytes,36331
+253,group + source.convert,25501
+253,group + source.decode,1165
+253,group + source.identity,63457
+253,group + source.io_support,13213
+253,group + source.ipc_batch,16211
+253,group + values.gather,146999
+253,keys,11584
+253,keys + source.bytes,1500
+253,keys + source.convert,958
+253,keys + source.identity,1041
+253,keys + source.io_support,249
+253,keys + source.ipc_batch,417
+253,keys + values.gather,4833
+253,ordering,21417
+253,rust.certify,23749
+253,rust.delivery,542
+253,rust.runtime,333
+253,source.batch,1833
+253,source.batch + source.bytes,375
+253,source.batch + source.convert,957
+253,source.batch + source.identity,6290
+253,source.batch + source.io_support,417
+253,source.batch + source.ipc_batch,668
+253,source.batch + source.metadata,875
+253,source.batch + values.gather,41
+253,source.bytes,12001
+253,source.bytes + source.convert,7500
+253,source.bytes + source.decode,249
+253,source.bytes + source.identity,18335
+253,source.bytes + source.io_support,3665
+253,source.bytes + source.ipc_batch,4540
+253,source.bytes + source.metadata,500
+253,source.bytes + values.gather,1250
+253,source.convert,1542
+253,source.convert + source.decode,250
+253,source.convert + source.identity,12254
+253,source.convert + source.io_support,1914
+253,source.convert + source.ipc_batch,4209
+253,source.decode + source.identity,125
+253,source.decode + source.io_support,125
+253,source.decode + source.ipc_batch,417
+253,source.decode + source.metadata,208
+253,source.decode + values.gather,125
+253,source.identity,58292
+253,source.identity + source.io_support,6458
+253,source.identity + source.ipc_batch,11204
+253,source.identity + source.metadata,2834
+253,source.identity + values.gather,4334
+253,source.io_support,3793
+253,source.io_support + source.ipc_batch,2670
+253,source.io_support + source.metadata,459
+253,source.io_support + values.gather,958
+253,source.ipc_batch,28917
+253,source.ipc_batch + source.metadata,1166
+253,source.ipc_batch + values.gather,1500
+253,source.metadata,2416
+253,values.gather,78836
+253,values.validate,417
+264,engine.outer,294874
+264,engine.outer + group,5626
+264,engine.outer + join,208
+264,engine.outer + keys,13499
+264,engine.outer + source.batch,4754
+264,engine.outer + source.bytes,12249
+264,engine.outer + source.convert,34335
+264,engine.outer + source.decode,247
+264,engine.outer + source.identity,29957
+264,engine.outer + source.io_support,3957
+264,engine.outer + source.ipc_batch,4960
+264,group,18583
+264,group + keys,2376
+264,group + source.batch,84
+264,group + source.convert,375
+264,group + source.decode,125
+264,group + source.identity,958
+264,group + source.io_support,167
+264,group + source.ipc_batch,42
+264,join + keys,42
+264,join + source.convert,41
+264,join + source.identity,42
+264,keys,25874
+264,keys + source.batch,375
+264,keys + source.convert,2250
+264,keys + source.decode,167
+264,keys + source.identity,4333
+264,rust.certify,26333
+264,rust.delivery,500
+264,rust.runtime,334
+264,source.batch,2666
+264,source.batch + source.bytes,459
+264,source.batch + source.convert,4829
+264,source.batch + source.identity,5792
+264,source.batch + source.io_support,251
+264,source.batch + source.ipc_batch,876
+264,source.bytes,37498
+264,source.bytes + source.convert,6000
+264,source.bytes + source.decode,291
+264,source.bytes + source.identity,57250
+264,source.bytes + source.io_support,13873
+264,source.bytes + source.ipc_batch,13918
+264,source.bytes + source.metadata,541
+264,source.convert,13292
+264,source.convert + source.decode,293
+264,source.convert + source.identity,12337
+264,source.convert + source.io_support,1750
+264,source.convert + source.ipc_batch,8124
+264,source.decode + source.identity,1373
+264,source.decode + source.ipc_batch,207
+264,source.identity,105834
+264,source.identity + source.io_support,22253
+264,source.identity + source.ipc_batch,25666
+264,source.identity + source.metadata,1541
+264,source.io_support,6583
+264,source.io_support + source.ipc_batch,5752
+264,source.io_support + source.metadata,417
+264,source.ipc_batch,30500
+264,source.ipc_batch + source.metadata,625
+264,source.metadata,2333
+264,values.gather,14959
+264,values.other,500
+264,values.validate,375
+268,engine.outer,304122
+268,engine.outer + source.batch,14456
+268,engine.outer + source.bytes,52791
+268,engine.outer + source.convert,109083
+268,engine.outer + source.decode,751
+268,engine.outer + source.identity,69374
+268,engine.outer + source.io_support,12170
+268,engine.outer + source.ipc_batch,42377
+268,engine.outer + source.metadata,2833
+268,expression,1417
+268,join,167
+268,join + source.batch,42
+268,join + source.identity,41
+268,join + source.ipc_batch,125
+268,keys,60343
+268,keys + source.convert,7253
+268,keys + source.identity,624
+268,ordering,1986324
+268,ordering + source.batch,1249
+268,ordering + source.bytes,10376
+268,ordering + source.convert,151706
+268,ordering + source.decode,84
+268,ordering + source.identity,17253
+268,ordering + source.io_support,6248
+268,ordering + source.ipc_batch,6292
+268,rust.certify,26083
+268,rust.delivery,875
+268,rust.runtime,207
+268,source.batch + values.gather,11209
+268,source.batch + values.other,333
+268,source.bytes,15668
+268,source.bytes + values.gather,260876
+268,source.bytes + values.other,8542
+268,source.bytes + values.text,4625
+268,source.convert + values.gather,846629
+268,source.convert + values.other,4208
+268,source.convert + values.text,17000
+268,source.convert + values.validate,1958
+268,source.decode + values.gather,1249
+268,source.decode + values.other,250
+268,source.identity,35545
+268,source.identity + values.gather,299089
+268,source.identity + values.other,10583
+268,source.identity + values.text,7417
+268,source.io_support,3455
+268,source.io_support + values.gather,65991
+268,source.io_support + values.other,2374
+268,source.io_support + values.text,2999
+268,source.ipc_batch,28583
+268,source.ipc_batch + values.gather,200836
+268,source.ipc_batch + values.other,4959
+268,source.ipc_batch + values.text,876
+268,source.metadata,2291
+268,source.metadata + values.gather,1208
+268,values.gather,13351699
+268,values.other,417507
+268,values.text,203917
+268,values.validate,8041
+272,engine.outer,382832
+272,engine.outer + group,705668
+272,engine.outer + join,207545
+272,engine.outer + keys,9832
+272,engine.outer + source.batch,68828
+272,engine.outer + source.bytes,4958
+272,engine.outer + source.convert,17168
+272,engine.outer + source.decode,164042
+272,engine.outer + source.identity,21252
+272,engine.outer + source.io_support,2082
+272,engine.outer + source.metadata,5834
+272,engine.outer + values.validate,226414
+272,group,1265458
+272,group + join,303333
+272,group + keys,17082
+272,group + source.batch,67542
+272,group + source.bytes,5957
+272,group + source.convert,16917
+272,group + source.decode,42417
+272,group + source.identity,18001
+272,group + source.io_support,1042
+272,group + source.metadata,2082
+272,group + values.text,2500
+272,group + values.validate,508962
+272,join,1499458
+272,join + keys,11208
+272,join + source.batch,174583
+272,join + source.bytes,2666
+272,join + source.convert,15503
+272,join + source.decode,133958
+272,join + source.identity,6250
+272,join + source.io_support,1125
+272,join + source.metadata,3791
+272,join + values.validate,186333
+272,keys,13041
+272,keys + source.batch,2792
+272,keys + source.convert,875
+272,keys + source.decode,5873
+272,keys + values.text,1000
+272,keys + values.validate,10667
+272,ordering,47958
+272,rust.certify,23712
+272,rust.delivery,583
+272,rust.runtime,208
+272,source.batch,196208
+272,source.batch + source.bytes,13583
+272,source.batch + source.convert,16665
+272,source.batch + source.decode,171592
+272,source.batch + source.identity,36955
+272,source.batch + source.io_support,4795
+272,source.batch + source.metadata,8084
+272,source.batch + values.validate,5334
+272,source.bytes,3958
+272,source.bytes + source.convert,2500
+272,source.bytes + source.decode,15168
+272,source.bytes + source.identity,2333
+272,source.bytes + source.io_support,83
+272,source.bytes + source.metadata,2793
+272,source.convert,45375
+272,source.convert + source.decode,39582
+272,source.convert + source.identity,2791
+272,source.convert + source.io_support,543
+272,source.convert + source.metadata,1833
+272,source.convert + values.validate,8291
+272,source.decode,415997
+272,source.decode + source.identity,42793
+272,source.decode + source.io_support,5537
+272,source.decode + source.metadata,21790
+272,source.decode + values.validate,24542
+272,source.identity,35583
+272,source.identity + source.io_support,1792
+272,source.identity + source.metadata,8043
+272,source.identity + values.validate,1625
+272,source.io_support,1959
+272,source.io_support + source.metadata,1041
+272,source.metadata,10167
+272,values.gather,269582
+272,values.other,7918
+272,values.text,38875
+272,values.validate,184083
+297,engine.outer,273208
+297,engine.outer + source.batch,20626
+297,engine.outer + source.bytes,24252
+297,engine.outer + source.convert,120833
+297,engine.outer + source.decode,563877
+297,engine.outer + source.identity,47164
+297,engine.outer + source.io_support,6874
+297,engine.outer + source.metadata,24042
+297,expression,1542
+297,join,42
+297,join + source.convert,42
+297,join + source.decode,125
+297,join + source.identity,126
+297,keys,45044
+297,keys + source.batch,125
+297,keys + source.convert,1958
+297,keys + source.decode,19165
+297,keys + source.identity,875
+297,keys + source.io_support,209
+297,ordering,1442054
+297,ordering + source.batch,4581
+297,ordering + source.bytes,9875
+297,ordering + source.convert,114211
+297,ordering + source.decode,637505
+297,ordering + source.identity,26459
+297,ordering + source.io_support,4334
+297,ordering + source.metadata,3917
+297,rust.certify,24793
+297,rust.delivery,916
+297,rust.runtime,333
+297,source.batch + values.gather,41952
+297,source.batch + values.other,1167
+297,source.bytes + values.gather,104248
+297,source.bytes + values.other,1584
+297,source.bytes + values.validate,250
+297,source.convert + values.gather,758332
+297,source.convert + values.other,33958
+297,source.convert + values.text,17916
+297,source.convert + values.validate,1500
+297,source.decode + values.gather,4116245
+297,source.decode + values.other,123586
+297,source.decode + values.text,67541
+297,source.decode + values.validate,2997
+297,source.identity,9374
+297,source.identity + values.gather,155373
+297,source.identity + values.other,1709
+297,source.io_support + values.gather,26299
+297,source.io_support + values.other,82
+297,source.io_support + values.validate,42
+297,source.metadata + values.gather,24712
+297,source.metadata + values.other,459
+297,source.metadata + values.validate,83
+297,values.gather,10433199
+297,values.other,293703
+297,values.text,139668
+297,values.validate,6081
+301,engine.outer,149084
+301,engine.outer + group,1918
+301,engine.outer + join,83
+301,engine.outer + keys,2249
+301,engine.outer + source.batch,51126
+301,engine.outer + source.bytes,12336
+301,engine.outer + source.convert,30583
+301,engine.outer + source.decode,224960
+301,engine.outer + source.identity,23667
+301,engine.outer + source.io_support,5287
+301,engine.outer + source.metadata,8375
+301,group,15958
+301,group + keys,541
+301,group + source.batch,624
+301,group + source.bytes,1458
+301,group + source.convert,667
+301,group + source.decode,7127
+301,group + source.identity,709
+301,group + source.io_support,124
+301,join + source.batch,166
+301,join + source.bytes,41
+301,join + source.convert,83
+301,join + source.decode,498
+301,join + source.identity,42
+301,keys,6042
+301,keys + source.batch,1292
+301,keys + source.bytes,2376
+301,keys + source.convert,1666
+301,keys + source.decode,22165
+301,keys + source.identity,542
+301,keys + source.io_support,125
+301,rust.certify,24125
+301,rust.delivery,375
+301,rust.runtime,292
+301,source.batch,150753
+301,source.batch + source.bytes,2874
+301,source.batch + source.convert,16126
+301,source.batch + source.decode,148000
+301,source.batch + source.identity,17416
+301,source.batch + source.io_support,3833
+301,source.batch + source.metadata,8833
+301,source.bytes,3416
+301,source.bytes + source.convert,458
+301,source.bytes + source.decode,30165
+301,source.bytes + source.identity,15000
+301,source.bytes + source.io_support,3958
+301,source.bytes + source.metadata,4292
+301,source.convert,15749
+301,source.convert + source.decode,70083
+301,source.convert + source.identity,13249
+301,source.convert + source.io_support,625
+301,source.convert + source.metadata,12709
+301,source.decode,716124
+301,source.decode + source.identity,68462
+301,source.decode + source.io_support,9167
+301,source.decode + source.metadata,24749
+301,source.identity,17709
+301,source.identity + source.io_support,4378
+301,source.identity + source.metadata,7916
+301,source.io_support,668
+301,source.io_support + source.metadata,1374
+301,source.metadata,8501
+301,values.gather,12750
+301,values.other,583
+301,values.validate,208
+309,engine.outer,452292
+309,engine.outer + group,735830
+309,engine.outer + join,496209
+309,engine.outer + keys,55458
+309,engine.outer + source.batch,1832
+309,engine.outer + source.bytes,14502
+309,engine.outer + source.convert,3708
+309,engine.outer + source.decode,167
+309,engine.outer + source.identity,21252
+309,engine.outer + source.io_support,3163
+309,engine.outer + source.ipc_batch,5917
+309,engine.outer + source.metadata,250
+309,engine.outer + values.validate,296293
+309,group,707959
+309,group + join,593246
+309,group + keys,129592
+309,group + source.batch,2168
+309,group + source.bytes,48709
+309,group + source.convert,21625
+309,group + source.decode,917
+309,group + source.identity,72337
+309,group + source.io_support,19328
+309,group + source.ipc_batch,16335
+309,group + values.text,1583
+309,group + values.validate,795079
+309,join,1450337
+309,join + keys,48874
+309,join + source.batch,3333
+309,join + source.bytes,39499
+309,join + source.convert,30415
+309,join + source.decode,587
+309,join + source.identity,55790
+309,join + source.io_support,9210
+309,join + source.ipc_batch,14289
+309,join + values.text,209
+309,join + values.validate,184043
+309,keys,12833
+309,keys + source.batch,208
+309,keys + source.bytes,1334
+309,keys + source.convert,417
+309,keys + source.decode,84
+309,keys + source.identity,1042
+309,keys + source.io_support,124
+309,keys + source.ipc_batch,1875
+309,keys + values.text,2125
+309,keys + values.validate,27959
+309,ordering,49832
+309,rust.certify,24876
+309,rust.delivery,625
+309,rust.runtime,333
+309,source.batch,7334
+309,source.batch + source.bytes,459
+309,source.batch + source.convert,41
+309,source.batch + source.identity,2793
+309,source.batch + source.io_support,582
+309,source.batch + source.ipc_batch,417
+309,source.batch + values.validate,207
+309,source.bytes,30332
+309,source.bytes + source.convert,4167
+309,source.bytes + source.decode,125
+309,source.bytes + source.identity,10458
+309,source.bytes + source.io_support,958
+309,source.bytes + source.ipc_batch,2249
+309,source.bytes + source.metadata,417
+309,source.bytes + values.validate,2209
+309,source.convert,36708
+309,source.convert + source.decode,167
+309,source.convert + source.identity,5709
+309,source.convert + source.io_support,999
+309,source.convert + source.ipc_batch,791
+309,source.decode,709
+309,source.decode + source.identity,124
+309,source.decode + source.io_support,84
+309,source.decode + values.validate,125
+309,source.identity,89958
+309,source.identity + source.io_support,3625
+309,source.identity + source.ipc_batch,7750
+309,source.identity + source.metadata,1792
+309,source.identity + values.validate,8625
+309,source.io_support,11751
+309,source.io_support + source.ipc_batch,167
+309,source.io_support + source.metadata,750
+309,source.io_support + values.validate,1043
+309,source.ipc_batch,51457
+309,source.ipc_batch + source.metadata,166
+309,source.ipc_batch + values.validate,1666
+309,source.metadata,2834
+309,values.gather,260082
+309,values.other,9126
+309,values.text,39376
+309,values.validate,54581
+340,engine.outer,267331
+340,engine.outer + source.batch,10752
+340,engine.outer + source.bytes,34790
+340,engine.outer + source.convert,21041
+340,engine.outer + source.decode,499
+340,engine.outer + source.identity,47957
+340,engine.outer + source.io_support,9839
+340,engine.outer + source.ipc_batch,17623
+340,engine.outer + source.metadata,3083
+340,engine.outer + window,1565125
+340,join,333
+340,join + source.batch,84
+340,join + source.ipc_batch,42
+340,keys,23913
+340,keys + source.batch,334
+340,keys + source.bytes,3416
+340,keys + source.convert,2000
+340,keys + source.decode,83
+340,keys + source.identity,2084
+340,keys + source.io_support,751
+340,keys + source.ipc_batch,1458
+340,ordering,23001
+340,rust.certify,26711
+340,rust.delivery,541
+340,rust.runtime,334
+340,source.batch + values.gather,12007
+340,source.batch + values.other,1208
+340,source.batch + window,377
+340,source.bytes,12960
+340,source.bytes + values.gather,79210
+340,source.bytes + values.other,8835
+340,source.bytes + values.validate,334
+340,source.bytes + window,2334
+340,source.convert + values.gather,46412
+340,source.convert + values.other,1334
+340,source.convert + window,1625
+340,source.decode + values.gather,1415
+340,source.decode + values.other,167
+340,source.decode + window,83
+340,source.identity,35207
+340,source.identity + values.gather,131835
+340,source.identity + values.other,11710
+340,source.identity + values.validate,1667
+340,source.identity + window,1166
+340,source.io_support,3623
+340,source.io_support + values.gather,27906
+340,source.io_support + values.other,2126
+340,source.io_support + values.validate,250
+340,source.io_support + window,332
+340,source.ipc_batch,28042
+340,source.ipc_batch + values.gather,29460
+340,source.ipc_batch + values.other,5082
+340,source.ipc_batch + window,667
+340,source.metadata,2375
+340,source.metadata + values.gather,666
+340,source.metadata + values.other,166
+340,values.gather,815916
+340,values.other,59125
+340,values.validate,4040
+340,window,72157172
+368,engine.outer,178626
+368,engine.outer + source.batch,70205
+368,engine.outer + source.bytes,22668
+368,engine.outer + source.convert,40292
+368,engine.outer + source.decode,327541
+368,engine.outer + source.identity,60087
+368,engine.outer + source.io_support,9495
+368,engine.outer + source.metadata,14833
+368,engine.outer + window,2120417
+368,join + source.bytes,84
+368,join + source.decode,166
+368,join + source.identity,41
+368,keys,3043
+368,keys + source.batch,1250
+368,keys + source.bytes,751
+368,keys + source.convert,1415
+368,keys + source.decode,24952
+368,keys + source.identity,1125
+368,keys + source.io_support,167
+368,keys + source.metadata,209
+368,ordering,27125
+368,rust.certify,25916
+368,rust.delivery,667
+368,rust.runtime,291
+368,source.batch + values.gather,19996
+368,source.batch + values.other,2627
+368,source.batch + values.validate,83
+368,source.batch + window,458
+368,source.bytes + values.gather,20752
+368,source.bytes + values.other,3042
+368,source.bytes + values.validate,541
+368,source.bytes + window,541
+368,source.convert + values.gather,25585
+368,source.convert + values.other,1874
+368,source.convert + values.validate,167
+368,source.convert + window,1418
+368,source.decode + values.gather,880714
+368,source.decode + values.other,76749
+368,source.decode + values.validate,4661
+368,source.decode + window,19928
+368,source.identity,14625
+368,source.identity + values.gather,56127
+368,source.identity + values.other,9710
+368,source.identity + values.validate,1333
+368,source.identity + window,709
+368,source.io_support + values.gather,9290
+368,source.io_support + values.other,1790
+368,source.io_support + values.validate,418
+368,source.io_support + window,83
+368,source.metadata + values.gather,13123
+368,source.metadata + values.other,1374
+368,source.metadata + values.validate,83
+368,values.gather,96667
+368,values.other,8081
+368,values.validate,1001
+368,window,73185375
+381,engine.outer,184252
+381,engine.outer + expression,2334
+381,engine.outer + group,81128
+381,engine.outer + join,248
+381,engine.outer + keys,23249
+381,engine.outer + source.batch,4500
+381,engine.outer + source.bytes,3792
+381,engine.outer + source.convert,17249
+381,engine.outer + source.decode,416
+381,engine.outer + source.identity,21792
+381,engine.outer + source.io_support,1625
+381,engine.outer + source.ipc_batch,4625
+381,expression,1041
+381,expression + group,1877
+381,expression + keys,290
+381,group,108081
+381,group + keys,22582
+381,group + source.batch,584
+381,group + source.identity,2083
+381,join + keys,84
+381,keys,9667
+381,rust.certify,23917
+381,rust.delivery,459
+381,rust.runtime,290
+381,source.batch,3916
+381,source.batch + source.bytes,377
+381,source.batch + source.convert,3629
+381,source.batch + source.identity,5123
+381,source.batch + source.io_support,332
+381,source.batch + source.ipc_batch,2125
+381,source.bytes,24541
+381,source.bytes + source.convert,2958
+381,source.bytes + source.decode,249
+381,source.bytes + source.identity,19752
+381,source.bytes + source.io_support,2997
+381,source.bytes + source.ipc_batch,2126
+381,source.convert,9248
+381,source.convert + source.decode,208
+381,source.convert + source.identity,8500
+381,source.convert + source.io_support,1042
+381,source.convert + source.ipc_batch,1083
+381,source.decode + source.identity,1710
+381,source.decode + source.io_support,83
+381,source.decode + source.ipc_batch,249
+381,source.identity,75542
+381,source.identity + source.io_support,9211
+381,source.identity + source.ipc_batch,18250
+381,source.identity + source.metadata,292
+381,source.io_support,4791
+381,source.io_support + source.ipc_batch,7166
+381,source.io_support + source.metadata,42
+381,source.ipc_batch,32293
+381,source.ipc_batch + source.metadata,2500
+381,source.metadata,2375
+381,values.gather,17874
+381,values.other,1959
+381,values.validate,417
+437,engine.outer,186124
+437,engine.outer + expression,2208
+437,engine.outer + group,96914
+437,engine.outer + join,125
+437,engine.outer + keys,16333
+437,engine.outer + source.batch,8207
+437,engine.outer + source.bytes,1583
+437,engine.outer + source.convert,8960
+437,engine.outer + source.decode,40042
+437,engine.outer + source.identity,9168
+437,engine.outer + source.io_support,583
+437,engine.outer + source.metadata,1000
+437,expression,1250
+437,expression + group,2169
+437,expression + keys,125
+437,expression + source.convert,208
+437,expression + source.decode,291
+437,group,96295
+437,group + join,42
+437,group + keys,19914
+437,group + source.batch,7835
+437,group + source.bytes,958
+437,group + source.convert,5791
+437,group + source.decode,9583
+437,group + source.identity,8332
+437,group + source.io_support,625
+437,group + source.metadata,1499
+437,join + keys,42
+437,join + source.decode,83
+437,keys,9166
+437,keys + source.batch,667
+437,keys + source.convert,1834
+437,keys + source.decode,1500
+437,rust.certify,23920
+437,rust.delivery,416
+437,rust.runtime,292
+437,source.batch,25250
+437,source.batch + source.bytes,2166
+437,source.batch + source.convert,3251
+437,source.batch + source.decode,9333
+437,source.batch + source.identity,10708
+437,source.batch + source.io_support,501
+437,source.batch + source.metadata,3456
+437,source.bytes,2959
+437,source.bytes + source.decode,6418
+437,source.bytes + source.identity,5917
+437,source.bytes + source.io_support,415
+437,source.bytes + source.metadata,375
+437,source.convert,11166
+437,source.convert + source.decode,13958
+437,source.decode,165668
+437,source.decode + source.identity,19126
+437,source.decode + source.io_support,2957
+437,source.decode + source.metadata,7375
+437,source.identity,20582
+437,source.identity + source.io_support,2334
+437,source.identity + source.metadata,5500
+437,source.io_support,375
+437,source.io_support + source.metadata,1125
+437,source.metadata,8584
+437,values.gather,18458
+437,values.other,2042
+437,values.validate,375
+445,engine.outer,1291252
+445,engine.outer + source.bytes,20167
+445,engine.outer + source.bytes + source.identity,53253
+445,engine.outer + source.bytes + source.io_support,26790
+445,engine.outer + source.identity,126626
+445,engine.outer + source.identity + source.io_support,55914
+445,engine.outer + source.io_support,36999
+445,rust.certify,9666
+445,rust.delivery,584
+445,rust.runtime,250
+445,source.identity,7583
+448,engine.outer,274459
+448,rust.certify,9666
+448,rust.delivery,541
+448,rust.runtime,124
+448,source.identity,9793
+451,engine.outer,480500
+451,engine.outer + expression,2501
+451,engine.outer + group,562491
+451,engine.outer + join,125
+451,engine.outer + keys,9333
+451,engine.outer + source.bytes + source.identity + vortex.scan_wait,10914
+451,engine.outer + source.bytes + source.io_support + vortex.scan_wait,2584
+451,engine.outer + source.bytes + vortex.scan_wait,1333
+451,engine.outer + source.identity + source.io_support + vortex.scan_wait,6086
+451,engine.outer + source.identity + vortex.scan_wait,15167
+451,engine.outer + source.io_support + vortex.scan_wait,3707
+451,engine.outer + values.gather,35335
+451,engine.outer + vortex.scan_wait,88125
+451,expression,333
+451,expression + group,4507
+451,expression + source.identity + vortex.scan_wait,84
+451,expression + source.io_support + vortex.scan_wait,42
+451,expression + values.gather,167
+451,expression + vortex.scan_wait,832
+451,group,2896668
+451,group + join,124
+451,group + keys,49249
+451,group + source.bytes + source.identity + vortex.scan_wait,4416
+451,group + source.bytes + source.io_support + vortex.scan_wait,500
+451,group + source.identity + source.io_support + vortex.scan_wait,1208
+451,group + source.identity + vortex.scan_wait,5959
+451,group + source.io_support + vortex.scan_wait,1000
+451,group + values.gather,179625
+451,group + vortex.scan_wait,61916
+451,join + vortex.scan_wait,84
+451,keys,30419
+451,keys + values.gather,1750
+451,keys + vortex.scan_wait,8250
+451,ordering,20834
+451,rust.certify,18167
+451,rust.delivery,625
+451,rust.runtime,250
+451,source.bytes + source.identity + vortex.scan_wait,16667
+451,source.bytes + source.io_support + vortex.scan_wait,8625
+451,source.bytes + vortex.scan_wait,9459
+451,source.identity,7417
+451,source.identity + source.io_support + vortex.scan_wait,15789
+451,source.identity + vortex.scan_wait,32333
+451,source.io_support + vortex.scan_wait,8420
+451,values.gather,89164
+451,values.gather + vortex.scan_wait,7167
+451,values.validate,375
+451,vortex.scan_wait,171999
+459,engine.outer,1259289
+459,engine.outer + group,673458
+459,engine.outer + join,351961
+459,engine.outer + keys,78126
+459,engine.outer + source.bytes,4333
+459,engine.outer + source.bytes + vortex.scan_wait,103666
+459,engine.outer + source.identity,6334
+459,engine.outer + source.identity + vortex.scan_wait,12000
+459,engine.outer + source.io_support,3416
+459,engine.outer + source.io_support + vortex.scan_wait,20710
+459,engine.outer + values.gather,278001
+459,engine.outer + values.text,619208
+459,engine.outer + values.validate,997413
+459,engine.outer + vortex.scan_wait,306793
+459,group,348666
+459,group + join,94624
+459,group + keys,10836
+459,group + source.bytes + vortex.scan_wait,95041
+459,group + source.identity + vortex.scan_wait,7043
+459,group + source.io_support + vortex.scan_wait,7624
+459,group + values.gather,405297
+459,group + values.text,618417
+459,group + values.validate,1026955
+459,group + vortex.scan_wait,138501
+459,join,1273249
+459,join + keys,49457
+459,join + source.bytes + vortex.scan_wait,42
+459,join + values.gather,117536
+459,join + values.text,320042
+459,join + values.validate,609836
+459,join + vortex.scan_wait,101125
+459,keys,61083
+459,keys + source.identity + vortex.scan_wait,3333
+459,keys + source.io_support + vortex.scan_wait,1458
+459,keys + values.gather,71251
+459,keys + values.text,115876
+459,keys + values.validate,186955
+459,keys + vortex.scan_wait,24749
+459,ordering,44375
+459,rust.certify,17959
+459,rust.delivery,750
+459,rust.runtime,334
+459,source.bytes + source.identity + vortex.scan_wait,1625
+459,source.bytes + source.io_support + vortex.scan_wait,458
+459,source.bytes + values.gather + vortex.scan_wait,52835
+459,source.bytes + values.text + vortex.scan_wait,80708
+459,source.bytes + values.validate + vortex.scan_wait,27832
+459,source.bytes + vortex.scan_wait,128500
+459,source.identity,16041
+459,source.identity + source.io_support + vortex.scan_wait,5209
+459,source.identity + values.gather + vortex.scan_wait,4584
+459,source.identity + values.text + vortex.scan_wait,8333
+459,source.identity + values.validate + vortex.scan_wait,3334
+459,source.identity + vortex.scan_wait,16833
+459,source.io_support + values.gather + vortex.scan_wait,7874
+459,source.io_support + values.text + vortex.scan_wait,13417
+459,source.io_support + values.validate + vortex.scan_wait,3458
+459,source.io_support + vortex.scan_wait,33291
+459,values.gather,285286
+459,values.gather + values.text,860126
+459,values.gather + values.validate,374419
+459,values.gather + vortex.scan_wait,60417
+459,values.other,334
+459,values.text,874585
+459,values.text + values.validate,932624
+459,values.text + vortex.scan_wait,228918
+459,values.validate,1049296
+459,values.validate + vortex.scan_wait,103875
+459,vortex.scan_wait,434124
+474,engine.outer,381878
+474,engine.outer + join,167
+474,engine.outer + keys,73209
+474,engine.outer + ordering,2028003
+474,engine.outer + source.bytes + source.identity + vortex.scan_wait,2167
+474,engine.outer + source.bytes + source.io_support + vortex.scan_wait,1625
+474,engine.outer + source.bytes + vortex.scan_wait,17375
+474,engine.outer + source.identity + source.io_support + vortex.scan_wait,3959
+474,engine.outer + source.identity + vortex.scan_wait,12332
+474,engine.outer + source.io_support + vortex.scan_wait,6250
+474,engine.outer + values.gather,9115742
+474,engine.outer + values.other,412209
+474,engine.outer + values.text,174375
+474,engine.outer + values.validate,8958
+474,engine.outer + vortex.scan_wait,171959
+474,expression,1541
+474,join + values.gather,125
+474,join + values.text,41
+474,keys,7834
+474,ordering,96207
+474,rust.certify,20584
+474,rust.delivery,958
+474,rust.runtime,207
+474,source.bytes + source.identity + values.gather + vortex.scan_wait,40250
+474,source.bytes + source.identity + values.text + vortex.scan_wait,1333
+474,source.bytes + source.io_support + values.gather + vortex.scan_wait,29125
+474,source.bytes + source.io_support + values.text + vortex.scan_wait,417
+474,source.bytes + values.gather + vortex.scan_wait,124543
+474,source.bytes + values.other + vortex.scan_wait,541
+474,source.bytes + values.text + vortex.scan_wait,1709
+474,source.identity,8208
+474,source.identity + source.io_support + values.gather + vortex.scan_wait,40168
+474,source.identity + values.gather + vortex.scan_wait,88748
+474,source.identity + values.text + vortex.scan_wait,1208
+474,source.io_support + values.gather + vortex.scan_wait,29751
+474,source.io_support + values.text + vortex.scan_wait,458
+474,values.gather,543171
+474,values.gather + vortex.scan_wait,524876
+474,values.other,10455
+474,values.other + vortex.scan_wait,3708
+474,values.text,15625
+474,values.text + vortex.scan_wait,18501
+474,values.validate,709
+479,engine.outer,740462
+479,engine.outer + source.bytes,13793
+479,engine.outer + source.bytes + source.identity,22331
+479,engine.outer + source.bytes + source.io_support,27708
+479,engine.outer + source.identity,41876
+479,engine.outer + source.identity + source.io_support,24710
+479,engine.outer + source.io_support,6999
+479,engine.outer + window,1701458
+479,keys,331292
+479,keys + source.bytes + source.identity,2042
+479,keys + source.identity,11749
+479,keys + source.identity + source.io_support,2625
+479,keys + source.io_support,3291
+479,ordering,26875
+479,rust.certify,17708
+479,rust.delivery,541
+479,rust.runtime,208
+479,source.bytes + source.identity + window,668
+479,source.identity,11001
+479,source.identity + source.io_support + window,1000
+479,source.identity + window,1167
+479,source.io_support + window,250
+479,values.gather,17084
+479,values.other,625
+479,values.validate,292
+479,window,71825912
+494,engine.outer,32023962
+494,expression,67781
+494,group,13089950
+494,join,4621
+494,keys,137138
+494,ordering,17209
+494,rust.certify,1098542
+494,rust.delivery,192875
+494,rust.runtime,417
+494,source.batch,426105
+494,source.bytes,372536
+494,source.convert,360877
+494,source.decode,8286637
+494,source.identity,863209
+494,source.io_support,95221
+494,source.metadata,123794
+494,values.gather,17982946
+494,values.other,2148618
+494,values.validate,163687
+517,engine.outer,1231252
+517,expression,1458
+517,keys,61327
+517,ordering,7086187
+517,rust.certify,27416
+517,rust.delivery,1041
+517,rust.runtime,875
+517,source.batch,403388
+517,source.bytes,438007
+517,source.convert,802582
+517,source.decode,11593882
+517,source.identity,906256
+517,source.io_support,126595
+517,source.metadata,137456
+517,values.gather,435361
+517,values.other,55918
+517,values.text,41583
+517,values.validate,1500
+522,engine.outer,166501
+522,engine.outer + group,4627
+522,engine.outer + join,291
+522,engine.outer + keys,6541
+522,engine.outer + source.batch,143838
+522,engine.outer + source.bytes,43126
+522,engine.outer + source.convert,68497
+522,engine.outer + source.decode,1013343
+522,engine.outer + source.identity,71376
+522,engine.outer + source.io_support,11335
+522,engine.outer + source.metadata,21040
+522,group,16249
+522,group + keys,416
+522,group + source.batch,5502
+522,group + source.bytes,1709
+522,group + source.convert,2002
+522,group + source.decode,50125
+522,group + source.identity,3000
+522,group + source.io_support,749
+522,group + source.metadata,1417
+522,join + source.batch,415
+522,join + source.bytes,332
+522,join + source.convert,41
+522,join + source.decode,3707
+522,join + source.identity,248
+522,join + source.io_support,42
+522,join + source.metadata,83
+522,keys,6084
+522,keys + source.batch,11829
+522,keys + source.bytes,3083
+522,keys + source.convert,3374
+522,keys + source.decode,69203
+522,keys + source.identity,5000
+522,keys + source.io_support,958
+522,keys + source.metadata,2208
+522,rust.certify,24417
+522,rust.delivery,375
+522,rust.runtime,250
+522,source.batch,231002
+522,source.batch + source.bytes,57382
+522,source.batch + source.convert,114627
+522,source.batch + source.decode,1604228
+522,source.batch + source.identity,107383
+522,source.batch + source.io_support,26658
+522,source.batch + source.metadata,53997
+522,source.bytes,17082
+522,source.bytes + source.convert,20581
+522,source.bytes + source.decode,534759
+522,source.bytes + source.identity,46329
+522,source.bytes + source.io_support,8251
+522,source.bytes + source.metadata,10915
+522,source.convert,41876
+522,source.convert + source.decode,643372
+522,source.convert + source.identity,39461
+522,source.convert + source.io_support,8085
+522,source.convert + source.metadata,22917
+522,source.decode,6783805
+522,source.decode + source.identity,893648
+522,source.decode + source.io_support,158643
+522,source.decode + source.metadata,336413
+522,source.identity,57795
+522,source.identity + source.io_support,15082
+522,source.identity + source.metadata,32959
+522,source.io_support,3251
+522,source.io_support + source.metadata,5333
+522,source.metadata,16625
+522,values.gather,13625
+522,values.other,625
+522,values.validate,208
+537,engine.outer,211873
+537,engine.outer + expression,5585
+537,engine.outer + group,541449
+537,engine.outer + join,418
+537,engine.outer + keys,64503
+537,engine.outer + source.batch,98745
+537,engine.outer + source.bytes,5749
+537,engine.outer + source.convert,100206
+537,engine.outer + source.decode,245869
+537,engine.outer + source.identity,38371
+537,engine.outer + source.io_support,2585
+537,engine.outer + source.metadata,12585
+537,expression,1083
+537,expression + group,24415
+537,expression + keys,2083
+537,expression + source.batch,3584
+537,expression + source.bytes,334
+537,expression + source.convert,2543
+537,expression + source.decode,8834
+537,expression + source.identity,1543
+537,expression + source.io_support,125
+537,expression + source.metadata,710
+537,group,527675
+537,group + join,832
+537,group + keys,209249
+537,group + source.batch,86272
+537,group + source.bytes,50503
+537,group + source.convert,73082
+537,group + source.decode,587243
+537,group + source.identity,156750
+537,group + source.io_support,14496
+537,group + source.metadata,28204
+537,join + keys,250
+537,join + source.batch,42
+537,join + source.convert,126
+537,join + source.decode,460
+537,keys,11501
+537,keys + source.batch,39250
+537,keys + source.bytes,2666
+537,keys + source.convert,12626
+537,keys + source.decode,62834
+537,keys + source.identity,14041
+537,keys + source.io_support,1001
+537,keys + source.metadata,2791
+537,rust.certify,24415
+537,rust.delivery,625
+537,rust.runtime,292
+537,source.batch,15035
+537,source.batch + source.bytes,26999
+537,source.batch + source.convert,18542
+537,source.batch + source.decode,173712
+537,source.batch + source.identity,61590
+537,source.batch + source.io_support,7748
+537,source.batch + source.metadata,5711
+537,source.bytes,958
+537,source.bytes + source.decode,63082
+537,source.bytes + source.identity,35749
+537,source.bytes + source.io_support,3958
+537,source.bytes + source.metadata,13126
+537,source.convert,23166
+537,source.convert + source.decode,153790
+537,source.decode,928712
+537,source.decode + source.identity,232371
+537,source.decode + source.io_support,22076
+537,source.decode + source.metadata,70505
+537,source.identity,42166
+537,source.identity + source.io_support,10877
+537,source.identity + source.metadata,37251
+537,source.io_support,1042
+537,source.io_support + source.metadata,4540
+537,source.metadata,9500
+537,values.gather,18916
+537,values.other,2084
+537,values.validate,334
+570,engine.outer,587914
+570,engine.outer + source.batch,524180
+570,engine.outer + source.bytes,219585
+570,engine.outer + source.convert,459537
+570,engine.outer + source.decode,2352425
+570,engine.outer + source.identity,588420
+570,engine.outer + source.io_support,108447
+570,engine.outer + source.metadata,49751
+570,join,84
+570,join + source.batch,209
+570,join + source.bytes,584
+570,join + source.decode,293
+570,join + source.identity,1619
+570,join + source.io_support,249
+570,join + source.metadata,42
+570,keys,2959
+570,keys + source.batch,2376
+570,keys + source.bytes,459
+570,keys + source.convert,2874
+570,keys + source.decode,346995
+570,keys + source.identity,1418
+570,keys + source.io_support,332
+570,ordering,25584
+570,rust.certify,26877
+570,rust.delivery,667
+570,rust.runtime,624
+570,source.batch + values.gather,58455
+570,source.batch + values.other,7043
+570,source.batch + values.validate,1791
+570,source.batch + window,1374
+570,source.bytes + values.gather,166419
+570,source.bytes + values.other,84290
+570,source.bytes + values.validate,7543
+570,source.bytes + window,83
+570,source.convert + values.gather,36458
+570,source.convert + values.other,3625
+570,source.convert + values.validate,208
+570,source.convert + window,2042
+570,source.decode + values.gather,8558860
+570,source.decode + values.other,737097
+570,source.decode + values.validate,39999
+570,source.decode + window,216247
+570,source.identity,11333
+570,source.identity + values.gather,491573
+570,source.identity + values.other,88794
+570,source.identity + values.validate,22708
+570,source.identity + window,1333
+570,source.io_support + values.gather,86136
+570,source.io_support + values.other,24372
+570,source.io_support + values.validate,4503
+570,source.io_support + window,209
+570,source.metadata + values.gather,158211
+570,source.metadata + values.other,10206
+570,values.gather,82166
+570,values.other,7751
+570,values.validate,999
+570,window,55420210
+577,engine.outer,374165
+577,engine.outer + expression,2586
+577,engine.outer + group,1223952
+577,engine.outer + join,124
+577,engine.outer + keys,11672
+577,engine.outer + source.batch,33083
+577,engine.outer + source.bytes,14251
+577,engine.outer + source.convert,10247
+577,engine.outer + source.decode,429785
+577,engine.outer + source.identity,22873
+577,engine.outer + source.io_support,4501
+577,engine.outer + source.metadata,5499
+577,engine.outer + values.gather,129124
+577,expression,1333
+577,expression + group,55539
+577,expression + keys,84
+577,expression + source.batch,83
+577,expression + source.bytes,124
+577,expression + source.convert,460
+577,expression + source.decode,10503
+577,expression + source.identity,376
+577,expression + values.gather,5545
+577,group,30539286
+577,group + join,879
+577,group + keys,320261
+577,group + source.batch,219993
+577,group + source.bytes,210708
+577,group + source.convert,271415
+577,group + source.decode,2153380
+577,group + source.identity,328700
+577,group + source.io_support,48671
+577,group + source.metadata,68342
+577,group + values.gather,1683071
+577,join + source.decode,1004
+577,keys,40541
+577,keys + source.batch,1834
+577,keys + source.bytes,958
+577,keys + source.convert,4083
+577,keys + source.decode,51791
+577,keys + source.identity,1959
+577,keys + source.io_support,292
+577,keys + source.metadata,333
+577,keys + values.gather,53878
+577,ordering,26334
+577,rust.certify,26333
+577,rust.delivery,500
+577,rust.runtime,376
+577,source.batch,7211
+577,source.batch + source.bytes,6585
+577,source.batch + source.convert,7581
+577,source.batch + source.decode,277836
+577,source.batch + source.identity,20207
+577,source.batch + source.io_support,1875
+577,source.batch + source.metadata,5873
+577,source.batch + values.gather,35456
+577,source.bytes,4333
+577,source.bytes + source.decode,215292
+577,source.bytes + source.identity,22415
+577,source.bytes + source.io_support,2833
+577,source.bytes + source.metadata,3375
+577,source.bytes + values.gather,6499
+577,source.convert,19751
+577,source.convert + source.decode,257329
+577,source.convert + source.identity,1084
+577,source.convert + source.metadata,625
+577,source.decode,4374167
+577,source.decode + source.identity,419709
+577,source.decode + source.io_support,60575
+577,source.decode + source.metadata,113465
+577,source.decode + values.gather,111709
+577,source.identity,43587
+577,source.identity + source.io_support,6913
+577,source.identity + source.metadata,9625
+577,source.identity + values.gather,40295
+577,source.io_support,667
+577,source.io_support + source.metadata,2293
+577,source.io_support + values.gather,3791
+577,source.metadata,5209
+577,source.metadata + values.gather,2376
+577,values.gather,595836
+577,values.validate,459
+589,engine.outer,341283
+589,engine.outer + expression,16379
+589,engine.outer + group,539169
+589,engine.outer + join,541
+589,engine.outer + keys,111921
+589,engine.outer + source.batch,16961
+589,engine.outer + source.bytes,76171
+589,engine.outer + source.convert,86206
+589,engine.outer + source.decode,4120
+589,engine.outer + source.identity,150750
+589,engine.outer + source.io_support,35871
+589,engine.outer + source.ipc_batch,58671
+589,expression,665
+589,expression + group,23871
+589,expression + keys,4293
+589,expression + source.batch,918
+589,expression + source.bytes,3664
+589,expression + source.convert,4168
+589,expression + source.decode,250
+589,expression + source.identity,5245
+589,expression + source.io_support,1460
+589,expression + source.ipc_batch,1871
+589,group,601549
+589,group + join,876
+589,group + keys,202240
+589,group + source.batch,26163
+589,group + source.bytes,203051
+589,group + source.convert,145748
+589,group + source.decode,7662
+589,group + source.identity,372420
+589,group + source.io_support,84704
+589,group + source.ipc_batch,163506
+589,join + keys,168
+589,join + source.bytes,293
+589,join + source.convert,208
+589,join + source.identity,168
+589,join + source.io_support,41
+589,join + source.ipc_batch,83
+589,keys,23876
+589,keys + source.batch,4295
+589,keys + source.bytes,22665
+589,keys + source.convert,18372
+589,keys + source.decode,1333
+589,keys + source.identity,49577
+589,keys + source.io_support,9963
+589,keys + source.ipc_batch,14288
+589,rust.certify,26085
+589,rust.delivery,500
+589,rust.runtime,250
+589,source.batch,4293
+589,source.batch + source.bytes,4130
+589,source.batch + source.convert,8794
+589,source.batch + source.decode,376
+589,source.batch + source.identity,17750
+589,source.batch + source.io_support,2834
+589,source.batch + source.ipc_batch,5126
+589,source.bytes,128666
+589,source.bytes + source.convert,20498
+589,source.bytes + source.decode,1248
+589,source.bytes + source.identity,89620
+589,source.bytes + source.io_support,13541
+589,source.bytes + source.ipc_batch,20000
+589,source.convert,21458
+589,source.convert + source.decode,1293
+589,source.convert + source.identity,57917
+589,source.convert + source.io_support,11458
+589,source.convert + source.ipc_batch,21708
+589,source.decode,167
+589,source.decode + source.identity,4546
+589,source.decode + source.io_support,374
+589,source.decode + source.ipc_batch,1625
+589,source.identity,376679
+589,source.identity + source.io_support,33547
+589,source.identity + source.ipc_batch,70046
+589,source.identity + source.metadata,499
+589,source.io_support,34146
+589,source.io_support + source.ipc_batch,11913
+589,source.io_support + source.metadata,167
+589,source.ipc_batch,192759
+589,source.ipc_batch + source.metadata,2000
+589,source.metadata,2458
+589,values.gather,18749
+589,values.other,2042
+589,values.validate,291
+593,engine.outer,989964
+593,expression,1499
+593,keys,59709
+593,ordering,7013758
+593,rust.certify,26751
+593,rust.delivery,1042
+593,rust.runtime,916
+593,source.batch,55626
+593,source.bytes,1049634
+593,source.convert,813624
+593,source.decode,14783
+593,source.identity,1526066
+593,source.io_support,224429
+593,source.ipc_batch,512707
+593,source.metadata,3126
+593,values.gather,392700
+593,values.other,54709
+593,values.text,19415
+593,values.validate,1333
+606,engine.outer,1520251
+606,engine.outer + source.batch,10376
+606,engine.outer + source.bytes,59665
+606,engine.outer + source.convert,22377
+606,engine.outer + source.decode,834
+606,engine.outer + source.identity,113123
+606,engine.outer + source.io_support,47290
+606,engine.outer + source.ipc_batch,37627
+606,engine.outer + source.metadata,2667
+606,join,2416
+606,join + source.identity,168
+606,keys,206715
+606,keys + source.batch,291
+606,keys + source.bytes,26995
+606,keys + source.convert,2626
+606,keys + source.decode,208
+606,keys + source.identity,44037
+606,keys + source.io_support,13552
+606,keys + source.ipc_batch,5375
+606,ordering,25666
+606,rust.certify,31501
+606,rust.delivery,792
+606,rust.runtime,458
+606,source.batch + values.gather,78882
+606,source.batch + values.other,2748
+606,source.batch + values.validate,84
+606,source.batch + window,333
+606,source.bytes,100623
+606,source.bytes + values.gather,1081913
+606,source.bytes + values.other,100875
+606,source.bytes + values.validate,2085
+606,source.bytes + window,28752
+606,source.convert + values.gather,575369
+606,source.convert + values.other,10540
+606,source.convert + values.validate,834
+606,source.convert + window,3208
+606,source.decode + values.gather,24805
+606,source.decode + values.other,1374
+606,source.decode + values.validate,167
+606,source.decode + window,125
+606,source.identity,249625
+606,source.identity + values.gather,1366897
+606,source.identity + values.other,212420
+606,source.identity + values.validate,7127
+606,source.identity + window,40748
+606,source.io_support,30740
+606,source.io_support + values.gather,309054
+606,source.io_support + values.other,25577
+606,source.io_support + values.validate,4831
+606,source.io_support + window,13292
+606,source.ipc_batch,176303
+606,source.ipc_batch + values.gather,449420
+606,source.ipc_batch + values.other,11627
+606,source.ipc_batch + values.validate,1001
+606,source.ipc_batch + window,5291
+606,source.metadata,2500
+606,source.metadata + values.gather,1000
+606,values.gather,5696237
+606,values.other,477303
+606,values.validate,36824
+606,window,55451039
+614,engine.outer,464372
+614,engine.outer + group,4274302
+614,engine.outer + join,438084
+614,engine.outer + keys,200294
+614,engine.outer + source.batch,109996
+614,engine.outer + source.bytes,52669
+614,engine.outer + source.convert,120331
+614,engine.outer + source.decode,1598624
+614,engine.outer + source.identity,117589
+614,engine.outer + source.io_support,16120
+614,engine.outer + source.metadata,36710
+614,engine.outer + values.validate,1849499
+614,group,10556995
+614,group + join,6415215
+614,group + keys,1962034
+614,group + source.batch,390884
+614,group + source.bytes,356423
+614,group + source.convert,364413
+614,group + source.decode,6042704
+614,group + source.identity,704005
+614,group + source.io_support,90610
+614,group + source.metadata,87667
+614,group + values.text,3291
+614,group + values.validate,14032334
+614,join,398697
+614,join + keys,190133
+614,join + source.batch,113839
+614,join + source.bytes,19003
+614,join + source.convert,188044
+614,join + source.decode,1546747
+614,join + source.identity,70959
+614,join + source.io_support,9705
+614,join + source.metadata,9165
+614,join + values.validate,1478241
+614,keys,58999
+614,keys + source.batch,26874
+614,keys + source.bytes,3707
+614,keys + source.convert,62089
+614,keys + source.decode,480671
+614,keys + source.identity,17249
+614,keys + source.io_support,168
+614,keys + source.metadata,250
+614,keys + values.text,1292
+614,keys + values.validate,446172
+614,ordering,49086
+614,rust.certify,24708
+614,rust.delivery,583
+614,rust.runtime,334
+614,source.batch,252664
+614,source.batch + source.bytes,12123
+614,source.batch + source.convert,24375
+614,source.batch + source.decode,276042
+614,source.batch + source.identity,32374
+614,source.batch + source.io_support,5125
+614,source.batch + source.metadata,9669
+614,source.batch + values.gather,34789
+614,source.batch + values.other,333
+614,source.batch + values.text,12000
+614,source.batch + values.validate,159331
+614,source.bytes + source.convert,6917
+614,source.bytes + source.decode,80333
+614,source.bytes + source.identity,9373
+614,source.bytes + source.io_support,1501
+614,source.bytes + source.metadata,2709
+614,source.bytes + values.gather,24127
+614,source.bytes + values.validate,33541
+614,source.convert,13792
+614,source.convert + source.decode,214585
+614,source.convert + source.identity,22085
+614,source.convert + source.io_support,4585
+614,source.convert + source.metadata,1541
+614,source.convert + values.gather,198794
+614,source.convert + values.other,3333
+614,source.convert + values.text,15373
+614,source.convert + values.validate,214496
+614,source.decode,544042
+614,source.decode + source.identity,205456
+614,source.decode + source.io_support,22505
+614,source.decode + source.metadata,33914
+614,source.decode + values.gather,609042
+614,source.decode + values.other,15875
+614,source.decode + values.text,88043
+614,source.decode + values.validate,2006832
+614,source.identity,21125
+614,source.identity + source.io_support,3295
+614,source.identity + source.metadata,4706
+614,source.identity + values.gather,69670
+614,source.identity + values.other,1917
+614,source.identity + values.text,4416
+614,source.identity + values.validate,119627
+614,source.io_support,125
+614,source.io_support + source.metadata,500
+614,source.io_support + values.gather,9455
+614,source.io_support + values.validate,9123
+614,source.metadata,4292
+614,source.metadata + values.gather,9126
+614,source.metadata + values.validate,4580
+614,values.gather,823374
+614,values.other,11124
+614,values.text,102584
+614,values.validate,744587
+617,engine.outer,31193618
+617,expression,65764
+617,group,13097176
+617,join,3665
+617,keys,135871
+617,ordering,16584
+617,rust.certify,1056123
+617,rust.delivery,180750
+617,rust.runtime,458
+617,source.batch,52740
+617,source.bytes,922085
+617,source.convert,341422
+617,source.decode,15620
+617,source.identity,1340969
+617,source.io_support,264504
+617,source.ipc_batch,278282
+617,source.metadata,2458
+617,values.gather,17593492
+617,values.other,1419434
+617,values.validate,162235
+637,engine.outer,334664
+637,engine.outer + group,8127
+637,engine.outer + join,416
+637,engine.outer + keys,26126
+637,engine.outer + source.batch,13206
+637,engine.outer + source.bytes,537457
+637,engine.outer + source.convert,121208
+637,engine.outer + source.decode,4292
+637,engine.outer + source.identity,487047
+637,engine.outer + source.io_support,149299
+637,engine.outer + source.ipc_batch,158197
+637,group,19459
+637,group + keys,541
+637,group + source.batch,918
+637,group + source.bytes,17918
+637,group + source.convert,5749
+637,group + source.decode,458
+637,group + source.identity,23500
+637,group + source.io_support,7084
+637,group + source.ipc_batch,6461
+637,join + source.bytes,625
+637,join + source.convert,125
+637,join + source.identity,542
+637,join + source.io_support,84
+637,join + source.ipc_batch,83
+637,keys,22792
+637,keys + source.batch,1631
+637,keys + source.bytes,54498
+637,keys + source.convert,17290
+637,keys + source.decode,1334
+637,keys + source.identity,64374
+637,keys + source.io_support,22749
+637,keys + source.ipc_batch,29123
+637,rust.certify,27293
+637,rust.delivery,625
+637,rust.runtime,417
+637,source.batch,1877
+637,source.batch + source.bytes,17203
+637,source.batch + source.convert,6577
+637,source.batch + source.decode,125
+637,source.batch + source.identity,34885
+637,source.batch + source.io_support,7337
+637,source.batch + source.ipc_batch,9752
+637,source.bytes,172047
+637,source.bytes + source.convert,130917
+637,source.bytes + source.decode,5837
+637,source.bytes + source.identity,379160
+637,source.bytes + source.io_support,44878
+637,source.bytes + source.ipc_batch,60287
+637,source.convert,13375
+637,source.convert + source.decode,3585
+637,source.convert + source.identity,259376
+637,source.convert + source.io_support,68212
+637,source.convert + source.ipc_batch,103785
+637,source.decode,208
+637,source.decode + source.identity,11868
+637,source.decode + source.io_support,2246
+637,source.decode + source.ipc_batch,3373
+637,source.identity,588830
+637,source.identity + source.io_support,102421
+637,source.identity + source.ipc_batch,161791
+637,source.identity + source.metadata,250
+637,source.io_support,34878
+637,source.io_support + source.ipc_batch,17840
+637,source.ipc_batch,183201
+637,source.ipc_batch + source.metadata,3709
+637,source.metadata,2458
+637,values.gather,15917
+637,values.other,1250
+637,values.validate,333
+653,engine.outer,449002
+653,engine.outer + expression,2791
+653,engine.outer + group,1425743
+653,engine.outer + join,208
+653,engine.outer + keys,16379
+653,engine.outer + source.batch,8876
+653,engine.outer + source.bytes,73708
+653,engine.outer + source.convert,52124
+653,engine.outer + source.decode,2127
+653,engine.outer + source.identity,116491
+653,engine.outer + source.io_support,20622
+653,engine.outer + source.ipc_batch,32042
+653,engine.outer + values.gather,130456
+653,expression,1166
+653,expression + group,65335
+653,expression + keys,42
+653,expression + source.bytes,1581
+653,expression + source.convert,333
+653,expression + source.identity,2964
+653,expression + source.io_support,167
+653,expression + source.ipc_batch,835
+653,expression + values.gather,5248
+653,group,30831744
+653,group + join,957
+653,group + keys,377460
+653,group + source.batch,41332
+653,group + source.bytes,599320
+653,group + source.convert,321916
+653,group + source.decode,13168
+653,group + source.identity,921248
+653,group + source.io_support,153652
+653,group + source.ipc_batch,260078
+653,group + values.gather,1767722
+653,join + source.bytes,209
+653,join + source.decode,41
+653,join + source.identity,293
+653,join + source.io_support,42
+653,join + source.ipc_batch,84
+653,join + values.gather,125
+653,keys,38798
+653,keys + source.batch,833
+653,keys + source.bytes,11583
+653,keys + source.convert,5706
+653,keys + source.decode,166
+653,keys + source.identity,16041
+653,keys + source.io_support,1834
+653,keys + source.ipc_batch,6166
+653,keys + values.gather,40084
+653,ordering,23583
+653,rust.certify,27376
+653,rust.delivery,500
+653,rust.runtime,500
+653,source.batch,2122
+653,source.batch + source.bytes,4708
+653,source.batch + source.convert,3420
+653,source.batch + source.decode,125
+653,source.batch + source.identity,12454
+653,source.batch + source.io_support,1209
+653,source.batch + source.ipc_batch,1875
+653,source.batch + source.metadata,958
+653,source.batch + values.gather,4328
+653,source.bytes,116754
+653,source.bytes + source.convert,31001
+653,source.bytes + source.decode,959
+653,source.bytes + source.identity,112747
+653,source.bytes + source.io_support,17247
+653,source.bytes + source.ipc_batch,29707
+653,source.bytes + source.metadata,625
+653,source.bytes + values.gather,59832
+653,source.convert,5833
+653,source.convert + source.decode,1207
+653,source.convert + source.identity,56209
+653,source.convert + source.io_support,16079
+653,source.convert + source.ipc_batch,25628
+653,source.convert + values.gather,32042
+653,source.decode + source.identity,2752
+653,source.decode + source.io_support,208
+653,source.decode + source.ipc_batch,1209
+653,source.decode + source.metadata,250
+653,source.decode + values.gather,1459
+653,source.identity,357507
+653,source.identity + source.io_support,28878
+653,source.identity + source.ipc_batch,47289
+653,source.identity + source.metadata,2127
+653,source.identity + values.gather,77038
+653,source.io_support,35128
+653,source.io_support + source.ipc_batch,8539
+653,source.io_support + source.metadata,291
+653,source.io_support + values.gather,13716
+653,source.ipc_batch,177913
+653,source.ipc_batch + values.gather,25248
+653,source.metadata,2417
+653,values.gather,635871
+653,values.validate,499
+662,engine.outer,594284
+662,engine.outer + group,4916337
+662,engine.outer + join,564012
+662,engine.outer + keys,186531
+662,engine.outer + source.batch,12120
+662,engine.outer + source.bytes,76540
+662,engine.outer + source.convert,80334
+662,engine.outer + source.decode,1627
+662,engine.outer + source.identity,113835
+662,engine.outer + source.io_support,18004
+662,engine.outer + source.ipc_batch,53789
+662,engine.outer + source.metadata,2625
+662,engine.outer + values.validate,1414250
+662,group,13218406
+662,group + join,6496941
+662,group + keys,1835071
+662,group + source.batch,29958
+662,group + source.bytes,613380
+662,group + source.convert,303919
+662,group + source.decode,7869
+662,group + source.identity,748293
+662,group + source.io_support,126066
+662,group + source.ipc_batch,175135
+662,group + values.text,4126
+662,group + values.validate,12658412
+662,join,406126
+662,join + keys,196254
+662,join + source.batch,4542
+662,join + source.bytes,71422
+662,join + source.convert,47083
+662,join + source.decode,1167
+662,join + source.identity,105787
+662,join + source.io_support,17333
+662,join + source.ipc_batch,30124
+662,join + values.validate,2484959
+662,keys,87619
+662,keys + source.batch,2335
+662,keys + source.bytes,32376
+662,keys + source.convert,22502
+662,keys + source.decode,708
+662,keys + source.identity,43084
+662,keys + source.io_support,6712
+662,keys + source.ipc_batch,9250
+662,keys + values.validate,661748
+662,ordering,50958
+662,rust.certify,27169
+662,rust.delivery,625
+662,rust.runtime,334
+662,source.batch,917
+662,source.batch + source.bytes,503
+662,source.batch + source.convert,917
+662,source.batch + source.identity,4419
+662,source.batch + source.io_support,251
+662,source.batch + source.ipc_batch,958
+662,source.batch + values.gather,13291
+662,source.batch + values.other,541
+662,source.batch + values.text,959
+662,source.batch + values.validate,20104
+662,source.bytes,122966
+662,source.bytes + source.convert,7665
+662,source.bytes + source.decode,124
+662,source.bytes + source.identity,26915
+662,source.bytes + source.io_support,5503
+662,source.bytes + source.ipc_batch,7208
+662,source.bytes + values.gather,64166
+662,source.bytes + values.other,1792
+662,source.bytes + values.text,13208
+662,source.bytes + values.validate,460508
+662,source.convert,749
+662,source.convert + source.decode,334
+662,source.convert + source.identity,9707
+662,source.convert + source.io_support,1417
+662,source.convert + source.ipc_batch,3750
+662,source.convert + values.gather,193459
+662,source.convert + values.other,2166
+662,source.convert + values.text,14708
+662,source.convert + values.validate,125372
+662,source.decode + source.identity,417
+662,source.decode + source.io_support,83
+662,source.decode + source.ipc_batch,125
+662,source.decode + values.gather,1667
+662,source.decode + values.other,84
+662,source.decode + values.text,166
+662,source.decode + values.validate,6158
+662,source.identity,306584
+662,source.identity + source.io_support,7625
+662,source.identity + source.ipc_batch,9917
+662,source.identity + source.metadata,333
+662,source.identity + values.gather,118632
+662,source.identity + values.other,5831
+662,source.identity + values.text,9248
+662,source.identity + values.validate,665413
+662,source.io_support,32610
+662,source.io_support + source.ipc_batch,2959
+662,source.io_support + source.metadata,208
+662,source.io_support + values.gather,21074
+662,source.io_support + values.other,1001
+662,source.io_support + values.text,1584
+662,source.io_support + values.validate,102863
+662,source.ipc_batch,183965
+662,source.ipc_batch + source.metadata,625
+662,source.ipc_batch + values.gather,82418
+662,source.ipc_batch + values.other,1916
+662,source.ipc_batch + values.text,17458
+662,source.ipc_batch + values.validate,138582
+662,source.metadata,2750
+662,source.metadata + values.gather,2250
+662,values.gather,1258422
+662,values.other,18545
+662,values.text,151625
+662,values.validate,1477329
+690,engine.outer,6768903
+690,engine.outer + source.bytes,264297
+690,engine.outer + source.bytes + source.identity,500544
+690,engine.outer + source.bytes + source.io_support,177743
+690,engine.outer + source.identity,1172075
+690,engine.outer + source.identity + source.io_support,365717
+690,engine.outer + source.io_support,341015
+690,rust.certify,10458
+690,rust.delivery,666
+690,rust.runtime,375
+690,source.identity,7541
+693,engine.outer,281833
+693,rust.certify,8999
+693,rust.delivery,584
+693,rust.runtime,207
+693,source.identity,9793
+696,engine.outer,1095256
+696,engine.outer + expression,10414
+696,engine.outer + group,3629557
+696,engine.outer + join,83
+696,engine.outer + keys,66669
+696,engine.outer + source.bytes + source.identity + vortex.scan_wait,15207
+696,engine.outer + source.bytes + source.io_support + vortex.scan_wait,709
+696,engine.outer + source.bytes + vortex.scan_wait,3458
+696,engine.outer + source.identity + source.io_support + vortex.scan_wait,6500
+696,engine.outer + source.identity + vortex.scan_wait,29583
+696,engine.outer + source.io_support + vortex.scan_wait,9458
+696,engine.outer + values.gather,304999
+696,engine.outer + vortex.scan_wait,124498
+696,expression,750
+696,expression + group,62024
+696,expression + keys,915
+696,expression + source.bytes + source.identity + vortex.scan_wait,1126
+696,expression + source.identity + source.io_support + vortex.scan_wait,417
+696,expression + source.identity + vortex.scan_wait,833
+696,expression + source.io_support + vortex.scan_wait,375
+696,expression + values.gather,1752
+696,expression + vortex.scan_wait,5917
+696,group,29311894
+696,group + join,1627
+696,group + keys,507232
+696,group + source.bytes + source.identity + vortex.scan_wait,285989
+696,group + source.bytes + source.io_support + vortex.scan_wait,63004
+696,group + source.bytes + vortex.scan_wait,96079
+696,group + source.identity + source.io_support + vortex.scan_wait,179192
+696,group + source.identity + vortex.scan_wait,398863
+696,group + source.io_support + vortex.scan_wait,97663
+696,group + values.gather,1771509
+696,group + vortex.scan_wait,1773544
+696,join + values.gather,84
+696,join + vortex.scan_wait,124
+696,keys,54246
+696,keys + source.bytes + source.identity + vortex.scan_wait,1583
+696,keys + source.bytes + source.io_support + vortex.scan_wait,1542
+696,keys + source.bytes + vortex.scan_wait,2958
+696,keys + source.identity + source.io_support + vortex.scan_wait,6122
+696,keys + source.identity + vortex.scan_wait,10333
+696,keys + source.io_support + vortex.scan_wait,1085
+696,keys + values.gather,34961
+696,keys + vortex.scan_wait,42958
+696,ordering,27832
+696,rust.certify,32834
+696,rust.delivery,666
+696,rust.runtime,291
+696,source.bytes + source.identity + values.gather + vortex.scan_wait,19708
+696,source.bytes + source.identity + vortex.scan_wait,8334
+696,source.bytes + source.io_support + values.gather + vortex.scan_wait,8250
+696,source.bytes + source.io_support + vortex.scan_wait,1999
+696,source.bytes + values.gather + vortex.scan_wait,10417
+696,source.bytes + vortex.scan_wait,7458
+696,source.identity,11000
+696,source.identity + source.io_support + values.gather + vortex.scan_wait,11584
+696,source.identity + source.io_support + vortex.scan_wait,5917
+696,source.identity + values.gather + vortex.scan_wait,33247
+696,source.identity + vortex.scan_wait,19292
+696,source.io_support + values.gather + vortex.scan_wait,12295
+696,source.io_support + vortex.scan_wait,10375
+696,values.gather,589368
+696,values.gather + vortex.scan_wait,150625
+696,values.validate,458
+696,vortex.scan_wait,126333
+704,engine.outer,3140206
+704,engine.outer + group,2072374
+704,engine.outer + join,583207
+704,engine.outer + keys,188923
+704,engine.outer + source.bytes,29500
+704,engine.outer + source.bytes + source.identity + vortex.scan_wait,1125
+704,engine.outer + source.bytes + source.io_support + vortex.scan_wait,625
+704,engine.outer + source.bytes + vortex.scan_wait,156665
+704,engine.outer + source.identity,5708
+704,engine.outer + source.identity + source.io_support + vortex.scan_wait,1584
+704,engine.outer + source.identity + vortex.scan_wait,14959
+704,engine.outer + source.io_support,9125
+704,engine.outer + source.io_support + vortex.scan_wait,38668
+704,engine.outer + values.gather,2676246
+704,engine.outer + values.text,5695747
+704,engine.outer + values.validate,4429074
+704,engine.outer + vortex.scan_wait,411625
+704,group,3096625
+704,group + join,3281339
+704,group + keys,1018612
+704,group + source.bytes + vortex.scan_wait,369961
+704,group + source.identity + vortex.scan_wait,34332
+704,group + source.io_support + vortex.scan_wait,49207
+704,group + values.gather,5742993
+704,group + values.text,16096758
+704,group + values.validate,14919631
+704,group + vortex.scan_wait,1664961
+704,join,460501
+704,join + keys,141582
+704,join + source.bytes + vortex.scan_wait,214335
+704,join + source.identity + vortex.scan_wait,14084
+704,join + source.io_support + vortex.scan_wait,18582
+704,join + values.gather,1777202
+704,join + values.text,6063847
+704,join + values.validate,3655342
+704,join + vortex.scan_wait,170245
+704,keys,193041
+704,keys + source.bytes + vortex.scan_wait,35415
+704,keys + source.identity + vortex.scan_wait,11252
+704,keys + source.io_support + vortex.scan_wait,11207
+704,keys + values.gather,438908
+704,keys + values.text,2386126
+704,keys + values.validate,1292547
+704,keys + vortex.scan_wait,63250
+704,ordering,47668
+704,rust.certify,19833
+704,rust.delivery,709
+704,rust.runtime,334
+704,source.bytes + source.identity + vortex.scan_wait,12416
+704,source.bytes + source.io_support + vortex.scan_wait,13083
+704,source.bytes + values.gather + vortex.scan_wait,585750
+704,source.bytes + values.text + vortex.scan_wait,1304126
+704,source.bytes + values.validate + vortex.scan_wait,2117624
+704,source.bytes + vortex.scan_wait,146333
+704,source.identity,17418
+704,source.identity + source.io_support + vortex.scan_wait,7082
+704,source.identity + values.gather + vortex.scan_wait,67456
+704,source.identity + values.text + vortex.scan_wait,140208
+704,source.identity + values.validate + vortex.scan_wait,189420
+704,source.identity + vortex.scan_wait,29837
+704,source.io_support + values.gather + vortex.scan_wait,106666
+704,source.io_support + values.text + vortex.scan_wait,238252
+704,source.io_support + values.validate + vortex.scan_wait,287240
+704,source.io_support + vortex.scan_wait,22915
+704,values.gather,1701548
+704,values.gather + values.text,9387841
+704,values.gather + values.validate,10296297
+704,values.gather + vortex.scan_wait,1516242
+704,values.other,333
+704,values.text,13684999
+704,values.text + values.validate,18034333
+704,values.text + vortex.scan_wait,2506463
+704,values.validate,10516067
+704,values.validate + vortex.scan_wait,4651885
+704,vortex.scan_wait,341292
+719,engine.outer,1338130
+719,engine.outer + join,166
+719,engine.outer + keys,642876
+719,engine.outer + ordering,19285939
+719,engine.outer + source.bytes + source.identity + vortex.scan_wait,6916
+719,engine.outer + source.bytes + source.io_support + vortex.scan_wait,2335
+719,engine.outer + source.bytes + vortex.scan_wait,10082
+719,engine.outer + source.identity + source.io_support + vortex.scan_wait,334
+719,engine.outer + source.identity + vortex.scan_wait,10791
+719,engine.outer + source.io_support + vortex.scan_wait,8334
+719,engine.outer + values.gather,94552351
+719,engine.outer + values.other,3917248
+719,engine.outer + values.text,1480449
+719,engine.outer + values.validate,73665
+719,engine.outer + vortex.scan_wait,174832
+719,expression,1542
+719,join + values.gather,1917
+719,keys,3999
+719,ordering,122372
+719,rust.certify,24250
+719,rust.delivery,1042
+719,rust.runtime,376
+719,source.bytes + source.identity + values.gather + vortex.scan_wait,495002
+719,source.bytes + source.io_support + values.gather + vortex.scan_wait,191702
+719,source.bytes + values.gather + vortex.scan_wait,1356294
+719,source.bytes + values.text + vortex.scan_wait,2667
+719,source.identity,8209
+719,source.identity + source.io_support + values.gather + vortex.scan_wait,332555
+719,source.identity + values.gather + vortex.scan_wait,894948
+719,source.identity + values.other + vortex.scan_wait,668
+719,source.identity + values.text + vortex.scan_wait,2625
+719,source.io_support + values.gather + vortex.scan_wait,275131
+719,values.gather,533089
+719,values.gather + vortex.scan_wait,4135582
+719,values.other,26582
+719,values.other + vortex.scan_wait,7710
+719,values.text,10249
+719,values.text + vortex.scan_wait,52706
+719,values.validate,793
+724,engine.outer,4936096
+724,engine.outer + source.bytes,95494
+724,engine.outer + source.bytes + source.identity,252709
+724,engine.outer + source.bytes + source.io_support,59665
+724,engine.outer + source.identity,644759
+724,engine.outer + source.identity + source.io_support,233417
+724,engine.outer + source.io_support,147867
+724,keys,2841104
+724,keys + source.bytes,80130
+724,keys + source.bytes + source.identity,39628
+724,keys + source.bytes + source.io_support,20416
+724,keys + source.identity,150751
+724,keys + source.identity + source.io_support,36999
+724,keys + source.io_support,88327
+724,ordering,28626
+724,rust.certify,20334
+724,rust.delivery,583
+724,rust.runtime,542
+724,source.bytes + source.identity + window,12997
+724,source.bytes + source.io_support + window,8458
+724,source.bytes + window,9337
+724,source.identity,13499
+724,source.identity + source.io_support + window,19627
+724,source.identity + window,10497
+724,source.io_support + window,10836
+724,values.gather,18833
+724,values.other,459
+724,values.validate,375
+724,window,55136635
+730,engine.outer,32784277
+730,engine.outer + source.bytes,46503
+730,engine.outer + source.bytes + source.identity,208376
+730,engine.outer + source.bytes + source.io_support,81415
+730,engine.outer + source.identity,300583
+730,engine.outer + source.identity + source.io_support,212958
+730,engine.outer + source.io_support,43334
+730,group,13062839
+730,join,2417
+730,keys,139581
+730,ordering,16833
+730,rust.certify,483125
+730,rust.delivery,164083
+730,rust.runtime,458
+730,source.bytes + source.identity + values.gather,32084
+730,source.bytes + source.identity + values.other,23576
+730,source.bytes + source.identity + values.validate,6999
+730,source.bytes + source.io_support + values.gather,15500
+730,source.bytes + source.io_support + values.other,11211
+730,source.bytes + source.io_support + values.validate,1249
+730,source.bytes + values.gather,24632
+730,source.bytes + values.other,12792
+730,source.bytes + values.validate,1834
+730,source.identity,17001
+730,source.identity + source.io_support + values.gather,20629
+730,source.identity + source.io_support + values.other,10455
+730,source.identity + source.io_support + values.validate,1792
+730,source.identity + values.gather,111493
+730,source.identity + values.other,48166
+730,source.identity + values.validate,4000
+730,source.io_support + values.gather,43335
+730,source.io_support + values.other,26328
+730,source.io_support + values.validate,1127
+730,values.gather,9390275
+730,values.other,1436734
+730,values.validate,78256
+738,engine.outer,451664
+738,engine.outer + group,9877
+738,engine.outer + join,415
+738,engine.outer + keys,16915
+738,engine.outer + source.batch,416480
+738,engine.outer + source.bytes,98326
+738,engine.outer + source.convert,181950
+738,engine.outer + source.decode,2983296
+738,engine.outer + source.identity,153821
+738,engine.outer + source.io_support,33292
+738,engine.outer + source.metadata,91828
+738,group,20208
+738,group + join,41
+738,group + keys,1748
+738,group + source.batch,24122
+738,group + source.bytes,7127
+738,group + source.convert,12300
+738,group + source.decode,313852
+738,group + source.identity,14295
+738,group + source.io_support,4295
+738,group + source.metadata,5544
+738,join,503
+738,join + source.batch,1459
+738,join + source.bytes,625
+738,join + source.convert,1045
+738,join + source.decode,20110
+738,join + source.identity,873
+738,join + source.io_support,84
+738,join + source.metadata,420
+738,keys,30544
+738,keys + source.batch,47087
+738,keys + source.bytes,9916
+738,keys + source.convert,22911
+738,keys + source.decode,438449
+738,keys + source.identity,26834
+738,keys + source.io_support,4417
+738,keys + source.metadata,13042
+738,rust.certify,25542
+738,rust.delivery,458
+738,rust.runtime,334
+738,source.batch,596610
+738,source.batch + source.bytes,218502
+738,source.batch + source.convert,491700
+738,source.batch + source.decode,9213691
+738,source.batch + source.identity,451289
+738,source.batch + source.io_support,91469
+738,source.batch + source.metadata,272874
+738,source.bytes,26542
+738,source.bytes + source.convert,133290
+738,source.bytes + source.decode,2681574
+738,source.bytes + source.identity,119960
+738,source.bytes + source.io_support,16248
+738,source.bytes + source.metadata,35374
+738,source.convert,146423
+738,source.convert + source.decode,3532955
+738,source.convert + source.identity,231423
+738,source.convert + source.io_support,56955
+738,source.convert + source.metadata,115626
+738,source.decode,33977909
+738,source.decode + source.identity,5136348
+738,source.decode + source.io_support,842378
+738,source.decode + source.metadata,1761814
+738,source.identity,203256
+738,source.identity + source.io_support,38124
+738,source.identity + source.metadata,96833
+738,source.io_support,7542
+738,source.io_support + source.metadata,16825
+738,source.metadata,35083
+738,values.gather,13917
+738,values.other,500
+738,values.validate,292
+739,engine.outer,4166224
+739,expression,1541
+739,keys,290830
+739,ordering,34519550
+739,rust.certify,29124
+739,rust.delivery,958
+739,rust.runtime,1000
+739,source.batch,247270
+739,source.bytes,4302943
+739,source.convert,2056884
+739,source.decode,69115
+739,source.identity,6851632
+739,source.io_support,974899
+739,source.ipc_batch,2076459
+739,source.metadata,3625
+739,values.gather,525108
+739,values.other,67962
+739,values.text,22084
+739,values.validate,1375
+742,engine.outer,2754046
+742,engine.outer + expression,12787
+742,engine.outer + group,6274539
+742,engine.outer + join,209
+742,engine.outer + keys,54631
+742,engine.outer + source.batch,100667
+742,engine.outer + source.bytes,43419
+742,engine.outer + source.convert,51127
+742,engine.outer + source.decode,1190669
+742,engine.outer + source.identity,94918
+742,engine.outer + source.io_support,15669
+742,engine.outer + source.metadata,16038
+742,engine.outer + values.gather,262143
+742,expression,1250
+742,expression + group,284147
+742,expression + keys,2166
+742,expression + source.batch,3245
+742,expression + source.bytes,2205
+742,expression + source.convert,2666
+742,expression + source.decode,67101
+742,expression + source.identity,4538
+742,expression + source.io_support,502
+742,expression + source.metadata,377
+742,expression + values.gather,9368
+742,group,200066323
+742,group + join,8258
+742,group + keys,1562008
+742,group + source.batch,3062351
+742,group + source.bytes,1981708
+742,group + source.convert,2230164
+742,group + source.decode,48657638
+742,group + source.identity,3629654
+742,group + source.io_support,461332
+742,group + source.metadata,657508
+742,group + values.gather,7714061
+742,join + keys,126
+742,join + source.batch,125
+742,join + source.bytes,42
+742,join + source.convert,124
+742,join + source.decode,1376
+742,join + source.identity,41
+742,join + source.io_support,41
+742,join + values.gather,416
+742,keys,159321
+742,keys + source.batch,28583
+742,keys + source.bytes,15582
+742,keys + source.convert,20334
+742,keys + source.decode,346746
+742,keys + source.identity,21749
+742,keys + source.io_support,5295
+742,keys + source.metadata,4582
+742,keys + values.gather,92832
+742,ordering,33331
+742,rust.certify,31791
+742,rust.delivery,500
+742,rust.runtime,541
+742,source.batch,22496
+742,source.batch + source.bytes,22127
+742,source.batch + source.convert,27623
+742,source.batch + source.decode,466529
+742,source.batch + source.identity,46378
+742,source.batch + source.io_support,6626
+742,source.batch + source.metadata,17879
+742,source.batch + values.gather,125409
+742,source.bytes,5418
+742,source.bytes + source.convert,10542
+742,source.bytes + source.decode,277545
+742,source.bytes + source.identity,23917
+742,source.bytes + source.io_support,2082
+742,source.bytes + source.metadata,5374
+742,source.bytes + values.gather,55791
+742,source.convert,13625
+742,source.convert + source.decode,319503
+742,source.convert + source.identity,19583
+742,source.convert + source.io_support,5292
+742,source.convert + source.metadata,4292
+742,source.convert + values.gather,67375
+742,source.decode,2882673
+742,source.decode + source.identity,539163
+742,source.decode + source.io_support,75790
+742,source.decode + source.metadata,113542
+742,source.decode + values.gather,1826708
+742,source.identity,48374
+742,source.identity + source.io_support,10417
+742,source.identity + source.metadata,8624
+742,source.identity + values.gather,113837
+742,source.io_support,1375
+742,source.io_support + source.metadata,1501
+742,source.io_support + values.gather,14001
+742,source.metadata,6083
+742,source.metadata + values.gather,30005
+742,values.gather,2721840
+742,values.validate,834
+743,engine.outer,8225812
+743,engine.outer + source.batch,14377
+743,engine.outer + source.bytes,166367
+743,engine.outer + source.convert,29751
+743,engine.outer + source.decode,1415
+743,engine.outer + source.identity,426656
+743,engine.outer + source.io_support,170384
+743,engine.outer + source.ipc_batch,79572
+743,engine.outer + source.metadata,6125
+743,join,11607
+743,join + source.identity,335
+743,join + source.io_support,42
+743,keys,1024337
+743,keys + source.batch,625
+743,keys + source.bytes,62122
+743,keys + source.convert,6208
+743,keys + source.decode,208
+743,keys + source.identity,183904
+743,keys + source.io_support,83097
+743,keys + source.ipc_batch,36582
+743,ordering,34833
+743,rust.certify,30459
+743,rust.delivery,625
+743,rust.runtime,292
+743,source.batch + values.gather,332020
+743,source.batch + values.other,12254
+743,source.batch + values.validate,1963
+743,source.batch + window,209
+743,source.bytes,483419
+743,source.bytes + values.gather,5079354
+743,source.bytes + values.other,414916
+743,source.bytes + values.validate,23508
+743,source.bytes + window,85799
+743,source.convert + values.gather,2900298
+743,source.convert + values.other,43876
+743,source.convert + values.validate,3335
+743,source.convert + window,5458
+743,source.decode + values.gather,139568
+743,source.decode + values.other,5412
+743,source.decode + values.validate,83
+743,source.decode + window,292
+743,source.identity,1169628
+743,source.identity + values.gather,6883686
+743,source.identity + values.other,1109607
+743,source.identity + values.validate,56458
+743,source.identity + window,206634
+743,source.io_support,143289
+743,source.io_support + values.gather,1423248
+743,source.io_support + values.other,144493
+743,source.io_support + values.validate,22002
+743,source.io_support + window,78200
+743,source.ipc_batch,841663
+743,source.ipc_batch + values.gather,2275401
+743,source.ipc_batch + values.other,121455
+743,source.ipc_batch + values.validate,5124
+743,source.ipc_batch + window,32286
+743,source.metadata,2416
+743,source.metadata + values.gather,1875
+743,values.gather,28781160
+743,values.other,2335651
+743,values.validate,184965
+743,window,278761635
+746,engine.outer,665421
+746,engine.outer + expression,37838
+746,engine.outer + group,2683993
+746,engine.outer + join,627
+746,engine.outer + keys,416716
+746,engine.outer + source.batch,74324
+746,engine.outer + source.bytes,540622
+746,engine.outer + source.convert,386959
+746,engine.outer + source.decode,21212
+746,engine.outer + source.identity,857305
+746,engine.outer + source.io_support,282881
+746,engine.outer + source.ipc_batch,196688
+746,expression,250
+746,expression + group,119717
+746,expression + keys,12081
+746,expression + source.batch,5001
+746,expression + source.bytes,19709
+746,expression + source.convert,23374
+746,expression + source.decode,668
+746,expression + source.identity,39208
+746,expression + source.io_support,8416
+746,expression + source.ipc_batch,5624
+746,group,2378374
+746,group + join,4466
+746,group + keys,991528
+746,group + source.batch,127068
+746,group + source.bytes,1033377
+746,group + source.convert,729911
+746,group + source.decode,38659
+746,group + source.identity,1953634
+746,group + source.io_support,517037
+746,group + source.ipc_batch,1033214
+746,join + keys,918
+746,join + source.batch,42
+746,join + source.bytes,1715
+746,join + source.convert,83
+746,join + source.identity,1376
+746,join + source.io_support,542
+746,join + source.ipc_batch,251
+746,keys,27748
+746,keys + source.batch,18165
+746,keys + source.bytes,142792
+746,keys + source.convert,87543
+746,keys + source.decode,10085
+746,keys + source.identity,309105
+746,keys + source.io_support,67042
+746,keys + source.ipc_batch,69372
+746,rust.certify,25750
+746,rust.delivery,417
+746,rust.runtime,374
+746,source.batch,3711
+746,source.batch + source.bytes,21582
+746,source.batch + source.convert,17542
+746,source.batch + source.decode,2252
+746,source.batch + source.identity,64758
+746,source.batch + source.io_support,19918
+746,source.batch + source.ipc_batch,25176
+746,source.batch + source.metadata,1833
+746,source.bytes,495463
+746,source.bytes + source.convert,73915
+746,source.bytes + source.decode,5041
+746,source.bytes + source.identity,309124
+746,source.bytes + source.io_support,16703
+746,source.bytes + source.ipc_batch,33004
+746,source.convert,11001
+746,source.convert + source.decode,4875
+746,source.convert + source.identity,385778
+746,source.convert + source.io_support,98621
+746,source.convert + source.ipc_batch,155876
+746,source.decode,167
+746,source.decode + source.identity,15450
+746,source.decode + source.io_support,1497
+746,source.decode + source.ipc_batch,7415
+746,source.identity,1639139
+746,source.identity + source.io_support,89495
+746,source.identity + source.ipc_batch,204047
+746,source.identity + source.metadata,1625
+746,source.io_support,165286
+746,source.io_support + source.ipc_batch,23289
+746,source.ipc_batch,860071
+746,source.metadata,2583
+746,values.gather,19625
+746,values.other,2666
+746,values.validate,500
+750,engine.outer,2711989
+750,engine.outer + expression,13455
+750,engine.outer + group,5889575
+750,engine.outer + join,332
+750,engine.outer + keys,64498
+750,engine.outer + source.batch,12123
+750,engine.outer + source.bytes,95712
+750,engine.outer + source.convert,63498
+750,engine.outer + source.decode,3211
+750,engine.outer + source.identity,136340
+750,engine.outer + source.io_support,32459
+750,engine.outer + source.ipc_batch,43375
+750,engine.outer + values.gather,248799
+750,expression,334
+750,expression + group,326732
+750,expression + keys,1626
+750,expression + source.batch,416
+750,expression + source.bytes,4830
+750,expression + source.convert,2918
+750,expression + source.identity,7659
+750,expression + source.io_support,1292
+750,expression + source.ipc_batch,2123
+750,expression + values.gather,10406
+750,group,220559593
+750,group + join,8292
+750,group + keys,1885452
+750,group + source.batch,284073
+750,group + source.bytes,4002488
+750,group + source.convert,1991194
+750,group + source.decode,76568
+750,group + source.identity,6554044
+750,group + source.io_support,978182
+750,group + source.ipc_batch,1523334
+750,group + values.gather,9931470
+750,join + keys,83
+750,join + source.batch,42
+750,join + source.bytes,42
+750,join + source.convert,42
+750,join + source.identity,165
+750,join + source.io_support,42
+750,join + source.ipc_batch,126
+750,join + values.gather,290
+750,keys,162911
+750,keys + source.batch,1462
+750,keys + source.bytes,27913
+750,keys + source.convert,18416
+750,keys + source.decode,750
+750,keys + source.identity,40834
+750,keys + source.io_support,10415
+750,keys + source.ipc_batch,15786
+750,keys + values.gather,103210
+750,ordering,32625
+750,rust.certify,30124
+750,rust.delivery,458
+750,rust.runtime,458
+750,source.batch,3375
+750,source.batch + source.bytes,3416
+750,source.batch + source.convert,3877
+750,source.batch + source.identity,12959
+750,source.batch + source.io_support,1751
+750,source.batch + source.ipc_batch,1873
+750,source.batch + source.metadata,959
+750,source.batch + values.gather,11582
+750,source.bytes,505472
+750,source.bytes + source.convert,28375
+750,source.bytes + source.decode,1501
+750,source.bytes + source.identity,125464
+750,source.bytes + source.io_support,22089
+750,source.bytes + source.ipc_batch,26247
+750,source.bytes + source.metadata,584
+750,source.bytes + values.gather,137042
+750,source.convert,13499
+750,source.convert + source.decode,790
+750,source.convert + source.identity,49415
+750,source.convert + source.io_support,15204
+750,source.convert + source.ipc_batch,20421
+750,source.convert + values.gather,72290
+750,source.decode + source.identity,2916
+750,source.decode + source.io_support,542
+750,source.decode + source.ipc_batch,666
+750,source.decode + source.metadata,250
+750,source.decode + values.gather,4709
+750,source.identity,1318909
+750,source.identity + source.io_support,40000
+750,source.identity + source.ipc_batch,58294
+750,source.identity + source.metadata,3125
+750,source.identity + values.gather,234716
+750,source.io_support,152959
+750,source.io_support + source.ipc_batch,10125
+750,source.io_support + source.metadata,499
+750,source.io_support + values.gather,39295
+750,source.ipc_batch,833544
+750,source.ipc_batch + source.metadata,1083
+750,source.ipc_batch + values.gather,62703
+750,source.metadata,2458
+750,values.gather,3019645
+750,values.validate,832
+751,engine.outer,4393791
+751,expression,1582
+751,keys,298563
+751,ordering,34687548
+751,rust.certify,31958
+751,rust.delivery,959
+751,rust.runtime,917
+751,source.batch,2312203
+751,source.bytes,1719890
+751,source.convert,2063118
+751,source.decode,46327323
+751,source.identity,3965810
+751,source.io_support,547821
+751,source.metadata,560204
+751,values.gather,538271
+751,values.other,70126
+751,values.text,41542
+751,values.validate,1666
+759,engine.outer,1716335
+759,engine.outer + group,19367307
+759,engine.outer + join,2631244
+759,engine.outer + keys,928980
+759,engine.outer + source.batch,466206
+759,engine.outer + source.bytes,220208
+759,engine.outer + source.convert,316297
+759,engine.outer + source.decode,4826593
+759,engine.outer + source.identity,530368
+759,engine.outer + source.io_support,76875
+759,engine.outer + source.metadata,86171
+759,engine.outer + values.validate,7247415
+759,group,70056915
+759,group + join,28701094
+759,group + keys,9258011
+759,group + source.batch,2883744
+759,group + source.bytes,1516169
+759,group + source.convert,2336368
+759,group + source.decode,32447293
+759,group + source.identity,3472400
+759,group + source.io_support,396780
+759,group + source.metadata,377875
+759,group + values.text,459
+759,group + values.validate,63404506
+759,join,2082179
+759,join + keys,1351851
+759,join + source.batch,531710
+759,join + source.bytes,200383
+759,join + source.convert,507967
+759,join + source.decode,6692154
+759,join + source.identity,525200
+759,join + source.io_support,66623
+759,join + source.metadata,93375
+759,join + values.validate,9639111
+759,keys,331008
+759,keys + source.batch,188214
+759,keys + source.bytes,73499
+759,keys + source.convert,225789
+759,keys + source.decode,2232325
+759,keys + source.identity,154584
+759,keys + source.io_support,19169
+759,keys + source.metadata,30045
+759,keys + values.text,1417
+759,keys + values.validate,3139949
+759,ordering,53957
+759,rust.certify,25666
+759,rust.delivery,667
+759,rust.runtime,332
+759,source.batch,331209
+759,source.batch + source.bytes,26749
+759,source.batch + source.convert,84836
+759,source.batch + source.decode,717550
+759,source.batch + source.identity,71210
+759,source.batch + source.io_support,11707
+759,source.batch + source.metadata,19628
+759,source.batch + values.gather,153546
+759,source.batch + values.other,4622
+759,source.batch + values.text,136542
+759,source.batch + values.validate,1113119
+759,source.bytes,3500
+759,source.bytes + source.convert,32713
+759,source.bytes + source.decode,207297
+759,source.bytes + source.identity,17455
+759,source.bytes + source.io_support,1499
+759,source.bytes + source.metadata,3626
+759,source.bytes + values.gather,91206
+759,source.bytes + values.other,250
+759,source.bytes + values.text,17584
+759,source.bytes + values.validate,416668
+759,source.convert,17000
+759,source.convert + source.decode,641333
+759,source.convert + source.identity,73747
+759,source.convert + source.io_support,14164
+759,source.convert + source.metadata,18835
+759,source.convert + values.gather,1131331
+759,source.convert + values.other,5748
+759,source.convert + values.text,97961
+759,source.convert + values.validate,1311794
+759,source.decode,2352791
+759,source.decode + source.identity,669777
+759,source.decode + source.io_support,72788
+759,source.decode + source.metadata,82374
+759,source.decode + values.gather,3638636
+759,source.decode + values.other,64669
+759,source.decode + values.text,552241
+759,source.decode + values.validate,12713245
+759,source.identity,44493
+759,source.identity + source.io_support,4673
+759,source.identity + source.metadata,8918
+759,source.identity + values.gather,358115
+759,source.identity + values.other,11292
+759,source.identity + values.text,63956
+759,source.identity + values.validate,1150083
+759,source.io_support,125
+759,source.io_support + source.metadata,4123
+759,source.io_support + values.gather,35388
+759,source.io_support + values.other,542
+759,source.io_support + values.text,17961
+759,source.io_support + values.validate,119705
+759,source.metadata,333
+759,source.metadata + values.gather,48041
+759,source.metadata + values.other,250
+759,source.metadata + values.text,7580
+759,source.metadata + values.validate,108080
+759,values.gather,2900753
+759,values.other,51706
+759,values.text,294463
+759,values.validate,8814100
+762,engine.outer,1642204
+762,engine.outer + group,20854260
+762,engine.outer + join,3314406
+762,engine.outer + keys,1036278
+762,engine.outer + source.batch,17131
+762,engine.outer + source.bytes,103046
+762,engine.outer + source.convert,137500
+762,engine.outer + source.decode,2579
+762,engine.outer + source.identity,186364
+762,engine.outer + source.io_support,34960
+762,engine.outer + source.ipc_batch,78535
+762,engine.outer + source.metadata,3042
+762,engine.outer + values.validate,6832936
+762,group,75442409
+762,group + join,32329757
+762,group + keys,8927175
+762,group + source.batch,181130
+762,group + source.bytes,3471499
+762,group + source.convert,1608163
+762,group + source.decode,49163
+762,group + source.identity,4976374
+762,group + source.io_support,842918
+762,group + source.ipc_batch,1038543
+762,group + values.text,3541
+762,group + values.validate,69005440
+762,join,2239502
+762,join + keys,1260707
+762,join + source.batch,27424
+762,join + source.bytes,422969
+762,join + source.convert,267667
+762,join + source.decode,7663
+762,join + source.identity,688291
+762,join + source.io_support,118638
+762,join + source.ipc_batch,163182
+762,join + values.validate,11367160
+762,keys,357378
+762,keys + source.batch,7914
+762,keys + source.bytes,159458
+762,keys + source.convert,86544
+762,keys + source.decode,4460
+762,keys + source.identity,254164
+762,keys + source.io_support,47167
+762,keys + source.ipc_batch,61414
+762,keys + values.text,834
+762,keys + values.validate,3179886
+762,ordering,54832
+762,rust.certify,29583
+762,rust.delivery,667
+762,rust.runtime,457
+762,source.batch,334
+762,source.batch + source.bytes,332
+762,source.batch + source.convert,709
+762,source.batch + source.identity,4667
+762,source.batch + source.io_support,417
+762,source.batch + source.ipc_batch,333
+762,source.batch + values.gather,34277
+762,source.batch + values.other,3628
+762,source.batch + values.text,4160
+762,source.batch + values.validate,77008
+762,source.bytes,525342
+762,source.bytes + source.convert,5125
+762,source.bytes + source.decode,209
+762,source.bytes + source.identity,20958
+762,source.bytes + source.io_support,4792
+762,source.bytes + source.ipc_batch,8751
+762,source.bytes + values.gather,377862
+762,source.bytes + values.other,999
+762,source.bytes + values.text,42043
+762,source.bytes + values.validate,1579338
+762,source.convert,4708
+762,source.convert + source.decode,208
+762,source.convert + source.identity,6707
+762,source.convert + source.io_support,1084
+762,source.convert + source.ipc_batch,2334
+762,source.convert + values.gather,921261
+762,source.convert + values.other,27083
+762,source.convert + values.text,196082
+762,source.convert + values.validate,624954
+762,source.decode + source.identity,333
+762,source.decode + source.io_support,126
+762,source.decode + source.ipc_batch,208
+762,source.decode + values.gather,8915
+762,source.decode + values.other,125
+762,source.decode + values.text,3540
+762,source.decode + values.validate,22415
+762,source.identity,1288987
+762,source.identity + source.io_support,5292
+762,source.identity + source.ipc_batch,7459
+762,source.identity + source.metadata,583
+762,source.identity + values.gather,639547
+762,source.identity + values.other,14416
+762,source.identity + values.text,141595
+762,source.identity + values.validate,2387802
+762,source.io_support,154474
+762,source.io_support + source.ipc_batch,1332
+762,source.io_support + values.gather,116545
+762,source.io_support + values.other,1376
+762,source.io_support + values.text,39197
+762,source.io_support + values.validate,407299
+762,source.ipc_batch,863741
+762,source.ipc_batch + values.gather,579545
+762,source.ipc_batch + values.other,3666
+762,source.ipc_batch + values.text,68594
+762,source.ipc_batch + values.validate,507197
+762,source.metadata,2750
+762,source.metadata + values.gather,917
+762,values.gather,5798917
+762,values.other,88955
+762,values.text,529760
+762,values.validate,9668789
+767,engine.outer,398711
+767,engine.outer + expression,22788
+767,engine.outer + group,1175735
+767,engine.outer + join,375
+767,engine.outer + keys,249602
+767,engine.outer + source.batch,626114
+767,engine.outer + source.bytes,162716
+767,engine.outer + source.convert,212545
+767,engine.outer + source.decode,1703730
+767,engine.outer + source.identity,428071
+767,engine.outer + source.io_support,72796
+767,engine.outer + source.metadata,163632
+767,expression,1250
+767,expression + group,54001
+767,expression + keys,5914
+767,expression + source.batch,16167
+767,expression + source.bytes,10116
+767,expression + source.convert,7331
+767,expression + source.decode,101979
+767,expression + source.identity,18919
+767,expression + source.io_support,3711
+767,expression + source.metadata,6200
+767,group,1148295
+767,group + join,1667
+767,group + keys,451706
+767,group + source.batch,706487
+767,group + source.bytes,295791
+767,group + source.convert,538620
+767,group + source.decode,6833890
+767,group + source.identity,941368
+767,group + source.io_support,119051
+767,group + source.metadata,467048
+767,join + keys,829
+767,join + source.batch,1794
+767,join + source.bytes,708
+767,join + source.convert,251
+767,join + source.decode,2578
+767,join + source.identity,1126
+767,join + source.io_support,292
+767,join + source.metadata,581
+767,keys,19543
+767,keys + source.batch,129848
+767,keys + source.bytes,78469
+767,keys + source.convert,36584
+767,keys + source.decode,784951
+767,keys + source.identity,125708
+767,keys + source.io_support,22160
+767,keys + source.metadata,51000
+767,rust.certify,26207
+767,rust.delivery,500
+767,rust.runtime,251
+767,source.batch,208951
+767,source.batch + source.bytes,37421
+767,source.batch + source.convert,321944
+767,source.batch + source.decode,838650
+767,source.batch + source.identity,135461
+767,source.batch + source.io_support,16420
+767,source.batch + source.metadata,49623
+767,source.bytes,875
+767,source.bytes + source.convert,37880
+767,source.bytes + source.decode,235872
+767,source.bytes + source.identity,27580
+767,source.bytes + source.io_support,875
+767,source.bytes + source.metadata,2250
+767,source.convert,7500
+767,source.convert + source.decode,657220
+767,source.convert + source.identity,235883
+767,source.convert + source.io_support,19577
+767,source.convert + source.metadata,33869
+767,source.decode,1813910
+767,source.decode + source.identity,950841
+767,source.decode + source.io_support,68974
+767,source.decode + source.metadata,226713
+767,source.identity,60460
+767,source.identity + source.io_support,8964
+767,source.identity + source.metadata,25334
+767,source.io_support,417
+767,source.io_support + source.metadata,2789
+767,source.metadata,8583
+767,values.gather,19584
+767,values.other,2250
+767,values.validate,416
+775,engine.outer,609555
+775,engine.outer + group,27334
+775,engine.outer + join,623
+775,engine.outer + keys,96251
+775,engine.outer + source.batch,45932
+775,engine.outer + source.bytes,2491359
+775,engine.outer + source.convert,422123
+775,engine.outer + source.decode,16084
+775,engine.outer + source.identity,2506522
+775,engine.outer + source.io_support,755045
+775,engine.outer + source.ipc_batch,949327
+775,group,18290
+775,group + keys,1375
+775,group + source.batch,792
+775,group + source.bytes,109208
+775,group + source.convert,22039
+775,group + source.decode,417
+775,group + source.identity,97843
+775,group + source.io_support,36166
+775,group + source.ipc_batch,44246
+775,join + keys,41
+775,join + source.batch,41
+775,join + source.bytes,3872
+775,join + source.convert,334
+775,join + source.decode,41
+775,join + source.identity,3126
+775,join + source.io_support,962
+775,join + source.ipc_batch,996
+775,keys,22209
+775,keys + source.batch,5041
+775,keys + source.bytes,344417
+775,keys + source.convert,77750
+775,keys + source.decode,1413
+775,keys + source.identity,313693
+775,keys + source.io_support,95889
+775,keys + source.ipc_batch,121542
+775,rust.certify,28792
+775,rust.delivery,458
+775,rust.runtime,542
+775,source.batch,4956
+775,source.batch + source.bytes,74924
+775,source.batch + source.convert,28746
+775,source.batch + source.decode,2833
+775,source.batch + source.identity,159429
+775,source.batch + source.io_support,33464
+775,source.batch + source.ipc_batch,49832
+775,source.batch + source.metadata,1208
+775,source.bytes,758317
+775,source.bytes + source.convert,706780
+775,source.bytes + source.decode,23118
+775,source.bytes + source.identity,1498308
+775,source.bytes + source.io_support,185903
+775,source.bytes + source.ipc_batch,274663
+775,source.convert,45623
+775,source.convert + source.decode,20540
+775,source.convert + source.identity,1360804
+775,source.convert + source.io_support,394493
+775,source.convert + source.ipc_batch,546311
+775,source.decode,290
+775,source.decode + source.identity,37708
+775,source.decode + source.io_support,7826
+775,source.decode + source.ipc_batch,16674
+775,source.decode + source.metadata,292
+775,source.identity,3081420
+775,source.identity + source.io_support,444795
+775,source.identity + source.ipc_batch,725320
+775,source.identity + source.metadata,1541
+775,source.io_support,168851
+775,source.io_support + source.ipc_batch,89876
+775,source.io_support + source.metadata,125
+775,source.ipc_batch,885507
+775,source.metadata,3333
+775,values.gather,15417
+775,values.other,625
+775,values.validate,333
+779,engine.outer,3762695
+779,engine.outer + source.batch,3534326
+779,engine.outer + source.bytes,969909
+779,engine.outer + source.convert,2534377
+779,engine.outer + source.decode,7658556
+779,engine.outer + source.identity,2293358
+779,engine.outer + source.io_support,412802
+779,engine.outer + source.metadata,233004
+779,engine.outer + window,160500
+779,join,42
+779,join + source.batch,292
+779,join + source.bytes,8666
+779,join + source.decode,167
+779,join + source.identity,2415
+779,join + source.io_support,707
+779,join + source.metadata,42
+779,keys,3169
+779,keys + source.batch,3956
+779,keys + source.bytes,1500
+779,keys + source.convert,16085
+779,keys + source.decode,1702953
+779,keys + source.identity,4793
+779,keys + source.io_support,375
+779,keys + source.metadata,167
+779,ordering,33792
+779,rust.certify,28749
+779,rust.delivery,500
+779,rust.runtime,500
+779,source.batch + values.gather,240028
+779,source.batch + values.other,61497
+779,source.batch + values.validate,3498
+779,source.batch + window,2418
+779,source.bytes + values.gather,1020415
+779,source.bytes + values.other,261993
+779,source.bytes + values.validate,26084
+779,source.bytes + window,1001
+779,source.convert + values.gather,76792
+779,source.convert + values.other,5751
+779,source.convert + window,9624
+779,source.decode + values.gather,42280625
+779,source.decode + values.other,3691629
+779,source.decode + values.validate,177451
+779,source.decode + window,965182
+779,source.identity,14334
+779,source.identity + values.gather,3000962
+779,source.identity + values.other,575312
+779,source.identity + values.validate,128342
+779,source.identity + window,4290
+779,source.io_support + values.gather,538792
+779,source.io_support + values.other,172185
+779,source.io_support + values.validate,15166
+779,source.io_support + window,541
+779,source.metadata + values.gather,827693
+779,source.metadata + values.other,36125
+779,source.metadata + values.validate,542
+779,source.metadata + window,584
+779,values.gather,79334
+779,values.other,9124
+779,values.validate,1333
+779,window,274203622
+783,engine.outer,31162172
+783,engine.outer + source.bytes,1195100
+783,engine.outer + source.bytes + source.identity,2653217
+783,engine.outer + source.bytes + source.io_support,677967
+783,engine.outer + source.identity,6258274
+783,engine.outer + source.identity + source.io_support,1759656
+783,engine.outer + source.io_support,1541697
+783,rust.certify,10874
+783,rust.delivery,667
+783,rust.runtime,502
+783,source.identity,7458
+786,engine.outer,292750
+786,rust.certify,10085
+786,rust.delivery,625
+786,rust.runtime,165
+786,source.identity,7750
+789,engine.outer,5540874
+789,engine.outer + expression,18217
+789,engine.outer + group,18254288
+789,engine.outer + join,498
+789,engine.outer + keys,144789
+789,engine.outer + source.bytes + source.identity + vortex.scan_wait,90335
+789,engine.outer + source.bytes + source.io_support + vortex.scan_wait,27375
+789,engine.outer + source.bytes + vortex.scan_wait,24790
+789,engine.outer + source.identity + source.io_support + vortex.scan_wait,57631
+789,engine.outer + source.identity + vortex.scan_wait,136330
+789,engine.outer + source.io_support + vortex.scan_wait,36545
+789,engine.outer + values.gather,805068
+789,engine.outer + vortex.scan_wait,450997
+789,expression,791
+789,expression + group,314783
+789,expression + keys,1792
+789,expression + source.bytes + source.identity + vortex.scan_wait,1667
+789,expression + source.bytes + source.io_support + vortex.scan_wait,541
+789,expression + source.bytes + vortex.scan_wait,666
+789,expression + source.identity + source.io_support + vortex.scan_wait,1707
+789,expression + source.identity + vortex.scan_wait,2459
+789,expression + source.io_support + vortex.scan_wait,1124
+789,expression + values.gather,16427
+789,expression + vortex.scan_wait,9750
+789,group,214338600
+789,group + join,9329
+789,group + keys,2557246
+789,group + source.bytes + source.identity + vortex.scan_wait,1555186
+789,group + source.bytes + source.io_support + vortex.scan_wait,269836
+789,group + source.bytes + vortex.scan_wait,458004
+789,group + source.identity + source.io_support + vortex.scan_wait,704979
+789,group + source.identity + vortex.scan_wait,2370749
+789,group + source.io_support + vortex.scan_wait,455800
+789,group + values.gather,10040844
+789,group + vortex.scan_wait,8455426
+789,join + keys,42
+789,join + source.bytes + vortex.scan_wait,42
+789,join + values.gather,542
+789,join + vortex.scan_wait,125
+789,keys,202661
+789,keys + source.bytes + source.identity + vortex.scan_wait,16417
+789,keys + source.bytes + source.io_support + vortex.scan_wait,4417
+789,keys + source.bytes + vortex.scan_wait,7792
+789,keys + source.identity + source.io_support + vortex.scan_wait,7415
+789,keys + source.identity + vortex.scan_wait,19332
+789,keys + source.io_support + vortex.scan_wait,5789
+789,keys + values.gather,171173
+789,keys + vortex.scan_wait,87373
+789,ordering,37333
+789,rust.certify,24749
+789,rust.delivery,459
+789,rust.runtime,543
+789,source.bytes + source.identity + values.gather + vortex.scan_wait,68833
+789,source.bytes + source.identity + vortex.scan_wait,15372
+789,source.bytes + source.io_support + values.gather + vortex.scan_wait,12335
+789,source.bytes + source.io_support + vortex.scan_wait,8584
+789,source.bytes + values.gather + vortex.scan_wait,21335
+789,source.bytes + vortex.scan_wait,19290
+789,source.identity,27668
+789,source.identity + source.io_support + values.gather + vortex.scan_wait,41662
+789,source.identity + source.io_support + vortex.scan_wait,14710
+789,source.identity + values.gather + vortex.scan_wait,117879
+789,source.identity + vortex.scan_wait,48666
+789,source.io_support + values.gather + vortex.scan_wait,29039
+789,source.io_support + vortex.scan_wait,18625
+789,values.gather,3058849
+789,values.gather + vortex.scan_wait,443002
+789,values.validate,375
+789,vortex.scan_wait,185962
+791,engine.outer,16334076
+791,engine.outer + group,9667924
+791,engine.outer + join,2567551
+791,engine.outer + keys,808960
+791,engine.outer + source.bytes,207084
+791,engine.outer + source.bytes + vortex.scan_wait,375833
+791,engine.outer + source.identity,17874
+791,engine.outer + source.identity + vortex.scan_wait,31670
+791,engine.outer + source.io_support,28960
+791,engine.outer + source.io_support + vortex.scan_wait,31874
+791,engine.outer + values.gather,8227833
+791,engine.outer + values.text,30550258
+791,engine.outer + values.validate,20437717
+791,engine.outer + vortex.scan_wait,1845246
+791,group,17032958
+791,group + join,14347047
+791,group + keys,4447492
+791,group + source.bytes + vortex.scan_wait,3504168
+791,group + source.identity + vortex.scan_wait,408465
+791,group + source.io_support + vortex.scan_wait,658657
+791,group + values.gather,27481067
+791,group + values.text,106766333
+791,group + values.validate,74130326
+791,group + vortex.scan_wait,9689337
+791,join,1383335
+791,join + keys,797788
+791,join + source.bytes + vortex.scan_wait,470789
+791,join + source.identity + vortex.scan_wait,85418
+791,join + source.io_support + vortex.scan_wait,104125
+791,join + values.gather,6839501
+791,join + values.text,35123872
+791,join + values.validate,18177241
+791,join + vortex.scan_wait,1682409
+791,keys,555667
+791,keys + source.bytes + vortex.scan_wait,188250
+791,keys + source.identity + vortex.scan_wait,26418
+791,keys + source.io_support + vortex.scan_wait,33122
+791,keys + values.gather,2264907
+791,keys + values.text,14086964
+791,keys + values.validate,5326502
+791,keys + vortex.scan_wait,540216
+791,ordering,52125
+791,rust.certify,20584
+791,rust.delivery,667
+791,rust.runtime,458
+791,source.bytes + source.identity + vortex.scan_wait,11541
+791,source.bytes + source.io_support + vortex.scan_wait,6417
+791,source.bytes + values.gather + vortex.scan_wait,2326091
+791,source.bytes + values.text + vortex.scan_wait,8152332
+791,source.bytes + values.validate + vortex.scan_wait,7689066
+791,source.bytes + vortex.scan_wait,175000
+791,source.identity,25960
+791,source.identity + source.io_support + vortex.scan_wait,2208
+791,source.identity + values.gather + vortex.scan_wait,212661
+791,source.identity + values.text + vortex.scan_wait,1045790
+791,source.identity + values.validate + vortex.scan_wait,780749
+791,source.identity + vortex.scan_wait,12543
+791,source.io_support + values.gather + vortex.scan_wait,287594
+791,source.io_support + values.text + vortex.scan_wait,1468501
+791,source.io_support + values.validate + vortex.scan_wait,1192636
+791,source.io_support + vortex.scan_wait,18166
+791,values.gather,5979085
+791,values.gather + values.text,75912414
+791,values.gather + values.validate,38584895
+791,values.gather + vortex.scan_wait,3879605
+791,values.other,584
+791,values.text,356400763
+791,values.text + values.validate,320380122
+791,values.text + vortex.scan_wait,22529648
+791,values.validate,43138701
+791,values.validate + vortex.scan_wait,16412693
+791,vortex.scan_wait,217083
+792,engine.outer,6569329
+792,engine.outer + join,125
+792,engine.outer + keys,3177195
+792,engine.outer + ordering,93481303
+792,engine.outer + source.bytes + source.identity + vortex.scan_wait,4541
+792,engine.outer + source.bytes + source.io_support + vortex.scan_wait,292
+792,engine.outer + source.bytes + vortex.scan_wait,15667
+792,engine.outer + source.identity + source.io_support + vortex.scan_wait,709
+792,engine.outer + source.identity + vortex.scan_wait,12416
+792,engine.outer + source.io_support + vortex.scan_wait,10542
+792,engine.outer + values.gather,470941242
+792,engine.outer + values.other,18940947
+792,engine.outer + values.text,7085630
+792,engine.outer + values.validate,339457
+792,engine.outer + vortex.scan_wait,187583
+792,expression,1667
+792,join + values.gather,9263
+792,join + values.text,167
+792,keys,5291
+792,ordering,159374
+792,rust.certify,32459
+792,rust.delivery,958
+792,rust.runtime,666
+792,source.bytes + source.identity + values.gather + vortex.scan_wait,2592182
+792,source.bytes + source.identity + values.text + vortex.scan_wait,1958
+792,source.bytes + source.io_support + values.gather + vortex.scan_wait,874676
+792,source.bytes + source.io_support + values.text + vortex.scan_wait,84
+792,source.bytes + values.gather + vortex.scan_wait,5898674
+792,source.bytes + values.text + vortex.scan_wait,6167
+792,source.identity,13749
+792,source.identity + source.io_support + values.gather + vortex.scan_wait,1578288
+792,source.identity + source.io_support + values.other + vortex.scan_wait,333
+792,source.identity + values.gather + vortex.scan_wait,4578438
+792,source.identity + values.other + vortex.scan_wait,1209
+792,source.identity + values.text + vortex.scan_wait,4834
+792,source.io_support + values.gather + vortex.scan_wait,1423418
+792,source.io_support + values.text + vortex.scan_wait,3166
+792,values.gather,604043
+792,values.gather + vortex.scan_wait,19264337
+792,values.other,41417
+792,values.other + vortex.scan_wait,5747
+792,values.text,11250
+792,values.text + vortex.scan_wait,50249
+792,values.validate,1208
+794,engine.outer,24732253
+794,engine.outer + source.bytes,462025
+794,engine.outer + source.bytes + source.identity,1128825
+794,engine.outer + source.bytes + source.io_support,255763
+794,engine.outer + source.identity,2859515
+794,engine.outer + source.identity + source.io_support,1214849
+794,engine.outer + source.io_support,734405
+794,keys,14166971
+794,keys + source.bytes,377551
+794,keys + source.bytes + source.identity,202371
+794,keys + source.bytes + source.io_support,109820
+794,keys + source.identity,732710
+794,keys + source.identity + source.io_support,216675
+794,keys + source.io_support,410354
+794,ordering,36123
+794,rust.certify,26748
+794,rust.delivery,541
+794,rust.runtime,542
+794,source.bytes + source.identity + window,24005
+794,source.bytes + source.io_support + window,22916
+794,source.bytes + window,21996
+794,source.identity,28250
+794,source.identity + source.io_support + window,56291
+794,source.identity + window,47453
+794,source.io_support + window,27198
+794,values.gather,20376
+794,values.other,625
+794,values.validate,417
+794,window,280850848
+797,engine.outer,149210
+797,group,247958
+797,join,61458
+797,keys,10834
+797,ordering,47373
+797,rust.certify,21375
+797,rust.delivery,750
+797,rust.runtime,292
+797,source.batch,125702
+797,source.bytes,5960
+797,source.convert,16084
+797,source.decode,116917
+797,source.identity,30500
+797,source.io_support,2792
+797,source.metadata,15085
+797,values.gather,76334
+797,values.other,2417
+797,values.text,14041
+797,values.validate,73834
+798,engine.outer,157041
+798,group,245457
+798,join,60752
+798,keys,10833
+798,ordering,48042
+798,rust.certify,21833
+798,rust.delivery,625
+798,rust.runtime,291
+798,source.batch,128832
+798,source.bytes,3000
+798,source.convert,16208
+798,source.decode,116875
+798,source.identity,30670
+798,source.io_support,2667
+798,source.metadata,14916
+798,values.gather,82957
+798,values.other,2417
+798,values.text,14126
+798,values.validate,75542
+801,engine.outer,127247
+801,expression,1668
+801,join,125
+801,keys,5167
+801,ordering,198421
+801,rust.certify,27792
+801,rust.delivery,1042
+801,rust.runtime,293
+801,source.batch,16377
+801,source.bytes,6748
+801,source.convert,61375
+801,source.decode,324041
+801,source.identity,29499
+801,source.io_support,3710
+801,source.metadata,13916
+801,values.gather,885874
+801,values.other,33164
+801,values.text,27917
+801,values.validate,2499
+802,engine.outer,137085
+802,expression,1458
+802,join,125
+802,keys,5123
+802,ordering,197666
+802,rust.certify,27958
+802,rust.delivery,1084
+802,rust.runtime,291
+802,source.batch,15496
+802,source.bytes,7291
+802,source.convert,60416
+802,source.decode,333584
+802,source.identity,29082
+802,source.io_support,3213
+802,source.metadata,13667
+802,values.gather,893420
+802,values.other,32415
+802,values.text,28000
+802,values.validate,2251
+805,engine.outer,104167
+805,join,83
+805,keys,4374
+805,ordering,21623
+805,rust.certify,25292
+805,rust.delivery,500
+805,rust.runtime,291
+805,source.batch,29415
+805,source.bytes,2333
+805,source.convert,8209
+805,source.decode,103792
+805,source.identity,17125
+805,source.io_support,2126
+805,source.metadata,8625
+805,values.gather,70334
+805,values.other,14250
+805,values.validate,708
+805,window,461544
+806,engine.outer,125124
+806,join,125
+806,keys,4127
+806,ordering,21166
+806,rust.certify,26124
+806,rust.delivery,459
+806,rust.runtime,668
+806,source.batch,30876
+806,source.bytes,2042
+806,source.convert,8125
+806,source.decode,104708
+806,source.identity,17543
+806,source.io_support,2123
+806,source.metadata,9167
+806,values.gather,65792
+806,values.other,15208
+806,values.validate,832
+806,window,469874
