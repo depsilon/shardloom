@@ -235,7 +235,17 @@ impl<'a> Join<'a> {
             return Ok(());
         }
         if let Some(membership) = &mut self.membership {
-            membership.seal_join(context)?;
+            // Existence joins retain just one representative per distinct key.
+            // Prove the order on that compact index, never on the original input.
+            let order = integer::checked_ordinals(
+                &self.spec,
+                membership.table(),
+                membership.index()?,
+                left_fields,
+                context,
+            )?;
+            membership.seal_join(order, context)?;
+            self.integer.reuse_membership(membership.index()?);
         } else if !self.spec.right_keys.is_empty() {
             let keys = if let Some(order) = self
                 .sequence
@@ -439,10 +449,11 @@ impl<'a> Join<'a> {
                 context.check_cancelled()?;
             }
             if let Some(membership) = &self.membership {
-                if self
-                    .spec
-                    .keep_unpaired_left(membership.contains(left, row, context)?)
-                {
+                let found = match integer {
+                    Some(probe) => probe.entry(row).is_some(),
+                    None => membership.contains(left, row, context)?,
+                };
+                if self.spec.keep_unpaired_left(found) {
                     emit(row, None)?;
                 }
                 continue;

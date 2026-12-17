@@ -1,6 +1,9 @@
 use super::*;
 use crate::local_primitives::native_relational_probe_filter::apply_membership_mask;
 
+#[path = "native_relational_join_membership_order_tests.rs"]
+mod membership_order_tests;
+
 fn probe_schema() -> [(String, DType); 2] {
     [
         (

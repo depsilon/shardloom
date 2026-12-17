@@ -212,8 +212,17 @@ The scan can use this same interval on inner and right joins. Left and
 full joins preserve unmatched probe rows. A remapped key must still
 identify the same field and type. An incompatible batch leaves that
 mask unapplied. Gaps, inversions and a change to an unsigned probe type
-retain ordinary lookup. Semi, anti, conditional and as-of joins keep
-their existing admission rules. Hot groups still need their own grant.
+retain ordinary lookup. Conditional and as-of joins keep their existing
+admission rules. Hot groups still need their own grant.
+
+A semi or anti join seals a compact set with one representative per
+non-null key. Check those representatives in the same index order before
+sharing a signed interval. The [membership tests](../../shardloom-vortex/src/local_primitives/native_relational_join_membership_order_tests.rs)
+cover late inversions, sparse keys, missing values and integral limits.
+Only a semi join can use this interval to exclude source rows. Both
+consumers may use it for exact existence, including when emitting probe
+positions for a later operator. Keep the compact set for batches with
+a different physical key type. They still require exact equality.
 
 In the [128-key control](../../shardloom-vortex/src/local_primitives/native_relational_join_ordinal_tests.rs)
 the old build reserved 256 bytes for Bloom bits and 1,024 bytes for
@@ -2455,6 +2464,32 @@ from 49,182 to 16,342 for 8,197 arrivals and 8,145 departures. Tests
 also cover saturated storage, a final removal with the wrong value,
 cancellation down to the smallest subnormal, and rounding to negative
 zero. These work counts came after the December 16 integer range run.
+
+### Exact whole numbers in moving totals
+
+The four-row sum in the five-million-row Arrow IPC input has 4,249,748
+present observations. The final four rows in each of ten partitions
+hold 36 present values. Every other present value leaves the frame
+once. That implies 8,499,460 updates, including 4,224 zero updates.
+The inputs are signed integers between −1,000 and 1,000. Every partial
+frame stays between −4,000 and 4,000, even after removing departures
+before additions. These are bounds from the input columns and the
+frame definition. No timing or cardinality estimate decides the result.
+
+The [same moving total](../../shardloom-vortex/src/local_primitives/native_float_total.rs)
+can keep its numerator in whole units while its magnitude stays at or
+below 2⁵³. Every integer in that interval is exactly representable in
+binary64. A mean can divide once when its count is also exact. A larger
+divisor still requires rounding the original rational value.
+
+A mixed finite observation or a larger magnitude moves the
+[numerator](../../shardloom-vortex/src/local_primitives/native_float_numerator.rs)
+to the existing 34-word coefficient before applying the update. The
+first conversion is exact because an integer unit occupies bit 1,074.
+The reserved frame always includes that space. Removal, merge and
+nonfinite participation retain their existing checks. Compare result
+bits with a forced wide coefficient at both boundaries and keep the
+independent rational fixtures for the general case.
 
 ### Carrying the same rows through retained operators
 

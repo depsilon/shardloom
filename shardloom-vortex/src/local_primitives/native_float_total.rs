@@ -1,11 +1,15 @@
 //! Reversible exact totals for moving frames with F64 output. Keep integer
-//! and finite IEEE observations in units of 2^-1074 until final rounding.
+//! and finite IEEE observations exact until final rounding.
 
 use shardloom_core::{FloatPolicy, Result, ShardLoomError, float_policy::CANONICAL_F64_NAN_BITS};
 
 #[path = "native_float_coefficient.rs"]
 mod coefficient;
 use coefficient::Coefficient;
+
+#[path = "native_float_numerator.rs"]
+mod numerator;
+use numerator::Numerator;
 
 #[path = "native_float_rounding.rs"]
 mod rounding;
@@ -104,7 +108,7 @@ impl Specials {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Total {
-    coefficient: Coefficient,
+    coefficient: Numerator,
     count: u64,
     specials: Specials,
 }
@@ -136,14 +140,21 @@ impl Total {
     }
 
     /// Both i64 and u64 observations fit a single unsigned magnitude limb.
-    /// A unit integer occupies bit 1074 in the same coefficient as an F64.
+    /// Promotion preserves every whole unit, including on removal.
     pub(super) fn observe_integer(&mut self, value: i128, add: bool) -> Result<()> {
         let magnitude = u64::try_from(value.unsigned_abs())
             .map_err(|_| failed("integer observation exceeds 64 bits"))?;
         self.update(add, |next| {
             next.coefficient
-                .add_term(magnitude, 1074, value.is_negative() ^ !add)
-        })
+                .observe_integer(magnitude, value.is_negative() ^ !add)
+        })?;
+        #[cfg(all(test, debug_assertions))]
+        if matches!(self.coefficient, Numerator::Integer(_)) {
+            super::native_relational_observation::record(|counts| {
+                counts.window_integer_total_updates += 1;
+            });
+        }
+        Ok(())
     }
 
     fn update(&mut self, add: bool, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
@@ -170,7 +181,7 @@ impl Total {
             if count == 0 && (!next.coefficient.is_zero() || next.specials != Specials::default()) {
                 return Err(failed("empty frame retained a nonzero total"));
             }
-            *self = next;
+            *self = if count == 0 { Self::default() } else { next };
         }
         self.count = count;
         Ok(())
@@ -213,12 +224,7 @@ impl Total {
             return Ok(Some(value));
         }
         let divisor = if average { self.count } else { 1 };
-        let (value, active, negative) = self.coefficient.parts();
-        let magnitude = rounding::rounded_bits(value, active, divisor)?;
-        // Exact cancellation is +0. Tiny negative means may round to -0.
-        Ok(Some(f64::from_bits(
-            magnitude | (u64::from(negative) << 63),
-        )))
+        self.coefficient.finish(divisor).map(Some)
     }
 }
 

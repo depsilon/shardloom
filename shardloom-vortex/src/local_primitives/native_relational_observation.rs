@@ -222,6 +222,7 @@ pub(crate) struct Counts {
     pub(crate) window_total_merges: u64,
     pub(crate) window_wide_divisions: u64,
     pub(crate) window_coefficient_words: u64,
+    pub(crate) window_integer_total_updates: u64,
     pub(crate) window_total_staged_updates: u64,
     pub(crate) window_interval_differences: u64,
     pub(crate) window_moment_finalizers: u64,
