@@ -168,10 +168,11 @@ impl Table {
                         .ok_or_else(|| failed("quantile observation ordinal overflow"))?;
                     roots.values[index] = arena.insert_with_policy(
                         roots.values[index],
-                        value,
+                        &value,
                         *ordinal,
                         context.cancellation(),
                         context.float_policy(),
+                        context.memory(),
                     )?;
                     *ordinal = next;
                 }
@@ -285,13 +286,15 @@ impl Table {
             count,
             discrete,
         )?;
+        let selected;
         let (lower, upper) = match &self.mode {
             Mode::Resident { arena, roots, .. } => {
                 let root = roots.values[group * self.width + slot.index];
-                (
+                selected = (
                     arena.select_value(root, position.lower, context.cancellation())?,
                     arena.select_value(root, position.upper, context.cancellation())?,
-                )
+                );
+                (&selected.0, &selected.1)
             }
             Mode::Ordered { endpoints, .. } => {
                 let endpoints = &endpoints.values[index];

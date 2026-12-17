@@ -470,6 +470,73 @@ impl Admitted<'_> {
     }
 }
 
+/// Overlap native file reads with one ordered consumer. Borrowed batches
+/// must be released on the producing thread. Keep those and any scan whose
+/// range split could cut an output batch with the original streaming scan.
+pub(super) fn try_ordered_scan(
+    prepared: &PreparedVortexRelational,
+    input: &Node,
+    context: &NativeExecutionContext<'_>,
+    metrics: &Metrics<'_>,
+    batch_rows: usize,
+    consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+) -> Result<bool> {
+    use crate::local_primitives::native_capacity::has_headroom;
+    use crate::native_work_sizing::fields_cost;
+
+    let rows = scan::scan_batch_rows(metrics, batch_rows);
+    if context.cpu_lanes() <= 1 || rows == 0 || !scan::SCAN_ROWS.is_multiple_of(rows) {
+        return Ok(false);
+    }
+    let Some(chain) = ScanPath::build(prepared, input, &[]) else {
+        return Ok(false);
+    };
+    if !matches!(chain.source, ScanSource::File(_)) {
+        return Ok(false);
+    }
+    // Use the scan's schema cost, including metadata and validity. This
+    // estimates scheduling headroom only. The same allocator still admits
+    // actual variable values and decode workspace on every range.
+    let cost = fields_cost(chain.fields, 2, context)?;
+    let estimate = cost
+        .fixed_bytes
+        .saturating_add(cost.bytes_per_unit.saturating_mul(rows as u64))
+        .max(PER_WORKER_VORTEX_BUDGET_BYTES)
+        .saturating_mul(ranges::ORDERED_BATCHES_PER_READER)
+        .saturating_mul(context.cpu_lanes() as u64);
+    if !has_headroom(context.memory(), estimate) {
+        return Ok(false);
+    }
+    let Some(admitted) = chain.admit(prepared, context, metrics)? else {
+        return Ok(false);
+    };
+    admitted.ordered(&chain, prepared, context, metrics, batch_rows, consume)?;
+    Ok(true)
+}
+
+impl Admitted<'_> {
+    fn ordered(
+        self,
+        chain: &ScanPath<'_, '_>,
+        prepared: &PreparedVortexRelational,
+        context: &NativeExecutionContext<'_>,
+        metrics: &Metrics<'_>,
+        batch_rows: usize,
+        consume: &mut dyn FnMut(ArrayRef) -> Result<()>,
+    ) -> Result<()> {
+        self.execute(
+            chain,
+            prepared,
+            context,
+            metrics,
+            batch_rows,
+            Ordered,
+            Some(consume),
+            |(), _| Ok(()),
+        )
+    }
+}
+
 pub(super) fn run_parallel_aggregate(
     prepared: &PreparedVortexRelational,
     input: &Node,
@@ -510,15 +577,13 @@ pub(super) fn run_parallel_aggregate(
             .map(Some);
     }
     let mut aggregate = spec.start(context.memory())?;
-    admitted.execute(
+    admitted.ordered(
         &chain,
         prepared,
         context,
         metrics,
         batch_rows,
-        Ordered,
-        Some(&mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial)),
-        |(), _| Ok(()),
+        &mut |array| aggregate.consume_batch(&array, context, batch_rows, count_partial),
     )?;
     Ok(Some(aggregate))
 }

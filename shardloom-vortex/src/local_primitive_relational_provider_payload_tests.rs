@@ -82,6 +82,23 @@ fn file_sort_kernel_preserves_hidden_and_outside_prefix_payload_errors() {
 
 #[test]
 fn prepared_wide_prefix_keeps_earlier_ties_and_checks_the_last_loser() {
+    check_ordered_ranges(policy(), 1);
+}
+
+#[test]
+fn ordered_ranges_share_one_prefix_and_validate_the_last_losing_row() {
+    let parallel = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    check_ordered_ranges(parallel, 2);
+}
+
+#[test]
+fn ordered_ranges_keep_the_serial_sort_under_the_existing_memory_grant() {
+    let mut tight = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 1).unwrap();
+    tight.resource_envelope.memory_budget_bytes = 16 << 20;
+    check_ordered_ranges(tight, 1);
+}
+
+fn check_ordered_ranges(policy: VortexLocalPrimitiveExecutionPolicy, expected_lanes: u64) {
     use vortex::array::{
         VortexSessionExecute as _,
         arrays::{ListArray, VarBinArray},
@@ -124,7 +141,7 @@ fn prepared_wide_prefix_keeps_earlier_ties_and_checks_the_last_loser() {
         );
         let plan = range(sort(fixture.scan(), "rank"), 5, 1);
         for current in [plan.clone(), plan.compact_streaming()] {
-            let prepared = prepare_relational(&current, policy()).unwrap();
+            let prepared = prepare_relational(&current, policy).unwrap();
             assert!(!prepared.root_has_file_kernel());
             let initial = prepared.snapshot().reserved_without_source_segment_cache();
             let result = prepared.collect_jsonl(&CancellationToken::default());
@@ -138,6 +155,8 @@ fn prepared_wide_prefix_keeps_earlier_ties_and_checks_the_last_loser() {
                 );
             } else {
                 let result = result.unwrap();
+                assert_eq!(result.execution.source_workers, expected_lanes);
+                assert_eq!(result.execution.operator_workers, 1);
                 let expected = [9321, 0, 4096, 8192, 12288].map(|row| {
                     serde_json::json!({
                         "rank": if row == 9321 { None } else { Some(0) },

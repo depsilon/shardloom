@@ -2,7 +2,38 @@
 use super::*;
 use std::collections::BTreeSet;
 
-fn validate<const COUNTED: bool>(arena: &RankIndex<COUNTED>, root: Root) -> (u64, u8) {
+trait VerifyWeight {
+    fn verify_weight(&self, frequency: u64);
+}
+
+impl VerifyWeight for Cell {
+    fn verify_weight(&self, frequency: u64) {
+        assert_eq!(frequency, 1);
+    }
+}
+
+impl VerifyWeight for frequencies::Entry {
+    fn verify_weight(&self, frequency: u64) {
+        match self {
+            Self::Integers { counts, .. } => {
+                let inline: u64 = counts.iter().copied().map(u64::from).sum();
+                match counts.iter().filter(|&&n| n == u16::MAX).count() {
+                    0 => assert_eq!(inline, frequency),
+                    1 => assert!(inline <= frequency),
+                    _ => panic!("multiple hot keys need full-width counts"),
+                }
+            }
+            Self::Wide(block) => {
+                assert_eq!(block.values.len(), 1);
+                assert_eq!(block.values[0].counts.iter().sum::<u64>(), frequency);
+            }
+            Self::Scalar(Cell::Float(_)) => assert_eq!(frequency, 1),
+            Self::Scalar(value) => assert!(matches!(value, Cell::Decimal(..))),
+        }
+    }
+}
+
+fn validate<T: VerifyWeight>(arena: &RankIndex<T>, root: Root) -> (u64, u8) {
     let Some(index) = root else {
         return (0, 0);
     };
@@ -10,10 +41,8 @@ fn validate<const COUNTED: bool>(arena: &RankIndex<COUNTED>, root: Root) -> (u64
     let (left, lh) = validate(arena, node.left);
     let (right, rh) = validate(arena, node.right);
     assert!(node.frequency > 0);
-    if !COUNTED {
-        assert_eq!(node.frequency, 1);
-    }
-    assert_eq!(node.count, left + right + u64::from(node.frequency));
+    node.value.verify_weight(node.frequency);
+    assert_eq!(node.count, left + right + node.frequency);
     assert_eq!(node.height, lh.max(rh) + 1);
     assert!(lh.abs_diff(rh) <= 1);
     (node.count, node.height)
@@ -31,7 +60,7 @@ fn exact_quantile_index_matches_sorted_reference_and_reuses_departed_slots() {
         root = arena
             .insert(
                 root,
-                Cell::NonnegativeInteger(value),
+                &Cell::NonnegativeInteger(value),
                 ordinal,
                 &cancellation,
             )
@@ -77,6 +106,136 @@ fn exact_quantile_index_matches_sorted_reference_and_reuses_departed_slots() {
 }
 
 #[test]
+fn packed_rank_second_hot_key_admits_one_block_atomically() {
+    use shardloom_core::FloatPolicy;
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let cancel = CancellationToken::default();
+    let mut arena = AggregateRanks::new(&memory).unwrap();
+    let insert = |arena: &mut AggregateRanks, root, ordinal, n, token: &CancellationToken| {
+        arena.insert_with_policy(
+            root,
+            &Cell::NonnegativeInteger(n),
+            ordinal,
+            token,
+            FloatPolicy::Strict,
+            &memory,
+        )
+    };
+    let mut root = insert(&mut arena, None, 0, 4, &cancel).unwrap();
+    let used = memory.snapshot().reserved_bytes;
+    let pressure = memory
+        .reserve(memory.snapshot().limit_bytes - used)
+        .unwrap();
+    let limit = usize::from(u16::MAX);
+    let first = limit + 61;
+    let next = first + limit - 1;
+    for ordinal in 1..next {
+        let key = if ordinal < first { 4 } else { 11 };
+        root = insert(&mut arena, root, ordinal, key, &cancel).unwrap();
+    }
+    let blocked = CancellationToken::default();
+    blocked.cancel();
+    for token in [&blocked, &cancel] {
+        assert!(insert(&mut arena, root, next, 11, token).is_err());
+        assert_eq!(validate(&arena, root).0, next as u64);
+        for rank in 0..next {
+            let n = if rank < first { 4 } else { 11 };
+            assert_eq!(
+                arena.select_value(root, rank as u64, &cancel).unwrap(),
+                Cell::NonnegativeInteger(n)
+            );
+        }
+    }
+    drop(pressure);
+    assert_eq!(memory.snapshot().reserved_bytes, used);
+    root = insert(&mut arena, root, next, 11, &cancel).unwrap();
+    assert_eq!(
+        memory.snapshot().reserved_bytes,
+        used + size_of::<frequencies::WideBlock>() as u64
+    );
+    assert!(matches!(
+        arena.nodes.values[root.unwrap()].value,
+        frequencies::Entry::Wide(_)
+    ));
+    assert!(insert(&mut arena, root, next, 3, &cancel).is_err());
+    for (i, n) in [11, 4, 3, 12].into_iter().enumerate() {
+        root = insert(&mut arena, root, next + 1 + i, n, &cancel).unwrap();
+    }
+    assert_eq!(validate(&arena, root).0, next as u64 + 5);
+    for rank in 0..next + 5 {
+        let n = if rank == 0 {
+            3
+        } else if rank <= first + 1 {
+            4
+        } else if rank <= next + 3 {
+            11
+        } else {
+            12
+        };
+        assert_eq!(
+            arena.select_value(root, rank as u64, &cancel).unwrap(),
+            Cell::NonnegativeInteger(n)
+        );
+    }
+    drop(arena);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn packed_rank_interleaved_integer_neighbours_share_only_their_own_ordered_node() {
+    use shardloom_core::FloatPolicy;
+
+    let memory = LiveMemoryPool::new(16 << 20).unwrap();
+    let cancel = CancellationToken::default();
+    let mut arena = AggregateRanks::new(&memory).unwrap();
+    let mut roots = [None; 5];
+    let mut expected: [Vec<i128>; 5] = std::array::from_fn(|_| Vec::new());
+    let cell = |value: i128| {
+        if value < 0 {
+            Cell::NegativeInteger(i64::try_from(value).unwrap())
+        } else {
+            Cell::NonnegativeInteger(u64::try_from(value).unwrap())
+        }
+    };
+    let bases = [
+        i128::from(i64::MIN),
+        -512,
+        0,
+        1 << 54,
+        i128::from(u64::MAX) - 511,
+    ];
+    for ordinal in 0..41_027usize {
+        let group = ordinal % roots.len();
+        let offset = (ordinal * 199) % 512;
+        let value = bases[group] + i128::try_from(offset).unwrap();
+        roots[group] = arena
+            .insert_with_policy(
+                roots[group],
+                &cell(value),
+                ordinal,
+                &cancel,
+                FloatPolicy::Strict,
+                &memory,
+            )
+            .unwrap();
+        expected[group].push(value);
+    }
+    for (root, mut values) in roots.into_iter().zip(expected) {
+        assert_eq!(validate(&arena, root).0, values.len() as u64);
+        values.sort_unstable();
+        for (rank, value) in values.into_iter().enumerate() {
+            assert_eq!(
+                arena.select_value(root, rank as u64, &cancel).unwrap(),
+                cell(value)
+            );
+        }
+    }
+    assert_eq!(arena.nodes.values.len(), 5 * 32);
+    drop(arena);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn exact_quantile_index_denies_growth_and_cancel_without_losing_existing_ranks() {
     let memory = LiveMemoryPool::new(4096).unwrap();
     let cancellation = CancellationToken::default();
@@ -85,7 +244,7 @@ fn exact_quantile_index_denies_growth_and_cancel_without_losing_existing_ranks()
     let mut count = 0;
     while let Ok(next) = arena.insert(
         root,
-        Cell::NonnegativeInteger(count),
+        &Cell::NonnegativeInteger(count),
         usize::try_from(count).unwrap(),
         &cancellation,
     ) {
@@ -105,7 +264,7 @@ fn exact_quantile_index_denies_growth_and_cancel_without_losing_existing_ranks()
     cancelled.cancel();
     assert!(
         arena
-            .insert(root, Cell::NonnegativeInteger(0), 999, &cancelled)
+            .insert(root, &Cell::NonnegativeInteger(0), 999, &cancelled)
             .is_err()
     );
     assert!(
@@ -194,15 +353,18 @@ fn exact_quantile_frequencies_preserve_every_grouped_rank_under_a_small_grant() 
         roots[group] = arena
             .insert_with_policy(
                 roots[group],
-                cell(group, value),
+                &cell(group, value),
                 i,
                 &cancel,
                 FloatPolicy::Strict,
+                &memory,
             )
             .unwrap();
         references[group].push(value);
     }
-    assert_eq!(arena.nodes.values.len(), 9 * 53);
+    // Each integer domain spans 14 ordered groups of four. Decimal
+    // domains continue to count identical exact coefficients.
+    assert_eq!(arena.nodes.values.len(), 6 * 4 + 3 * 53);
     for (group, values) in references.iter_mut().enumerate() {
         let root = roots[group];
         assert_eq!(validate(&arena, root).0, values.len() as u64);
@@ -210,7 +372,7 @@ fn exact_quantile_frequencies_preserve_every_grouped_rank_under_a_small_grant() 
         for (rank, value) in values.iter().enumerate() {
             assert_eq!(
                 arena.select_value(root, rank as u64, &cancel).unwrap(),
-                &cell(group, *value)
+                cell(group, *value)
             );
         }
         assert!(
@@ -227,7 +389,14 @@ fn exact_quantile_frequencies_preserve_every_grouped_rank_under_a_small_grant() 
     let old = arena.count(root);
     assert_eq!(
         arena
-            .insert_with_policy(root, cell(0, -26), 65_537, &cancel, FloatPolicy::Strict)
+            .insert_with_policy(
+                root,
+                &cell(0, -26),
+                65_537,
+                &cancel,
+                FloatPolicy::Strict,
+                &memory
+            )
             .unwrap(),
         root
     );
@@ -235,13 +404,93 @@ fn exact_quantile_frequencies_preserve_every_grouped_rank_under_a_small_grant() 
     cancel.cancel();
     assert!(
         arena
-            .insert_with_policy(root, cell(0, -26), 65_538, &cancel, FloatPolicy::Strict)
+            .insert_with_policy(
+                root,
+                &cell(0, -26),
+                65_538,
+                &cancel,
+                FloatPolicy::Strict,
+                &memory
+            )
             .is_err()
     );
     assert!(arena.select_value(root, 0, &cancel).is_err());
     assert_eq!(validate(&arena, root).0, old + 1);
     drop(pressure);
     assert_eq!(memory.snapshot().reserved_bytes, existing);
+    drop(arena);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn packed_rank_integer_runs_stay_inline_and_retry_after_a_denied_split() {
+    use shardloom_core::FloatPolicy;
+    let memory = LiveMemoryPool::new(1 << 20).unwrap();
+    let cancel = CancellationToken::default();
+    assert!(size_of::<Node<frequencies::Entry>>() <= size_of::<Node<Cell>>());
+    let mut arena = AggregateRanks::new(&memory).unwrap();
+    let mut root = None;
+    for i in 0..8 {
+        root = arena
+            .insert_with_policy(
+                root,
+                &Cell::NonnegativeInteger(i * 16),
+                usize::try_from(i).unwrap(),
+                &cancel,
+                FloatPolicy::Strict,
+                &memory,
+            )
+            .unwrap();
+    }
+    let used = memory.snapshot().reserved_bytes;
+    let hold = memory
+        .reserve(memory.snapshot().limit_bytes - used)
+        .unwrap();
+    for (ordinal, value) in [1, 3, 2].into_iter().enumerate() {
+        assert_eq!(
+            arena
+                .insert_with_policy(
+                    root,
+                    &Cell::NonnegativeInteger(value),
+                    ordinal + 8,
+                    &cancel,
+                    FloatPolicy::Strict,
+                    &memory
+                )
+                .unwrap(),
+            root
+        );
+    }
+    assert_eq!(validate(&arena, root).0, 11);
+    for value in [Cell::NonnegativeInteger(128), Cell::Float(0.0f64.to_bits())] {
+        assert!(
+            arena
+                .insert_with_policy(root, &value, 11, &cancel, FloatPolicy::Strict, &memory)
+                .is_err()
+        );
+        assert_eq!(validate(&arena, root).0, 11);
+    }
+    drop(hold);
+    assert_eq!(memory.snapshot().reserved_bytes, used);
+    root = arena
+        .insert_with_policy(
+            root,
+            &Cell::NonnegativeInteger(128),
+            11,
+            &cancel,
+            FloatPolicy::Strict,
+            &memory,
+        )
+        .unwrap();
+    for (rank, n) in [0, 1, 2, 3, 16, 32, 48, 64, 80, 96, 112, 128]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            arena.select_value(root, rank as u64, &cancel).unwrap(),
+            Cell::NonnegativeInteger(n)
+        );
+    }
     drop(arena);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }
@@ -264,7 +513,14 @@ fn exact_quantile_frequencies_keep_float_bits_and_reject_invalid_observations() 
         .enumerate()
     {
         root = arena
-            .insert_with_policy(root, Cell::Float(bits), i, &cancel, FloatPolicy::Extended)
+            .insert_with_policy(
+                root,
+                &Cell::Float(bits),
+                i,
+                &cancel,
+                FloatPolicy::Extended,
+                &memory,
+            )
             .unwrap();
     }
     assert_eq!(arena.nodes.values.len(), 5);
@@ -274,7 +530,7 @@ fn exact_quantile_frequencies_keep_float_bits_and_reject_invalid_observations() 
     {
         assert_eq!(
             arena.select_value(root, rank as u64, &cancel).unwrap(),
-            &Cell::Float(bits)
+            Cell::Float(bits)
         );
     }
     for invalid in [
@@ -284,7 +540,7 @@ fn exact_quantile_frequencies_keep_float_bits_and_reject_invalid_observations() 
     ] {
         assert!(
             arena
-                .insert_with_policy(root, invalid, 6, &cancel, FloatPolicy::Strict)
+                .insert_with_policy(root, &invalid, 6, &cancel, FloatPolicy::Strict, &memory)
                 .is_err()
         );
         assert_eq!(validate(&arena, root).0, 5);
@@ -294,7 +550,7 @@ fn exact_quantile_frequencies_keep_float_bits_and_reject_invalid_observations() 
 }
 
 #[test]
-fn exact_quantile_frequency_saturation_splits_the_run_and_preserves_the_rank_boundary() {
+fn packed_rank_frequency_crosses_the_word_boundary_and_preserves_both_ranks() {
     use shardloom_core::FloatPolicy;
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let cancel = CancellationToken::default();
@@ -302,48 +558,55 @@ fn exact_quantile_frequency_saturation_splits_the_run_and_preserves_the_rank_bou
     let mut root = arena
         .insert_with_policy(
             None,
-            Cell::NonnegativeInteger(7),
+            &Cell::NonnegativeInteger(7),
             0,
             &cancel,
             FloatPolicy::Strict,
+            &memory,
         )
         .unwrap();
     let first = root.unwrap();
     // Reach the physical boundary without constructing billions of rows.
     let n = u64::from(u32::MAX);
-    arena.nodes.values[first].frequency = u32::MAX;
+    let frequencies::Entry::Integers { counts, .. } = &mut arena.nodes.values[first].value else {
+        panic!("integer frequency was not retained");
+    };
+    counts[7] = u16::MAX;
+    arena.nodes.values[first].frequency = n;
     arena.nodes.values[first].count = n;
     for (ordinal, value) in [7, 2, 9, 7, 7].into_iter().enumerate() {
         root = arena
             .insert_with_policy(
                 root,
-                Cell::NonnegativeInteger(value),
+                &Cell::NonnegativeInteger(value),
                 ordinal + 1,
                 &cancel,
                 FloatPolicy::Strict,
+                &memory,
             )
             .unwrap();
     }
-    assert_eq!(arena.nodes.values.len(), 4);
+    assert_eq!(arena.nodes.values.len(), 1);
     assert_eq!(validate(&arena, root).0, n + 5);
     for (rank, value) in [(0, 2), (1, 7), (n, 7), (n + 1, 7), (n + 3, 7), (n + 4, 9)] {
         assert_eq!(
             arena.select_value(root, rank, &cancel).unwrap(),
-            &Cell::NonnegativeInteger(value)
+            Cell::NonnegativeInteger(value)
         );
     }
     arena.nodes.values[root.unwrap()].count = u64::MAX;
     let err = arena
         .insert_with_policy(
             root,
-            Cell::NonnegativeInteger(7),
+            &Cell::NonnegativeInteger(7),
             6,
             &cancel,
             FloatPolicy::Strict,
+            &memory,
         )
         .unwrap_err();
     assert!(err.to_string().contains("count overflow"));
-    assert_eq!(arena.nodes.values.len(), 4);
+    assert_eq!(arena.nodes.values.len(), 1);
     drop(arena);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
 }

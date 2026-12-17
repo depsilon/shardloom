@@ -412,7 +412,7 @@ impl State {
             *root = if add {
                 arena.insert_with_policy(
                     *root,
-                    value,
+                    &value,
                     row,
                     context.cancellation(),
                     context.float_policy(),
