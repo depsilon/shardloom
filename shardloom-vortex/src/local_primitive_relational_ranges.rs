@@ -207,9 +207,19 @@ impl Admission {
             };
             let scope = scope.clone();
             let worker = Arc::clone(&worker);
+            #[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
+            let observer = tests::HANDOFFS.with_borrow(Clone::clone);
             let run = move || {
                 scope.with_context(|ctx| {
                     worker(range, ctx, &mut |batch| {
+                        #[cfg(all(
+                            test,
+                            feature = "vortex-write",
+                            feature = "universal-format-io"
+                        ))]
+                        if let Some(observer) = &observer {
+                            let _ = observer.send(index);
+                        }
                         sender
                             .as_ref()
                             .ok_or_else(|| failed("summary range produced a batch"))?
@@ -258,6 +268,8 @@ impl Admission {
     }
 }
 
+#[cfg(all(test, feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) use tests::observe_handoffs;
 #[cfg(test)]
 #[path = "local_primitive_relational_ranges_tests.rs"]
 mod tests;

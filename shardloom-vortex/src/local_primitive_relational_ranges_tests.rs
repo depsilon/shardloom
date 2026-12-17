@@ -2,6 +2,35 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+thread_local! {
+    pub(super) static HANDOFFS: std::cell::RefCell<Option<mpsc::Sender<usize>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Watch this caller's workers at the real bounded send. Never change the
+/// channel depth, scheduling or backpressure to arrange a test interleaving.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(in crate::local_primitives::prepared_relational) fn observe_handoffs<T>(
+    run: impl FnOnce(Receiver<usize>, usize) -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HANDOFFS.take();
+        }
+    }
+
+    let (sender, receiver) = mpsc::channel();
+    HANDOFFS.with_borrow_mut(|current| {
+        assert!(current.is_none());
+        *current = Some(sender);
+    });
+    let _reset = Reset;
+    run(receiver, BOUNDED_CHANNEL_DEPTH)
+}
+
 #[test]
 fn ordered_ranges_honor_grants_and_release_blocked_senders_before_joining() {
     let session = ResidentVortexSession::new(32 << 20, 4).unwrap();
