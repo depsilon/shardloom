@@ -42,6 +42,11 @@ impl<T> ReservedVec<T> {
         })
     }
 
+    /// Admit required fixed-size state without reserving geometric growth.
+    pub(super) fn with_capacity(memory: &LiveMemoryPool, capacity: usize) -> Result<Self> {
+        Self::from_admitted(memory.reserve(bytes::<T>(capacity)?)?, capacity)
+    }
+
     /// Admit a fresh optional container atomically, without treating allocator
     /// or arithmetic errors as an optional memory-budget decision.
     pub(crate) fn try_with_capacity(

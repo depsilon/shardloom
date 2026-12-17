@@ -16,17 +16,20 @@ use std::cmp::Ordering;
 
 pub(super) type Root = Option<usize>;
 
-struct Node {
-    value: Cell,
+#[path = "native_order_statistic_integer.rs"]
+mod frequencies;
+
+struct Node<T> {
+    value: T,
     ordinal: usize,
     left: Root,
     right: Root,
     height: u8,
-    frequency: u32,
+    frequency: u64,
     count: u64,
 }
 
-impl Node {
+impl<T> Node<T> {
     fn increment_count(&mut self) -> Result<()> {
         self.count = self
             .count
@@ -38,15 +41,15 @@ impl Node {
 
 /// Moving frames need the original ordinal for removal and result gathering.
 /// A resident aggregate only selects values and can retain their multiplicity.
-pub(super) type Arena = RankIndex<false>;
-pub(super) type AggregateRanks = RankIndex<true>;
+pub(super) type Arena = RankIndex<Cell>;
+pub(super) type AggregateRanks = RankIndex<frequencies::Entry>;
 
-pub(super) struct RankIndex<const COUNTED: bool> {
-    nodes: ReservedVec<Node>,
+pub(super) struct RankIndex<T> {
+    nodes: ReservedVec<Node<T>>,
     free: Root,
 }
 
-impl<const COUNTED: bool> RankIndex<COUNTED> {
+impl<T> RankIndex<T> {
     pub(super) fn new(memory: &LiveMemoryPool) -> Result<Self> {
         Ok(Self {
             nodes: ReservedVec::new(memory)?,
@@ -67,13 +70,7 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
         let count = self
             .count(node.left)
             .checked_add(self.count(node.right))
-            .and_then(|count| {
-                count.checked_add(if COUNTED {
-                    u64::from(node.frequency)
-                } else {
-                    1
-                })
-            })
+            .and_then(|count| count.checked_add(node.frequency))
             .ok_or_else(|| failed("quantile index count overflow"))?;
         let height = self
             .height(node.left)
@@ -135,7 +132,7 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
         }
     }
 
-    fn allocate(&mut self, value: Cell, ordinal: usize) -> Result<usize> {
+    fn allocate(&mut self, value: T, ordinal: usize) -> Result<usize> {
         let node = Node {
             value,
             ordinal,
@@ -156,59 +153,28 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
         }
     }
 
-    pub(super) fn insert_with_policy(
-        &mut self,
-        root: Root,
-        value: Cell,
-        ordinal: usize,
-        cancellation: &CancellationToken,
-        policy: shardloom_core::FloatPolicy,
-    ) -> Result<Root> {
-        cancellation.check()?;
-        native_quantile::validate(&value, policy)?;
-        if COUNTED && self.count(root) == u64::MAX {
-            return Err(failed("quantile index count overflow"));
-        }
-        self.insert_inner(root, value, ordinal, &mut |left, _, right, _| {
-            compare_cells(left, right)
-        })
-        .map(|inserted| inserted.or(root))
-    }
-
-    // Recursion follows one AVL path. None means only frequencies changed.
-    // In that case ancestors gain one observation without any structural work.
+    // One AVL path for moving ordinals and aggregate frequencies. The
+    // caller constructs an entry only if no existing node owns this key.
+    // An absorbed observation changes the weight but not the shape.
     fn insert_inner(
         &mut self,
         root: Root,
-        value: Cell,
         ordinal: usize,
-        compare: &mut impl FnMut(&Cell, usize, &Cell, usize) -> Result<Ordering>,
+        create: impl FnOnce() -> T,
+        compare: &mut impl FnMut(&mut Node<T>) -> Result<Option<Ordering>>,
     ) -> Result<Root> {
         let Some(index) = root else {
-            return self.allocate(value, ordinal).map(Some);
+            return self.allocate(create(), ordinal).map(Some);
         };
-        let node = &self.nodes.values[index];
-        let order = compare(&value, ordinal, &node.value, node.ordinal)?;
-        // One root belongs to one declared numeric input and filter. Only
-        // value-only reductions can share an exact representative. Float
-        // keys may compare equal despite different bits. Keep their ordinals.
-        if COUNTED
-            && order.is_eq()
-            && ordinal > node.ordinal
-            && node.frequency < u32::MAX
-            && matches!(
-                value,
-                Cell::NegativeInteger(_) | Cell::NonnegativeInteger(_) | Cell::Decimal(..)
-            )
-            && value == node.value
-        {
-            let node = &mut self.nodes.values[index];
+        let node = &mut self.nodes.values[index];
+        let Some(order) = compare(node)? else {
+            // Only value ranks can absorb an observation. Their root
+            // count has already admitted one more occurrence.
             node.increment_count()?;
             node.frequency += 1;
             node.ordinal = ordinal;
             return Ok(None);
-        }
-        // A saturated frequency continues in a new node in ordinal order.
+        };
         let right = match order.then_with(|| ordinal.cmp(&node.ordinal)) {
             Ordering::Less => false,
             Ordering::Greater => true,
@@ -217,7 +183,7 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
             }
         };
         let child = if right { node.right } else { node.left };
-        let Some(inserted) = self.insert_inner(child, value, ordinal, compare)? else {
+        let Some(inserted) = self.insert_inner(child, ordinal, create, compare)? else {
             self.nodes.values[index].increment_count()?;
             return Ok(None);
         };
@@ -235,7 +201,7 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
         root: Root,
         mut rank: u64,
         cancellation: &CancellationToken,
-    ) -> Result<&Node> {
+    ) -> Result<(&Node<T>, u64)> {
         cancellation.check()?;
         if rank >= self.count(root) {
             return Err(failed("quantile selected rank exceeds active observations"));
@@ -248,15 +214,10 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
                 next = node.left;
             } else {
                 rank -= left;
-                let frequency = if COUNTED {
-                    u64::from(node.frequency)
-                } else {
-                    1
-                };
-                if rank < frequency {
-                    return Ok(node);
+                if rank < node.frequency {
+                    return Ok((node, rank));
                 }
-                rank -= frequency;
+                rank -= node.frequency;
                 next = node.right;
             }
         }
@@ -264,25 +225,29 @@ impl<const COUNTED: bool> RankIndex<COUNTED> {
     }
 }
 
-impl RankIndex<true> {
-    pub(super) fn select_value(
-        &self,
+impl RankIndex<Cell> {
+    pub(super) fn insert_with_policy(
+        &mut self,
         root: Root,
-        rank: u64,
+        value: &Cell,
+        ordinal: usize,
         cancellation: &CancellationToken,
-    ) -> Result<&Cell> {
-        Ok(&self.at_rank(root, rank, cancellation)?.value)
+        policy: shardloom_core::FloatPolicy,
+    ) -> Result<Root> {
+        cancellation.check()?;
+        native_quantile::validate(value, policy)?;
+        self.insert_inner(root, ordinal, || value.clone(), &mut |node| {
+            compare_cells(value, &node.value).map(Some)
+        })
     }
-}
 
-impl RankIndex<false> {
     pub(super) fn select(
         &self,
         root: Root,
         rank: u64,
         cancellation: &CancellationToken,
     ) -> Result<(&Cell, usize)> {
-        let node = self.at_rank(root, rank, cancellation)?;
+        let (node, _) = self.at_rank(root, rank, cancellation)?;
         Ok((&node.value, node.ordinal))
     }
 
@@ -315,7 +280,7 @@ impl RankIndex<false> {
     pub(super) fn insert(
         &mut self,
         root: Root,
-        value: Cell,
+        value: &Cell,
         ordinal: usize,
         cancellation: &CancellationToken,
     ) -> Result<Root> {
@@ -338,8 +303,8 @@ impl RankIndex<false> {
         mut compare: impl FnMut(usize, usize) -> Result<Ordering>,
     ) -> Result<Root> {
         cancellation.check()?;
-        self.insert_inner(root, Cell::Null, ordinal, &mut |_, left, _, right| {
-            compare(left, right)
+        self.insert_inner(root, ordinal, || Cell::Null, &mut |node| {
+            compare(ordinal, node.ordinal).map(Some)
         })
     }
 

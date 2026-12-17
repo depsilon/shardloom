@@ -2365,11 +2365,25 @@ That bounds the number of distinct group and value combinations at
 The [aggregate](../../shardloom-vortex/src/local_primitives/native_relational_quantiles.rs)
 shares an input and filter across compatible quantile levels. Its
 [rank index](../../shardloom-vortex/src/local_primitives/native_order_statistic.rs)
-can represent identical integers or identical Decimal128 observations by
-frequency. Every observation is validated. A repeat increments the counts
-on its search path without allocating or rotating a node. A full frequency
-continues in ordinal order in a new node. Selection accounts for the full
-multiplicity on either side of an interpolation boundary.
+stores [integer frequencies](../../shardloom-vortex/src/local_primitives/native_order_statistic_integer.rs)
+in groups of sixteen consecutive values. The quotient orders each node.
+The remainder selects one of sixteen inline counters. For example, −1
+occupies the last counter before the node beginning at zero. Sparse
+gaps between groups require no storage. The median inputs above span
+at most 126 such blocks per key pair, or 12,600 nodes overall.
+Decimal128 observations share a node only for identical values of the
+same type.
+
+Every observation passes the original validation. An existing node
+updates its frequency and the subtree counts without a rotation.
+The root must admit one more observation before any counter changes.
+If one counter reaches 65,535, its exact value is the node weight
+minus the other fifteen counters. Before a second counter reaches
+that limit the node reserves one block of 64-bit counters, restores
+the first count and applies the update. A denied reservation leaves
+all prior values and weights intact. Selection uses the rank within
+the node to recover the exact value. The existing quantile levels and
+interpolation still choose both endpoints.
 
 Only aggregate values can use that representation. Floating observations
 retain their individual bits and ordinals even when comparison treats
@@ -2379,7 +2393,12 @@ endpoint algorithm. The [earlier append-only experiment](native-performance-batc
 remains retired. The same balanced index still owns rank selection.
 
 An [independent sorted reference](../../shardloom-vortex/src/local_primitives/native_order_statistic_tests.rs)
-checks every rank of 65,537 interleaved observations retained in 477 nodes.
+checks every rank of 65,537 interleaved observations retained in 183
+nodes. A second test checks 41,027 observations across five groups at
+both integer limits and beyond exact float precision. The 2,560
+distinct values occupy 160 nodes. Separate pressure tests check
+cancellation, refusal and retry for new nodes and for two very frequent
+values in a single node.
 A [Vortex query](../../shardloom-vortex/src/local_primitive_relational_quantile_tests.rs)
 checks six reductions across 13 groups, 136,448 non-null observations and
 3,328 nulls under an 8 MiB grant. These are resource and correctness

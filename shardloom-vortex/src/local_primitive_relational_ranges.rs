@@ -21,6 +21,11 @@ use std::{
 
 const TASK_RESERVATION_BYTES: u64 = 4096;
 const BOUNDED_CHANNEL_DEPTH: usize = 2;
+
+/// Each ordered reader can have queued handles, one sender waiting for
+/// space and one batch at the consuming operator. Buffer allocations
+/// themselves remain charged to the shared memory pool until release.
+pub(super) const ORDERED_BATCHES_PER_READER: u64 = BOUNDED_CHANNEL_DEPTH as u64 + 2;
 pub(in crate::local_primitives) const MIN_PARALLEL_ROWS: u64 = 16_384;
 
 pub(in crate::local_primitives) struct Admission {

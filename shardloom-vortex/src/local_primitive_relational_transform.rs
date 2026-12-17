@@ -369,14 +369,16 @@ impl PreparedVortexRelational {
             && let Some(mut sort) =
                 native_relational_sort::StreamingPrefix::try_new(spec, *output_prefix, context)?
         {
-            self.run(
-                input,
-                context,
-                metrics,
-                batch_rows,
-                parameter,
-                &mut |array| metrics.build_ordering_prefix(&mut sort, array, context),
-            )?;
+            // The coordinator owns the only prefix. A losing range can
+            // never retain a second copy of a large value as a local winner.
+            let mut build = |array| metrics.build_ordering_prefix(&mut sort, array, context);
+            if parameter.is_some()
+                || !super::scan_parallel::try_ordered_scan(
+                    self, input, context, metrics, batch_rows, &mut build,
+                )?
+            {
+                self.run(input, context, metrics, batch_rows, parameter, &mut build)?;
+            }
             return sort.finish(context, batch_rows, consume);
         }
         let mut sort = native_relational_sort::Sort::new(spec, context.memory())?;
