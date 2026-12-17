@@ -1,0 +1,159 @@
+{
+  "disposition": "exclude client timing from conclusions",
+  "files": {
+    "__init__.py": {
+      "bytecode_sha256": "7c0715f28e196be38cc7ec5298b92b196894b344a255e270830a3bf1c6342a6b",
+      "source_sha256": "3c3bd9f73a86b74ed8678e4ee62a82c8ba4dd1d9943ee36c869f6130e94ae971",
+      "test_window": "setup381b-api"
+    },
+    "_batches.py": {
+      "bytecode_sha256": "a9319be865743bdac498b19770a664fcf52b48204c3ca0c960832e91420791ff",
+      "source_sha256": "612b5c57f3d8af7b159d4ab788f7ddf644beeb08138717419cc85105a155a14e",
+      "test_window": "setup381b-api"
+    },
+    "_client_fields.py": {
+      "bytecode_sha256": "d06f0c29c0144413289d4cdf07bd67baf4e3e3d619e05f83629967506a20cbcc",
+      "source_sha256": "0cb6dde19be0ceb5449566ab067cb5137570cc03bb7420bd5eec8b8de3a61c64",
+      "test_window": "setup381b-api"
+    },
+    "_client_reports.py": {
+      "bytecode_sha256": "fc129bc0c406973812090fda7c719f24dbfb6f490a61ca1d1c42b645b844cb4c",
+      "source_sha256": "0da54a232434d822f5224ba274fccbafd12aad25a5c2e30172509747ca5a267d",
+      "test_window": "setup381b-api"
+    },
+    "_compat.py": {
+      "bytecode_sha256": "c62ef7f6f418883eaabc21da8ff2580d3152ea11a5e8e4d99e0a2f888f2f2c6b",
+      "source_sha256": "e45cc0674b26eaae5b9992affc180092e2957d1d9e6e064940d8a4bc98cdce0f",
+      "test_window": "setup381b-api"
+    },
+    "_connected.py": {
+      "bytecode_sha256": "8409a16d78fec29d9eb23a0b089c624cf31730d362c5adf1b4a77e0fecf8535c",
+      "source_sha256": "bddfcddebbb0547e34c56f138a930adbbce3905301954c9c37c003c622b0a7e5",
+      "test_window": "setup381b-api"
+    },
+    "_deferred_expression.py": {
+      "bytecode_sha256": "41041fbf3264268f5a8b74ef9c8e5c7b6215a7a6cf191897f753cb92c3b21454",
+      "source_sha256": "8ea9b13556d66a6e2d3bc80f2255c02f0c1b7fe702a634bdb9ab4bdd5c141607",
+      "test_window": "setup381b-api"
+    },
+    "_embedding.py": {
+      "bytecode_sha256": "db27ff04c0e53e6e1086c466687f787c5cae61a67ea5f2836a2ace46f9cea5b7",
+      "source_sha256": "3b7fe5865850af80049f6dadb2346bfd8c357fa46ccffffcc0e41a1bf700d070",
+      "test_window": "setup381b-api"
+    },
+    "_exports.py": {
+      "bytecode_sha256": "6136ce8bf80809258df98ff3a2da38e0129655638930fd642f00f02fcaba5e83",
+      "source_sha256": "c883df4e7a642ab61020ff95f05e16ee3af5398dd8bdda64a438a1998eb7e0a6",
+      "test_window": "setup381b-api"
+    },
+    "_input_schema.py": {
+      "bytecode_sha256": "fa1d2ed4a768cc1c4f99d7b79e6c4b7e2ba1508f64c79654f9d47e4bf13a9e8b",
+      "source_sha256": "3c22086b264453997e460fff4a9991364a0b3bfa5571c7251b85d0e040617c63",
+      "test_window": "setup381b-api"
+    },
+    "_native_backend.py": {
+      "bytecode_sha256": "8a20908b18cfe76910e8bffd589bfec042155e9980cd617ce71e351ae15c9b79",
+      "source_sha256": "2cc785f9a7f29937288c4b518c9b9ea2e036c30c6ee4ff1567b444ddec83531d",
+      "test_window": "setup381b-api"
+    },
+    "_query_reports.py": {
+      "bytecode_sha256": "cd0c312d48f6b955510acc13584452f88e8c8fa4aca2631a7ff9b2799fc38fc1",
+      "source_sha256": "1f0d90b1a170b5a0248bad100672eab7d78f5cde057db03629d94f8cba1ecb79",
+      "test_window": "setup381b-api"
+    },
+    "_relational_sql.py": {
+      "bytecode_sha256": "5212c12efc7296cb71ad64b40b4de319394d014d723c134df2ce4c5f3fa4140e",
+      "source_sha256": "774ba9488c4183c97ce675d3d062bad013e351be7c190097a4ba13859db6c095",
+      "test_window": "setup381b-api"
+    },
+    "_result_schema.py": {
+      "bytecode_sha256": "88c2059b923d202b4344250d7b53fdb68534a18d1e37aa6397a814c811140102",
+      "source_sha256": "aa22eb0e05edf445a9d547fc0168052f449bbdd75c3c8eed8052a068cd357877",
+      "test_window": "setup381b-api"
+    },
+    "_spatial.py": {
+      "bytecode_sha256": "57715157bac642883899ec2b44ddc26addcb161da6ba63645740c071e3af5d56",
+      "source_sha256": "5d285b72929e7ecc93cd914edbc4df9bf9dffa9d27bedb9a8cfd18e86c993f68",
+      "test_window": "setup381b-api"
+    },
+    "_sql_ast.py": {
+      "bytecode_sha256": "9f15d824b44ba564c557142c0592db0c9a89d826569087f4d49d1f0b7cee9e9e",
+      "source_sha256": "9d77c6bb88eddb44406a2c4871bdc87af2b3362ccd84c3ab58d8bb4f2f45d5e7",
+      "test_window": "setup381b-api"
+    },
+    "_temporal.py": {
+      "bytecode_sha256": "bd9b28da200a4c2a0cdb41830ca9f38301cbfdbbadaacd84739588d5f778c2c9",
+      "source_sha256": "f32fd7568ca29cb9bfdd0523e57023279f9050588e5673e01286bea27115e430",
+      "test_window": "setup381b-api"
+    },
+    "_tensor.py": {
+      "bytecode_sha256": "c74586c95d7685864efb2d4689c5bcdd4ee06eb891b07337b2d3cc80711b04ac",
+      "source_sha256": "0c4d29ac9670338778301be92c80692232489a3fb89911f08ed6fea3f2598a06",
+      "test_window": "setup381b-api"
+    },
+    "_variable_tensor.py": {
+      "bytecode_sha256": "b0096a18699bb24712fc32626b570527b71657c231c7739216f39972d9943a5a",
+      "source_sha256": "9824d440cecd844a710b60110babe559da872e4fc03c86c7a2150410c207701c",
+      "test_window": "setup381b-api"
+    },
+    "_vector.py": {
+      "bytecode_sha256": "2b6b50c017eca89463d776fa7d4bb46864eea81784ada160191a5647f6dd6b6c",
+      "source_sha256": "53cc477de58e6f2d544ac477ff1335f193a2c3568cfd9ba11c7e52ecc21b8f81",
+      "test_window": "setup381b-api"
+    },
+    "_version.py": {
+      "bytecode_sha256": "7102cb77bb111ff1ee0a3def4876d97aa967a87f7dff9db392d3931d8e3c7e20",
+      "source_sha256": "6a6c4829890fd02484c3b229d952ed2f79bc4f535c44946d57758a65f3ebfd9c",
+      "test_window": "setup381b-api"
+    },
+    "_workflow_io.py": {
+      "bytecode_sha256": "fdab77f4f685ff8160a4d16df893f0fa28f012d8f892acd4e8c41c9b42504524",
+      "source_sha256": "95b050e0f4a447de1ee479e6d428a177431342a41b4e14feded757b5dcfe46dc",
+      "test_window": "setup381b-api"
+    },
+    "_workflow_quality.py": {
+      "bytecode_sha256": "0c50b39aeca93ba16fc33d20ceaa81bd7435367bc46616124fb534139ba8028e",
+      "source_sha256": "f92017a97f26377e34334dce488e31400400050cbd53c167b9f9c87f7f2be632",
+      "test_window": "setup381b-api"
+    },
+    "_workflow_stages.py": {
+      "bytecode_sha256": "f191464c65c6f9522c26c07ae4626e191130b39f90a2525fd0c961eac8600fe0",
+      "source_sha256": "8f83492ebd92562437e282b3bbd0108c005fc1595e8c63d6dda203544537abb6",
+      "test_window": "setup381b-api"
+    },
+    "client.py": {
+      "bytecode_sha256": "100991a5cdf7205297c6d4479388bbf77437cdd3b6f99881f05fcb35a9ea09d5",
+      "source_sha256": "ff6e834dfdb6653f8b08a55a4d031abde25623a85e3fc63c1c3cb49bd0197a52",
+      "test_window": "setup381c-api"
+    },
+    "errors.py": {
+      "bytecode_sha256": "d4045703a5c67519c479c887576986297f4aa24561ccf8149a4dad65985e9fee",
+      "source_sha256": "1fbf552d61d5a1ac7789fbb904029217cfe161927933f7aebd5aa72d15480955",
+      "test_window": "setup381b-api"
+    },
+    "execution_resources.py": {
+      "bytecode_sha256": "731888f2d6c793eb8b4b6643001c7e7055417eb2bb85d28cb1bcaf8a28beb0cc",
+      "source_sha256": "598166a29154711859fd6204789c0a805319150037c6d05766df590f52607549",
+      "test_window": "setup381b-api"
+    },
+    "models.py": {
+      "bytecode_sha256": "4cfeb0e4f07cbcd9aa7f5a005b8a2e41d718398f85bd80e4989eec46fc707e42",
+      "source_sha256": "1c6d78f296f9f44eb826bc281197a516985407070e4253254dec94d7931af4b4",
+      "test_window": "setup381b-api"
+    },
+    "query.py": {
+      "bytecode_sha256": "67768a53ee923ccfe18b836350df2aea2a006a63289582b9479106359ef22f7a",
+      "source_sha256": "b4b23fe86af22d4f99ebd8d33e416bedfb3182bf3a09b7a641083c99b59fceb1",
+      "test_window": "setup381b-api"
+    },
+    "session.py": {
+      "bytecode_sha256": "2dfa03c94c8e4358b7dba8b4d4fc898445aa9c4a8ced47b52d896f0470f9e681",
+      "source_sha256": "f801bb1b0c590239ceeabd489a79ae369ce3275ffd886a613ad8df0194399512",
+      "test_window": "setup381b-api"
+    }
+  },
+  "parent": "43a167c2700de5c00386e45d3ddd4c4992cc597b",
+  "python": "3.13.13",
+  "revision": "694f94b8e8d20cf9588f5fc91ab52ace3ad8e752",
+  "scope": "Surviving Python files with matching source generation, timestamp header, interpreter magic and code object content. Created during previous independent correctness tests. Eligibility does not identify the files loaded in each child."
+}

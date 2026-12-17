@@ -6,8 +6,9 @@
 [Current work](../../../architecture/phased-execution-plan.md#remaining-work-within-item-20) ·
 [Original cases](../../native-requests-2026-12-13/requests.json)
 
-One separately authorized, unscored observation per selected request.
-No query was rerun. The operator and adapter probes affect timings.
+The first diagnostic observed 84 requests once each. A separately
+authorized diagnostic observed request 791 once with field labels.
+Both were unscored. The operator and adapter probes affect timings.
 Only use this packet for attribution and test selection. No workload
 or instrumentation is installed by this directory.
 
@@ -97,6 +98,104 @@ contribute to counts only.
   The remaining named intervals include children unless
   the column name contains `self`.
 
+## A separate field observation for request 791
+
+The second diagnostic build `bd4f0c70cb2163f43ff6283d7d97f16f270553cd`
+used the same uninstrumented reference. Its single action produced the
+same schema and 31 rows as the frozen answer and the first trace. It
+recorded 299,796 native events with none dropped. It invoked no external
+engine and attempted no fallback. The SHA-256 identities were
+
+| Record | SHA-256 |
+| --- | --- |
+| Seal | `274e1817ee1a4a6ebfb9f90c483719410022689596d5f07ac4697b1aa67ae144` |
+| Completion | `32ee92a97f7fc11afe304c195742b38ceb715cce6f02ffc8f5d495e91bc9c300` |
+| Compressed packet | `6da2bfa144c337bea77f3dc1b482afe6b7a5d2cdede9742a0d97517f34f0342a` |
+| Compressed trace | `ead43d4dd4e9d152c27167c4f4722e65a7e1e88bd9150e7e21735bd1ae901480` |
+| Build input (4,017,427 bytes) | `a6d06a61795031dfa9b9254f390e6d7f8d2e6dc6b8395346bc14f6ef3ce59e91` |
+
+- [Hidden fields](hidden-fields.csv) groups validation by input side
+  and column. Each field had 2,442 frames and 4,901,137 matched rows.
+  Count the final output conversion separately. For a selection,
+  `selected_rows` includes masked positions, `present` excludes them,
+  and `spans` counts consecutive runs among the present source positions.
+  Repeated positions count more than once. `conversion_rows` counts
+  logical slots in selections that reached conversion. An owner belongs
+  to this action alone. `worker_ns` sums conversion intervals, `any_ns`
+  merges them and `validation_any_ns` covers the enclosing field checks.
+- [Layouts](hidden-layouts.csv) records the top-level array and the
+  dictionary values encoding where present. The outcome is `covered`
+  for a frame needing no selection, `mask` for a nullable selection
+  that changed the type, `proved` for a successful direct check or
+  `value` for a selection that needed conversion with matching types.
+  Inspection of the same build file established the physical chunk
+  layout separately. Reader boundaries can differ.
+- [Overlapping fields](hidden-overlap.csv) counts disjoint intervals
+  with exactly the named text conversions active among the hidden
+  fields. A worker converting the same column concurrently adds no
+  time to that interval. These durations sum to 982,219,419 ns.
+  This observation shares the count of 6,898 conversions with the
+  original trace. Its timestamps belong to a different execution.
+
+## Reconstructing the 14 top-k requests
+
+[Ordering](ordering.csv) uses the original 84 traces. Each top-k
+request had a single lane containing all of its copier events. For
+each input batch, classify work before initial binding as validation,
+or as pending detachment when the input stayed below the compaction
+threshold. Then measure key binding, prefix selection, gathering and
+rebinding. Include time outside those markers as `unassigned_ns`.
+These seven disjoint intervals sum to `elapsed_ns`. Of that time,
+`text_ns` is nested in validation and `retained_copy_ns` in gathering.
+A validation visit checks incoming rows without retaining them.
+
+The finish interval follows batch processing. Copies outside both
+intervals include late payload work and final output. Each copier
+visit and its elapsed time belong to exactly one of validation,
+pending detachment, retained gathers, finish or outside work.
+`outside_output_copies` and `outside_output_ns` are subsets of
+outside work. The streaming counters supply rows, detached batches,
+detached rows and copied buffer bytes. They do not measure all heap
+allocation or physical file reads. A missing copier visit alone
+cannot establish that an operator skipped validation.
+
+## Separate writer observations
+
+[Ingest](ingest.csv) records 20 Parquet sources on each of four
+revisions. None of these writes ran inside the 84 diagnostics or the
+489-request query measurements. Each revision prepared each source
+once with two workers and a 2 GiB budget. The repair, integer probe
+and text probe ran in that order. The unchanged parent control ran
+last. Each output was read back independently against Arrow IPC.
+All schemas and values matched. Each Vortex payload also matched the
+corresponding frozen file byte for byte. Each revision produced
+756,936,729 bytes in 64,258 segments from 8,005,012 input rows.
+
+| Revision | Change | Source read | Write | Reopen | Rounding | Other preparation | Publish | Total ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `b45052f39` | Parent | 23 | 14,281 | 81 | −3 | 92 | 57 | 14,531 |
+| `95ddfa171` | Writer progress | 23 | 14,325 | 80 | −5 | 108 | 58 | 14,589 |
+| `47e4c3b14` | Integer probe | 23 | 14,136 | 80 | −6 | 101 | 56 | 14,390 |
+| `aa058440a` | Text probe | 23 | 13,757 | 79 | −4 | 105 | 59 | 14,019 |
+
+Times are integer milliseconds from prepare through publication.
+The sum of primary buckets is capped at the enclosing preparation
+interval for each file. Rounding records that adjustment. Conversion,
+decode and footer observations overlap other stages. Keep them out
+of the sum. The repair fixed forward progress and added 58 ms here.
+The two probe changes then reduced the observed total by 570 ms.
+The largest fact file accounts for 382 ms of the net 512 ms decrease
+from parent to final build. Single observations cannot separate
+execution order or ordinary timing variation from code effects.
+
+`source` and `artifact` are byte lengths. The SHA-256 columns bind
+each row to its input, actual output, independent readback report
+and preparation command receipt. The compact verifier checks file
+identities across revisions, distinct receipts, arithmetic and
+per-revision totals. Rechecking the values requires the original
+files and reports. The 489 cached-input requests cannot measure
+ingest or certify that any new writer produces equivalent files.
+
 ## Offline verification
 
 From the repository root run
@@ -105,9 +204,10 @@ From the repository root run
 python3 -IB docs/benchmarks/evidence/native-request-costs-2026-12-17/verify.py
 ```
 
-The verifier checks all six file hashes, request identities, comparison
+The verifier checks all eleven file hashes, request identities, comparison
 triples, expected and observed answer digests, no-fallback fields, stage
-counts, caller totals, category unions and disjoint elapsed combinations.
+counts, caller totals, interval unions, field outcomes, copy counts
+and the separate writer observations.
 It verifies the compact observations. Independent reconstruction of the
 raw intervals and revalidation of answer contents require the retained
-local packets. No scored benchmark result depends on this packet.
+local packets. No query timing decision depends on this packet.

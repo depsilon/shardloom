@@ -17,6 +17,26 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Source reuse, shared operators and request attribution, December 16–17 UTC**
+  — [37 local comparisons](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
+  each verified 489 native results. Sixteen retained steps moved
+  the 318 same-file engine total from 11.725196 s to 9.033485 s and
+  the 159 prepared total from 8.933115 s to 6.862604 s. The measured
+  reference is `4cfb042b7`. Keep all 21 dropped trials, both original
+  failures and the [per-request increases](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#regressions-by-request).
+  Whole-partition workers, bound integer keys and complete decimal
+  and list proofs passed. Whole-chunk text validation, borrowed
+  frame observations and validated ordering keys did not.
+
+  The [84-request trace and the separate field observation](request-costs-2026-12-17.md)
+  identify the callers of all 6,898 hidden text conversions in
+  request 791. The build label accounted for 2,015 of them. All
+  twelve traced DataFrame joins built six declarations and executed
+  one plan. The ordering trace separates discarded value checks
+  from retained prefix copies. Four writer checks include independent
+  readback of [80 real Vortex outputs](../benchmarks/evidence/native-request-costs-2026-12-17/ingest.csv).
+  None of those observations contributes to the query scores.
+
 - [x] **Integer grouping and source ranges, December 16 UTC**
   — [Local integration `b2c627670`](../benchmarks/native-requests-integer-ranges-2026-12-16/README.md)
   passed all 489 requests. Advance both references from `bd5131d7e` to

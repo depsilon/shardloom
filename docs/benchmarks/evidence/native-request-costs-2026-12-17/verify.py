@@ -11,12 +11,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DIGESTS = {
+    "ingest": "ade61b66ba6f67b039febf321176ef6915ef4bb60be9b143a14372d880f79c1c",
     "requests": "289c1d41513ad2f1f4d51be4cc041e66610d91c9d479212199f9006f911aad37",
     "observations": "8e1bb07c18787139d1121757959b256bbaf4000aa7cb52d3b8af790d079b86fa",
     "engine": "ab298406c3e870c8c5e3f85145240699d406e2c53f99f4e1a11e2ed3573e60e2",
     "consumers": "dd7f74d1c21300eaae698142796596d328926501050d07a4e7ea436cc6263067",
     "overlap": "c57a30bb97e89e126462974a44a397c73786bfb770c11cf6e4139de343c313ba",
     "dataframe": "58d655c3a7fea20471c947d57783e442abc43989a40efd84ee60be2734843571",
+    "hidden-fields": "c9e93cceda0876cc4ecc07bf93fc06db30f01f5516af6604b5f906734f6c15c9",
+    "hidden-layouts": "2875949027b0f8854e10529bba6de0fe855c050ce604d9bbb0e574e99dbed8a0",
+    "ordering": "b4791de66685e2f6c2801af0e146650fbc741071485a36ceb622621c6960d226",
+    "hidden-overlap": "aa919bb9df2d6428f4d67fb3ee50657f0ed73fe09d3b8f7cf008a95f8eb4e078",
 }
 QUERIES = ("scan_sum", "selective_filter", "high_cardinality_group", "join", "top_k", "window")
 FORMATS = ("arrow-ipc", "parquet", "vortex")
@@ -126,6 +131,124 @@ def check_population(req, obs):
     return frame
 
 
+def check_hidden(req, obs):
+    # This is the second observation. Compare counts across observations only.
+    fields = {r["name"]: r for r in read("hidden-fields")}
+    layouts = defaultdict(list)
+    seen = set()
+    for r in read("hidden-layouts"):
+        key = r["field"], r["encoding"], r["outcome"]
+        require(key not in seen and key[2] in {"covered", "mask", "proved", "value"}, key)
+        seen.add(key)
+        require(int(r["conversions"]) == (int(r["frames"]) if key[2] in {"mask", "value"} else 0), key)
+        require(0 <= int(r["present"]) <= int(r["selected_rows"]) <= int(r["batch_rows"]), key)
+        layouts[key[0]].append(r)
+    require(len(fields) == 10 and fields.keys() == layouts.keys(), "791 fields")
+    active, elapsed = Counter(), Counter()
+    for row in read("hidden-overlap"):
+        names = row["fields"].split(" + ")
+        ns = int(row["elapsed_ns"])
+        require(names == sorted(set(names)) and ns > 0 and row["fields"] not in elapsed, names)
+        elapsed[row["fields"]] = ns
+        for name in names:
+            active[name] += ns
+    require(sum(elapsed.values()) == 982_219_419, "791 interval union")
+    require(active.keys() <= fields.keys(), "791 conversion owners")
+    for name, r in fields.items():
+        build = name == "entity_label"
+        require(r["role"] == ("build" if build else "probe"), name)
+        require(int(r["owners"]) == (1 if build else 2442), name)
+        require(int(r["calls"]) == 2442 and int(r["batch_rows"]) == 4_901_137, name)
+        require(active[name] == int(r["any_ns"]) <= int(r["worker_ns"]), name)
+        require(active[name] <= int(r["validation_any_ns"]), name)
+        require(all(part["role"] == r["role"] for part in layouts[name]), name)
+        for source, target in (("frames", "calls"), ("batch_rows", "batch_rows"),
+                               ("selected_rows", "selected_rows"), ("present", "present"),
+                               ("conversions", "conversions")):
+            require(sum(int(p[source]) for p in layouts[name]) == int(r[target]), (name, target))
+        require(sum(int(p["frames"]) for p in layouts[name] if p["outcome"] == "proved")
+                == int(r["proofs"]), (name, "proofs"))
+        require(int(r["conversions"]) + int(r["proofs"]) == int(r["selections"]), name)
+        require(sum(int(p["selected_rows"]) for p in layouts[name] if int(p["conversions"]))
+                == int(r["conversion_rows"]), (name, "conversion rows"))
+    for field, count in (("calls", req["join.hidden_calls"]), ("conversions", obs["hidden_text_calls"]),
+                         ("worker_ns", 1_285_723_584)):
+        require(sum(int(r[field]) for r in fields.values()) == int(count), ("791", field))
+    build = fields["entity_label"]
+    require(int(build["selected_rows"]) - int(build["present"]) == 3_060_619, "791 masked slots")
+    print("791 field diagnostic", sum(elapsed.values()), "ns of hidden text across 10 fields")
+
+
+def check_ordering(req, obs):
+    batches = index(read("ordering"))
+    require(len(batches) == 14 and batches.keys() == {k for k, r in req.items() if r["query"] == "top_k"},
+            "top-k requests")
+    for key, r in batches.items():
+        require(all(r[k] == req[key][k] for k in ("profile", "format", "surface")), key)
+        n = {k: int(v) for k, v in r.items() if k not in ("surface", "profile", "format")}
+        require(min(n.values()) >= 0, key)
+        require(n["batches"] == n["changed"] + n["unchanged"] + n["pending_detaches"], key)
+        require(n["elapsed_ns"] == sum(n[k + "_ns"] for k in (
+            "validation", "pending_copy", "initial_bind", "prefix", "gather", "retained_bind", "unassigned"
+        )), (key, "batch intervals"))
+        require(n["text_ns"] <= n["validation_ns"] and n["retained_copy_ns"] <= n["gather_ns"], key)
+        require(n["finish_copy_ns"] <= n["finish_ns"] and n["outside_output_ns"] <= n["outside_copy_ns"], key)
+        calls = ("validation_visits", "pending_detaches", "retained_copy_calls", "finish_copies", "outside_copies")
+        durations = ("validation_ns", "pending_copy_ns", "retained_copy_ns", "finish_copy_ns", "outside_copy_ns")
+        require(sum(n[k] for k in calls) == int(req[key]["payload.copy_calls"]), (key, "copy visits"))
+        require(sum(n[k] for k in durations) == int(obs[key]["copy_ns"]), (key, "copy intervals"))
+        require(n["elapsed_ns"] + n["finish_ns"] + n["outside_copy_ns"] <= int(req[key]["engine_ns"]), key)
+        require(n["outside_output_copies"] <= n["outside_copies"], key)
+        require(n["detached_batches"] == n["changed"] + n["pending_detaches"]
+                + n["outside_copies"] - n["outside_output_copies"], (key, "detached batches"))
+    large = batches[792,]
+    require(int(large["detached_rows"]) == 31 * int(large["changed"]) == 48_546, "792 retained rows")
+    print("792 validation", large["validation_ns"], "ns, retained gathers", large["gather_ns"], "ns")
+
+
+def check_ingest(rows):
+    builds = {
+        "330": ("b45052f395ec9129721f45591c1a83cc0b7cd25d", 14281, 14531, 11457),
+        "373": ("95ddfa17108047b9a1a7fb4b01de417298c8a244", 14325, 14589, 11483),
+        "377": ("47e4c3b145f21eba8e99bc52f200b1e8b48f39a8", 14136, 14390, 11360),
+        "385": ("aa058440aeb6daa2eff3f82e7e94c9789f973969", 13757, 14019, 11075),
+    }
+    tables = ("fact", "entities", "products", "relationships", "calendar")
+    keys = list(product(builds, PROFILES, tables))
+    require([(r["build"], r["profile"], r["table"]) for r in rows] == keys, "ingest sources")
+    original = {}
+    receipts = set()
+    for key, row in zip(keys, rows):
+        build, profile, table = key
+        require(row["commit"] == builds[build][0], key)
+        facts = tuple(row[name] for name in (
+            "rows", "batches", "segments", "source", "artifact", "parquet_sha256", "vortex_sha256"
+        ))
+        require(original.setdefault((profile, table), facts) == facts, key)
+        require(all(int(x) > 0 for x in facts[:5]), key)
+        for name in ("parquet_sha256", "vortex_sha256", "readback_sha256", "receipt_sha256"):
+            digest = row[name]
+            require(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), key)
+            if name in ("readback_sha256", "receipt_sha256"):
+                require(digest not in receipts, key)
+                receipts.add(digest)
+        ms = {k: int(v) for k, v in row.items() if k.endswith("_ms")}
+        require(all(v >= 0 for k, v in ms.items() if k != "rounding_ms"), key)
+        primary = ms["read_ms"] + ms["write_ms"] + ms["reopen_ms"]
+        require(ms["known_ms"] == min(primary, ms["prepare_ms"]), key)
+        require(primary + ms["rounding_ms"] == ms["known_ms"], key)
+        require(ms["known_ms"] + ms["other_ms"] == ms["prepare_ms"], key)
+        require(ms["prepare_ms"] + ms["publish_ms"] == ms["ingest_ms"], key)
+    for build, (_, write, ingest, largest) in builds.items():
+        group = [r for r in rows if r["build"] == build]
+        totals = tuple(sum(int(r[k]) for r in group)
+                       for k in ("rows", "source", "artifact", "segments", "write_ms", "ingest_ms"))
+        require(totals == (8005012, 684217708, 756936729, 64258, write, ingest), build)
+        require([int(r["ingest_ms"]) for r in group
+                 if r["profile"] == "scale" and r["table"] == "fact"] == [largest], build)
+        print("Ingest", build, "20 outputs, writer", write, "ms, through publication", ingest, "ms")
+
+
 def main():
     req, obs = index(read("requests")), index(read("observations"))
     frame = check_population(req, obs)
@@ -163,7 +286,10 @@ def main():
             "791 disjoint text owners")
     require(join["hidden_text_ns"] == consumers[791, "join.hidden", "values.text"]["any_ns"],
             "791 hidden text attribution")
-    print("Verified 84 diagnostic requests. No execution or scoring.")
+    check_hidden(req[791,], obs[791,])
+    check_ordering(req, obs)
+    check_ingest(read("ingest"))
+    print("Verified 84 diagnostics and the separate 791 field observation. No execution or scoring.")
 
 
 if __name__ == "__main__":

@@ -45,14 +45,53 @@ already remembers some successfully checked build rows. The [shared validator](.
 can inspect selected offsets, dictionary entries and views. A failed proof
 goes through the existing value checks. Query errors remain observable.
 
-The trace establishes ancestry. It has no field labels at the conversion
-site. A file containing FSST, OnPair and dictionaries cannot tell us which
-values reached that site. The missing observations are source and field
-ordinal, physical encoding at selection, validity mask, row coordinates,
-proof result and conversions per batch. A proof can apply only while
-the owner, generation, validity and covered positions still agree.
+#### Which values converted?
+
+A separately authorized field trace of **791 alone** reproduced the same
+31 rows, schema and conversion count. It attributed the 6,898 calls to
+[three of ten hidden fields](../benchmarks/evidence/native-request-costs-2026-12-17/hidden-fields.csv).
+There were 2,442 match frames and 4,901,137 matches. The field trace covered
+982.219 ms of conversion. Keep its intervals separate from the original
+972.405 ms above.
+
+| Field | Distinct owners | Conversions | Present slots in converted selections | Active ms |
+| --- | ---: | ---: | ---: | ---: |
+| Build `entity_label` | 1 | 2,015 | 502,515 | 911.473 |
+| Probe `unique_text` | 2,442 | 2,442 | 4,901,137 | 74.119 |
+| Probe `long_text` | 2,442 | 2,441 | 4,899,124 | 38.204 |
+
+[Conversion intervals overlap](../benchmarks/evidence/native-request-costs-2026-12-17/hidden-overlap.csv).
+For 870.656 ms the label was the only hidden field converting. Other engine
+work could run at the same time. The label belongs to one immutable build
+column. Coverage skipped 427 frames completely. Another 2,006 used a mask
+that made the selection nullable and blocked the exact-type proof. Nine
+reached a chunked column with no applicable proof. The 2,015 selections
+contained 3,563,134 slots, including 3,060,619 masked positions. Vortex
+already skips masked positions when grouping child work. A present
+position can recur within or across frames.
+
+The [layout counts](../benchmarks/evidence/native-request-costs-2026-12-17/hidden-layouts.csv)
+identify an important limit on reuse. Unique text used 1,480 OnPair and
+962 FSST batches. Long text required 2,437 conversions over shared
+dictionaries and four over dictionaries with OnPair values. One shared
+dictionary passed without conversion. The seven remaining fields passed
+the existing selected checks throughout. A persistent build bitmap would
+not help a probe column that changes every batch.
+
+The build reader exposed 245 parts. Independent inspection of the same
+file found 61 OnPair chunks covering 499,712 rows and a final 288-row
+FSST chunk. Physical and reader boundaries differ. A proof can apply
+only while the owner, generation, validity and covered positions agree.
 Malformed unused dictionary entries must stay unobserved. An invalid
 selected value must fail in the same order, even when later discarded.
+
+A [whole-chunk proof](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#hidden-build-text-coverage)
+reduced the uninstrumented join in its own comparison from 1.318 s to
+0.779 s, but the complete matched total rose by 0.749 s. We dropped that
+build. The next proof must consume the admitted coordinates. It can
+check the token sequence and declared length of a present value. It
+cannot confer coverage on another row in the same chunk. The ordinary
+ordered validator owns the first error whenever the proof cannot decide.
 
 ### Six declarations for one action
 
@@ -156,7 +195,73 @@ ordering for 89.294 ms. Offset reads covered 9.394 ms. A range worker
 spanned 632.942 ms, including waits. Treating that interval as time spent
 reading would point at the wrong component.
 
+### What the top-k copies did
+
+A second look at the [14 saved top-k traces](../benchmarks/evidence/native-request-costs-2026-12-17/ordering.csv)
+separates checking discarded inputs from building the retained result.
+The [streaming prefix](../../shardloom-vortex/src/local_primitives/native_relational_sort_streaming.rs)
+validates a large batch before reading its ordering keys. For rich
+records, [complete validation](../../shardloom-vortex/src/local_primitives/native_payload_validation.rs)
+enters the copier with retention disabled. Counting all copier calls as
+output materialization would misidentify the largest cost in request 792.
+
+| Disjoint work across 2,442 input batches of request 792 | Elapsed ms |
+| --- | ---: |
+| Check incoming values without retaining them | 430.665 |
+| Bind the batch to the sort | 3.590 |
+| Choose the prefix | 35.642 |
+| Gather the changed prefix | 147.885 |
+| Bind the retained rows | 0.914 |
+| Time inside batch handling outside these markers | 12.333 |
+| Total from unrounded batch intervals | 631.028 |
+
+All five million rows reached validation. The prefix changed 1,566 times
+and stayed the same 876 times. Each change detached 31 rows, for 48,546
+rows over the action and 3,773,216 reported buffer bytes. The 2,442
+validation visits included only 7.163 ms of text conversion. The 3,132
+copier visits inside retained gathers accounted for 90.533 ms. Three
+final visits after the input batches used another 0.028 ms. Together
+these account for the 5,577 visits covering 521.225 ms. The earlier
+consumer totals classify work by the closest marker on the stack,
+including nested ordering operations. This table uses the enclosing
+batch and keeps each child in its phase.
+
+For the large Arrow IPC and Parquet actions, no corresponding incoming
+copier call appears inside prefix selection. Their late payload reads
+occur outside those batches. Keep the source coverage obligations in
+view when comparing formats. The [retained value proofs](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#resident-decimal-and-list-validation)
+now use the decimal representation when every coefficient fits the
+declared precision and validate complete list extents without expanding
+element positions. The four prepared top-k requests fell from 0.774 s
+to 0.392 s on their own uninstrumented comparison. This combined change
+does not tell us how much each proof contributed.
+
+## Ingest before the first query
+
+The [four writer observations](../benchmarks/evidence/native-request-costs-2026-12-17/README.md#separate-writer-observations)
+include 80 real Vortex files and independent readback. The final writer
+spent 13.757 of 14.019 seconds encoding and writing. The largest fact
+file accounted for 11.075 seconds from preparation through publication.
+The 20 sources took 14.531 seconds on the unchanged parent. Avoid
+discarded layout probes inside the existing bounded writer. Changing
+query startup cannot remove that first write. Reuse of a prepared
+file must still satisfy the source generation and schema checks.
+
 ## Where the work belongs
+
+The [operator experiments](operator-experiments-2026-12-17.md) divide
+the retained public gap into six groups. Each proposed change has a
+shared owner, a test for the work it would remove and a refusal case.
+The separate trace below helps decide whether the work is present.
+
+The [measured decisions](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
+keep original increases even for patterns that look promising here.
+In particular, the [first declaration](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#first-python-declaration)
+and [optional client imports](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-imports)
+remain dropped. One checkout had matching package bytecode at review
+time. That observation limits attribution of its setup time. For a future
+comparison, record the source, dependency and bytecode state at launch
+and keep the complete public call and each engine clock separate.
 
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
