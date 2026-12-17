@@ -228,6 +228,7 @@ pub(crate) struct Counts {
     pub(crate) window_moment_finalizers: u64,
     pub(crate) window_rank_value_slots: u64,
     pub(crate) window_rank_candidates: u64,
+    pub(crate) window_rank_skipped_writes: u64,
     pub(crate) window_resident_frame_writes: u64,
     pub(crate) window_shared_groups: u64,
     pub(crate) window_shared_outputs: u64,

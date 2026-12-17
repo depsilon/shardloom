@@ -70,6 +70,8 @@ struct Retained<'a> {
     slots: ReservedVec<usize>,
     free: usize,
     writes: usize,
+    #[cfg(all(test, debug_assertions))]
+    rejected: u64,
     deferred: Deferred,
 }
 
@@ -127,6 +129,8 @@ impl<'a> Retained<'a> {
             slots,
             free: 0,
             writes: 0,
+            #[cfg(all(test, debug_assertions))]
+            rejected: 0,
             deferred: Deferred::default(),
         }))
     }
@@ -137,6 +141,21 @@ impl<'a> Retained<'a> {
             slot: self.free,
         };
         self.deferred.observe(row, &value);
+        self.writes += 1;
+        if self.heap.values.len() == self.prefix.limit
+            && matches!(self.keys.values.first(), Some(CompletedKey::Value(())))
+            && values.rejects(
+                &self.prefix.order.values[0],
+                &value,
+                self.heap.values[0].slot,
+            )?
+        {
+            #[cfg(all(test, debug_assertions))]
+            {
+                self.rejected += 1;
+            }
+            return Ok(());
+        }
         values.set_frame(position.slot, value)?;
         let loser = native_order::offer(
             &mut self.heap.values,
@@ -157,7 +176,6 @@ impl<'a> Retained<'a> {
             },
         )?;
         self.free = loser.map_or(self.heap.values.len(), |old| old.slot);
-        self.writes += 1;
         Ok(())
     }
 
@@ -180,6 +198,7 @@ impl<'a> Retained<'a> {
         #[cfg(all(test, debug_assertions))]
         crate::local_primitives::native_relational_observation::record(|counts| {
             counts.window_rank_candidates += self.writes as u64;
+            counts.window_rank_skipped_writes += self.rejected;
             counts.window_rank_value_slots += (self.prefix.limit + 1) as u64;
         });
         Ok((

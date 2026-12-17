@@ -312,9 +312,12 @@ segment. The [key view](../../shardloom-vortex/src/local_primitives/native_relat
 resolves the ordinal once for that access. This lets the same batch
 cache serve one or two keys from either side, including dictionaries
 whose codebooks differ across chunks. Initial sampling determines
-whether to allocate. Only exact comparison can publish a group. A long
-value or a collision still reaches the ordinary index. The cache ends
-with the match batch.
+whether to keep the table. Only exact comparison can publish a group.
+When two keys pick the same slot, the [inline cache](../../shardloom-vortex/src/local_primitives/native_relational_key_cache_inline.rs)
+checks the adjacent slot against both complete identities. A third
+conflicting key goes to the ordinary index and may replace the neighbor
+after comparison. The fixed allocation and batch lifetime stay unchanged.
+Long values still require the ordinary index.
 
 The [prepared join checks](../../shardloom-vortex/src/local_primitive_relational_join_selected_tests.rs)
 compare all counts, sums, averages and extrema over 6,828 matches. The
@@ -576,8 +579,13 @@ When one numeric result is written once per row, give the existing
 order selector the original row ordinal and a reusable value slot. Bind
 the same validated input columns, direction, NULL policy and source
 tie breaker as the complete selection. The first K positions fill the
-heap. Every subsequent write needs just one candidate slot. Reuse the
-loser only after comparison. K includes the outer offset.
+heap. K includes the outer offset. Reuse one candidate slot for further
+comparisons. If the first key is the completed numeric value, compare it
+with the worst retained value before storing it. Only a strictly worse
+value can bypass the write. Ties still need the original ordering,
+including any carried keys. With ascending row numbers and K of 19,
+the 523-row control can skip 504 writes. Reversing the direction makes
+every later row a winner, so it must skip none.
 
 Validate losing conversions as well as winners. Preserve the first
 invalid source coordinate through the rest of evaluation so an earlier

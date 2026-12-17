@@ -89,12 +89,9 @@ impl<'a> Cache<'a> {
                 cancellation.check()?;
             }
             if let Some(exact) = cache.identity(row)? {
-                let slot = bucket(exact);
-                let entry = &mut cache.entries.values[slot];
-                if entry.group != EMPTY && entry.exact == exact {
-                    hits += 1;
-                }
-                *entry = Entry { exact, group: 0 };
+                let (slot, prior) = cache.locate(exact);
+                hits += usize::from(prior.is_some());
+                cache.entries.values[slot] = Entry { exact, group: 0 };
             }
         }
         cancellation.check()?;
@@ -127,13 +124,32 @@ impl<'a> Cache<'a> {
         Ok(Some(exact))
     }
 
+    // Use the existing adjacent entry on a collision. The table is
+    // append-or-replace until the entire batch is discarded, so a vacant
+    // primary slot also proves that no neighbor was ever used for this key.
+    // If both entries are occupied, replace only the second one.
+    fn locate(&self, exact: [u128; 2]) -> (usize, Option<usize>) {
+        let slot = bucket(exact);
+        let primary = &self.entries.values[slot];
+        if primary.group == EMPTY {
+            return (slot, None);
+        }
+        if primary.exact == exact {
+            return (slot, Some(primary.group));
+        }
+        let next = (slot + 1) & (SLOTS - 1);
+        let neighbor = &self.entries.values[next];
+        (
+            next,
+            (neighbor.group != EMPTY && neighbor.exact == exact).then_some(neighbor.group),
+        )
+    }
+
     pub(super) fn probe(&self, row: usize) -> Result<Option<Probe>> {
         let Some(exact) = self.identity(row)? else {
             return Ok(None);
         };
-        let slot = bucket(exact);
-        let entry = &self.entries.values[slot];
-        let group = (entry.group != EMPTY && entry.exact == exact).then_some(entry.group);
+        let (slot, group) = self.locate(exact);
         #[cfg(all(test, debug_assertions))]
         if group.is_some() {
             crate::local_primitives::native_relational_observation::record(|counts| {

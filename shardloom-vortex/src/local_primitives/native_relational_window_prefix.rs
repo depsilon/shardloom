@@ -1,7 +1,7 @@
 //! Select from already completed window values. The frame evaluator sees
 //! the entire original population and owns every observation and error.
 
-use super::{DType, NativeExecutionContext, Result, Values, Window};
+use super::{DType, NativeExecutionContext, Result, Values, Window, frame};
 use crate::local_primitives::native_relational_keys::compare_float_keys;
 use crate::local_primitives::{
     native_relational_batch::failed,
@@ -97,6 +97,31 @@ impl Values {
         }
     }
 
+    // The leading result key can only reject a strict loser. A tie may
+    // still win on a carried key or on the original source ordinal.
+    pub(super) fn rejects(
+        &self,
+        column: &OrderColumn,
+        candidate: &frame::Value,
+        worst: usize,
+    ) -> Result<bool> {
+        let order = match (self, candidate) {
+            (Self::Integer { values, .. }, frame::Value::Integer(n))
+            | (Self::Count(values), frame::Value::Count(n)) => {
+                column.compare(Some(*n), Some(values.values[worst]), |a, b| a.cmp(&b))?
+            }
+            (Self::Fraction { values, .. }, frame::Value::Float(Some(n))) => {
+                column.compare(Some(*n), Some(values.values[worst]), compare_float_keys)?
+            }
+            (Self::NullableFraction { values, .. }, frame::Value::Float(n)) => {
+                column.compare(*n, values.get(worst), compare_float_keys)?
+            }
+            // Leave domain checks and all other conversions to set_frame.
+            _ => return Ok(false),
+        };
+        Ok(order.is_gt())
+    }
+
     pub(super) fn ordered(
         &self,
         column: &OrderColumn,
@@ -165,6 +190,59 @@ mod tests {
                 };
                 assert_eq!(scores.ordered(&key, 0, 1)?, Ordering::Equal);
                 assert_eq!(scores.ordered(&key, 2052, 0)?, Ordering::Less);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.memory().snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn deferred_candidate_matches_stored_order_without_bypassing_domain_checks() {
+        use crate::relational_query::VortexRelationalNullOrder::{First, Last};
+        let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+        session
+            .with_native_execution_context(&CancellationToken::default(), |context| {
+                let mut scores = Values::NullableFraction {
+                    values: super::super::Nullable::<f64>::new(2, context.memory())?,
+                    nonfinite: 0,
+                };
+                let cases = [
+                    None,
+                    Some(-0.0),
+                    Some(0.0),
+                    Some(-3.5),
+                    Some(2.5),
+                    Some(f64::INFINITY),
+                ];
+                for descending in [true, false] {
+                    for nulls in [Some(First), Some(Last), None] {
+                        let key = OrderColumn {
+                            slot: 0,
+                            descending,
+                            nulls,
+                        };
+                        for current in cases {
+                            scores.set_frame(0, Value::Float(current))?;
+                            for next in cases {
+                                let rejected = scores.rejects(&key, &Value::Float(next), 0)?;
+                                scores.set_frame(1, Value::Float(next))?;
+                                assert_eq!(rejected, scores.ordered(&key, 1, 0)?.is_gt());
+                            }
+                        }
+                    }
+                }
+                let key = OrderColumn {
+                    slot: 0,
+                    descending: false,
+                    nulls: None,
+                };
+                let mut rank = Values::new(&Function::RowNumber, None, 1, context.memory())?;
+                assert!(rank.rejects(&key, &Value::Integer(u64::MAX), 0)?);
+                assert!(!rank.rejects(&key, &Value::Count(u64::MAX), 0)?);
+                assert!(rank.set_frame(0, Value::Count(u64::MAX)).is_err());
+                let mut fraction = Values::new(&Function::CumeDist, None, 1, context.memory())?;
+                assert!(!fraction.rejects(&key, &Value::Float(None), 0)?);
+                assert!(fraction.set_frame(0, Value::Float(None)).is_err());
                 Ok(())
             })
             .unwrap();
