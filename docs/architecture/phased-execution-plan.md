@@ -350,11 +350,12 @@ in input data bytes. Preserve those observations before changing read
 policy.
 
 The [source reuse and operator record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
-covers 69 more single passes, including the [operator experiments](operator-experiments-2026-12-17.md#results-by-proposal).
-Of these, 23 lowered both complete engine totals and 46 were dropped.
-The retained build is [`4e6986705`](../benchmarks/native-requests-source-reuse-2026-12-16/grouped-list-spans/observations.csv).
-It ran 318 matched requests in 7.669422 s and 159 prepared requests
-in 5.424282 s of engine time. The remaining twelve are interface
+covers 73 more single passes, including the [operator experiments](operator-experiments-2026-12-17.md#results-by-proposal).
+Of these, 23 lowered both complete native reference totals, two
+qualified for first use and 48 were dropped. The [retained Python build](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
+ran 318 matched requests in 7.857546 s and 159 prepared requests
+in 5.627257 s of engine time. Keep the [native reference](../benchmarks/native-requests-source-reuse-2026-12-16/grouped-list-spans/observations.csv)
+at 7.669422 s and 5.424282 s respectively. The remaining twelve are interface
 controls. The [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
 records completed decisions. Preserve the per-request regressions.
 
@@ -400,13 +401,16 @@ records completed decisions. Preserve the per-request regressions.
       preserve validation before prefix comparison. All four prepared
       top-k requests improved. Reusing validated integer keys in the
       ordering binder [lost on both totals](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#validated-ordering-keys).
-    - [ ] **Reduce first-use work.** The [declaration](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#first-python-declaration)
-      and [optional import](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-imports)
-      changes remain dropped. A later inventory found unequal bytecode
-      availability in the second comparison. Verify the package and
-      loaded modules on both sides before attributing startup costs.
-      Separate query construction, fresh and reused clients. Check
-      public exports, installed wheels and first errors.
+    - [x] **Defer optional client and frame work.** [Workflow declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
+      and [optional methods](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
+      now load at the operation that needs them. Both changes reduced
+      setup for all 459 fresh DataFrame requests. The native executable
+      and extension stayed byte-identical across these comparisons.
+    - [ ] **Reduce remaining first-use work.** Check expression construction,
+      context discovery and set declarations against the retained parent.
+      Preserve public names, typed plans, first errors and installed wheels.
+      Use the [setup rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
+      and keep the native references separate.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled

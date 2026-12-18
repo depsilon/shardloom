@@ -2,6 +2,7 @@
 """Verify the request chain and reconstruct recorded clocks without any engine."""
 
 import hashlib
+import json
 import runpy
 import sys
 from collections import Counter
@@ -1206,12 +1207,86 @@ SERIES = (
         public_clocks="9ab5f8a26a6f9e251df6b1f60c65370630bacf2b0d2634bcb2e8a170498817c3",
         disposition="drop",
     ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/bounded-calendar-projection",
+        "a730e6f0fe56c4895fe7cc24fa628fe995a5b06f7e5d878ef5541e1b4e87059e",
+        "4cce95f2da78dd2f42491ebe00f80df6e1a16698",
+        "fafc8c5898a468440dd141abf69628dfeaeec71c",
+        "482-measured-bounded-calendar-projection", 2, 5234,
+        "06e4c65aa1c53e9e5f89a242edcc4edaab89be05daa024b63c2145ef12c18aa3",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="ee7211d6c4f61005f385b8c72bc795ab6ec920a0e0fd11daa5cb8703d05ced84",
+        public_clocks="ed06bdd6d2ecddeb3c1fdf9b400a7468d6cbbe178432ab5b8e4db81652ddf92a",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-frame-declarations",
+        "16a196d6d32c622ca186870a2eb80b5457145f0d7869d887d49516de8db81d94",
+        "c80b6e2dd826fb18ec1ea13c6bee094b3277c315",
+        "91ffb52ce2e400b63e3b0e6f93e1672c342a2edb",
+        "488-measured-shared-frame-declarations", 2, 5232,
+        "3e3df6fc585d3761c9a3eefff75ea07ccbe291aa999d17b46f0c57739784bfb1",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="108d33ba9d3bda4a247b8b9965adc05680cbddad8680c494d8ac341fe889b7d1",
+        disposition="first-use",
+        public_tests=558,
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/incremental-order-retention",
+        "144f10f9ff0aab2b738065f09b55ed8dc88fd766cd2d062321d2ef6a49e98721",
+        "6321b06ba91109b0926007a3f88d8787a59c2572",
+        "2b6e7cc21e5efd9cf7ad986ac35ae8d0fc2e7c9e",
+        "492-measured-incremental-order-retention", 2, 5235,
+        "fc56c59472a40b648f8d2fb2ddbdbc32be1ef2e471eae4d653507f2c5ff9f379",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="0f292f7b3fe036efbf6d7dc2ca12416e543347e0900b9dabca45896a7384ee96",
+        public_clocks="dc1db8b3d060d68322f9a556eb8f8f99d13bf550f8171343039b98f2867490f4",
+        disposition="drop",
+        public_tests=558,
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/deferred-client-methods",
+        "447e9c88e5428da45981722b2c09c9f4c2174487ed1d3aed4668e81e5e8aa723",
+        "795b6234e066ffe10ab87f00d45e14127743a52f",
+        "a305613369c6131306c1fb0c25d73cd8f7789931",
+        "512-measured-deferred-client-methods", 2, 5232,
+        "67c3bf63c26900aba0e4ab6bab89bc82d74c5af19ec9e1e5d73b1ef0af8ade5d",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="3901ea81579d8c0ade9f7b58ce0ad09dae27ff0b68842153f3409d7f204d4ad1",
+        disposition="first-use",
+        public_tests=561,
+    ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
 
 
 # Revision -> paired lifecycle identity, module counts and faster setup count.
+FIRST_USE = "c80b6e2dd826fb18ec1ea13c6bee094b3277c315"
+# Keep native references independent of repeatable first-use decisions.
+SETUP_WINS = {
+    "795b6234e066ffe10ab87f00d45e14127743a52f",
+}
+# Measured pair counts for clean source imports. The two earlier client
+# experiments use their original lifecycle receipts below.
+FRESH_SETUP = {
+    "795b6234e066ffe10ab87f00d45e14127743a52f": (458, 483),
+    FIRST_USE: (447, 450),
+}
 DECLARATION_TRIALS = {
+    "795b6234e066ffe10ab87f00d45e14127743a52f": (
+        "7c8f4bd7b88b7a0506bb8fc58bf7e942d9bd156397e7ad4842dbb3e3cc425689",
+        66, 74, 14, 459,
+    ),
+    "c80b6e2dd826fb18ec1ea13c6bee094b3277c315": (
+        "09b06c398013d975dbc93985e8933aa8296130458d1420ffc88a56479ecd5fcc",
+        56, 66, 14, 459,
+    ),
     "ad04a30c96dc5e2297ebf7dc5129e08271ff9f58": (
         "f4f2a17caff30ca28767dbdc2dccf1598e06fc856b7b8db6f3c40b5d54887f35",
         56, 61, 10, 459,
@@ -1265,8 +1340,11 @@ def observations(read, snapshot, baseline, baseline_digest, old):
     ))
     assert (snapshot.disposition is not None) == is_trial
     if is_trial:
-        assert snapshot.disposition in {"repair", "ship", "drop"}
+        assert snapshot.disposition in {"repair", "ship", "drop", "first-use"}
+        assert (snapshot.disposition == "first-use") == (snapshot.revision == FIRST_USE or snapshot.revision in SETUP_WINS)
         assert snapshot.operator_work and snapshot.surfaces
+        if snapshot.revision in FRESH_SETUP:
+            assert snapshot.public_clocks
         assert snapshot.components == len(set(checks["component_heads"].values())) == 2
         assert set(checks["component_heads"].values()) == {current["prior_revision"], snapshot.revision}
         assert checks["public_tests"] == snapshot.public_tests and checks["workspace_tests"] == snapshot.workspace_tests
@@ -1295,7 +1373,14 @@ def observations(read, snapshot, baseline, baseline_digest, old):
     return current, rows, read(folder, "work.csv", current["work_sha256"])
 
 
-def check_declarations(read, folder, baseline, current, old, rows):
+def setup_improved(changes):
+    """Compare a clean Python-only candidate to its retained parent in both cohorts."""
+    return all(changes[role].delta[index] < 0
+               for role in ("matched", "prepared")
+               for index in (0, 1, 5))  # Setup, engine, complete workflow.
+
+
+def check_declarations(read, folder, baseline, current, old, rows, retained_records, records, changes):
     """Account for a Python-only change without treating setup as engine time."""
     revision = current["current"]["revision"]
     pin, prior_files, current_files, changed, faster = DECLARATION_TRIALS[revision]
@@ -1317,6 +1402,32 @@ def check_declarations(read, folder, baseline, current, old, rows):
     assert (identity["prior_files"], identity["current_files"]) == (prior_files, current_files)
     assert identity["prior_digest"] != identity["current_digest"]
     assert len(set(identity["changed"])) == len(identity["changed"]) == changed
+    if revision in FRESH_SETUP:
+        assert identity["native_sha256"] == current["current"]["runtime_sha256"]
+        for side, request, count in (("prior", baseline, prior_files), ("current", current, current_files)):
+            preflight = identity[side + "_preflight"]
+            seal = identity[side + "_seal"]
+            encoded = (json.dumps(seal, indent=2, sort_keys=True) + "\n").encode()
+            assert hashlib.sha256(encoded).hexdigest() == request["current"]["seal_sha256"]
+            assert preflight["freeze"] == seal["freeze_sha256"]
+            assert preflight["revision"] == request["current"]["revision"]
+            assert preflight["verified_no_source_package_bytecode"] is True
+            assert preflight["modules"] == count
+        assert identity["prior_preflight"]["python"] == identity["current_preflight"]["python"]
+        assert changes["dataframe"].count == 459
+        assert changes["dataframe"].faster[0] == faster
+        assert (changes["dataframe"].faster[5], changes["all"].faster[5]) == FRESH_SETUP[revision]
+        if revision == FIRST_USE:
+            assert faster == 459
+            assert changes["all"].delta[5] < 0
+            assert all(changes[role].delta[5] < 0 for role in ("matched", "prepared"))
+        else:
+            assert setup_improved(changes) == (revision in SETUP_WINS)
+        medians = [median(Decimal(r["setup_s"]) for row, r in zip(rows, data, strict=True)
+                          if row["role"] != "interface" and row["surface"] == "dataframe")
+                   for data in (retained_records, records)]
+        print("Fresh DataFrame setup", faster, "medians", *medians)
+        return
     clocks = read(folder, "lifecycle.csv", identity["lifecycle_sha256"])
     samples = {"prior": [], "current": []}
     totals = Counter()
@@ -1939,8 +2050,10 @@ def engine_decisions(history):
                 action = "advance" if total < before else "retain"
                 if disposition == "drop":
                     action = "discard candidate"
+                elif disposition == "first-use":
+                    action = "retain for setup, keep prior engine reference"
                 print(role, revision[:9], "engine seconds", total, "reference", prior[:9], before, action)
-            if disposition != "drop" and (reference is None or total < reference[1]):
+            if disposition not in ("drop", "first-use") and (reference is None or total < reference[1]):
                 reference = revision, total
     for revision, _ in history:
         disposition = trials.get(revision)
@@ -1950,7 +2063,14 @@ def engine_decisions(history):
             "c0d71325d6e45b41337b8938f69291314af95e56",
             "56e787d8effbae15b5162fa30bdfc2208b9c0e3f",
         })
-        if disposition != "repair":
+        if disposition == "first-use":
+            assert revision in FRESH_SETUP
+            if revision == FIRST_USE:
+                # The original one-time exception lost both native comparisons.
+                assert gains[revision] == 0
+            else:
+                assert revision in SETUP_WINS
+        elif disposition != "repair":
             assert (disposition == "ship") == (gains[revision] == 2), revision
         print(revision[:9], disposition, "lower complete totals", gains[revision])
 
@@ -2162,13 +2282,17 @@ def verify(directory):
     clocks = runpy.run_path(str(ROOT / "native_request_clocks.py"))
     saved = None
     retained = None
+    retained_records = None
     for snapshot in SERIES:
+        records = changes = None
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
         if snapshot.public_clocks:
             if saved is None:
                 saved = prior["read"](clocks["SAVED"], "lifecycle.csv", clocks["POLARS_LIFECYCLE"])
             records = prior["read"](ROOT / snapshot.directory, "public-clocks.csv", snapshot.public_clocks)
             totals = clocks["compare"](rows, records, saved)
+            if retained_records is not None:
+                changes = clocks["paired_changes"](old, retained_records, rows, records)
             if snapshot.disposition != "drop":
                 retained = snapshot.revision, totals
         check_work(prior, rows, before, work)
@@ -2177,7 +2301,8 @@ def verify(directory):
         check_source_reuse(prior["read"], ROOT / snapshot.directory, old, rows, work)
         check_window_trials(ROOT / snapshot.directory, rows)
         if snapshot.revision in DECLARATION_TRIALS:
-            check_declarations(prior["read"], ROOT / snapshot.directory, baseline, current, old, rows)
+            check_declarations(prior["read"], ROOT / snapshot.directory, baseline, current, old, rows,
+                               retained_records, records, changes)
         if snapshot.ranked_formats:
             check_ranked_formats(rows, work, snapshot.ranked_formats)
         if snapshot.surfaces:
@@ -2201,6 +2326,7 @@ def verify(directory):
         # must still start from the last retained implementation.
         if snapshot.disposition == "drop":
             continue
+        retained_records = records
         baseline, digest, old = current, snapshot.manifest, rows
         before = [w for w in work if w["side"] == "current"]
     else:

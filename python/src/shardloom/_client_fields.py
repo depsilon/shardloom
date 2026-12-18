@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import csv
 from typing import Any, Mapping, Sequence
 
 from .errors import ShardLoomProtocolError
@@ -22,6 +21,8 @@ def _required_field(envelope: OutputEnvelope, key: str, *, allow_empty: bool = F
 def _csv_values(value: str | None) -> tuple[str, ...]:
     if value is None or value == "" or value == "none":
         return ()
+    import csv
+
     row = next(csv.reader([value]), [])
     return tuple(part.strip() for part in row if part.strip())
 

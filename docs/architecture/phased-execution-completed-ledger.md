@@ -17,6 +17,14 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **First-use work, December 18 UTC** — Retain [workflow declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
+  and [client and frame methods](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
+  for faster setup. The first was a one-time exception. The second
+  passed the [paired setup rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series).
+  Both keep the earlier native references. [Calendar projection](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#bounded-calendar-projection)
+  and [ordered retention](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#incremental-ordered-retention)
+  missed the complete engine comparisons. Preserve their measurements.
+
 - [x] **Shared operators and public costs, December 17–18 UTC**
   — [Thirty operator comparisons](operator-experiments-2026-12-17.md#results-by-proposal)
   tested 26 ideas. Four others stopped at inspection. The [report](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#ordered-report-fields)

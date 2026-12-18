@@ -142,7 +142,10 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
             "summary": (inspect.getdoc(value) or "").split("\n")[0] if callable(value) else "Package constant.",
         })
     for owner in (
-        "_exports", "_client_fields", "_client_reports", "_workflow_reports",
+        "_exports", "_client_fields", "_client_reports", "_client_process",
+        "_runtime_activation", "_runtime_validation", "_workflow_reports",
+        "_client_commands", "_workflow_arguments", "_native_backend",
+        "_frame_outputs", "_frame_inspection", "_frame_transforms",
         "_dataframe_catalog", "_workflow_catalog",
     ):
         authority = f"python/src/shardloom/{owner}.py"

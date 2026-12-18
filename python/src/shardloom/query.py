@@ -34,7 +34,7 @@ from ._result_schema import ResultType, arrow_table, python_rows, schema_fields
 from ._temporal import parse_temporal_declaration
 from .errors import ShardLoomProtocolError
 from . import client as _client
-from ._exports import deferred_exports as _deferred_exports
+from ._exports import DeferredMethod as _DeferredMethod, deferred_exports as _deferred_exports
 from .client import (
     Binary,
     CommandPart,
@@ -2045,8 +2045,110 @@ class RollingFrame:
         return self._aggregate("max", column, alias=alias, check=check, **kwargs)
 
 
+if _TYPE_CHECKING:
+    from ._frame_outputs import FrameOutputs as _FrameOutputs
+    from ._frame_inspection import FrameInspection as _FrameInspection
+    from ._frame_transforms import FrameTransforms as _FrameTransforms
+
+    class _FrameMethods(_FrameOutputs, _FrameInspection, _FrameTransforms):
+        pass
+else:
+    class _FrameMethods:
+        """Keep optional frame methods discoverable before their first use."""
+
+        __slots__ = ()
+
+        write = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_jsonl = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_json = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_csv = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_parquet = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_arrow_ipc = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_avro = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_orc = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        fanout = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        to_pandas = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        to_arrow = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        to_arrow_table = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        to_arrow_ipc = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        to_numpy = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        to_python_objects = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        prepare_vortex = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        write_vortex = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        _public_workflow_write_report = _DeferredMethod("_frame_outputs", "FrameOutputs")
+        _bounded_materialization_report = _DeferredMethod("_frame_outputs", "FrameOutputs")
+
+        plan = _DeferredMethod("_frame_inspection", "FrameInspection")
+        explain = _DeferredMethod("_frame_inspection", "FrameInspection")
+        estimate = _DeferredMethod("_frame_inspection", "FrameInspection")
+        route = _DeferredMethod("_frame_inspection", "FrameInspection")
+        run = _DeferredMethod("_frame_inspection", "FrameInspection")
+        prepare = _DeferredMethod("_frame_inspection", "FrameInspection")
+        profile = _DeferredMethod("_frame_inspection", "FrameInspection")
+        schema_contract = _DeferredMethod("_frame_inspection", "FrameInspection")
+        describe_schema = _DeferredMethod("_frame_inspection", "FrameInspection")
+        validate_schema = _DeferredMethod("_frame_inspection", "FrameInspection")
+        data_quality_check = _DeferredMethod("_frame_inspection", "FrameInspection")
+        data_quality = _DeferredMethod("_frame_inspection", "FrameInspection")
+        data_quality_summary = _DeferredMethod("_frame_inspection", "FrameInspection")
+        quarantine = _DeferredMethod("_frame_inspection", "FrameInspection")
+        preview = _DeferredMethod("_frame_inspection", "FrameInspection")
+        head = _DeferredMethod("_frame_inspection", "FrameInspection")
+        take = _DeferredMethod("_frame_inspection", "FrameInspection")
+        display = _DeferredMethod("_frame_inspection", "FrameInspection")
+        certify = _DeferredMethod("_frame_inspection", "FrameInspection")
+        engine_selection = _DeferredMethod("_frame_inspection", "FrameInspection")
+        unsupported_report = _DeferredMethod("_frame_inspection", "FrameInspection")
+        _native_vortex_blocker_operation = _DeferredMethod("_frame_inspection", "FrameInspection")
+
+        rename = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        rename_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        drop = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        drop_columns = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        dropna = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        astype = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        sample = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        explode = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        merge = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        concat = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        pivot = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        pivot_table = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        melt = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        duplicated = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        tail = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        describe = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        nunique = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        value_counts = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        nlargest = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        nsmallest = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        fillna = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        fill_null = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        isna = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        isnull = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        notna = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        notnull = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        mask = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        replace = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        apply = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        pipe = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        transform = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        applymap = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        map = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        map_rows = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        eval = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        drop_duplicates = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        unique = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        set_index = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        reset_index = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        sort_index = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        resample = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        gap_fill = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        map_batches = _DeferredMethod("_frame_transforms", "FrameTransforms")
+        observe = _DeferredMethod("_frame_transforms", "FrameTransforms")
+
+
 @dataclass(frozen=True, slots=True)
-class LazyFrame:
+class LazyFrame(_FrameMethods):
     """A lazy ShardLoom workflow plan.
 
     The object records the requested source and transformations only. It does
@@ -2285,183 +2387,6 @@ class LazyFrame:
 
         return self.select(*columns)
 
-    def rename(
-        self,
-        columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
-        *,
-        check: bool = False,
-        **named_columns: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Rename columns simultaneously, preserving all other input fields in order."""
-        from . import _workflow_edits
-        return _workflow_edits.rename(self, columns, check=check, **named_columns)
-
-    def rename_columns(
-        self,
-        columns: Mapping[str, object] | Sequence[tuple[object, object]] | None = None,
-        *,
-        check: bool = False,
-        **named_columns: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for `rename(...)` using explicit column-transform naming."""
-
-        return self.rename(columns, check=check, **named_columns)
-
-    def drop(
-        self,
-        *labels: object,
-        columns: object | None = None,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Exclude the specified columns from the immediate input."""
-        from . import _workflow_edits
-        return _workflow_edits.drop(self, *labels, columns=columns, check=check)
-
-    def drop_columns(
-        self,
-        *columns: object,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for `drop(...)` using explicit column-transform naming."""
-
-        return self.drop(*columns, check=check)
-
-    def dropna(
-        self,
-        *,
-        subset: object | None = None,
-        how: str = "any",
-        axis: object | None = None,
-        thresh: int | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped schema-declared non-null filter when admitted."""
-        from . import _workflow_edits
-        return _workflow_edits.dropna(
-            self, subset=subset, how=how, axis=axis, thresh=thresh, check=check, **kwargs,
-        )
-
-    def astype(
-        self,
-        dtype: object,
-        *,
-        errors: str = "raise",
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped schema-declared cast projection when admitted."""
-        from . import _workflow_edits
-        return _workflow_edits.astype(self, dtype, errors=errors, check=check, **kwargs)
-
-    def sample(
-        self,
-        n: int | None = None,
-        fraction: float | None = None,
-        seed: int | None = None,
-        *,
-        frac: float | None = None,
-        random_state: int | None = None,
-        weights: object | None = None,
-        replace: bool = False,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped deterministic sample over admitted Vortex-backed rows."""
-        from . import _workflow_sampling
-        return _workflow_sampling.sample(
-            self, n, fraction, seed, frac=frac, random_state=random_state, weights=weights, replace=replace,
-            check=check,
-        )
-
-    def explode(
-        self,
-        *columns: object,
-        ignore_index: bool = False,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped native Vortex list explode plan when explicitly shaped."""
-        from . import _workflow_reshape
-        return _workflow_reshape.explode(self, *columns, ignore_index=ignore_index, check=check)
-
-    def merge(
-        self,
-        other: "LazyFrame | str",
-        *,
-        on: object | None = None,
-        left_on: object | None = None,
-        right_on: object | None = None,
-        how: str = "inner",
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped explicit-key merge alias when admitted."""
-        from . import _workflow_reshape
-        return _workflow_reshape.merge(
-            self, other, on=on, left_on=left_on, right_on=right_on, how=how, check=check, **kwargs,
-        )
-
-    def concat(
-        self,
-        others: "LazyFrame | str | Sequence[LazyFrame | str]",
-        *,
-        axis: int = 0,
-        join: str = "outer",
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped row-wise concat over matching projected local-source branches."""
-        from . import _workflow_reshape
-        return _workflow_reshape.concat(self, others, axis=axis, join=join, check=check, **kwargs)
-
-    def pivot(
-        self,
-        *,
-        index: object | None = None,
-        columns: object | None = None,
-        values: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped native Vortex pivot plan when explicitly shaped."""
-        from . import _workflow_reshape
-        return _workflow_reshape.pivot(
-            self, index=index, columns=columns, values=values, check=check, **kwargs,
-        )
-
-    def pivot_table(
-        self,
-        *,
-        values: object | None = None,
-        index: object | None = None,
-        columns: object | None = None,
-        aggfunc: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped native Vortex pivot-table plan when explicitly shaped."""
-        from . import _workflow_reshape
-        return _workflow_reshape.pivot_table(
-            self, values=values, index=index, columns=columns, aggfunc=aggfunc, check=check, **kwargs,
-        )
-
-    def melt(
-        self,
-        *,
-        id_vars: object | None = None,
-        value_vars: object | None = None,
-        var_name: object | None = None,
-        value_name: object | None = None,
-        ignore_index: bool = True,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Reshape explicit value columns or all non-id fields of the preceding stage."""
-        from . import _workflow_reshape
-        return _workflow_reshape.melt(
-            self, id_vars=id_vars, value_vars=value_vars, var_name=var_name, value_name=value_name,
-            ignore_index=ignore_index, check=check, **kwargs,
-        )
-
     def rolling(
         self,
         window: object,
@@ -2476,334 +2401,6 @@ class LazyFrame:
         return _workflow_reshape.rolling(
             self, window, min_periods=min_periods, center=center, check=check, **kwargs,
         )
-
-    def duplicated(
-        self,
-        subset: object | None = None,
-        *,
-        keep: str | bool = "first",
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped row-duplicate mask for admitted Vortex-backed rows."""
-        from . import _workflow_edits
-        return _workflow_edits.duplicated(self, subset, keep=keep, check=check, **kwargs)
-
-    def tail(
-        self,
-        limit: int = 20,
-        *,
-        check: bool = False,
-    ) -> "LazyFrame":
-        """Return a lazy source-order tail window over admitted Vortex-backed rows."""
-
-        _validate_positive_row_count("tail limit", limit)
-        return self._append(WorkflowOperation("tail", (str(limit),)))
-
-    def describe(
-        self,
-        *columns: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> (
-        _reports.WorkflowProfileReport | UnsupportedWorkflowOperationReport
-    ):
-        """Return a metadata-first profile for admitted local/Vortex columns."""
-        from . import _workflow_summary
-        return _workflow_summary.describe(self, *columns, check=check, **kwargs)
-
-    def nunique(
-        self,
-        *columns: object,
-        dropna: bool = True,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped one-column count-distinct aggregate when admitted."""
-        from . import _workflow_summary
-        return _workflow_summary.nunique(self, *columns, dropna=dropna, check=check, **kwargs)
-
-    def value_counts(
-        self,
-        *columns: object,
-        sort: bool = True,
-        dropna: bool = True,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped grouped `count(*)` workflow when admitted."""
-        from . import _workflow_summary
-        return _workflow_summary.value_counts(
-            self, *columns, sort=sort, dropna=dropna, check=check, **kwargs,
-        )
-
-    def nlargest(
-        self,
-        n: int,
-        columns: object,
-        *,
-        keep: str = "first",
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped descending top-N workflow when admitted."""
-        from . import _workflow_summary
-        return _workflow_summary.nlargest(self, n, columns, keep=keep, check=check)
-
-    def nsmallest(
-        self,
-        n: int,
-        columns: object,
-        *,
-        keep: str = "first",
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped ascending top-N workflow when admitted."""
-        from . import _workflow_summary
-        return _workflow_summary.nsmallest(self, n, columns, keep=keep, check=check)
-
-    def fillna(
-        self,
-        value: object | None = None,
-        *,
-        axis: object | None = None,
-        inplace: bool = False,
-        method: object | None = None,
-        limit: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a bounded schema-declared null-fill projection when admitted."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.fillna(
-            self, value, axis=axis, inplace=inplace, method=method, limit=limit, check=check, **kwargs,
-        )
-
-    def fill_null(
-        self,
-        value: object | None = None,
-        *,
-        axis: object | None = None,
-        inplace: bool = False,
-        method: object | None = None,
-        limit: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for `fillna(...)` using expression-engine null terminology."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.fill_null(
-            self, value, axis=axis, inplace=inplace, method=method, limit=limit, check=check, **kwargs,
-        )
-
-    def isna(
-        self,
-        *columns: object,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a bounded schema-declared `IS NULL` mask projection when admitted."""
-        from . import _workflow_edits
-        return _workflow_edits.isna(self, *columns, check=check)
-
-    def isnull(
-        self,
-        *columns: object,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for `isna(...)` using pandas-style naming."""
-
-        return self.isna(*columns, check=check)
-
-    def notna(
-        self,
-        *columns: object,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a bounded schema-declared `IS NOT NULL` mask projection when admitted."""
-        from . import _workflow_edits
-        return _workflow_edits.notna(self, *columns, check=check)
-
-    def notnull(
-        self,
-        *columns: object,
-        check: bool = False,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Alias for `notna(...)` using pandas-style naming."""
-
-        return self.notna(*columns, check=check)
-
-    def mask(
-        self,
-        cond: object,
-        other: object | None = None,
-        *,
-        axis: object | None = None,
-        inplace: bool = False,
-        level: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped scalar conditional rewrite when the native route can admit it."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.mask(
-            self, cond, other, axis=axis, inplace=inplace, level=level, check=check, **kwargs,
-        )
-
-    def replace(
-        self,
-        to_replace: object | None = None,
-        value: object | None = None,
-        *,
-        regex: bool = False,
-        inplace: bool = False,
-        method: object | None = None,
-        limit: object | None = None,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped scalar value rewrite when the native route can admit it."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.replace(
-            self, to_replace, value, regex=regex, inplace=inplace, method=method, limit=limit, check=check,
-            **kwargs,
-        )
-
-    def apply(
-        self,
-        function: object,
-        *args: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped ShardLoom plan-transform apply when admitted."""
-
-        if isinstance(function, WorkflowPlanTransform):
-            result = function.apply(self, *args, **kwargs)
-            if isinstance(result, LazyFrame):
-                return result
-            return self._unsupported_operation(
-                "apply",
-                f"plan_transform={function.name};return_type={type(result).__name__}",
-                check=check,
-            )
-        target_ref = _normalize_callable_transform_target(
-            "apply",
-            function,
-            args,
-            kwargs,
-        )
-        return self._unsupported_operation("apply", target_ref, check=check)
-
-    def pipe(
-        self,
-        function: object,
-        *args: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped ShardLoom plan-transform pipe when admitted."""
-
-        if isinstance(function, WorkflowPlanTransform):
-            result = function.apply(self, *args, **kwargs)
-            if isinstance(result, LazyFrame):
-                return result
-            return self._unsupported_operation(
-                "pipe",
-                f"plan_transform={function.name};return_type={type(result).__name__}",
-                check=check,
-            )
-        target_ref = _normalize_callable_transform_target(
-            "pipe",
-            function,
-            args,
-            kwargs,
-        )
-        return self._unsupported_operation("pipe", target_ref, check=check)
-
-    def transform(
-        self,
-        function: object,
-        *args: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Apply an explicit plan transform or native column-expression mapping."""
-
-        if isinstance(function, WorkflowPlanTransform):
-            return self.pipe(function, *args, check=check, **kwargs)
-        if isinstance(function, WorkflowColumnTransform) and not args and not kwargs:
-            return self.with_columns(function.items, check=check)
-        if not args and not kwargs and isinstance(function, Mapping):
-            return self.with_columns(function, check=check)
-        target_ref = _normalize_callable_transform_target(
-            "transform",
-            function,
-            args,
-            kwargs,
-        )
-        return self._unsupported_operation("transform", target_ref, check=check)
-
-    def applymap(
-        self,
-        function: object,
-        *args: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return scoped column transforms while blocking Python cell callables."""
-
-        if isinstance(function, WorkflowColumnTransform) and not args and not kwargs:
-            return self.with_columns(function.items, check=check)
-        target_ref = _normalize_callable_transform_target(
-            "applymap",
-            function,
-            args,
-            kwargs,
-        )
-        return self._unsupported_operation("applymap", target_ref, check=check)
-
-    def map(
-        self,
-        function: object,
-        *args: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return scoped column transforms while blocking Python element callables."""
-
-        if isinstance(function, WorkflowColumnTransform) and not args and not kwargs:
-            return self.with_columns(function.items, check=check)
-        target_ref = _normalize_callable_transform_target("map", function, args, kwargs)
-        return self._unsupported_operation("map", target_ref, check=check)
-
-    def map_rows(
-        self,
-        function: object,
-        *args: object,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return scoped declarative row transforms while blocking Python row callables."""
-
-        if isinstance(function, WorkflowRowTransform) and not args and not kwargs:
-            return self.with_columns(function.items, check=check)
-        target_ref = _normalize_callable_transform_target(
-            "map_rows",
-            function,
-            args,
-            kwargs,
-        )
-        return self._unsupported_operation("map-rows", target_ref, check=check)
-
-    def eval(
-        self,
-        expr: object,
-        *,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return a scoped expression-project assignment when admitted."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.eval(self, expr, check=check, **kwargs)
 
     def distinct(self) -> "LazyFrame":
         """Return a lazy plan with row-level duplicate removal."""
@@ -2879,56 +2476,6 @@ class LazyFrame:
         """Alias for `except_rows(...)` using familiar DataFrame naming."""
 
         return self.except_rows(other, check=check)
-
-    def drop_duplicates(
-        self,
-        subset: object | None = None,
-        *,
-        keep: str | bool = "first",
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Return scoped retained rows after native Vortex row-key deduplication."""
-        from . import _workflow_edits
-        return _workflow_edits.drop_duplicates(self, subset, keep=keep, check=check, **kwargs)
-
-    def unique(self) -> "LazyFrame":
-        """Alias for `distinct()` using familiar DataFrame naming."""
-
-        return self.distinct()
-
-    def set_index(
-        self,
-        keys: object,
-        *,
-        drop: bool = True,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Attach scoped index-state metadata without changing encoded row data."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.set_index(self, keys, drop=drop, check=check, **kwargs)
-
-    def reset_index(
-        self,
-        *,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Materialize an explicit source-order row number unless `drop=True` is requested."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.reset_index(self, check=check, **kwargs)
-
-    def sort_index(
-        self,
-        *,
-        ascending: bool = True,
-        check: bool = False,
-        **kwargs: object,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        """Preserve source order when no explicit DataFrame index state exists."""
-        from . import _workflow_rewrites
-        return _workflow_rewrites.sort_index(self, ascending=ascending, check=check, **kwargs)
 
     def with_column(
         self,
@@ -3023,188 +2570,6 @@ class LazyFrame:
         return self._append(WorkflowOperation("limit", values))
 
 
-    def plan(self, *, check: bool = False) -> OutputEnvelope:
-        """Return a side-effect-free input/read planning envelope."""
-
-        if self.source.source_format == "vortex":
-            return self.client.vortex_read_plan(self.source.uri, check=check)
-        return self.client.input_plan(
-            self.source.uri,
-            source_format=self.source.source_format,
-            check=check,
-        )
-
-    def explain(self, *, check: bool = False) -> OutputEnvelope:
-        """Inspect native relation bindings without reading inputs or preparing a query.
-
-        A successful declaration report describes logical inputs only. Physical
-        planning and resource admission remain part of the requested action.
-        The subprocess transport retains the CLI operation-summary contract.
-        """
-
-        if self.client.transport == "native":
-            return self.client._native_backend_for().explain(self, check=check)
-        return self.client.explain(self.operation_summary, check=check)
-
-    def estimate(self, *, check: bool = False) -> OutputEnvelope:
-        """Return the CLI estimate envelope for this logical workflow summary."""
-
-        return self.client.estimate(self.operation_summary, check=check)
-
-    def route(
-        self,
-        *,
-        requested_output: str = "collect",
-        output_ref: str | os.PathLike[str] | None = None,
-        execution_policy: str | None = None,
-        materialization_policy: str = "bounded",
-        evidence_level: str = "runtime_smoke",
-        bounded: bool | None = None,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = False,
-    ) -> PublicWorkflowRoute:
-        """Return the shared public route envelope for this lazy workflow."""
-
-        effective_execution_policy, normalized_bounded = self._action_policy(
-            requested_output, execution_policy, bounded)
-        effective_evidence_level = evidence_level
-        if (
-            evidence_level == "runtime_smoke"
-            and _is_declared_local_source(self.source)
-        ):
-            effective_evidence_level = "production_admitted_local_workflow"
-        resource_options = _terminal_resource_kwargs(
-            memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits,
-            memory_bytes=memory_bytes, resources=resources, required=False,
-        )
-        if getattr(self.client, "transport", "subprocess") == "native":
-            allocation = resource_options["resources"]
-            return self.client._native_backend_for(allocation).route(
-                dict(_native_frame=self, surface=self._surface, requested_output=requested_output,
-                     output_ref=output_ref, execution_policy=effective_execution_policy,
-                     materialization_policy=materialization_policy, evidence_level=effective_evidence_level,
-                     bounded=normalized_bounded, spill=spill),
-                allocation, check=check,
-            )
-        relational_statement = self._relation_statement()
-        return self.client.public_workflow_route(
-            self._surface,
-            **self._declared_input_kwargs(),
-            sql_statement=relational_statement,
-            plan_summary=self.operation_summary,
-            requested_output=requested_output,
-            output_ref=output_ref,
-            execution_policy=effective_execution_policy,
-            materialization_policy=materialization_policy,
-            evidence_level=effective_evidence_level,
-            bounded=normalized_bounded,
-            check=check,
-            **resource_options,
-        )
-
-    def run(
-        self,
-        *,
-        requested_output: str = "collect",
-        output_ref: str | os.PathLike[str] | None = None,
-        execution_policy: str | None = None,
-        materialization_policy: str = "bounded",
-        evidence_level: str = "runtime_smoke",
-        bounded: bool | None = None,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> PublicWorkflowExecution:
-        """Execute this lazy workflow with the ShardLoom engine."""
-
-        effective_execution_policy, normalized_bounded = self._action_policy(
-            requested_output, execution_policy, bounded)
-        inputs = self._action_inputs(allow_summary=True)
-        assert inputs is not None
-        return self.client.public_workflow_run(
-            self._surface,
-            **inputs,
-            requested_output=requested_output,
-            output_ref=output_ref,
-            execution_policy=effective_execution_policy,
-            materialization_policy=materialization_policy,
-            evidence_level=evidence_level,
-            bounded=normalized_bounded,
-            **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources),
-            check=check,
-        )
-
-    def prepare(
-        self,
-        target_vortex_path: str | os.PathLike[str],
-        *,
-        evidence_level: str = "production_admitted_local_workflow",
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-        check: bool = True,
-    ) -> PublicWorkflowExecution:
-        """Load or reuse this source in a Vortex file without executing the query."""
-
-        source = self.source
-        if source.relation is not None:
-            relation = source.relation
-            if relation.input_uri is not None:
-                source = next((item for item in relation.source_bindings
-                               if item.uri == relation.input_uri),
-                              WorkflowSource(relation.input_format or
-                                  _source_format_for_local_source_ref(relation.input_uri) or "auto",
-                                  relation.input_uri))
-            elif len(relation.source_bindings) == 1 and not relation.relations:
-                source = relation.source_bindings[0]
-            else:
-                raise ValueError("prepare() requires one explicit file source; use write_vortex() to execute a composed query")
-        return self.client.public_workflow_prepare(
-            self._surface,
-            input_uri=source.uri,
-            input_format=_public_workflow_input_format(source),
-            source_schema=_prepare_vortex_schema_hints(source),
-            output_ref=target_vortex_path,
-            plan_summary=self.operation_summary,
-            evidence_level=evidence_level,
-            **_terminal_resource_kwargs(memory_gb, max_parallelism,
-                memory_bytes=memory_bytes, resources=resources,
-                inherited=self.resources, limits=self.resource_limits),
-            check=check,
-        )
-
-    def profile(
-        self,
-        limit: int = 100,
-        *,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> (
-        _reports.WorkflowProfileReport
-        | Result
-        | UnsupportedWorkflowOperationReport
-    ):
-        """Execute one bounded sample and inspect its values/schema in Python.
-
-        This is a data-consuming diagnostic, not a metadata-only explain call.
-        """
-        from . import _workflow_inspection
-        return _workflow_inspection.profile(
-            self, limit, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
     def collect(
         self,
         *,
@@ -3288,550 +2653,6 @@ class LazyFrame:
         from . import _reductions
         return self._append(_reductions.count_operation()).collect(
             check=check, memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill)
-
-    def write(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        output_format: str = "jsonl",
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> (
-        Result | UnsupportedWorkflowOperationReport
-    ):
-        """Write this complete native declaration through the requested output adapter."""
-        normalized_output_format = _normalize_local_output_format(output_format)
-        requested_output = _public_write_request_for_format(normalized_output_format)
-        return self._public_workflow_write_report(
-            target_uri, requested_output=requested_output, allow_overwrite=allow_overwrite, reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill, check=check,
-        )
-
-    def write_jsonl(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="jsonl")`."""
-
-        return self.write(
-            target_uri,
-            output_format="jsonl",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def write_json(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="json")` (one JSON array)."""
-
-        return self.write(
-            target_uri,
-            output_format="json",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def write_csv(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="csv")`."""
-
-        return self.write(
-            target_uri,
-            output_format="csv",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def write_parquet(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="parquet")`.
-
-        The CLI must be built with `--features universal-format-io`; default
-        binaries return ShardLoom's deterministic Parquet sink blocker.
-        """
-
-        return self.write(
-            target_uri,
-            output_format="parquet",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def write_arrow_ipc(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="arrow-ipc")`.
-
-        The CLI must be built with `--features universal-format-io`; default
-        binaries return ShardLoom's deterministic Arrow IPC sink blocker.
-        """
-
-        return self.write(
-            target_uri,
-            output_format="arrow-ipc",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def write_avro(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="avro")`.
-
-        The CLI must be built with `--features universal-format-io`; default
-        binaries return ShardLoom's deterministic Avro sink blocker.
-        """
-
-        return self.write(
-            target_uri,
-            output_format="avro",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def write_orc(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Alias for `write(..., output_format="orc")`.
-
-        The CLI must be built with `--features universal-format-io`; default
-        binaries return ShardLoom's deterministic ORC sink blocker.
-        """
-
-        return self.write(
-            target_uri,
-            output_format="orc",
-            allow_overwrite=allow_overwrite,
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            spill=spill,
-            check=check,
-        )
-
-    def fanout(
-        self,
-        outputs: Mapping[str, CommandPart] | Sequence[tuple[str, CommandPart]],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> (
-        Result | UnsupportedWorkflowOperationReport
-    ):
-        """Write one declared workflow through the common multi-output owner."""
-        normalized_outputs = _normalize_fanout_outputs(outputs)
-        output_format, output_path = normalized_outputs[0]
-        return self._public_workflow_write_report(
-            output_path, requested_output=_public_write_request_for_format(output_format),
-            allow_overwrite=allow_overwrite, fanout_outputs=normalized_outputs[1:],
-            reuse=reuse,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill, check=check,
-        )
-
-    def to_pandas(
-        self,
-        *,
-        limit: int | None = None,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> object | UnsupportedWorkflowOperationReport:
-        """Return a pandas DataFrame at an explicit bounded materialization boundary."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        pandas = _optional_module("pandas")
-        if pandas is None:
-            return self._unsupported_operation(
-                "to-pandas",
-                "missing optional dependency: pandas",
-                check=check,
-            )
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _result_to_pandas(report, pandas)
-
-    def to_arrow(
-        self,
-        *,
-        limit: int | None = None,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> object | UnsupportedWorkflowOperationReport:
-        """Return a PyArrow table at an explicit bounded materialization boundary."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        pyarrow = _optional_module("pyarrow")
-        if pyarrow is None:
-            return self._unsupported_operation(
-                "to-arrow",
-                "missing optional dependency: pyarrow",
-                check=check,
-            )
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _result_to_arrow_table(report, pyarrow)
-
-    def to_arrow_table(
-        self,
-        *,
-        limit: int | None = None,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> object | UnsupportedWorkflowOperationReport:
-        """Return a PyArrow table for admitted bounded local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        pyarrow = _optional_module("pyarrow")
-        if pyarrow is None:
-            return self._unsupported_operation(
-                "to-arrow-table",
-                "missing optional dependency: pyarrow",
-                check=check,
-            )
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _result_to_arrow_table(report, pyarrow)
-
-    def to_arrow_ipc(
-        self,
-        *,
-        limit: int | None = None,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> bytes | UnsupportedWorkflowOperationReport:
-        """Return Arrow IPC stream bytes for admitted bounded local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        pyarrow = _optional_module("pyarrow")
-        if pyarrow is None:
-            return self._unsupported_operation(
-                "to-arrow-ipc",
-                "missing optional dependency: pyarrow",
-                check=check,
-            )
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _result_to_arrow_ipc(report, pyarrow)
-
-    def to_numpy(
-        self,
-        *,
-        limit: int | None = None,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> object | UnsupportedWorkflowOperationReport:
-        """Return a NumPy array for admitted bounded local-source workflow rows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        numpy = _optional_module("numpy")
-        if numpy is None:
-            return self._unsupported_operation(
-                "to-numpy",
-                "missing optional dependency: numpy",
-                check=check,
-            )
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _result_to_numpy(report, numpy)
-
-    def to_python_objects(
-        self,
-        *,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> tuple[Mapping[str, Any], ...] | UnsupportedWorkflowOperationReport:
-        """Return bounded Python row objects for admitted local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        report = self._bounded_materialization_report(limit=None, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return report.python_objects
-
-    def prepare_vortex(
-        self,
-        target_vortex_path: str | os.PathLike[str] | None = None,
-        *,
-        workspace: str | os.PathLike[str] | None = None,
-        input_format: str | None = None,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        allow_overwrite: bool = False,
-        certification_level: str = "ingest_certified",
-        check: bool = True,
-    ) -> _client.VortexIngestSmokeReport | Result | UnsupportedWorkflowOperationReport:
-        """Prepare this raw local source into a caller-owned `VortexPreparedState`.
-
-        When `workspace` is supplied without `target_vortex_path`, the target is derived as
-        `<workspace>/<source-stem>.vortex`. The real CLI `vortex-prepare` route writes the selected
-        single `.vortex` artifact and reports no-sidecar evidence; callers opt into replacing an
-        existing artifact with ``allow_overwrite=True`` when the writer admits replacement.
-        """
-
-        resources = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes, max_parallelism=max_parallelism,
-            resources=resources, inherited=self.resources, limits=self.resource_limits,
-        )
-        if self.engine_mode not in {"auto", "batch"}:
-            raise ValueError(
-                "LazyFrame.prepare_vortex currently supports engine_mode='auto' or 'batch' "
-                "for scoped local batch preparation; live/hybrid preparation remains gated"
-            )
-        if self.source.memory_input:
-            target = _generated_prepared_vortex_target_path(
-                self.source.uri.rsplit("/", 1)[-1],
-                target_vortex_path=target_vortex_path, workspace=workspace,
-            )
-            return self.write_vortex(
-                target, allow_overwrite=allow_overwrite, check=check,
-                resources=resources,
-            )
-        if self.source.source_format == "vortex":
-            raise ValueError(
-                "LazyFrame.prepare_vortex starts from raw compatibility input; "
-                "read_vortex(...) sources are already Vortex-native"
-            )
-        if not _is_declared_local_source(self.source):
-            raise ValueError(
-                "LazyFrame.prepare_vortex requires a local CSV, JSON/JSONL/NDJSON, Parquet, "
-                "Arrow IPC, Avro, or ORC source"
-            )
-        if self.operations:
-            raise ValueError(
-                "LazyFrame.prepare_vortex prepares the raw local source before query operators; "
-                "call it directly on read_*(...) or use write_vortex(...) for a query-result sink"
-            )
-        target = _prepared_vortex_target_path(
-            self.source.uri,
-            target_vortex_path=target_vortex_path,
-            workspace=workspace,
-        )
-        return self.client.vortex_prepare(
-            self.source.uri,
-            target,
-            input_format=input_format,
-            schema=_prepare_vortex_schema_hints(self.source),
-            allow_overwrite=allow_overwrite,
-            certification_level=certification_level,
-            memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources,
-            max_parallelism=max_parallelism,
-            check=check,
-        )
-
-    def write_vortex(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        allow_overwrite: bool = False,
-        reuse: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        check: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Write native Vortex output through the common output adapter contract."""
-        return self.write(target_uri, output_format="vortex", allow_overwrite=allow_overwrite, reuse=reuse,
-                          memory_gb=memory_gb, memory_bytes=memory_bytes, resources=resources, max_parallelism=max_parallelism, spill=spill, check=check)
-
-
-    def _public_workflow_write_report(
-        self,
-        target_uri: str | os.PathLike[str],
-        *,
-        requested_output: str,
-        allow_overwrite: bool,
-        check: bool,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        resources: ExecutionResources | None = None,
-        max_parallelism: int | None = None,
-        spill: Mapping[str, object] | str | None = None,
-        fanout_outputs: Sequence[tuple[str, CommandPart]] | None = None,
-        reuse: bool = True,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        inputs = self._action_inputs()
-        if inputs is None:
-            operation = "fanout" if fanout_outputs is not None else requested_output
-            return self._unsupported_operation(operation, str(target_uri), check=check)
-        if "sql_statement" in inputs:
-            inputs["source_schema"] = _prepare_vortex_schema_hints(self.source)
-
-        def execute():
-            execution = self.client.public_workflow_run(
-                self._surface,
-                **inputs,
-                requested_output=requested_output,
-                output_ref=target_uri,
-                fanout_outputs=fanout_outputs,
-                materialization_policy="bounded",
-                evidence_level="production_admitted_local_workflow",
-                bounded=True,
-                allow_overwrite=allow_overwrite,
-                **_terminal_resource_kwargs(memory_gb, max_parallelism, spill, inherited=self.resources, limits=self.resource_limits, memory_bytes=memory_bytes, resources=resources),
-                check=check,
-            )
-            return Result(
-                workflow=self, operation=requested_output, envelope=execution.envelope,
-            )
-        return _frame_action(self, "fanout" if fanout_outputs is not None else "write", execute, reuse=reuse)
 
     def sql(
         self,
@@ -4001,83 +2822,6 @@ class LazyFrame:
             resource_limits=_predicate_limits(columns),
         )
 
-    def resample(
-        self,
-        time: object,
-        every: int,
-        unit: str,
-        *,
-        by: str | Iterable[str] = (),
-        origin: int | None = None,
-        month_end: str = "reject",
-        ambiguity: str = "reject",
-    ) -> "GroupedLazyFrame":
-        """Group rows by a declared temporal bucket and optional partition keys.
-
-        Bucket calculation and aggregation are performed by the native temporal
-        and grouping owners when the workflow is executed.
-        """
-
-        time_column = _normalize_temporal_grid_column(time, "time")
-        keys = _normalize_temporal_grid_keys(by, time_column)
-        spacing = _normalize_temporal_grid_int("every", every, required=True)
-        if spacing <= 0:
-            raise ValueError("resample spacing must be a positive integer")
-        normalized_unit = _normalize_temporal_grid_unit(unit)
-        normalized_origin = _normalize_temporal_grid_int("origin", origin)
-        normalized_month_end, normalized_ambiguity = _normalize_temporal_grid_policies(
-            month_end, ambiguity,
-        )
-        bucket = col(time_column).temporal_bucket(
-            spacing, normalized_unit, origin=normalized_origin,
-            month_end=normalized_month_end, ambiguity=normalized_ambiguity,
-        )
-        bucketed = self.with_column(time_column, bucket)
-        return bucketed.group_by(*keys, time_column)
-
-    def gap_fill(
-        self,
-        time: object,
-        every: int,
-        unit: str,
-        *,
-        by: str | Iterable[str] = (),
-        start: int | None = None,
-        end: int | None = None,
-        origin: int | None = None,
-        month_end: str = "reject",
-        ambiguity: str = "reject",
-    ) -> "LazyFrame":
-        """Declare native insertion of missing points on an aligned time grid.
-
-        This records literal controls only; it does not inspect or load source
-        rows. Bounds and origin are signed 64-bit ticks in the source domain.
-        """
-
-        time_column = _normalize_temporal_grid_column(time, "time")
-        keys = _normalize_temporal_grid_keys(by, time_column)
-        spacing = _normalize_temporal_grid_int("every", every, required=True)
-        if spacing <= 0:
-            raise ValueError("gap fill spacing must be a positive integer")
-        normalized_unit = _normalize_temporal_grid_unit(unit)
-        normalized_start = _normalize_temporal_grid_int("start", start)
-        normalized_end = _normalize_temporal_grid_int("end", end)
-        normalized_origin = _normalize_temporal_grid_int("origin", origin)
-        normalized_month_end, normalized_ambiguity = _normalize_temporal_grid_policies(
-            month_end, ambiguity,
-        )
-        return self._append(WorkflowOperation("gap_fill", (
-            time_column,
-            str(spacing),
-            normalized_unit,
-            ",".join(keys),
-            "NULL" if normalized_start is None else str(normalized_start),
-            "NULL" if normalized_end is None else str(normalized_end),
-            "NULL" if normalized_origin is None else str(normalized_origin),
-            normalized_month_end,
-            normalized_ambiguity,
-        )))
-
     def groupby(self, *columns: object) -> "GroupedLazyFrame":
         """Alias for `group_by(...)` using pandas-style naming."""
 
@@ -4108,44 +2852,6 @@ class LazyFrame:
 
         from . import _reductions
         return _reductions.aggregate(self, expressions, None, check=check)
-
-    def map_batches(self, function) -> "LazyFrame":
-        """Apply a registered rowwise function at this exact plan position.
-
-        Register with ``context.batch_functions.register``. The immutable handle
-        captures typed, trusted code; no callback runs during plan construction.
-        Functions receive a RecordBatch and cooperative invocation context, and
-        must preserve row count/order. This requires the native transport.
-        """
-        from ._batch_function import BatchFunction
-        if not isinstance(function, BatchFunction):
-            raise TypeError("map_batches requires a registered BatchFunction handle")
-        function._for_client(self.client)
-        frame = self._append(WorkflowOperation("application_batch", (function.name, function.version), batch_function=function))
-        self.client._native_backend_for().declaration(frame)
-        return frame
-
-    def observe(self, name: str, *expressions: object, **named_expressions: object) -> "LazyFrame":
-        """Measure COUNT, SUM, MIN and MAX here during the eventual native action.
-
-        The returned frame retains the same rows. Names must be unique across
-        the action, and metrics become available on its completed Result.
-        Scalar expressions inside aggregates use native type and null rules.
-        """
-        from ._connected import identifier
-        name = identifier(name, label="observation name")
-        if getattr(self.client, "transport", "subprocess") != "native":
-            raise ValueError("observations require the in-process native transport")
-        values = list(_normalize_columns(expressions)) if expressions else []
-        values.extend(_format_named_aggregate(alias, expression) for alias, expression in named_expressions.items())
-        if not values:
-            raise ValueError("observation requires at least one aggregate")
-        if _predicate_sources(expressions, named_expressions):
-            raise ValueError("observation metrics cannot read another relation")
-        frame = self._append(WorkflowOperation("observe", (name, *values),
-            resource_limits=_predicate_limits(expressions, named_expressions)))
-        self.client._native_backend_for().declaration(frame)
-        return frame
 
     def agg(
         self,
@@ -4237,25 +2943,6 @@ class LazyFrame:
             ))
         return self._unsupported_operation("window", target, check=check)
 
-    def schema_contract(
-        self,
-        schema: Mapping[str, object],
-        *,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
-        """Alias for exact bounded schema validation over admitted local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        return self.validate_schema(schema, check=check, resources=allocation)
-
     def schema(
         self,
         *,
@@ -4280,226 +2967,6 @@ class LazyFrame:
         if getattr(self.client, "transport", "subprocess") != "native":
             raise ValueError("metadata schema inspection requires the in-process native transport")
         return self.client._native_backend_for().schema(self, allocation)
-
-    def describe_schema(
-        self,
-        *,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowSchemaReport | UnsupportedWorkflowOperationReport:
-        """Return detailed bounded schema evidence for admitted local-source workflows."""
-        from . import _workflow_inspection
-        return _workflow_inspection.describe_schema(
-            self, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
-    def validate_schema(
-        self,
-        schema: Mapping[str, object],
-        *,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
-        """Validate an expected schema against admitted local-source rows."""
-        from . import _workflow_inspection
-        return _workflow_inspection.validate_schema(
-            self, schema, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
-    def data_quality_check(
-        self,
-        *checks: object,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
-        """Run bounded data-quality checks for admitted local-source workflows."""
-        from . import _workflow_inspection
-        return _workflow_inspection.data_quality_check(
-            self, *checks, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
-    def data_quality(
-        self,
-        *checks: object,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
-        """Alias for bounded data-quality checks."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        return self.data_quality_check(*checks, check=check, resources=allocation)
-
-    def data_quality_summary(
-        self,
-        *,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
-        """Return bounded null-count and schema summary for admitted workflows."""
-        from . import _workflow_inspection
-        return _workflow_inspection.data_quality_summary(
-            self, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
-    def quarantine(
-        self,
-        target_uri: str | os.PathLike[str] | None = None,
-        *checks: object,
-        output_format: str | None = None,
-        limit: int = 100,
-        allow_overwrite: bool = False,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowQuarantineReport | UnsupportedWorkflowOperationReport:
-        """Return bounded quarantine evidence for admitted local-source workflows."""
-        from . import _workflow_inspection
-        return _workflow_inspection.quarantine(
-            self, target_uri, *checks, output_format=output_format, limit=limit,
-            allow_overwrite=allow_overwrite, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
-    def preview(
-        self,
-        limit: int = 20,
-        *,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Return a bounded local preview when admitted, otherwise report unsupported."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        _validate_positive_row_count("preview limit", limit)
-        return self.limit(limit).collect(check=check, resources=allocation)
-
-    def head(
-        self,
-        limit: int = 20,
-        *,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Return a bounded preview report using familiar DataFrame naming."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        _validate_positive_row_count("head limit", limit)
-        return self.limit(limit).collect(check=check, resources=allocation)
-
-    def take(
-        self,
-        count: int,
-        *,
-        check: bool = True,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        """Return a bounded preview report for the requested row count."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        _validate_positive_row_count("take limit", count)
-        return self.limit(count).collect(check=check, resources=allocation)
-
-    def display(
-        self,
-        limit: int = 20,
-        *,
-        check: bool = False,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> _reports.WorkflowNotebookPreview | UnsupportedWorkflowOperationReport:
-        """Return a bounded notebook/display preview for admitted workflows."""
-        from . import _workflow_inspection
-        return _workflow_inspection.display(
-            self, limit, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-        )
-
-    def certify(self, *, check: bool = False) -> WorkflowCertificationReport:
-        """Return validation reports for this workflow without executing it."""
-
-        return WorkflowCertificationReport(
-            workflow=self,
-            execution_certificate_plan=self.client.execution_certificate_plan(check=check),
-            native_io_envelope_plan=self.client.native_io_envelope_plan(check=check),
-            certification_capabilities=self.client.capabilities("certification", check=check),
-        )
-
-    def engine_selection(
-        self,
-        *,
-        boundedness: str = "snapshot",
-        update_mode: str = "snapshot",
-        output_mode: str = "snapshot",
-        check: bool = False,
-    ) -> _client.EngineSelectionPlan:
-        """Return engine selection/rejection for this lazy workflow."""
-
-        return self.client.engine_selection_plan(
-            self.engine_mode,
-            boundedness=boundedness,
-            update_mode=update_mode,
-            output_mode=output_mode,
-            check=check,
-        )
-
-    def unsupported_report(self, *, check: bool = False) -> UnsupportedWorkflowReport:
-        """Collect unsupported diagnostics and no-fallback evidence for the workflow."""
-
-        return UnsupportedWorkflowReport(
-            workflow=self,
-            input_plan=self.plan(check=check),
-            explain=self.explain(check=check),
-            estimate=self.estimate(check=check),
-            certification=self.certify(check=check),
-        )
 
     def _append(self, operation: WorkflowOperation, *following: WorkflowOperation) -> "LazyFrame":
         return LazyFrame(
@@ -4600,52 +3067,6 @@ class LazyFrame:
             envelope=envelope,
         )
 
-    def _native_vortex_blocker_operation(self, operation: str, target_ref: str | None) -> str:
-        if self.source.source_format != "vortex":
-            return operation
-        normalized = operation.replace("_", "-")
-        if normalized.startswith("native-vortex-"):
-            return normalized
-        if normalized in {
-            "write-vortex",
-            "write-parquet",
-            "write-arrow-ipc",
-            "write-arrow",
-            "write-ipc",
-            "write-avro",
-            "write-orc",
-            "write-jsonl",
-            "write-csv",
-            "fanout",
-        }:
-            return "native-vortex-sink"
-        if normalized in {"join", "merge"} or any(
-            op.kind == "join" for op in self.operations
-        ):
-            return "native-vortex-join"
-        if normalized in {"aggregate", "aggregation", "agg", "group-by", "groupby"} or any(
-            op.kind in {"aggregate", "group_by"} for op in self.operations
-        ):
-            return "native-vortex-aggregate"
-        if normalized in {"nlargest", "nsmallest"} or _workflow_has_top_n_shape(
-            self.operations
-        ):
-            return "native-vortex-top-n"
-        if normalized in {"astype", "cast", "try-cast"} or any(
-            op.kind == "with_column"
-            and any(_sql_text_looks_like_cast(value) for value in op.values)
-            for op in self.operations
-        ):
-            return "native-vortex-cast"
-        if target_ref is not None and _sql_text_looks_like_cast(target_ref):
-            return "native-vortex-cast"
-        if any(
-            op.kind == "filter" and _sql_filter_looks_like_substring_contains(op.values[0])
-            for op in self.operations
-        ):
-            return "native-vortex-string-contains"
-        return operation
-
     def _explicit_set_operation_projection_columns(self) -> tuple[str, ...] | None:
         projection: tuple[str, ...] | None = None
         for operation in self.operations:
@@ -4696,30 +3117,6 @@ class LazyFrame:
             else:
                 return None
         return projection_columns
-
-    def _bounded_materialization_report(
-        self,
-        *,
-        limit: int | None,
-        check: bool,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> Result | UnsupportedWorkflowOperationReport:
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        if limit is not None:
-            _validate_positive_row_count("materialization limit", limit)
-        report = self.collect(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        if report.status != "success":
-            return UnsupportedWorkflowOperationReport(report.workflow, "collect", report.envelope)
-        return report
 
     def _declared_sources(self) -> tuple[WorkflowSource, ...]:
         root = self.source.relation.source_bindings if self.source.relation is not None else (self.source,)

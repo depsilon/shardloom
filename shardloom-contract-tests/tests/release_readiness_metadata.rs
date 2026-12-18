@@ -6694,8 +6694,19 @@ fn runtime_execution_envelope_validator_is_release_visible() {
     for required in [
         "shardloom.runtime_execution_envelope_validation.v1",
         "RuntimeEnvelopeValidationReport",
-        "validate_runtime_execution_envelope",
-        "validate_runtime_execution_fields",
+        "def validate_runtime_execution_envelope(",
+        "def validate_runtime_execution_fields(",
+        "from ._runtime_validation import validate_runtime_execution_envelope",
+    ] {
+        assert!(
+            python_models.contains(required),
+            "missing runtime envelope validator model marker {required}"
+        );
+    }
+
+    let python_validation = read_repo_file("python/src/shardloom/_runtime_validation.py");
+    for required in [
+        "def validate_runtime_execution_envelope(",
         "minimal_runtime evidence cannot be promoted to claim_grade",
         "claim_grade runtime evidence requires",
         "full_replay evidence requires",
@@ -6706,8 +6717,8 @@ fn runtime_execution_envelope_validator_is_release_visible() {
         "prepared_vortex envelope is missing",
     ] {
         assert!(
-            python_models.contains(required),
-            "missing runtime envelope validator model marker {required}"
+            python_validation.contains(required),
+            "missing runtime envelope validation rule {required}"
         );
     }
 
