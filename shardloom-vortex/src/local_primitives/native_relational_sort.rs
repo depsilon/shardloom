@@ -111,7 +111,17 @@ impl<'a> Sort<'a> {
                     .has_uniform_order_domain(self.spec.keys.len(), context)
             },
             |left, right| self.compare_rows(left, right),
-            |_| Ok(false),
+            |ordinals| match self.spec.keys.as_slice() {
+                [key] => native_relational_order::counting_sort(
+                    &self.table,
+                    0,
+                    key.descending,
+                    key.nulls,
+                    &mut ordinals.values,
+                    context,
+                ),
+                _ => Ok(false),
+            },
         )?;
         #[cfg(all(test, debug_assertions))]
         if let Ordinals::Permutation(rows) = &order {

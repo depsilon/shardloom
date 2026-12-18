@@ -79,19 +79,12 @@ pub(super) fn order(
 
 /// Keys and NULLs are validated. The complete source order check found disorder.
 /// Temporary membership is retired before the caller starts frame evaluation.
-fn reorder(
+fn sorted_partitions(
     window: &Window<'_>,
     group: &Group,
-    ordinals: &mut ReservedVec<usize>,
     context: &NativeExecutionContext<'_>,
-) -> Result<bool> {
-    if group.partition.is_empty() || ordinals.values.len() < 2 {
-        return Ok(false);
-    }
+) -> Result<Option<Partitions>> {
     let denied_before = context.memory().snapshot().denied_reservations;
-    // order_source supplies Rows::all here. Admission failure must leave
-    // the entire original permutation available to the shared sort.
-    debug_assert!(ordinals.values.iter().copied().eq(0..window.table.rows()));
     let mut partitions = match collect(window, group, context) {
         Ok(partitions) => partitions,
         Err(ShardLoomError::InvalidOperation(message))
@@ -101,7 +94,7 @@ fn reorder(
             // Collection has not changed the original ordinal workspace. Its
             // temporary leases drop before the original native sort is used.
             context.check_cancelled()?;
-            return Ok(false);
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
@@ -115,25 +108,44 @@ fn reorder(
                 .then(left.first.cmp(&right.first)))
         },
     )?;
+    Ok(Some(partitions))
+}
+
+fn reorder(
+    window: &Window<'_>,
+    group: &Group,
+    ordinals: &mut ReservedVec<usize>,
+    context: &NativeExecutionContext<'_>,
+) -> Result<bool> {
+    if group.partition.is_empty() {
+        return match &group.order[..] {
+            [key] => native_relational_order::counting_sort(
+                &window.table,
+                key.key,
+                key.descending,
+                key.nulls,
+                &mut ordinals.values,
+                context,
+            ),
+            _ => Ok(false),
+        };
+    }
+    if ordinals.values.len() < 2 {
+        return Ok(false);
+    }
+    // Admission failure must leave the entire original permutation
+    // available to the shared sort.
+    debug_assert!(ordinals.values.iter().copied().eq(0..window.table.rows()));
+    let Some(partitions) = sorted_partitions(window, group, context)? else {
+        return Ok(false);
+    };
     let Partitions {
         groups,
         mut offsets,
         membership,
     } = partitions;
-    // Move from counts to write cursors in lexicographic partition order.
-    // A stable scatter keeps original ordinals as the tie breaker without
-    // a second row pointer or a linked-list allocation per duplicate.
-    let mut base = 0;
-    for (i, part) in groups.values.iter().enumerate() {
-        if i.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let offset = &mut offsets.values[part.entry];
-        let count = *offset;
-        *offset = base;
-        base += count;
-    }
-    debug_assert_eq!(base, ordinals.values.len());
+    let end = start_offsets(&groups.values, &mut offsets.values, context)?;
+    debug_assert_eq!(end, ordinals.values.len());
     // A source in strictly opposite order can scatter backwards into the
     // same destination. Every other input keeps its original tie breaker.
     let proof = match &group.order[..] {
@@ -147,23 +159,38 @@ fn reorder(
         }
         _ => None,
     };
+    // A stable global order also orders each partition's subsequence.
+    // Reuse the charged membership for destinations after the proof.
+    if proof.is_none()
+        && let [key] = &group.order[..]
+        && groups.values.len() < ordinals.values.len()
+        && native_relational_order::counting_sort(
+            &window.table,
+            key.key,
+            key.descending,
+            key.nulls,
+            &mut ordinals.values,
+            context,
+        )?
+    {
+        scatter_ranked(
+            &mut ordinals.values,
+            membership,
+            &mut offsets.values,
+            context,
+        )?;
+        return Ok(true);
+    }
     let reverse = proof
         .as_ref()
         .is_some_and(native_relational_order::OrderedSubsequences::reversed);
-    let entries = membership.rows();
-    for position in 0..entries.len() {
-        if position.is_multiple_of(1024) {
-            context.check_cancelled()?;
-        }
-        let row = if reverse {
-            entries.len() - 1 - position
-        } else {
-            position
-        };
-        let cursor = &mut offsets.values[entries.at(row)];
-        ordinals.values[*cursor] = row;
-        *cursor += 1;
-    }
+    scatter_source(
+        &mut ordinals.values,
+        membership.rows(),
+        &mut offsets.values,
+        reverse,
+        context,
+    )?;
     drop(membership);
     let mut start = 0;
     for part in &groups.values {
@@ -191,6 +218,76 @@ fn reorder(
     debug_assert_eq!(start, ordinals.values.len());
     context.check_cancelled()?;
     Ok(true)
+}
+
+fn start_offsets(
+    groups: &[Partition],
+    offsets: &mut [usize],
+    context: &NativeExecutionContext<'_>,
+) -> Result<usize> {
+    // Move from counts to write cursors in lexicographic partition order.
+    // A stable scatter keeps original ordinals as the tie breaker without
+    // a second row pointer or a linked-list allocation per duplicate.
+    let mut base = 0;
+    for (i, part) in groups.iter().enumerate() {
+        if i.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        let offset = &mut offsets[part.entry];
+        let count = *offset;
+        *offset = base;
+        base += count;
+    }
+    Ok(base)
+}
+
+fn scatter_source(
+    ordinals: &mut [usize],
+    entries: native_relational_order::Rows<'_>,
+    offsets: &mut [usize],
+    reverse: bool,
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    for position in 0..entries.len() {
+        if position.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        let row = if reverse {
+            entries.len() - 1 - position
+        } else {
+            position
+        };
+        let cursor = &mut offsets[entries.at(row)];
+        ordinals[*cursor] = row;
+        *cursor += 1;
+    }
+    Ok(())
+}
+
+fn scatter_ranked(
+    rows: &mut [usize],
+    mut destinations: LocalSelection,
+    offsets: &mut [usize],
+    context: &NativeExecutionContext<'_>,
+) -> Result<()> {
+    // Each source row is visited once, so its membership can become
+    // its destination as soon as we have advanced the group's cursor.
+    for (index, &row) in rows.iter().enumerate() {
+        if index.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        let cursor = &mut offsets[destinations.rows().at(row)];
+        destinations.replace_position(row, *cursor)?;
+        *cursor += 1;
+    }
+    for (row, position) in destinations.rows().iter().enumerate() {
+        if row.is_multiple_of(1024) {
+            context.check_cancelled()?;
+        }
+        rows[position] = row;
+    }
+    context.check_cancelled()?;
+    Ok(())
 }
 
 fn collect(

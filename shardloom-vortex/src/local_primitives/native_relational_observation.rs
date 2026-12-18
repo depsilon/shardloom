@@ -160,6 +160,8 @@ pub(crate) struct Counts {
     pub(crate) strict_reverse_rows: u64,
     pub(crate) window_boundary_comparisons: u64,
     pub(crate) order_heap_sorts: u64,
+    pub(crate) counting_order_rows: u64,
+    pub(crate) counting_order_slots: u64,
     pub(crate) sort_retained_ordinals: u64,
     pub(crate) sort_numeric_prefixes: u64,
     pub(crate) sort_numeric_prefix_rows: u64,

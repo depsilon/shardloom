@@ -317,6 +317,29 @@ impl LocalSelection {
         }
     }
 
+    /// Reuse an explicit coordinate slot at its original admitted width.
+    /// A contiguous run has no owned slots and must remain immutable.
+    pub(super) fn replace_position(&mut self, position: usize, row: usize) -> Result<()> {
+        if row >= self.source_rows || position >= self.len() {
+            return Err(failed(
+                "selection replacement exceeds its local source extent",
+            ));
+        }
+        match &mut self.rows {
+            AllOr::Some(Indices::U16(rows)) => {
+                rows.values[position] = u16::try_from(row).map_err(vortex_error)?;
+            }
+            AllOr::Some(Indices::U32(rows)) => {
+                rows.values[position] = u32::try_from(row).map_err(vortex_error)?;
+            }
+            AllOr::Some(Indices::Wide(rows)) => rows.values[position] = row,
+            AllOr::All | AllOr::None | AllOr::Some(Indices::Run(_)) => {
+                return Err(failed("cannot replace a position in a selection extent"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn all(source_rows: usize) -> Self {
         Self::run(source_rows, 0..source_rows)
     }

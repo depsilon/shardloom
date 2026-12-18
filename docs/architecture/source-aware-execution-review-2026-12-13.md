@@ -2567,6 +2567,27 @@ The [public control](../../python/tests/native_optimization_breadth_cases.py)
 combines a four-row moving sum and a 31-row ordered result through five
 interfaces on three formats. These checks measure work and correctness.
 
+### Sorting a bounded integer key with stable ties
+
+After the full order owner checks comparison domains, null handling and
+input direction, a disordered single integer key can use a
+[stable counting sort](../../shardloom-vortex/src/local_primitives/native_relational_order_histogram.rs).
+Use the same proof for ordinary full sorts, unpartitioned windows
+and stable partition scatter. A limit or an arbitrary selection does
+not grant permission to include new rows. The owner still decides
+which rows need materialization.
+
+Admission requires at least 512 rows, complete coverage by the original
+numeric owners, one physical type, a row count that fits a 32-bit cursor
+and a nonempty interval no wider than that count. The optional histogram
+uses one charged cursor per value plus a separate NULL cursor. Check
+optional headroom before reserving. A refusal leaves the input
+permutation intact. The counters become bucket starts
+in key order. Rows enter each bucket in original order in both directions.
+If a window also needs partitions, the existing membership coordinates
+become destinations only after every bucket has been filled. The grant
+expires before evaluating frames or publishing output.
+
 ### Keeping window output in source order
 
 A resident window computes in partition order and returns rows in input

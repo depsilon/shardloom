@@ -39,6 +39,66 @@ fn spec(array: &ArrayRef, names: &[&str]) -> Spec {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn counting_order_reuses_stable_positions_for_single_key_full_sorts() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.shared_memory_pool();
+    let values = (0..8193_i64)
+        .map(|i| (i % 11 != 0).then_some(-100 + (i * 29 % 31) * 4))
+        .collect::<Vec<_>>();
+    let array = StructArray::try_new(
+        FieldNames::from(["id", "key"]),
+        vec![
+            PrimitiveArray::from_iter(0..8193_i64).into_array(),
+            PrimitiveArray::from_option_iter(values.iter().copied()).into_array(),
+        ],
+        values.len(),
+        Validity::NonNullable,
+    )
+    .unwrap()
+    .into_array();
+    for descending in [true, false] {
+        for nulls in [NullOrder::First, NullOrder::Last] {
+            let mut binding = spec(&array, &["key"]);
+            binding.keys[0].descending = descending;
+            binding.keys[0].nulls = Some(nulls);
+            let mut expected = (0..values.len()).collect::<Vec<_>>();
+            expected.sort_by_key(|&row| match values[row] {
+                Some(value) => {
+                    if descending {
+                        -value
+                    } else {
+                        value
+                    }
+                }
+                None if nulls == NullOrder::First => i64::MIN,
+                None => i64::MAX,
+            });
+            session
+                .with_native_execution_context(&CancellationToken::default(), |ctx| {
+                    let mut sort = Sort::new(&binding, ctx.memory())?;
+                    for range in [0..7, 7..7, 7..511, 511..8192, 8192..8193] {
+                        sort.build(array.slice(range).map_err(vortex_error)?, ctx)?;
+                    }
+                    let before = memory.snapshot().reserved_bytes;
+                    let observation = super::super::native_relational_observation::Session::start();
+                    let rows = sort.ordered_rows(ctx)?;
+                    let counts = observation.finish();
+                    assert!(rows.rows().iter().eq(expected.iter().copied()));
+                    assert_eq!(counts.counting_order_rows, 8193);
+                    assert_eq!(counts.counting_order_slots, 122);
+                    assert_eq!(counts.order_heap_sorts, 0);
+                    drop(rows);
+                    assert_eq!(memory.snapshot().reserved_bytes, before);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(memory.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
 #[test]
 fn validated_source_order_drops_ordinals_before_delivery_and_survives_irregular_batches() {
     use crate::local_primitives::logical_field_from_native_array;
