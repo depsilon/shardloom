@@ -67,7 +67,7 @@ universal-format-io = [
 vortex-file-io = ["upstream-vortex"]
 vortex-object-store = ["vortex-file-io"]
 vortex-write = ["vortex-file-io", "native-temporal", "dep:serde", "dep:vortex-zstd", "dep:vortex-compressor", "dep:flatbuffers"]
-vortex-local-primitives = ["vortex-file-io", "native-temporal", "dep:hashbrown", "dep:lending-iterator", "dep:serde", "vortex/serde"]
+vortex-local-primitives = ["vortex-file-io", "native-temporal", "dep:hashbrown", "dep:lending-iterator", "dep:serde", "dep:vortex-onpair", "vortex/serde"]
 vortex-staged-output-fs = []
 vortex-metadata-executor = []
 vortex-encoded-read-executor = []
@@ -107,6 +107,7 @@ tonic = { workspace = true, optional = true }
 tonic-prost = { workspace = true, optional = true }
 vortex = { workspace = true, optional = true }
 vortex-compressor = { version = "=0.93.0", optional = true }
+vortex-onpair = { version = "=0.93.0", optional = true }
 vortex-zstd = { workspace = true, optional = true }
 zstd = { version = "=0.14.3", optional = true }
 

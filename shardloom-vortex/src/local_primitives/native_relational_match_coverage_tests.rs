@@ -13,6 +13,9 @@ use vortex::array::{
 };
 use vortex::encodings::fsst::{fsst_compress, fsst_train_compressor};
 
+#[path = "native_relational_match_onpair_tests.rs"]
+mod onpair_tests;
+
 fn record(label: ArrayRef) -> ArrayRef {
     let rows = label.len();
     StructArray::new(["label"].into(), vec![label], rows, Validity::NonNullable).into_array()

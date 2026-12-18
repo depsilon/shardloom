@@ -25,6 +25,8 @@ use vortex::encodings::decimal_byte_parts::DecimalByteParts;
 
 #[path = "native_relational_match_dictionary.rs"]
 mod dictionary;
+#[path = "native_relational_match_onpair.rs"]
+pub(super) mod onpair;
 
 enum Access {
     Borrowed(SegmentedKeys),
@@ -41,6 +43,7 @@ pub(in crate::local_primitives) struct Column {
     // Tied to this immutable column, in the original source row space.
     text_rows: usize,
     coverage: OnceLock<Option<RowCoverage>>,
+    tokens: onpair::Repeated,
 }
 
 impl Column {
@@ -142,8 +145,13 @@ impl Column {
         if pending >= u64::BITS as usize
             && source.is::<vortex::array::arrays::Chunked>()
             && let Some(known) = self.known_text()
-            && let Some((masked, reused)) =
-                indices.try_masked_prefix(pending, context, |i| known(at(i)))?
+            && let Some((masked, reused)) = {
+                let tokens = self.tokens.directory(&source, context)?;
+                indices.try_masked_prefix(pending, context, |i| {
+                    let row = at(i);
+                    known(row) || tokens.is_some_and(|directory| directory.proves(row))
+                })?
+            }
         {
             // Another worker may have certified the last pending row
             // while this worker was constructing the validity mask.
@@ -302,6 +310,7 @@ impl Source {
                     0
                 },
                 coverage: OnceLock::new(),
+                tokens: onpair::Repeated::default(),
             });
         }
         Ok(Some(Self { columns }))

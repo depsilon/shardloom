@@ -862,6 +862,31 @@ cover reordered positions, chunk boundaries, a later UTF-8 failure and
 a sparse build under pressure. These are correctness checks. The saved
 December 15 comparison predates this change.
 
+### Checks on repeated hidden token runs
+
+A hidden build label can recur across many join frames. A probe
+column has a different owner per batch. Only the immutable build
+column can retain evidence across its selections.
+
+After a successful frame, a broad checked selection can bind a
+[token directory](../../shardloom-vortex/src/local_primitives/native_relational_match_onpair.rs)
+under the column's memory grant. It borrows resident row offsets
+and dictionary bytes from Vortex. Each supported slice keeps
+its own validated dictionary offsets and bounded interval of
+16-bit token codes. Vortex's unpatched block iterator reads
+packed codes. No row is covered by preparing that metadata.
+
+For each position the existing mask builder first checks the
+column's coverage. An uncovered position can also pass when its
+exact token run contains complete UTF-8 tokens adding up to the
+declared byte count. A split character, corrupt value or unsupported
+child still reaches the native selected validator at its original
+ordinal. Only a successful frame earns new coverage. The
+[controls](../../shardloom-vortex/src/local_primitives/native_relational_match_onpair_tests.rs)
+include empty and sliced children, a mixed FSST segment, an invalid
+unused token, the first visible error, duplicate coordinates, grant
+refusal, cancellation and a second independent source.
+
 ### Applying field demand to Arrow IPC files
 
 The [#1737 comparison](../benchmarks/native-requests-2026-12-13/README.md)
