@@ -2326,6 +2326,26 @@ impl PreparedVortexRelational {
             return Ok(());
         }
         if expansion.is_none() && parameter.is_none() {
+            if !count_partial
+                && let NodeKind::Unary {
+                    input: source,
+                    operation,
+                } = &input.kind
+                && let Some((aggregate, rows)) =
+                    operation.consume_list_groups(spec, context, batch_rows, |accept| {
+                        self.run(source, context, metrics, batch_rows, None, accept)
+                    })?
+            {
+                let usage = super::prepared_unary::StateUsage::default();
+                metrics.last_unary.set(Some((usage, rows)));
+                metrics.record_unary(usage.items, usage.all_input_retained)?;
+                return aggregate.finish_with_prefix(
+                    spec.prefix.as_ref(),
+                    context,
+                    batch_rows,
+                    consume,
+                );
+            }
             if let Some(plan) = join_aggregate::Plan::admit(input, spec, context)? {
                 let aggregate =
                     plan.run(self, spec, context, metrics, batch_rows, count_partial)?;

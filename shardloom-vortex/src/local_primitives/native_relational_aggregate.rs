@@ -17,6 +17,10 @@ mod numeric_reuse_tests;
 #[path = "native_relational_aggregate_numeric_reuse.rs"]
 mod numeric_reuse;
 
+#[path = "native_relational_aggregate_span.rs"]
+mod span;
+pub(super) use span::ListSpan;
+
 #[path = "native_relational_aggregate_prefix.rs"]
 mod prefix;
 use super::native_relational_order::CompletedPrefix;
@@ -1056,7 +1060,6 @@ impl<'a> Aggregate<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the shared typed measure update loop and its ordering contract together.
     fn consume_inner(
         &mut self,
         array: &ArrayRef,
@@ -1082,6 +1085,24 @@ impl<'a> Aggregate<'a> {
             GroupOrdinals::Scalar(array.len())
         };
         self.reserve_states(array, context)?;
+        self.consume_measures(
+            array,
+            &all_ordinals,
+            context,
+            batch_rows,
+            accumulate_distinct_values,
+        )
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the shared typed measure update loop and its ordering contract together.
+    fn consume_measures(
+        &mut self,
+        array: &ArrayRef,
+        all_ordinals: &GroupOrdinals<'_>,
+        context: &NativeExecutionContext<'_>,
+        batch_rows: usize,
+        accumulate_distinct_values: bool,
+    ) -> Result<()> {
         let mut decimal_index = 0;
         let mut prepared: Option<PreparedColumn<'_>> = None;
         let mut selection_groups = None;
@@ -1107,12 +1128,12 @@ impl<'a> Aggregate<'a> {
                 // a different selection. Only completed identical domains are reused.
                 prepared = None;
                 drop(selected.take());
-                selected = filter::select(array, &all_ordinals, measure, context)?;
+                selected = filter::select(array, all_ordinals, measure, context)?;
                 selected_filter = Some(filter);
             }
-            let (array, ordinals) = selected.as_ref().map_or((array, &all_ordinals), |input| {
-                (&input.array, &input.groups)
-            });
+            let (array, ordinals) = selected
+                .as_ref()
+                .map_or((array, all_ordinals), |input| (&input.array, &input.groups));
             if measure.function.is_collection() {
                 if accumulate_distinct_values {
                     self.collections
@@ -1130,7 +1151,7 @@ impl<'a> Aggregate<'a> {
                     &filtered_groups
                 } else {
                     if selection_groups.is_none() {
-                        selection_groups = Some(selections::Groups::new(&all_ordinals, context)?);
+                        selection_groups = Some(selections::Groups::new(all_ordinals, context)?);
                     }
                     selection_groups.as_ref().expect("bound selector groups")
                 };

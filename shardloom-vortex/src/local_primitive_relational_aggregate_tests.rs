@@ -2,6 +2,9 @@ use super::*;
 
 #[path = "local_primitive_relational_distinct_additive_tests.rs"]
 mod distinct_additive_tests;
+#[cfg(debug_assertions)]
+#[path = "local_primitive_relational_explode_groups_tests.rs"]
+mod explode_groups_tests;
 #[path = "local_primitive_relational_grouping_tests.rs"]
 mod grouping_tests;
 #[path = "local_primitive_relational_ordered_input_tests.rs"]
