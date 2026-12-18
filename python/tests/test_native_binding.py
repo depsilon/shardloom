@@ -1400,8 +1400,78 @@ assert later.row_count == 2
         client.close()
         self.assertEqual(retained.to_arrow()["id"].to_pylist(), [999])
 
-    def test_public_native_stream_destinations_consume_once_and_preserve_empty_schema(self):
+    def assert_reopened_destinations(self, client, targets, wanted):
         import csv
+        import shardloom as sl
+
+        for name, path in targets.items():
+            with self.subTest(empty=not wanted, format=name):
+                if name == "csv":
+                    with path.open(newline="") as stream:
+                        reader = csv.DictReader(stream)
+                        self.assertEqual(reader.fieldnames, ["id", "label"])
+                        self.assertEqual(list(reader), [
+                            {key: "" if value is None else str(value) for key, value in row.items()}
+                            for row in wanted])
+                elif name == "json":
+                    self.assertEqual(json.loads(path.read_text()), wanted)
+                elif name == "jsonl":
+                    self.assertEqual([json.loads(line) for line in path.read_text().splitlines()], wanted)
+                else:
+                    reopened = getattr(sl, "read_" + name)(path, client=client).collect(check=True).to_arrow()
+                    self.assertEqual(reopened.to_pylist(), wanted)
+                    self.assertEqual(reopened.column_names, ["id", "label"])
+                    self.assertEqual(reopened.schema.field("id").type, self.arrow().int64())
+
+    def test_persisted_vortex_fanout_transforms_once_and_survives_source_removal(self):
+        import shardloom as sl
+
+        pa = self.arrow()
+        import pyarrow.orc as orc
+        import pyarrow.parquet as parquet
+
+        formats = ("vortex", "parquet", "arrow_ipc", "avro", "orc", "csv", "json", "jsonl")
+        # Include quotes, a record break, nulls and multibyte text in retained rows.
+        rows = [{"id": 3, "label": 'λ, "β"\n'}, {"id": 5, "label": "filtered"},
+                {"id": 7, "label": "offset"}, {"id": 2, "label": None},
+                {"id": 4, "label": ""}, {"id": 1, "label": "outside limit"}]
+        with tempfile.TemporaryDirectory(prefix="shardloom-file-fanout-") as directory:
+            root = Path(directory)
+            source = root / "input.vortex"
+            targets = {name: root / ("result." + name) for name in formats}
+            client = sl.ShardLoomClient(transport="native", memory_bytes=64 << 20, max_parallelism=2)
+            self.addCleanup(client.close)
+            with patch("subprocess.Popen", side_effect=AssertionError("child process")):
+                source_rows = [dict(row, admitted=int(row["id"] != 5)) for row in rows]
+                schema = {"id": "int64", "label": "utf8", "admitted": "int64"}
+                sl.from_rows(source_rows, schema=schema, client=client).write_vortex(source)
+                frame = sl.read_vortex(source, client=client)
+                result = (frame.filter(sl.col("admitted") == 1).select("id", "label")
+                          .sort("id", descending=True).limit(3, offset=1).fanout(targets))
+                fields = result.envelope
+                self.assertEqual(fields.field_int("native_vortex_result_export_execution_count"), 1)
+                self.assertEqual(fields.field("native_vortex_result_export_execution_model"),
+                                 "native_query_once_with_credited_result_replay")
+                self.assertEqual(fields.field_int("native_vortex_result_export_target_count"), 8)
+                self.assertEqual(fields.field_int("native_vortex_result_export_fanout_count"), 7)
+                self.assertEqual(fields.field_int("native_vortex_result_export_replay_count"), 8)
+                self.assertEqual(fields.field_int("native_vortex_result_export_replay_rows_detached"), 3)
+                self.assertFalse(fields.fallback.attempted)
+                self.assertEqual(fields.field("external_engine_invoked"), "false")
+                client.close()
+                source.unlink()
+                self.assertEqual(set(root.iterdir()), set(targets.values()))
+                reader = sl.ShardLoomClient(transport="native", memory_bytes=64 << 20, max_parallelism=1)
+                self.addCleanup(reader.close)
+                wanted = [rows[4], rows[0], rows[3]]
+                self.assert_reopened_destinations(reader, targets, wanted)
+            with pa.ipc.open_file(targets["arrow_ipc"]) as ipc:
+                self.assertEqual(ipc.read_all().to_pylist(), wanted)
+            self.assertEqual(parquet.ParquetFile(targets["parquet"]).read().to_pylist(), wanted)
+            self.assertEqual(orc.ORCFile(targets["orc"]).read().to_pylist(), wanted)
+            self.assertEqual(set(root.iterdir()), set(targets.values()))
+
+    def test_public_native_stream_destinations_consume_once_and_preserve_empty_schema(self):
         import shardloom as sl
 
         client = sl.ShardLoomClient(transport="native", memory_bytes=64 << 20, max_parallelism=2)
@@ -1444,24 +1514,7 @@ assert later.row_count == 2
                     self.assertFalse(fields.fallback.attempted)
                     self.assertEqual(fields.field("external_engine_invoked"), "false")
                     self.assertEqual(set(root.iterdir()), set(targets.values()))
-                    for name, path in targets.items():
-                        with self.subTest(empty=empty, format=name):
-                            if name == "csv":
-                                with path.open(newline="") as stream:
-                                    reader = csv.DictReader(stream)
-                                    self.assertEqual(reader.fieldnames, ["id", "label"])
-                                    self.assertEqual(list(reader), [
-                                        {key: "" if value is None else str(value) for key, value in row.items()}
-                                        for row in wanted])
-                            elif name == "json":
-                                self.assertEqual(json.loads(path.read_text()), wanted)
-                            elif name == "jsonl":
-                                self.assertEqual([json.loads(line) for line in path.read_text().splitlines()], wanted)
-                            else:
-                                reopened = getattr(sl, "read_" + name)(path, client=client).collect(check=True).to_arrow()
-                                self.assertEqual(reopened.to_pylist(), wanted)
-                                self.assertEqual(reopened.column_names, ["id", "label"])
-                                self.assertEqual(reopened.schema.field("id").type, self.arrow().int64())
+                    self.assert_reopened_destinations(client, targets, wanted)
                     self.assertFalse(list(root.glob(".shardloom-fanout-*")))
 
     def test_public_native_stream_destinations_keep_exact_recursive_values_and_admit_schema_first(self):
