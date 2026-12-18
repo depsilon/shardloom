@@ -290,10 +290,12 @@ impl Table {
         let (lower, upper) = match &self.mode {
             Mode::Resident { arena, roots, .. } => {
                 let root = roots.values[group * self.width + slot.index];
-                selected = (
-                    arena.select_value(root, position.lower, context.cancellation())?,
-                    arena.select_value(root, position.upper, context.cancellation())?,
-                );
+                selected = arena.select_pair(
+                    root,
+                    position.lower,
+                    position.upper,
+                    context.cancellation(),
+                )?;
                 (&selected.0, &selected.1)
             }
             Mode::Ordered { endpoints, .. } => {

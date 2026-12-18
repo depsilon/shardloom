@@ -2522,6 +2522,33 @@ checks six reductions across 13 groups, 136,448 non-null observations and
 3,328 nulls under an 8 MiB grant. These are resource and correctness
 checks. The recorded benchmark predates this change.
 
+### Packing repeated integer ranks after a dense sample
+
+Resident median and quantile levels already share a frequency index.
+A further candidate targets updates to that same tree. After 512 valid
+integer observations, walk the root once. If at least three quarters
+of a contiguous range of 64 through 160 blocks are occupied and memory
+allows, put its sixteen-counter blocks in [one ordered range](../../shardloom-vortex/src/local_primitives/native_order_statistic_dense.rs).
+The index leases the entire range before replacing any node. The old
+children return to the arena's free list. Resource denial leaves the
+existing tree in place. These thresholds are admission heuristics.
+
+Each incoming integer inside the range updates one bucket and its weight.
+The same tree can admit remote keys on either side, without growing the
+range across gaps. Selection locates both endpoints in one pass over
+block weights when possible. Identical ranks share a selected value.
+The aggregate still applies its original interpolation and precision
+policy. Float ordering, decimals, ordered spill and retractable frame
+ordinals remain with their current owners.
+
+[Rank tests](../../shardloom-vortex/src/local_primitives/native_order_statistic_dense_tests.rs)
+compare every adjacent pair with an independent sort across interleaved
+groups, both integer limits, empty interior blocks and distant tails.
+[Grouped tests](../../shardloom-vortex/src/local_primitive_relational_quantile_tests.rs)
+count admitted blocks, direct updates and selection visits separately.
+The cost of promotion, memory growth and the sparse controls must be
+included in a complete comparison.
+
 ### Emitting complete group ranges
 
 The [grouped result builder](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_output.rs)

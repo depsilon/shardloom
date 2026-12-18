@@ -7,6 +7,64 @@ use vortex::array::{arrays::DecimalArray, dtype::DecimalDType};
 #[path = "local_primitive_relational_quantile_window_tests.rs"]
 mod windows;
 
+#[cfg(debug_assertions)]
+#[test]
+fn dense_quantile_shares_the_two_middle_ranks_and_leaves_sparse_groups_inline() {
+    use crate::local_primitives::native_relational_observation::Session;
+    let mut expected = [Vec::new(), Vec::new()];
+    let mut values = Vec::new();
+    for i in 0..8192_i32 {
+        // Interleaved dense and sparse domains. Preserve coalesced zeros
+        // and a pair of adjacent middle values from separate rank blocks.
+        let row = i / 2;
+        let value = if i % 2 == 0 {
+            if row % 128 >= 64 && row % 23 == 0 {
+                0
+            } else {
+                (row % 128 - 64) * 16 + row % 11
+            }
+        } else {
+            (row % 31 - 15) * 10_000
+        };
+        expected[values.len() % 2].push(value);
+        values.push(value);
+    }
+    let fixture = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "key",
+                PrimitiveArray::from_iter((0..8192_i32).map(|i| i % 2)).into_array(),
+            ),
+            ("number", PrimitiveArray::from_iter(values).into_array()),
+        ])
+        .unwrap()
+        .into_array(),
+        257,
+    );
+    let plan = aggregate(
+        fixture.scan(),
+        &["key"],
+        vec![measure("median", Some("number"), "median")],
+    );
+    let query = prepare_relational(&plan, policy()).unwrap();
+    let observation = Session::start();
+    let result = query.collect_jsonl(&CancellationToken::default()).unwrap();
+    let counts = observation.finish();
+    let mut rows = Vec::new();
+    for (key, mut group) in expected.into_iter().enumerate() {
+        group.sort_unstable();
+        if key == 0 {
+            assert_eq!(&group[2047..=2048], &[-6, 0]);
+        }
+        let value = f64::from(group[2047] + group[2048]) / 2.0;
+        rows.push(json!({"key": key, "median": value}));
+    }
+    assert_eq!(json_rows(&result), rows);
+    assert_eq!(counts.quantile_dense_slots, 128);
+    assert_eq!(counts.quantile_dense_updates, 4096 - 512);
+    assert!((1..=128).contains(&counts.quantile_dense_visits));
+}
+
 fn quantile(function: &str, level: f64, alias: &str) -> Measure {
     measure(function, Some("number"), alias)
         .with_quantile_level(level)

@@ -8,6 +8,9 @@ use super::{
 };
 use shardloom_core::FloatPolicy;
 
+#[path = "native_order_statistic_dense.rs"]
+pub(super) mod dense;
+
 const WIDTH: usize = 16;
 const DIVISOR: i128 = WIDTH as i128;
 
@@ -15,6 +18,7 @@ pub(in super::super) enum Entry {
     Scalar(Cell),
     Integers { quotient: i64, counts: [u16; WIDTH] },
     Wide(ReservedVec<WideBlock>),
+    Dense(ReservedVec<dense::Block>),
 }
 
 pub(in super::super) struct WideBlock {
@@ -54,7 +58,7 @@ impl Entry {
                 }
             }
             Self::Wide(block) => block.values[0].counts[offset] += 1,
-            Self::Scalar(_) => {
+            Self::Scalar(_) | Self::Dense(_) => {
                 return Err(failed("quantile group changed its numeric input domain"));
             }
         }
@@ -96,6 +100,12 @@ impl RankIndex<Entry> {
             return Err(failed("quantile index count overflow"));
         }
         let integer = position(value)?;
+        if integer.is_some()
+            && self.count(root) == dense::SAMPLE
+            && let Some(index) = root
+        {
+            self.pack_integer_root(index, cancellation, memory)?;
+        }
         self.insert_inner(
             root,
             ordinal,
@@ -112,6 +122,9 @@ impl RankIndex<Entry> {
                     let quotient = match entry {
                         Entry::Integers { quotient, .. } => *quotient,
                         Entry::Wide(block) => block.values[0].quotient,
+                        Entry::Dense(blocks) => {
+                            return dense::Block::observe(&mut blocks.values, key, offset, ordinal);
+                        }
                         Entry::Scalar(_) => {
                             return Err(failed("quantile group changed its numeric input domain"));
                         }
@@ -145,33 +158,78 @@ impl RankIndex<Entry> {
         .map(|inserted| inserted.or(root))
     }
 
+    pub(in super::super) fn select_pair(
+        &self,
+        root: Root,
+        lower: u64,
+        upper: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<(Cell, Cell)> {
+        let delta = upper
+            .checked_sub(lower)
+            .ok_or_else(|| failed("quantile endpoints are reversed"))?;
+        let (node, offset) = self.at_rank(root, lower, cancellation)?;
+        if delta < node.frequency - offset {
+            if let Entry::Dense(blocks) = &node.value {
+                return dense::Block::select(&blocks.values, offset, offset + delta);
+            }
+            let start = node.value.value_at(node.frequency, offset)?;
+            let end = if delta == 0 {
+                start.clone()
+            } else {
+                node.value.value_at(node.frequency, offset + delta)?
+            };
+            return Ok((start, end));
+        }
+        Ok((
+            node.value.value_at(node.frequency, offset)?,
+            self.select_value(root, upper, cancellation)?,
+        ))
+    }
+
     pub(in super::super) fn select_value(
         &self,
         root: Root,
         rank: u64,
         cancellation: &CancellationToken,
     ) -> Result<Cell> {
-        let (node, mut offset) = self.at_rank(root, rank, cancellation)?;
-        let (quotient, counts) = match &node.value {
-            Entry::Scalar(value) => return Ok(value.clone()),
-            Entry::Integers { quotient, counts } => (*quotient, unpack(counts, node.frequency)?),
-            Entry::Wide(block) => (block.values[0].quotient, block.values[0].counts),
-        };
-        for (delta, count) in (0i128..).zip(counts) {
-            if offset < count {
-                let number = i128::from(quotient) * DIVISOR + delta;
-                return if number < 0 {
-                    i64::try_from(number)
-                        .map(Cell::NegativeInteger)
-                        .map_err(|_| failed("negative quantile rank exceeds its value domain"))
-                } else {
-                    u64::try_from(number)
-                        .map(Cell::NonnegativeInteger)
-                        .map_err(|_| failed("nonnegative quantile rank exceeds its value domain"))
-                };
-            }
-            offset -= count;
-        }
-        Err(failed("quantile rank exceeds its node frequencies"))
+        let (node, offset) = self.at_rank(root, rank, cancellation)?;
+        node.value.value_at(node.frequency, offset)
     }
+}
+
+impl Entry {
+    fn value_at(&self, frequency: u64, offset: u64) -> Result<Cell> {
+        match self {
+            Self::Scalar(value) => Ok(value.clone()),
+            Self::Integers { quotient, counts } => {
+                select_bin(*quotient, &unpack(counts, frequency)?, offset)
+            }
+            Self::Wide(block) => {
+                select_bin(block.values[0].quotient, &block.values[0].counts, offset)
+            }
+            Self::Dense(blocks) => {
+                dense::Block::select(&blocks.values, offset, offset).map(|v| v.0)
+            }
+        }
+    }
+}
+
+fn select_bin(quotient: i64, counts: &[u64; WIDTH], mut offset: u64) -> Result<Cell> {
+    for (delta, count) in (0i128..).zip(counts.iter().copied()) {
+        if offset < count {
+            let number = i128::from(quotient) * DIVISOR + delta;
+            return if number < 0 {
+                i64::try_from(number)
+                    .map(Cell::NegativeInteger)
+                    .map_err(|_| failed("negative quantile rank exceeds its value domain"))
+            } else {
+                u64::try_from(number)
+                    .map(Cell::NonnegativeInteger)
+                    .map_err(|_| failed("nonnegative quantile rank exceeds its value domain"))
+            };
+        }
+        offset -= count;
+    }
+    Err(failed("quantile rank exceeds its node frequencies"))
 }

@@ -23,6 +23,7 @@ impl VerifyWeight for frequencies::Entry {
                     _ => panic!("multiple hot keys need full-width counts"),
                 }
             }
+            Self::Dense(blocks) => frequencies::dense::Block::verify(&blocks.values, frequency),
             Self::Wide(block) => {
                 assert_eq!(block.values.len(), 1);
                 assert_eq!(block.values[0].counts.iter().sum::<u64>(), frequency);
@@ -362,7 +363,7 @@ fn exact_quantile_frequencies_preserve_every_grouped_rank_under_a_small_grant() 
             .unwrap();
         references[group].push(value);
     }
-    // Each integer domain spans 14 ordered groups of four. Decimal
+    // Each integer domain spans four ordered groups of sixteen. Decimal
     // domains continue to count identical exact coefficients.
     assert_eq!(arena.nodes.values.len(), 6 * 4 + 3 * 53);
     for (group, values) in references.iter_mut().enumerate() {
