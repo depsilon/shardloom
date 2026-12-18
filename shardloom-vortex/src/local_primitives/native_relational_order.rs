@@ -1,4 +1,4 @@
-//! Fallible, cancellable ordinal ordering with no auxiliary allocation.
+//! Fallible ordinal ordering with optional, credited integer directories.
 
 use super::native_order::{self, Finish};
 use shardloom_core::Result;
@@ -8,6 +8,10 @@ use std::cmp::Ordering;
 #[path = "native_relational_order_completed.rs"]
 mod completed;
 pub(super) use completed::{CompletedKey, CompletedPrefix, OrderColumn};
+
+#[path = "native_relational_order_histogram.rs"]
+mod histogram;
+pub(super) use histogram::counting_sort;
 
 #[path = "native_relational_order_source.rs"]
 mod source;

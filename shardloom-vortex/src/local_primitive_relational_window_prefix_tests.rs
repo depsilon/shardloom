@@ -155,6 +155,116 @@ fn verify_storage_work(
     }
 }
 
+fn shuffled_input(stride: i64) -> Fixture {
+    let ids = (0..i64::try_from(ROWS).unwrap())
+        .map(|i| (i * stride) % i64::try_from(ROWS).unwrap() - 257);
+    Fixture::new(
+        StructArray::from_fields(&[
+            ("id", PrimitiveArray::from_iter(ids.clone()).into_array()),
+            (
+                "bucket",
+                PrimitiveArray::from_option_iter(
+                    ids.clone().map(|i| (i % 7 != 0).then_some(i % 4)),
+                )
+                .into_array(),
+            ),
+            (
+                "amount",
+                PrimitiveArray::from_option_iter(ids.map(|i| (i % 11 != 0).then_some(i % 32)))
+                    .into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        47,
+    )
+}
+
+#[test]
+fn counting_order_window_prefix_uses_the_same_permutation_for_each_ordinary_function() {
+    use VortexRelationalWindowFunction as Win;
+
+    let ordered = shuffled_input(1);
+    let shuffled = shuffled_input(41);
+    for (function, descending) in [
+        (Win::RowNumber, false),
+        (
+            Win::Lag {
+                column: column("amount"),
+                offset: 3,
+            },
+            true,
+        ),
+        (
+            Win::Lead {
+                column: column("amount"),
+                offset: 3,
+            },
+            true,
+        ),
+        (Win::Framed(Function::Sum(column("amount"))), false),
+    ] {
+        let request = |fixture: &Fixture| {
+            let input = VortexRelationalPlan::Window(Box::new(Window {
+                input: fixture.scan(),
+                columns: vec![column("id")],
+                expressions: vec![WindowExpression {
+                    output_column: "result".into(),
+                    partition_by: vec![column("bucket")],
+                    order_by: vec![key("id", descending, NullOrder::Last)],
+                    frame: matches!(&function, Win::Framed(_)).then(|| Frame {
+                        unit: Unit::Rows,
+                        start: Bound::Preceding(distance(3)),
+                        end: Bound::CurrentRow,
+                        exclusion: Exclusion::NoOthers,
+                    }),
+                    function: function.clone(),
+                }],
+            }));
+            VortexRelationalPlan::Limit(Box::new(VortexRelationalLimit {
+                input: VortexRelationalPlan::Sort(Box::new(VortexRelationalSort {
+                    input,
+                    keys: vec![
+                        key("result", true, NullOrder::Last),
+                        key("id", true, NullOrder::Last),
+                    ],
+                })),
+                offset: 0,
+                count: 31,
+            }))
+        };
+        let token = CancellationToken::default();
+        let reference = prepare_relational(&request(&ordered), policy())
+            .unwrap()
+            .collect_jsonl(&token)
+            .unwrap();
+        let query = request(&shuffled);
+        for plan in [query.clone(), query.compact_streaming()] {
+            let prepared = prepare_relational(&plan, policy()).unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            #[cfg(debug_assertions)]
+            let observation =
+                crate::local_primitives::native_relational_observation::Session::start();
+            let output = prepared.collect_jsonl(&token).unwrap();
+            assert_eq!(json_rows(&output), json_rows(&reference));
+            assert_eq!(json_rows(&output).len(), 31);
+            assert!(output.execution.native_io_certificate.is_certified());
+            assert!(!output.execution.native_io_certificate.fallback_attempted);
+            #[cfg(debug_assertions)]
+            assert_eq!(
+                observation.finish().counting_order_rows,
+                ROWS as u64,
+                "{function:?}"
+            );
+            drop(output);
+            assert_eq!(
+                before,
+                prepared.snapshot().reserved_without_source_segment_cache()
+            );
+        }
+    }
+}
+
 #[test]
 fn deferred_candidate_rejects_only_strict_losers_after_the_heap_fills() {
     let fixture = input();

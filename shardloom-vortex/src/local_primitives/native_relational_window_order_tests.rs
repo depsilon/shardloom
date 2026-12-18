@@ -196,7 +196,15 @@ fn strict_reverse_subsequences_scatter_by_source_position_and_keep_ties_stable()
                     assert_eq!(work.order_checks, 2);
                 } else {
                     assert_eq!(work.window_reversed_subsequence_rows, 0);
-                    assert_eq!(work.order_checks, 14);
+                    // A non-strict reversal still declines the original view.
+                    // A bounded key now shares the stable counting sort, including ties.
+                    if change == Some(4097) {
+                        assert_eq!(work.counting_order_rows, 0);
+                        assert_eq!(work.order_checks, 14);
+                    } else {
+                        assert_eq!(work.counting_order_rows, 8193);
+                        assert_eq!(work.order_checks, 2);
+                    }
                 }
                 drop(order);
                 assert_eq!(memory.snapshot().reserved_bytes, before.reserved_bytes);

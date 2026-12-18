@@ -27,6 +27,10 @@ use vortex::array::{
 #[path = "native_relational_window_order_tests.rs"]
 mod order_tests;
 
+#[cfg(debug_assertions)]
+#[path = "native_relational_window_histogram_tests.rs"]
+mod histogram_tests;
+
 fn integer(nullable: bool) -> DType {
     DType::Primitive(
         PType::I64,
