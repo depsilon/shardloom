@@ -1335,6 +1335,7 @@ impl<'a> Aggregate<'a> {
                     ordinals,
                     column.as_ref().expect("bound distinct column"),
                     values.expect("bound distinct values"),
+                    states.len() / width,
                     measure.function != Function::CountDistinct,
                     context,
                     batch_rows,
@@ -1635,6 +1636,7 @@ fn accumulate_distinct(
     groups: &GroupOrdinals,
     column: &ArrayRef,
     values: &KeyColumn,
+    group_count: usize,
     observe_values: bool,
     context: &NativeExecutionContext<'_>,
     batch_rows: usize,
@@ -1646,6 +1648,7 @@ fn accumulate_distinct(
     let distinct_rows = super::native_relational_rows::DistinctMeasureRows {
         measure_column: column,
         measure_values: values,
+        group_count,
         group_at: |row| Ok((groups.at(row), None)),
     };
     insert_distinct_rows(
