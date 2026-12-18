@@ -1,0 +1,87 @@
+{
+  "archived_jobs": 807,
+  "candidate": "74f74553cf76fd09bd4e608675df0926da799d8c",
+  "candidate_seal_sha256": "ff8eb57745192f9fdfca63ed003cda99a590fb3c677c681345cf8d6194238b87",
+  "cohorts": {
+    "interface": {
+      "current_native_nanos": 21150290,
+      "current_public_seconds": "0.6540403760736808044",
+      "previous_native_nanos": 60467916,
+      "previous_public_seconds": "0.1721637900045607256",
+      "public_ratio": null,
+      "requests": 12,
+      "saved_polars_engine_seconds": null,
+      "saved_polars_public_seconds": null
+    },
+    "matched": {
+      "current_native_nanos": 9017048670,
+      "current_public_seconds": "10.6138157988898456302",
+      "previous_native_nanos": 60256308997,
+      "previous_public_seconds": "61.8326627971546254076",
+      "public_ratio": "2.428284401175356188893972749",
+      "requests": 318,
+      "saved_polars_engine_seconds": null,
+      "saved_polars_public_seconds": "4.37091132890054721295"
+    },
+    "prepared": {
+      "current_native_nanos": 6864213219,
+      "current_public_seconds": "7.6139867069432512548",
+      "previous_native_nanos": null,
+      "previous_public_seconds": null,
+      "public_ratio": null,
+      "requests": 159,
+      "saved_polars_engine_seconds": null,
+      "saved_polars_public_seconds": null
+    }
+  },
+  "current_jobs": 489,
+  "current_result_rows": 10311,
+  "current_successes": 489,
+  "current_tolerance_fields": 9,
+  "distinct_frozen_files": 375,
+  "evidence": {
+    "audit_archive.py": "f721146edab8aa3bcc5a1003cd1e30827a7e664589c1c6394131945a1b168a59",
+    "finished.json": "ca8317d1fde1666b626eac59f8dd11f62242d4e9d521e6c9f1db3f3b32e70001",
+    "report/comparisons.csv": "fa63b17a0ca90e24ad432775b0b43ee288d51002c7b3e4bc4465b3d06b32f504",
+    "report/groups.csv": "921a1fcd6ac6dcd466e705797faab5f811d4cf9b351c08f340841106ea84e176",
+    "report/native_work.csv": "7909c926c162a11cb27881980c0246490d96a5ce0a2a9ff389edb8ee4ec99fef",
+    "report/summary.json": "9f0e14f262274ec0c0e1a0ad99e25b26e51db3772c1d4cd676f83107efcf4b66"
+  },
+  "frozen_entries": 395,
+  "new_polars": 0,
+  "paired_median": "2.822676903926116127071526726",
+  "present_native_no_fallback": 489,
+  "previous": "8043f0723187deb969d73891dbd26f34049bc0dd",
+  "previous_failures": [
+    789,
+    792
+  ],
+  "prior_tolerance_fields": 22,
+  "public_wins": [
+    16,
+    184,
+    493,
+    517,
+    525,
+    553,
+    578,
+    589,
+    597,
+    637,
+    658,
+    685,
+    735,
+    738,
+    739,
+    746,
+    751,
+    774,
+    775,
+    782
+  ],
+  "reused_polars": 318,
+  "schema": "shardloom.frozen_receipt_crosscheck.v1",
+  "shared_parquet_files": 20,
+  "total_packets": 1296,
+  "tree": "8400d378e419772e066e71961c328a7cabc14d3d"
+}

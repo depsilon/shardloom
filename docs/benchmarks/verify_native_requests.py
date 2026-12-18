@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Verify the complete request chain and recompute the two clocks without any engine."""
+"""Verify the request chain and reconstruct recorded clocks without any engine."""
 
 import hashlib
 import runpy
@@ -25,6 +25,9 @@ class Snapshot(NamedTuple):
     operator_work: str | None = None
     disposition: str | None = None
     public_tests: int = 475
+    cli_tests: int = 1692
+    workspace_tests: int = 3427
+    public_clocks: str | None = None
 
 
 ROOT = Path(__file__).resolve().parent
@@ -784,6 +787,425 @@ SERIES = (
         operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
         disposition="drop",
     ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/ordered-report-fields",
+        "acf55181361b2cbc9dbd2f720fbed7a666435a74c1df8eee34a59d7fd77324b1",
+        "d53cce368203642251a09e8bf75140e793efb640",
+        "1d2947c3c714d5ddeb35f4cb64cb3d390275a93f",
+        "372-measured-ordered-report-fields", 2, 5208,
+        "694980b3eaebecdcf02680e2eb1658708c2780c7c7d2723500c0052e8e177c80",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="d351e4659f65b86168b527b432c0872b76a0dbf18dcf4b0681890db7b7f484f9",
+        disposition="drop",
+        cli_tests=1694,
+        workspace_tests=3429,
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/adjacent-bindings",
+        "e6e0bb9e202e187e22a233032bb0310bc3e75ad3425b86e1bfaee7e17695a365",
+        "7830f69f9ac6843a9fbc776e84f16dabc2cce562",
+        "2a726a0f7cf2a7601e5f7036a34f030c8b351e85",
+        "374-measured-adjacent-bindings", 2, 5208,
+        "0c9947474c6399cad452f1be560bf44bedee7c83323143f13d4a8bb93ff279aa",
+        installed_tests=623,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="8bb7134d68156e6e2284eb56f32490399fbc5c85ec93edf8221c3cb6104fa3d7",
+        disposition="drop",
+        public_tests=478,
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/required-field-counts",
+        "7e8a82a265a3bc549f46dbaf9ffb6e6c6872671b10ddf8b28f259f552f7d1a27",
+        "aea1a66f0dea988da21e4cfa637f74d441b0f34d",
+        "9b14cff925aa68815f13f8533fa53022d08163cf",
+        "376-measured-proven-row-counts", 2, 5216,
+        "b845d700239b53d4ae5751a347a72ed16878925266ab7e987110eebca3c8f589",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="3708defc836426750c3c7008b198275f71d02207104a4ee8228e9bbf61440fce",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/matched-input-positions",
+        "50039f49a6e95174939906439592152a22e1f0a97c702e7ee9d12858fcdafa0b",
+        "42d4819a64e468fea37958306aa17ad61cf1e2b3",
+        "f7ef6d811f545ca531e427595ab5de646964abe6",
+        "378-measured-matched-input-positions", 2, 5210,
+        "4ad96fb40bd342ed4c960fb4be36b96c66904ea4fede060317c1de446dd1ffc9",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="90465cf039c93976ed3c3c0a5b2899a81ea0e29f5e8937f28c1c20ebc0032120",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/selected-onpair-text",
+        "b7a35b4a12e296f5516ce9e8867c56d62ea4d48bfa9e3f31389a2939941ff7b7",
+        "e172dedd19d04698fa31c0f9cf423bebdb7f6518",
+        "dd938c1d6c2aaff3c65f8812b5218795eeb6dd50",
+        "380-measured-selected-text-validation", 2, 5214,
+        "41db95a02ae27bf508e5436e692d7c5d6de9a1b5148e4b43846a7f50793b0a3b",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="127ea61110f82c2bd6ddc6ea2820d1e32ce0ffdca2d0b8805cb4d6efa2a47b40",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-file-group-count",
+        "1ecb7a480478a44786d787ad1e4d5fc350fa3e286c7089bb026e80ebe4750e76",
+        "739ac8a3b57dbd0cb554fb2356aa980a94bc3cea",
+        "81539e22cbad2ded73536c3043b44b0275651738",
+        "382-measured-ranked-group-count", 2, 5210,
+        "2997080e0ad327cc73e2f1873e5fe1070b79a6a8861e4bd7471040bd31d938f3",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="969f289ab5a31bf52212d21911a6485a7cf674664fa1a0736970385985411255",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/window-ranks",
+        "07a544036d7b7fa0fa87b6504419f1abf82964a7019b84995278123080a4134f",
+        "5c387bc54e96da8b18c4ec86892b82b79f1e7c5f",
+        "80790c9e52955e30780bda50a54e8268b8aefbe3",
+        "384-measured-window-ranks", 2, 5213,
+        "a9f249f6bf15bf46dee8fbd89e398e54236e6a01b3d529adcf7cdd566d43755f",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="874b24b1c561411dfe1e8288b2765f83f852395f4506b7f11349ce23510db2cb",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/retained-ipc-headers",
+        "d267be6242b2d6f3b96e558b06a56e86cb45fd2eed1494103e84abb67e635074",
+        "6ce69565f95c9d62ac800c62c7139c0ee6e22f03",
+        "24b0cd7071fc693fd6e5e3a9307567685c6ba8ce",
+        "386-measured-retained-ipc-headers", 2, 5211,
+        "c35638dcfbfb195dae37b963a02edb914f321adca18254d24ee4d6ebf45c88a6",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="d886be1340bb1e56d924f5ad5cbfb981bb1fde8169ca2e0d09f1e33b88eadae1",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/character-thresholds",
+        "3a0268967d647177392b324afbef4b80e732c51cecda3852010b9966e3ab5b57",
+        "9ead60be0a6b13442e376cdcc7f77d7254d4cab5",
+        "d5a1bdb5e8352153852e0d4d8be1de5f92e80fa2",
+        "388-measured-character-thresholds", 2, 5214,
+        "37d2261037cbacb3d61d958121fc70a71bf3443b18d1ec7a11ae331b754ed490",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="b0568b10631fab7d149f646788e31c4b47362fc75c2718a20f7dd46d06c1c92e",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/ranked-window-domains",
+        "8ba5fe3dd2a6e1f2ee6b66e0d2fcd8f66a12d182969073dc5f9d8c58be409f76",
+        "c260bf18408935261126cf060eca621ee92d51c1",
+        "1fb6cabe577091e002173eaadab0763118d04245",
+        "408-measured-ranked-window-domains", 2, 5215,
+        "686f836cd9f479bb9fc2e2a493a25dd8828b76ee37ab7e02d2c747a33ec7e629",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="04e7ca19c3228ac8b0e089672b8b5a36e06a2cecdeafa98c3ee7c56088389760",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/bound-lookup-truth",
+        "45ed713af89e4e1721173f2408a8981f88955a6b9d009a89d001ae7f99cec931",
+        "74f74553cf76fd09bd4e608675df0926da799d8c",
+        "8400d378e419772e066e71961c328a7cabc14d3d",
+        "412-measured-bound-lookup-truth", 2, 5210,
+        "5a353bc6d329d8f6aa8b55667a58adb1b16475300d7cf38220dbf43523c42d8e",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="9610b934ae29b9e0535fc3ae80e8c83f3ade2a717d9cd8aaaa0fde07ebfee577",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-navigation-domains",
+        "70d1fde569935cf25b0f181b1b3002d67649f5a5bf23b66b1baa10ed060b12d7",
+        "f1624d5b5bd118ab676b40cdf293cb41b8807c17",
+        "b74228f1f80149bc7989681706392d8739851b12",
+        "413-measured-shared-navigation-domains", 2, 5215,
+        "ee008076308ef084f230b095937a47ae6935414a278a7c0a5bd15aa09d74269e",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="b85bec1da9bbad51a8bfc20e0c0bf94ad7cd754953747b8e2323e97130e9c3eb",
+        public_clocks="8ab1a1900aa27110d247eea0a6eaf48bbdff599a7d8dc2d7f7537e589a8306df",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/exact-contributions",
+        "080eed56bb441fc935d4076f570fc11d7465f6aa11849b86e68087e5c16e0b22",
+        "635c406346a7800d6d288855e122ec46f9e4a878",
+        "16035158511c4226843dc6b79ca3d2506c59164d",
+        "414-measured-exact-contributions", 2, 5211,
+        "cfa79529c5ae4b79ad0f354358e902af828e2292596ff364c03c4bcb7e6164ed",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="e819700e4922cf413ae13664f711821dc3b8bdadc7b4ba89d80e3f5fe96ddcbe",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/dedicated-group-state",
+        "2648b8c943d4f56ac4a6ff18fa173258f42fb7ec53c363570424a57be8639836",
+        "851ba34d96dcf1dad7d65eaf6c6367b68d32195f",
+        "9652406b7bfcacc44b14d463d646a9de645495ee",
+        "416-measured-dedicated-group-state", 2, 5212,
+        "674e1e6209e8b2ae9cdd33f4ee22b5d54f2c4680817919f4a00a17ae719e236b",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="08b9bb2f0f17f2fd73c01e2aa5650b724457de69b24169a1d9494c02005f9191",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/filtered-set-bits",
+        "781a5d8805dd80e9eadad85ad6b1c866d6ce49ec74b228a4810caba82ae01594",
+        "4ea777207fc863cd7f471e186574d589e3cc5382",
+        "9ee8ecc43dcc4f2d0d4f8f3076609fe47a5bb12b",
+        "418-measured-filtered-set-bits", 2, 5213,
+        "2731f1f79639a285b238df0c7d68559285d20990adbcff79dbf0b38fad7af49c",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="8a1783ba9ecfc64575b2cade99a8502f1e0a2ca5aff56b9bee84279bcaaa831d",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/repeated-build-labels",
+        "9c5ac788dd55f8404466a5844d304104485fc88bc53e9ad9b34be3a1bb259bdc",
+        "710cbe8cda1e4bef0c8a4ccc42e13743222e14db",
+        "d87bb9014d871be2128b927c9332f9fb5123e8d4",
+        "420-measured-repeated-build-labels", 2, 5215,
+        "15e56f332ab4da4412ede4358a61743cd573f6799fe1f892742efc19281d8ebd",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="465f5c0a8689b320b7dd38a79eb0c8f35a757bcaf7e35b4cb2a52ceac12b7747",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/ranked-partition-boundaries",
+        "0c9fac4ec01d55919fdd54ac4b16097be370fcdfe2658fb9549ed22b00c5a179",
+        "9d3dc53defc5e3617b84d97828228896b12bf915",
+        "9bb45e03a2fa1669aa7c0242579466352a2ef1e5",
+        "422-measured-ranked-partition-boundaries", 2, 5213,
+        "b632a41076c44ae56fbb9f9ac75846a060bfe599eee016eec82d9ce0ba925163",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="534a85700077e20e4741b39ec03c8cd65f42ac4b748fc0cf49f99edd0eb54ad1",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/stable-integer-order",
+        "9e3a4782099a7c615fc2f8583fd537daea13c6b88ef9bcf91d4f9a09d1a928ef",
+        "a4f0bc8a8fc852308ae35d413a6774ac8c036cbb",
+        "d281858d60ee3a4d935b217880f60bf83e79abca",
+        "424-measured-stable-integer-order", 2, 5217,
+        "a96e4df69807c4f4ad764d3d0bb4bf0353d3adf29eef980455803ca4a44b184b",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="9dc8105b6601feab9bcf001c52cf03e9ce4437b5fcc8d270a2463569d80b3f08",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/shared-token-directory",
+        "1028ed8c700b70feab07e15bf25512e5a9d17c2359ead08afd15fd62a8439c97",
+        "276bc8ff8e2567691fee5a1e36a1fa75ec142197",
+        "a3443793b955bab6e52cc30585b6906df6cb0867",
+        "426-measured-shared-token-directory", 2, 5222,
+        "d5b616cd336249604f2951a398cfc3c5b07538ab41c181bbeabb989446ad3703",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="712c3e16816f4ee6a7cbe2a38443e2c070ab34c1d6efb9e66f6c5ea791b6b27e",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/matched-group-contributions",
+        "cd1e9dff44368918e0d026ff97f5283cccf5440aa550e79521ab921ee3d29639",
+        "80b18fae22e273a33fb141c05f4455e505dead94",
+        "67799c500723ed57f6b209094231f5a0897ff0a4",
+        "428-measured-matched-group-contributions", 2, 5224,
+        "4fa15938551c7464f029afa165d60d2a31aef35fa9f04bcdbc3b0dea3940f350",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="426d111f66032e6080f4dc253a124a4d6c61afab5b1567fac7e0056d6c4021be",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/ordered-rolling-frames",
+        "e66a1a3ce49fa47436c1528369a2aa0010f75ad47933fa5be6e1ea713c067ae4",
+        "d7ae065aa17db243dd26c0d156213aef092f7153",
+        "94441706977fd54fcee0b801bb1f74c3fc9aeac7",
+        "430-measured-ordered-rolling-frames", 2, 5223,
+        "729e39993f2345c0ad4192e066afcc94d06f0797c937e7bdbff86d760a7edc9f",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="e623023ff9a02be2998f676e0150fa0a17e5435d8c30aefbd55b7108cd130672",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/terminal-count-ownership",
+        "88cc7e4c201833a1b1f1452ef4fe8534c7e201fb5c9a09888f155cc47604b193",
+        "b9ef75679f87e79fe159b7a491be336f0c1871d7",
+        "93ae77399901bc37c0021c684c4eb44a2cd9d555",
+        "432-measured-terminal-count-ownership", 2, 5226,
+        "d1a79cdb15914c1bb10d13ddb84d2ef23c7f83daaa2123a45c67951ca96d9ede",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="785bf42867e468c3022726aa8f61bd282ea942f208d4ef16d9fde6a953571ab2",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/compound-key-directory",
+        "de76f3dc348b8668f4373a452c18afec3149976173e6dc06fc2e595428014110",
+        "4586b405aa1f71b2a783b530badb43718b16e79a",
+        "707a6f25a0aa52b09cfe9ac9692660f90afd3756",
+        "434-measured-compound-key-directory", 2, 5228,
+        "cfcad098f872107809a3e8b17270ae27a97608192d671b8f050b8c67029571be",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="e96e5b1ebe50d292551cd2ebee23aa2f64da02669c353d141a4e10626cc54682",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/verified-integer-steps",
+        "e077f74a619eccf1fd0d36c5108f519d61d4c38eea105b528817e5fd29f1ea95",
+        "80ed170900732f5ec51690a1f407f4fbdb106001",
+        "fad08e6699cc45122a26e099444821565c192203",
+        "436-measured-verified-integer-steps", 2, 5229,
+        "b742e3dadcd09340a95308e1804a6d8ee963e35ec84750384e9e7f3ae9540243",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="3b01b889bcd955747936540a148ac0c00d5b9dddc915f153d38c11ff79bba4f6",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/promoted-grouped-moments",
+        "873a1f5fb6800d2ce702bb8695bbf3a3a6b01265cd76436250104ae572631720",
+        "00cb0f9e74aa99b37a45506a7946b69013b2bb0b",
+        "fa77c4c39a69f877345489a854cc7c1384267501",
+        "438-measured-promoted-grouped-moments", 2, 5229,
+        "b9a76c1fe74ed2b7c964528d0d8b68d5ddb98f6dca0e8bb5bd12b1ed0b8b6303",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="7687ce9bff438a6652c23b1c014a75b41f7c365d034c89c98f1e5df67212c953",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/total-ordered-projection",
+        "383b728728ad28ec15ed3c11152b627877d5c44a96a589d0ebda66e1bc40025c",
+        "562d93ef3379d5b48e54691446da9e766916ab84",
+        "6ef0be66d0808ced5237aaef51df22fd2f0108f2",
+        "440-measured-total-ordered-projection", 2, 5228,
+        "b09a1dae87e1a702488e79a8bb9c0b812b3fc77cb5c15ca7593915ddf940c219",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="74cbe0a8595452b751ed2ae8e355de38d131c25d1e057da19619ae29764cc05a",
+        public_clocks="a0ec52d33de6eb0bfec2c303845890493c050ae28104ae58a4b8395d1e442ca2",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/dictionary-count-frequencies",
+        "efb5e4118b8b6114a3ebff29403e4cbebf057180f9af5d0ce1fff98867f96181",
+        "693de6cfbc28136dbea5e4db01819cb549718136",
+        "a364443ac163988a5881da01ad8e9e1e819d8431",
+        "442-measured-dictionary-count-frequencies", 2, 5228,
+        "2279d0b4cf5df63e967b9b8cb37da11c47500eaf98317fb9a2952cbedd0ce233",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="e0e5f718462a4c99f6b499b16508be954870e17defcaf8bf053c3e49816c3411",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/dense-quantile-intervals",
+        "df2bab7710d3a0153fff6030bdaa05304650e577fb57e170dd3dde9269bd1429",
+        "9a1d7e3d47d690a56c183b4e64db9b652e2b333c",
+        "1773eba62ecea48b54c5f1c9ca601002bf9780f3",
+        "444-measured-dense-quantile-intervals", 2, 5229,
+        "affead2f245e735d82ecb1f5e1d914daa74d982c38f1b65e978628be863d15f6",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="a5ed2dba9d296a1acfc31588b6249d9155218c8a8641362bfeb1adf0c1020aab",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/filtered-union-count",
+        "cb534def243ea3369e5699fa815cbc81d88e27002d073fa25cbf0fe6cef703fa",
+        "a47a25567e34bfbeeaab1cd2b4d9de12b347d5ad",
+        "a4e5d5649ca9b9cbf78f99a7347221128793720b",
+        "446-measured-filtered-union-count", 2, 5231,
+        "0474cede50d47aad3875a75f877f7a81312cd7ac0da236e07e912fe1229a3793",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="231d031788e7be20e6ddcb417b78b72deb2bc630c7334c09bc2f3357f73fd682",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/grouped-list-spans",
+        "1ab601a9a60b941283a3a20b2eea6d6fceed7c431ce74a2d4a9d44e7ab2fc2d8",
+        "4e69867050397a8a0033e93387e32e8d713c3008",
+        "387c8dcb1782df645863fa3c11599c3662a6ca46",
+        "448-measured-grouped-list-spans", 2, 5232,
+        "1b8d663be986763482302da340dd4753136e9a3a589e3769c6442f4474813750",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="caf2c6ca5f22395f5d7fc0c8c0a2a16f3f6a393dd47b7e292260d9d4ee1c5167",
+        disposition="ship",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/retained-count-selection",
+        "4a392e254b4416f6d7f85159e7db26e12bfbfaa97106ab375a3da81175569f66",
+        "a4dae0b4f78e42cc9da9f610ebd1ff3136420e0f",
+        "6ae9c722885eaaee9c5bb55e64bb2fcf4f887652",
+        "452-measured-retained-count-selection", 2, 5235,
+        "b72e5f4473fb2e3f7c3ba281d997951fb6ebfdab388b5f67bd119cb75af9f029",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="773549f05cd6fd4d1aa610b59241fd6706dae500db39a2e9b94c5ad7138d477e",
+        disposition="drop",
+    ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/winner-byte-lengths",
+        "d22a2322f5229954de4eeaddca94fcdb3ac9777baa5dacfed5e4c0e23812df7b",
+        "ec18c408fe4926ec8718ef5cd383e3a94fb2c57e",
+        "09e6f2e7c87ddc5fd85bb679f5fa86f5b6664dbe",
+        "454-measured-winner-byte-lengths", 2, 5235,
+        "b28b41b93d90ad3b43efbd2672eb2278adf993ddf044b6b88f277610192322a6",
+        installed_tests=620,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="9d0b96b7dd0cf027f2f8e3882151bccad450b2ba4921f67f392dd422fbbe7b54",
+        public_clocks="9ab5f8a26a6f9e251df6b1f60c65370630bacf2b0d2634bcb2e8a170498817c3",
+        disposition="drop",
+    ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
 
@@ -825,7 +1247,13 @@ def observations(read, snapshot, baseline, baseline_digest, old):
         assert current[key] == baseline[key], key
     for key in ("binary", "library"):
         same = current["current"]["runtime_sha256"][key] == baseline["current"]["runtime_sha256"][key]
-        assert same == (snapshot.revision in DECLARATION_TRIALS)
+        if snapshot.revision == "7830f69f9ac6843a9fbc776e84f16dabc2cce562" and key == "binary":
+            # Adjacent DataFrame declarations change the extension alone.
+            assert same and current["current"]["runtime_sha256"][key] == (
+                "702a384b6f84f0e0de75437daf5c18120f735c94b2271a43dca555439f5df429"
+            )
+        else:
+            assert same == (snapshot.revision in DECLARATION_TRIALS)
     checks = current["checks"]
     assert checks["mode"] == "local_integration" and not checks["competitive_claim"]
     assert checks["main_base"] == current["prior_revision"]
@@ -841,8 +1269,8 @@ def observations(read, snapshot, baseline, baseline_digest, old):
         assert snapshot.operator_work and snapshot.surfaces
         assert snapshot.components == len(set(checks["component_heads"].values())) == 2
         assert set(checks["component_heads"].values()) == {current["prior_revision"], snapshot.revision}
-        assert checks["public_tests"] == snapshot.public_tests and checks["workspace_tests"] == 3427
-        assert checks["cli_tests"] == 1692 and checks["cli_ignored"] == 3
+        assert checks["public_tests"] == snapshot.public_tests and checks["workspace_tests"] == snapshot.workspace_tests
+        assert checks["cli_tests"] == snapshot.cli_tests and checks["cli_ignored"] == 3
     assert checks["native_inventory"] == snapshot.inventory and checks["native_ignored"] == 42
     assert checks["unmodified_reference_checks"] == 153 and checks["installed_tests"] == snapshot.installed_tests
     rows = read(folder, "observations.csv", current["observations_sha256"])
@@ -1631,6 +2059,43 @@ def common_slowdowns(history):
           (("matched", 306, 255), ("prepared", 153, 128)), "slower in both membership trials")
 
 
+def report_operator_gaps(rows):
+    """Use the six disjoint families from the operator experiments on the retained build."""
+    groups = {
+        "joins": 56,
+        "windows": 26,
+        "grouped_aggregation": 60,
+        "sets": 24,
+        "strings": 14,
+        "other": 138,
+    }
+    parts = {name: [] for name in groups}
+    matched = [r for r in rows if r["role"] == "matched"]
+    assert len(matched) == len({r["polars_saved_seq"] for r in matched}) == 318
+    for row in matched:
+        name = row["family"]
+        parts[name if name in groups else "other"].append(row)
+    assert {name: len(part) for name, part in parts.items()} == groups
+
+    def totals(calls):
+        engine = sum(Decimal(r["current_engine_s"]) for r in calls)
+        public = sum(Decimal(r["current_collect_s"]) for r in calls)
+        saved = sum(Decimal(r["polars_collect_s"]) for r in calls)
+        wins = sum(Decimal(r["current_collect_s"]) < Decimal(r["polars_collect_s"]) for r in calls)
+        return engine, public, saved, public - saved, wins
+
+    complete = totals(matched)
+    by_family = {name: totals(part) for name, part in parts.items()}
+    assert tuple(map(sum, zip(*by_family.values(), strict=True))) == complete
+    print("Retained operator comparison, seconds on 318 matched public requests")
+    for family, (engine, public, saved, gap, wins) in [*by_family.items(), ("all", complete)]:
+        share = 100 * gap / complete[3] if complete[3] else None
+        print(
+            family, "engine", engine, "public", public, "Polars public", saved,
+            "gap", gap, "gap percent", share, "faster calls", wins,
+        )
+
+
 def retained_breakdown(history):
     """Reproduce the cumulative comparison even when the last candidate lost."""
     trials = {s.revision: s.disposition for s in SERIES if s.disposition}
@@ -1650,6 +2115,7 @@ def retained_breakdown(history):
     labels = {item: name for name, items in families.items() for item in items}
     assert len(labels) == sum(map(len, families.values()))
     print("Cumulative comparison", previous[:9], "to retained", revision[:9])
+    report_operator_gaps(rows)
     for role, size in (("matched", 318), ("prepared", 159)):
         controls = {r["seq"]: r for r in before if r["role"] == role}
         current = [r for r in rows if r["role"] == role]
@@ -1693,8 +2159,18 @@ def verify(directory):
     baseline = prior["read"](PRIOR, "requests.json", digest)
     history = [(baseline["current"]["revision"], old)]
     previous_operators = None
+    clocks = runpy.run_path(str(ROOT / "native_request_clocks.py"))
+    saved = None
+    retained = None
     for snapshot in SERIES:
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
+        if snapshot.public_clocks:
+            if saved is None:
+                saved = prior["read"](clocks["SAVED"], "lifecycle.csv", clocks["POLARS_LIFECYCLE"])
+            records = prior["read"](ROOT / snapshot.directory, "public-clocks.csv", snapshot.public_clocks)
+            totals = clocks["compare"](rows, records, saved)
+            if snapshot.disposition != "drop":
+                retained = snapshot.revision, totals
         check_work(prior, rows, before, work)
         check_local_read_gaps(ROOT / snapshot.directory, rows, work)
         check_dictionary_masks(prior["read"], ROOT / snapshot.directory, old, rows, work)
@@ -1740,6 +2216,12 @@ def verify(directory):
                 prior["report"](value, [r for r in group if r[field] == value])
         prior["report"]("all joins", [r for r in group if r["family"] in ("joins", "multiway_joins")])
     engine_decisions(history)
+    if snapshot.public_clocks:
+        print("Measured build", snapshot.revision[:9], "seconds per 159 requests in each column")
+        print(clocks["table"](totals))
+        if retained and retained[0] != snapshot.revision:
+            print("Retained build", retained[0][:9], "seconds per 159 requests in each column")
+            print(clocks["table"](retained[1]))
     if snapshot.disposition:
         retained_breakdown(history)
         common_slowdowns(history)
