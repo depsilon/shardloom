@@ -45,6 +45,67 @@ class PublicClockTests(unittest.TestCase):
         self.assertEqual(lines[-1], "| **Complete workflow** | **15.172** | **9.126** | **14.689** | "
                          "**9.553** | **16.452** |")
 
+    def test_retained_parent_changes_include_controls_once(self):
+        path = RETAINED.parent / "shared-frame-declarations"
+        rows, clocks = records(path / "observations.csv"), records(path / "public-clocks.csv")
+        differences = REPORT["paired_changes"](self.rows, self.clocks, rows, clocks)
+        self.assertEqual(differences["all"].count, 489)
+        self.assertEqual(differences["all"].faster[5], 450)
+        self.assertEqual(differences["dataframe"].faster[0], 459)
+        self.assertEqual(differences["dataframe"].faster[5], 447)
+        self.assertEqual(differences["interface"].count, 12)
+        self.assertEqual(round(differences["all"].delta[5], 3), Decimal("-6.111"))
+        for index in range(6):
+            by_role = sum(differences[k].delta[index] for k in ("matched", "prepared", "interface"))
+            self.assertEqual(by_role, differences["all"].delta[index])
+        for role in ("matched", "prepared"):
+            self.assertGreater(differences[role].delta[1], 0)
+            self.assertLess(differences[role].delta[5], 0)
+
+    def test_clean_setup_compares_both_cohorts_to_the_retained_python_parent(self):
+        parent = RETAINED.parent / "shared-frame-declarations"
+        candidate = RETAINED.parent / "deferred-client-methods"
+        changes = REPORT["paired_changes"](
+            records(parent / "observations.csv"), records(parent / "public-clocks.csv"),
+            records(candidate / "observations.csv"), records(candidate / "public-clocks.csv"),
+        )
+        qualifies = runpy.run_path(str(ROOT / "verify_native_requests.py"))["setup_improved"]
+        self.assertTrue(qualifies(changes))
+        self.assertEqual(changes["dataframe"].faster[0], 459)
+        self.assertEqual(changes["all"].faster[5], 483)
+        self.assertEqual(round(changes["all"].delta[5], 3), Decimal("-6.061"))
+        for role in ("matched", "prepared"):
+            for index in (0, 1, 5):
+                with self.subTest(role=role, index=index):
+                    delta = list(changes[role].delta)
+                    delta[index] = Decimal(0)
+                    tied = changes[role]._replace(delta=tuple(delta))
+                    self.assertFalse(qualifies({**changes, role: tied}))
+
+    def test_paired_clocks_reject_different_parent_or_incomplete_series(self):
+        path = RETAINED.parent / "shared-frame-declarations"
+        rows, clocks = records(path / "observations.csv"), records(path / "public-clocks.csv")
+        changes = REPORT["paired_changes"]
+        for items, field, value, message in (
+            (rows, "role", "interface", "paired request"),
+            (self.rows, "query", "other", "paired request"),
+            (self.clocks, "seq", "-1", "paired packet"),
+            (clocks, "current_packet_sha256", "0" * 64, "paired packet"),
+            (rows, "prior_engine_s", "999", "retained parent"),
+            (rows, "prior_collect_s", "999", "retained parent"),
+            (clocks, "delivery_s", "-1", "invalid public clock"),
+        ):
+            with self.subTest(field=field):
+                old = items[0][field]
+                items[0][field] = value
+                with self.assertRaisesRegex(ValueError, message):
+                    changes(self.rows, self.clocks, rows, clocks)
+                items[0][field] = old
+        with self.assertRaises(ValueError):
+            changes(self.rows, self.clocks, rows, clocks[:-1])
+        with self.assertRaisesRegex(ValueError, "incomplete paired"):
+            changes(self.rows[1:], self.clocks[1:], rows[1:], clocks[1:])
+
     def test_controls_are_validated_but_do_not_enter_the_format_columns(self):
         totals = self.compare()
         i = next(i for i, r in enumerate(self.rows) if r["role"] == "interface")

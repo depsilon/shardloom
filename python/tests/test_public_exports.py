@@ -261,6 +261,135 @@ client.close()
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_client_defers_process_io_and_runtime_reports_until_requested(self) -> None:
+        script = r'''
+import sys
+import shardloom as sl
+from shardloom import client, models
+
+owners = {"shardloom._client_process",
+          "shardloom._runtime_activation", "shardloom._runtime_validation"}
+for transport in ("native", "subprocess"):
+    user = sl.ShardLoomClient(transport=transport, memory_bytes=1 << 27, max_parallelism=2)
+    frame = sl.read_parquet("absent.parquet", client=user)
+    assert frame.filter(sl.col("id") > 0).select("id").limit(1).operation_summary
+    assert user._native_backend is None and user._worker_process is None
+    user.close()
+envelope = models.OutputEnvelope.from_field_mapping({
+    "fallback_attempted": "false",
+    "external_engine_invoked": "true",
+    "claim_gate_status": "not_claim_grade",
+})
+assert not owners.intersection(sys.modules), owners.intersection(sys.modules)
+assert "shardloom._native" not in sys.modules
+assert envelope.activation_summary.external_engine_invoked
+assert owners.intersection(sys.modules) == {"shardloom._runtime_activation"}
+report = envelope.runtime_execution_validation(
+    surface_id="case", runtime_expected=False, execution_mode="batch",
+)
+assert report.status == "blocked" and report.surface_id == "case"
+assert report.execution_mode == "batch" and not report.runtime_expected
+assert report.invalid_fields == ("external_engine_invoked",)
+assert owners.intersection(sys.modules) == {"shardloom._runtime_activation", "shardloom._runtime_validation"}
+
+import importlib
+import inspect
+import pickle
+from typing import get_type_hints
+for name, module in (
+    ("platform", "platform"), ("csv", "csv"), ("shutil", "shutil"),
+    ("selectors", "selectors"), ("time", "time"), ("importlib_resources", "importlib.resources"),
+):
+    assert name in client.__all__ and name in dir(client)
+    assert getattr(client, name) is importlib.import_module(module)
+assert get_type_hints(client.ShardLoomClient.vortex_prepare)["return"] is client.VortexIngestSmokeReport
+for value in (
+    client.VortexIngestSmokeReport, models.OutputEnvelope, models.RuntimeActivationSummary,
+    models.RuntimeEnvelopeValidationReport, models.validate_runtime_execution_envelope,
+    models.runtime_activation_summary,
+):
+    assert pickle.loads(pickle.dumps(value)) is value
+    assert value.__name__ in inspect.getsource(value)
+assert "shardloom._client_process" not in sys.modules
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_optional_methods_bind_without_eager_import_or_retaining_the_receiver(self) -> None:
+        script = r'''
+import gc
+import inspect
+import pickle
+import sys
+import weakref
+from typing import get_type_hints
+from unittest.mock import patch
+
+import shardloom as sl
+from shardloom._exports import DeferredMethod
+
+class LocalClient(sl.ShardLoomClient):
+    def run(self, args, *, check=True):
+        return args, check
+
+modules = {
+    "shardloom._client_commands", "shardloom._client_process",
+    "shardloom._workflow_arguments", "shardloom._frame_outputs",
+    "shardloom._frame_inspection", "shardloom._frame_transforms",
+}
+for transport in ("subprocess", "native"):
+    client = LocalClient(transport=transport, memory_bytes=1 << 27, max_parallelism=2)
+    frame = sl.read_parquet("absent.parquet", client=client)
+    other = sl.read_vortex("absent.vortex", client=client)
+    frame.join(other, on="id").filter(sl.col("id") > 0).select("id").limit(1)
+    assert "status" in dir(client) and "write_vortex" in dir(frame)
+    assert not modules.intersection(sys.modules), modules.intersection(sys.modules)
+    assert client._native_backend is None and client._worker_process is None
+    client.close()
+
+# A method reference pickled before the split resolves on the original owner.
+assert pickle.loads(b"\x80\x04cshardloom.client\nShardLoomClient.status\n.") is sl.ShardLoomClient.status
+assert client.status(check=False) == (["status"], False)
+assert sl.ShardLoomClient.status(client) == (["status"], True)
+assert not {name for name in modules if "_frame_" in name}.intersection(sys.modules)
+with patch.object(sl.ShardLoomClient, "status", return_value="overridden"):
+    assert client.status() == "overridden"
+assert client.status() == (["status"], True)
+assert pickle.loads(b"\x80\x04cshardloom.query\nLazyFrame.write_vortex\n.") is sl.LazyFrame.write_vortex
+assert "shardloom._frame_inspection" not in sys.modules
+assert "shardloom._frame_transforms" not in sys.modules
+
+for public, receiver in ((sl.ShardLoomClient, client), (sl.LazyFrame, frame)):
+    for name, descriptor in vars(public.__base__).items():
+        if not isinstance(descriptor, DeferredMethod):
+            continue
+        method = getattr(public, name)
+        bound = getattr(receiver, name)
+        assert inspect.isfunction(method) and method.__name__ == name
+        assert bound.__func__ is method and bound.__self__ is receiver
+        assert list(inspect.signature(bound).parameters) == list(inspect.signature(method).parameters)[1:]
+        assert pickle.loads(pickle.dumps(method)) is method
+        assert "def " + name + "(" in inspect.getsource(method)
+        get_type_hints(method)
+    del bound
+assert "shardloom._native" not in sys.modules
+assert "shardloom._client_process" not in sys.modules
+ref = weakref.ref(client)
+del client, receiver, frame, other
+gc.collect()
+assert ref() is None
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_workflows_only_import_the_report_family_requested(self) -> None:
         script = r'''
 import pickle

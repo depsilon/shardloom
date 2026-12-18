@@ -304,12 +304,43 @@ def resolve_export(name: str) -> object:
     return getattr(module, name)
 
 
+class DeferredMethod:
+    """Bind the original Python function when a method is first requested.
+
+    Only the function lives on the descriptor. The client, frame and any
+    native owners belong to the bound method returned to the caller.
+    """
+
+    __slots__ = ("module", "owner", "name", "function")
+
+    def __init__(self, module: str, owner: str):
+        self.module = module
+        self.owner = owner
+        self.function = None
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, instance, owner=None):
+        function = self.function
+        if function is None:
+            source = import_module(f".{self.module}", __package__)
+            function = getattr(getattr(source, self.owner), self.name)
+            self.function = function
+        return function.__get__(instance, owner)
+
+
 def deferred_exports(
     namespace: dict[str, object], owners: Mapping[str, str],
+    *, modules: Mapping[str, str] | None = None,
 ) -> tuple[Callable[[str], object], Callable[[], list[str]], tuple[str, ...]]:
     """Keep direct, star and legacy module imports lazy until first use."""
 
     def resolve(name: str) -> object:
+        if modules and name in modules:
+            value = import_module(modules[name])
+            namespace[name] = value
+            return value
         module = owners.get(name)
         if module is None:
             raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
@@ -318,7 +349,7 @@ def deferred_exports(
         return value
 
     def names() -> list[str]:
-        return sorted(set(namespace).union(owners))
+        return sorted(set(namespace).union(owners, modules or ()))
 
     public = tuple(name for name in names() if not name.startswith("_"))
     return resolve, names, public

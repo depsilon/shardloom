@@ -59,6 +59,51 @@ class NativeResourceTransportTests(unittest.TestCase):
             self.assertEqual(self.commands[-1][self.commands[-1].index("--spill") + 1], '{"unsupported":true}')
         self.assertFalse((self.root / "absent-spill").exists())
 
+    def test_cli_and_native_workflow_binders_receive_the_same_options(self) -> None:
+        import threading
+        from types import SimpleNamespace
+        from weakref import WeakSet
+
+        from shardloom._native_backend import NativeBackend, NativePlanState
+
+        # Capture the actual call into the native session without loading a
+        # binary or creating sources, sinks or a spill workspace.
+        calls = []
+        backend = SimpleNamespace(
+            _plans_lock=threading.Lock(),
+            _plans=WeakSet(),
+            session=SimpleNamespace(workflow=lambda args: calls.append(args) or object()),
+        )
+        allocation = sl.ExecutionResources.from_gib(3, 7)
+        for options in (
+            dict(
+                input_uri=self.root / "source.vortex", input_format="vortex",
+                native_vortex_operation_family="bounded_projection",
+                vortex_primitive="project", vortex_columns=["id", "amount"],
+                vortex_source_order_limit=42,
+            ),
+            dict(
+                sql_statement="SELECT id FROM 'absent.csv' LIMIT 17",
+                source_bindings={"absent.csv": {"input_format": "csv", "source_schema": {"id": "int64"}}},
+                requested_output="vortex", output_ref=self.root / "result.vortex",
+                fanout_outputs={"parquet": self.root / "result.parquet"}, allow_overwrite=True,
+            ),
+        ):
+            request = dict(surface="python", **options, bounded=True, **self.resources)
+            self.client.public_workflow_run(**request)
+            native_request = dict(request, _native_plan=NativePlanState(), check=True)
+            plan = NativeBackend._workflow_plan(backend, native_request, allocation)
+            self.assertIs(plan, NativeBackend._workflow_plan(backend, native_request, allocation))
+            self.assertEqual(self.commands[-1], ["run", *calls[-1]])
+            self.assert_resources(self.commands[-1])
+        self.assertEqual(len(calls), 2)
+        with self.assertRaisesRegex(ValueError, "memory inputs require a complete SQL declaration"):
+            NativeBackend._workflow_plan(
+                backend, {"source_bindings": {"memory:x": {"native_input": object()}}}, allocation,
+            )
+        self.assertEqual(len(calls), 2)
+        self.assertFalse((self.root / "absent-spill").exists())
+
     def test_sql_and_dataframe_collect_and_all_writers_keep_one_resource_request(self) -> None:
         native = self.context.read_vortex(str(self.root / "source.vortex"), schema={"key": "int64"})
         compat = self.context.read_csv(str(self.root / "source.csv"), schema={"key": "int64"})

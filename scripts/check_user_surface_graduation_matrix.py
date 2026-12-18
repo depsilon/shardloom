@@ -133,15 +133,38 @@ def read_text(path: Path) -> str:
 
 
 def public_methods(repo_root: Path, relative: str, class_name: str) -> list[str]:
-    tree = ast.parse(read_text(repo_root / relative))
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == class_name:
-            return [
-                item.name
-                for item in node.body
-                if isinstance(item, ast.FunctionDef) and not item.name.startswith("_")
-            ]
-    return []
+    path = repo_root / relative
+    tree = ast.parse(read_text(path))
+
+    def methods(root: ast.Module, name: str) -> list[str]:
+        return [
+            item.name
+            for node in root.body if isinstance(node, ast.ClassDef) and node.name == name
+            for item in node.body if isinstance(item, ast.FunctionDef) and not item.name.startswith("_")
+        ]
+
+    names = methods(tree, class_name)
+    if class_name == "ShardLoomClient":
+        # Direct class and instance access expose these methods through the
+        # same public API. A stale declaration must fail the inventory check.
+        commands = ast.parse(read_text(path.with_name("_client_commands.py")))
+        owners = methods(commands, "ClientCommands")
+        bindings = [
+            target.id
+            for group in ast.walk(tree)
+            if isinstance(group, ast.ClassDef) and group.name == "_ClientCommands"
+            for node in group.body
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name) and node.value.func.id == "_DeferredMethod"
+            and len(node.value.args) == 2 and not node.value.keywords
+            and all(isinstance(arg, ast.Constant) for arg in node.value.args)
+            and [arg.value for arg in node.value.args] == ["_client_commands", "ClientCommands"]
+            for target in node.targets if isinstance(target, ast.Name)
+        ]
+        if Counter(bindings) != Counter(owners) or set(bindings).intersection(names):
+            raise ValueError("client command declarations differ from their public methods")
+        names.extend(bindings)
+    return names
 
 
 def load_python_matrix(repo_root: Path) -> Any:

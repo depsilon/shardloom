@@ -1,8 +1,8 @@
 # Source reuse and shared operators · December 16–18, 2026 UTC
 
-The retained build is `4e6986705`. Its 318 matched requests took
-**7.669422 s** of engine time. Its 159 prepared Vortex requests took
-**5.424282 s**. The [previous series](../native-requests-operator-trials-2026-12-16/README.md)
+The retained build is `795b6234e`. Its 318 matched requests took
+**7.857546 s** of engine time. Its 159 prepared Vortex requests took
+**5.627257 s**. The [previous series](../native-requests-operator-trials-2026-12-16/README.md)
 ends at `b19a0d5f1`, the starting point for these comparisons.
 
 ## Complete engine totals
@@ -10,7 +10,15 @@ ends at `b19a0d5f1`, the starting point for these comparisons.
 Each row compares one release build with its retained parent. Keep a
 performance change only when both full totals decrease and correctness,
 resource, ownership and no-fallback checks pass. A tie or increase in
-either group drops the change. All times below are seconds.
+either group drops a native change. All times below are seconds.
+
+On December 18 the maintainer retained the Python-only [first-use change](#shared-frame-declarations)
+for its setup and workflow improvement despite higher engine totals.
+For [subsequent Python setup changes](#optional-client-and-frame-methods), compare each
+cohort to its retained parent. Require a clear setup improvement, lower
+engine and full workflow totals in both cohorts, identical native binaries
+and clean imports. The native references stay at `4e6986705` with
+7.669422 s matched and 5.424282 s prepared.
 
 | Trial | Revision | Parent | Matched 318 | Prepared 159 | Decision |
 | --- | --- | --- | ---: | ---: | --- |
@@ -84,6 +92,10 @@ either group drops the change. All times below are seconds.
 | [Grouped list spans](grouped-list-spans/observations.csv) | `4e6986705` | `9a1d7e3d4` | 7.669422 | 5.424282 | Keep |
 | [Counts over two retained readers](retained-count-selection/observations.csv) | `a4dae0b4f` | `4e6986705` | 7.638835 | 5.488136 | Drop |
 | [Ordered byte lengths](winner-byte-lengths/observations.csv) | `ec18c408f` | `4e6986705` | 8.274072 | 5.980351 | Drop |
+| [Bounded calendar projection](bounded-calendar-projection/observations.csv) | `4cce95f2d` | `4e6986705` | 8.225558 | 6.051145 | Drop |
+| [Shared frame declarations](shared-frame-declarations/observations.csv) | `c80b6e2dd` | `4e6986705` | 8.045668 | 5.881832 | Keep for setup |
+| [Incremental ordered retention](incremental-order-retention/observations.csv) | `6321b06ba` | `c80b6e2dd` | 8.234791 | 5.910874 | Drop |
+| [Optional client and frame methods](deferred-client-methods/observations.csv) | `795b6234e` | `c80b6e2dd` | 7.857546 | 5.627257 | Keep for setup |
 
 ## What the trials tested
 
@@ -1107,6 +1119,85 @@ Parquet 742 rose by 35.861 ms and Vortex 791 by 62.584 ms. Of the
 The pass cannot assign all of those changes to the byte length.
 Keep the earlier integer payload and the measured parent.
 
+### Bounded calendar projection
+
+All nine calendar calls improved. The six matched calls fell from
+0.124720 s to 0.052544 s. The three prepared calls fell from
+0.057181 s to 0.026114 s. The binder kept one Date32 payload for
+ordering and evaluated the date function only for ranked positions.
+Every input still underwent validation. The 8,192-row control evaluated
+36 positions including five skipped by OFFSET. An invalid date outside
+the final positions still failed. Peak retained bytes on the nine
+requests fell from 768 to 640 or from 744 to 620.
+
+Matched engine time rose by 0.556136 s. Prepared time rose by
+0.626863 s. Matched call 762 rose by 0.059466 s and prepared call
+705 by 0.108469 s. In total 278 matched and 146 prepared calls
+were slower. These changes extend beyond the affected operator.
+One pass cannot isolate their cause. Keep the parent and the
+[recorded workflow clocks](bounded-calendar-projection/public-clocks.csv).
+
+### Shared frame declarations
+
+All 459 fresh DataFrame requests spent less time on setup. Their
+combined setup fell from 30.766947 s to 23.414229 s. Optional
+operations and report declarations load only at their owner. The 47
+construction controls produced equivalent plans after normalizing
+generated aliases. Common setup compiled 636,103 bytes of package
+source, down from 763,447. All 194 public signatures and docstrings
+matched. Neither source tree had package bytecode at launch.
+
+Across all 489 calls setup fell from 31.007 s to 23.610 s and
+complete workflow time fell from 47.179 s to 41.067 s. Both native
+artifacts were byte-identical. Matched engine time rose by 0.376246 s
+and prepared engine time rose by 0.457550 s. Engine time rose on 294
+matched and 155 prepared calls. One comparison cannot assign those
+movements to the Python changes. The engine rule returned Drop. On December 18, 2026 the maintainer
+retained this change for first use. Complete workflows improved on
+450 of 489 requests, including 447 of 459 DataFrame requests. Keep
+both prior engine references for subsequent native decisions.
+The [client identity](shared-frame-declarations/python-identity.json)
+ties the module counts and bytecode checks to both sealed runs. The
+[six clocks](shared-frame-declarations/public-clocks.csv) include
+the complete setup and delivery costs.
+
+### Incremental ordered retention
+
+The four prepared top-K requests fell from 0.463711 to 0.322464 s.
+All four improved, including 0.112141 s saved in request 792. The
+eight matched requests fell from 0.238228 to 0.235697 s in total,
+with three individually faster. The trial checked every input, then
+copied only new winners under bounded segment and memory limits.
+Ties, losing rows with invalid values and repeated replacement were
+checked independently.
+
+Across all families the matched engine total rose by 0.189123 s and
+prepared by 0.029042 s against the first-use parent. Neither beat
+the retained native references. Keep the original owner and the
+[workflow observations](incremental-order-retention/public-clocks.csv).
+The local improvement does not establish an overall gain.
+
+### Optional client and frame methods
+
+The client and DataFrame classes now bind optional methods on demand.
+The same 47 declarations produced equivalent plans. Together they
+compiled 515,418 bytes of package source, down from 636,103. The
+[client identity](deferred-client-methods/python-identity.json) records
+the unchanged extension and executable and both clean source imports.
+
+Setup across all 489 requests fell from 23.610 s to 18.070 s. Every
+DataFrame setup improved. Complete workflows fell from 41.067 s to
+35.006 s, with 483 improvements including 458 of 459 DataFrame calls.
+The [paired clocks](deferred-client-methods/public-clocks.csv) show
+3.916 s less total workflow time for matched inputs and 2.111 s less
+for prepared Vortex. The 12 interface controls saved another 0.034 s.
+
+Matched and prepared engine totals fell by 0.188122 s and 0.254575 s
+against the retained parent. Both remain above the native references.
+The change qualifies for first use under the December 18 decision.
+Keep the native references. This comparison does not establish that
+deferring Python methods accelerated native execution.
+
 ## Regressions by request
 
 An increase compares a request with the same request on its parent.
@@ -1184,6 +1275,10 @@ These counts include increases outside the intended optimization.
 | Grouped list spans | 130 | 759 parquet `join` +0.003285 s | 57 | 792 vortex `top_k` +0.005360 s |
 | Counts over two retained readers | 179 | 669 arrow-ipc `entity_left_group` +0.001806 s | 99 | 791 vortex `join` +0.025882 s |
 | Ordered byte lengths | 291 | 742 parquet `high_cardinality_group` +0.035861 s | 151 | 791 vortex `join` +0.062584 s |
+| Bounded calendar projection | 278 | 762 arrow-ipc `join` +0.059466 s | 146 | 705 vortex `entity_left_group` +0.108469 s |
+| Shared frame declarations | 294 | 742 parquet `high_cardinality_group` +0.031152 s | 155 | 792 vortex `top_k` +0.055575 s |
+| Incremental ordered retention | 198 | 759 parquet `join` +0.015437 s | 89 | 709 vortex `full_outer_group` +0.049593 s |
+| Optional client and frame methods | 74 | 561 arrow-ipc `subquery_null_aware_anti` +0.002659 s | 27 | 453 vortex `group_having` +0.004786 s |
 
 ## Public collection
 
@@ -1266,6 +1361,10 @@ requests have no Polars partner.
 | Grouped list spans | 9.272546 | 2.121× | 24 | 6.175532 |
 | Counts over two retained readers | 9.245809 | 2.115× | 25 | 6.242121 |
 | Ordered byte lengths | 10.018425 | 2.292× | 21 | 6.793621 |
+| Bounded calendar projection | 9.931820 | 2.272× | 22 | 6.859302 |
+| Shared frame declarations | 9.943169 | 2.275× | 20 | 6.784133 |
+| Incremental ordered retention | 10.146300 | 2.321× | 20 | 6.823830 |
+| Optional client and frame methods | 9.701471 | 2.220× | 23 | 6.506981 |
 
 ## Validation and reproduction
 
@@ -1349,6 +1448,10 @@ earlier record. The table counts passed tests. Each revision also has
 | [Grouped list spans](grouped-list-spans/receipt-audit.json) | 3,427 | 5,190 | 1,692 | 475 | 620 | 153 | [Source](grouped-list-spans/work.csv) · [Operators](grouped-list-spans/operator-work.csv) · [Answers](grouped-list-spans/surface-audit.json) · [Comparison](grouped-list-spans/comparison.json) |
 | [Counts over two retained readers](retained-count-selection/receipt-audit.json) | 3,427 | 5,193 | 1,692 | 475 | 620 | 153 | [Source](retained-count-selection/work.csv) · [Operators](retained-count-selection/operator-work.csv) · [Answers](retained-count-selection/surface-audit.json) · [Comparison](retained-count-selection/comparison.json) |
 | [Ordered byte lengths](winner-byte-lengths/receipt-audit.json) | 3,427 | 5,193 | 1,692 | 475 | 620 | 153 | [Source](winner-byte-lengths/work.csv) · [Operators](winner-byte-lengths/operator-work.csv) · [Answers](winner-byte-lengths/surface-audit.json) · [Comparison](winner-byte-lengths/comparison.json) |
+| [Bounded calendar projection](bounded-calendar-projection/receipt-audit.json) | 3,427 | 5,192 | 1,692 | 475 | 620 | 153 | [Source](bounded-calendar-projection/work.csv) · [Operators](bounded-calendar-projection/operator-work.csv) · [Answers](bounded-calendar-projection/surface-audit.json) · [Comparison](bounded-calendar-projection/comparison.json) |
+| [Shared frame declarations](shared-frame-declarations/receipt-audit.json) | 3,427 | 5,190 | 1,692 | 558 | 620 | 153 | [Source](shared-frame-declarations/work.csv) · [Operators](shared-frame-declarations/operator-work.csv) · [Answers](shared-frame-declarations/surface-audit.json) · [Comparison](shared-frame-declarations/comparison.json) |
+| [Incremental ordered retention](incremental-order-retention/receipt-audit.json) | 3,427 | 5,193 | 1,692 | 558 | 620 | 153 | [Source](incremental-order-retention/work.csv) · [Operators](incremental-order-retention/operator-work.csv) · [Answers](incremental-order-retention/surface-audit.json) · [Comparison](incremental-order-retention/comparison.json) |
+| [Optional client and frame methods](deferred-client-methods/receipt-audit.json) | 3,427 | 5,190 | 1,692 | 561 | 620 | 153 | [Source](deferred-client-methods/work.csv) · [Operators](deferred-client-methods/operator-work.csv) · [Answers](deferred-client-methods/surface-audit.json) · [Comparison](deferred-client-methods/comparison.json) |
 
 Run the [offline verifier](verify.py) from the repository root. It checks
 the retained chain, per-request identities, saved comparison values,

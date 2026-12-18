@@ -258,10 +258,14 @@ The [measured decisions](../benchmarks/native-requests-source-reuse-2026-12-16/R
 keep original increases even for patterns that look promising here.
 In particular, the [first declaration](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#first-python-declaration)
 and [optional client imports](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-imports)
-remain dropped. One checkout had matching package bytecode at review
-time. That observation limits attribution of its setup time. For a future
-comparison, record the source, dependency and bytecode state at launch
-and keep the complete public call and each engine clock separate.
+remain dropped. The second comparison had uneven package bytecode.
+Two later comparisons recorded each source state before launch and
+verified identical native binaries. [Workflow declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
+and [optional methods](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
+reduced setup on all 459 fresh DataFrame calls in each comparison.
+The latter also lowered both engine and complete workflow totals in
+each cohort against its direct parent. Both changes leave the earlier
+native references intact. See the [first-use rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series).
 
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)

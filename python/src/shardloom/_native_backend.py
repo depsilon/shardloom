@@ -476,10 +476,7 @@ class NativeBackend:
             return plan
 
     def _workflow_plan(self, request, allocation):
-        from .client import (
-            _append_public_vortex_payload_args, _iter_fanout_outputs,
-            _schema_command_arg, _source_bindings_command_arg,
-        )
+        from ._workflow_arguments import workflow_arguments
 
         bindings = request.get("source_bindings") or {}
         if any("native_input" in binding or "memory_input" in binding
@@ -488,41 +485,17 @@ class NativeBackend:
                 "declared memory inputs require a complete SQL declaration; "
                 "separate native operator options are not consumed"
             )
-        args = [request.get("surface", "python"), "--bounded", "true"]
-        for name, flag, default in (
-            ("input_uri", "--input", None), ("input_format", "--input-format", None),
-            ("sql_statement", "--sql", None), ("plan_summary", "--plan", None),
-            ("requested_output", "--request", "collect"), ("output_ref", "--output", None),
-            ("execution_policy", "--execution-policy", "vortex_middle"),
-            ("materialization_policy", "--materialization-policy", "bounded"),
-            ("evidence_level", "--evidence-level", "runtime_smoke"),
+        # Only transport state stays here. The public workflow binder and
+        # subprocess command must agree on every source, plan and sink option.
+        options = dict(request)
+        for name in (
+            "_native_frame", "_native_plan", "input_batches", "output_window_bytes",
+            "check", "memory_gb", "memory_bytes", "max_parallelism",
         ):
-            value = request.get(name, default)
-            if value is not None:
-                args.extend((flag, str(value)))
-        for flag, value in (
-            ("--source-schema", _schema_command_arg(request.get("source_schema"))),
-            ("--source-bindings", _source_bindings_command_arg(bindings)),
-        ):
-            if value is not None:
-                args.extend((flag, value))
-        if request.get("allow_overwrite"):
-            args.append("--allow-overwrite")
-        for format_name, path in _iter_fanout_outputs(request.get("fanout_outputs")):
-            args.extend(("--fanout-output", f"{format_name}={path}"))
-        option_names = (
-            "native_vortex_operation_family", "native_vortex_right_input",
-            "vortex_primitive", "vortex_predicate", "vortex_columns",
-            "vortex_source_order_limit", "vortex_sample_seed", "vortex_sample_fraction",
-            "vortex_sample_replacement", "vortex_sample_weight_column", "vortex_duplicate_keep",
-            "vortex_deduplicate_key_columns", "vortex_expression_projection",
-            "vortex_melt_projection", "vortex_explode_projection", "vortex_pivot_projection",
-            "vortex_rolling_window", "vortex_sort_rows", "vortex_aggregate",
-        )
-        _append_public_vortex_payload_args(
-            args, **{name: request.get(name) for name in option_names},
-            resources=allocation, spill=request.get("spill"),
-        )
+            options.pop(name, None)
+        options.setdefault("surface", "python")
+        options.update(bounded=True, resources=allocation)
+        args = workflow_arguments(**options)
         state = request.get("_native_plan") or NativePlanState()
         with self._plans_lock:
             self._plans.add(state)

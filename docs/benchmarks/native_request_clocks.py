@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parent
@@ -123,6 +124,47 @@ def compare(rows, clocks, saved):
         name: tuple(None if all(x is None for x in part) else sum(part)
                     for part in zip(*column.values(), strict=True))
         for name, column in columns.items()
+    }
+
+
+class Changes(NamedTuple):
+    count: int
+    delta: tuple[Decimal, ...]
+    faster: tuple[int, ...]
+
+
+def paired_changes(before, before_clocks, after, after_clocks):
+    """Subtract each retained parent from its candidate on the same slots."""
+    identity = "seq role format profile query surface family rows polars_saved_seq polars_collect_s".split()
+    groups = {name: [] for name in ("all", "matched", "prepared", "interface", "dataframe")}
+    seen = set()
+    for prior, left, row, right in zip(before, before_clocks, after, after_clocks, strict=True):
+        slot = prior["seq"]
+        if slot in seen or any(prior[key] != row[key] for key in identity):
+            raise ValueError("paired request differs")
+        seen.add(slot)
+        for observation, record in ((prior, left), (row, right)):
+            if (observation["current_status"] != "passed" or record["seq"] != slot
+                    or observation["current_packet_sha256"] != record["current_packet_sha256"]):
+                raise ValueError("paired packet differs")
+        if (left["current_packet_sha256"] == right["current_packet_sha256"]
+                or any(Decimal(prior["current_" + field]) != Decimal(row["prior_" + field])
+                       for field in ("engine_s", "collect_s"))):
+            raise ValueError("retained parent differs")
+        change = tuple(b - a for a, b in zip(phases(prior, left), phases(row, right), strict=True))
+        groups["all"].append(change)
+        if row["role"] not in ("matched", "prepared", "interface"):
+            raise ValueError("unexpected paired role")
+        groups[row["role"]].append(change)
+        if row["role"] != "interface" and row["surface"] == "dataframe":
+            groups["dataframe"].append(change)
+    counts = {name: len(group) for name, group in groups.items()}
+    if counts != dict(all=489, matched=318, prepared=159, interface=12, dataframe=459):
+        raise ValueError("incomplete paired requests")
+    return {
+        name: Changes(len(group), tuple(map(sum, zip(*group, strict=True))),
+                      tuple(sum(value < 0 for value in values) for values in zip(*group, strict=True)))
+        for name, group in groups.items()
     }
 
 

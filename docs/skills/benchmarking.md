@@ -239,6 +239,23 @@ still-applicable changes against current source with correctness and combined
 performance checks. Do not add historical savings together as though they were
 measured on the same implementation.
 
+### Python setup on the frozen request series
+
+On December 18, 2026 the maintainer retained the [first declaration change](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
+as a one-time exception. For subsequent Python-only setup changes on
+the 489-request series, compare the candidate with its immediate
+retained parent. Require the same executable and extension hashes,
+clean source imports, the same inputs and the usual correctness,
+ownership, resource and no-fallback checks.
+
+Require a clear reduction in setup and lower engine and complete
+workflow totals in **each** cohort of 318 matched and 159 prepared
+Vortex requests. Keep all 12 interface controls outside both decisions.
+Record the paired setup distribution and all six clocks. A retained
+setup change advances the source parent. It leaves both native engine
+references unchanged, even when the engine observations improve.
+Keep native changes under the complete-cohort engine rule above.
+
 ## Local end-to-end observations
 
 ### November 16 prospective material-potential screen
