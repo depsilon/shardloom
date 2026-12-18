@@ -50,7 +50,7 @@ class NativeJoinDemandTests(unittest.TestCase):
             if label in {"join_population_inner_count", "join_population_left_count"}:
                 self.assertEqual(int(fields["native_source_demand_projected_columns"]), 3)
 
-    def write_sources(self, root, spec, tables, extension, *, group_rows=7):
+    def write_sources(self, root, spec, tables, extension, *, group_rows=7, ordered=False):
         import pyarrow.parquet as parquet
         from shardloom._result_schema import _arrow_type
         sources = {}
@@ -61,9 +61,10 @@ class NativeJoinDemandTests(unittest.TestCase):
                 schema = self.pa.schema([self.pa.field(name, _arrow_type(dtype, self.pa), dtype.nullable)
                                         for name, dtype in SCHEMAS[table]])
                 rows = list(RowGenerator(spec, table).rows())
-                # A fresh layout breaks discovery-set row adjacency. Expectations
-                # compare complete multisets or explicitly ordered results.
-                rows = rows[1::2] + list(reversed(rows[::2]))
+                # Keep source order only for the ordered-window control.
+                # Otherwise break the generator's row adjacency.
+                if not ordered:
+                    rows = rows[1::2] + list(reversed(rows[::2]))
                 data = self.pa.Table.from_pylist(rows, schema=schema)
                 if extension == "parquet":
                     parquet.write_table(data, path, row_group_size=group_rows, use_dictionary=True)
