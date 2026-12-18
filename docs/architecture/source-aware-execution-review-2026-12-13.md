@@ -2980,6 +2980,35 @@ cover nullable codes and labels, binary values, repeated positions,
 pressure, cancellation and invalid text. These checks measure work.
 The December 15 comparison predates this change.
 
+### Giving one group ordinal to a list span
+
+An integer group with one integer SUM, AVG or COUNT over an exploded
+list can use the [same checked parent walk](../../shardloom-vortex/src/local_primitive_unary_explode.rs)
+as ordinary expansion. There must be one parent key and one direct list.
+Local demand may remove other scalar columns. A held input must still
+check each remaining integer column in projection order for every
+contributing span. A predicate, source limit,
+element field, additional list, grouping expansion or spill keeps its
+existing owner. A refusal happens before polling input. Errors after
+admission propagate without replay.
+
+[The grouped consumer](../../shardloom-vortex/src/local_primitive_unary_explode_groups.rs)
+keeps bounded parent spans and uses the existing gather for both native
+columns. An empty list contributes nothing. A null list contributes a
+single null value. The [aggregate](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_span.rs)
+interns one key per nonempty span and fills the reserved group ordinals
+backwards. Each child still reaches the same measure loop in source order.
+A long parent can cross several batches. No state or widened key table
+is retained between requests.
+
+[The controls](../../shardloom-vortex/src/local_primitive_relational_explode_groups_tests.rs)
+compare ordinary expansion against slices, overlapping children, empty
+and null lists, repeated keys, nullable keys and extreme integers across
+batch boundaries. Memory pressure and cancellation at result delivery
+must release the lease before a fresh action. The debug counters report
+parent spans, logical children and peak reserved span capacity.
+Performance still needs complete cohort evidence.
+
 ### Checking selected records and lists in place
 
 A join can owe validation of a field that does not reach its result.

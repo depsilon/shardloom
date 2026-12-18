@@ -1,5 +1,8 @@
 //! Expand native list coordinates in source order without an expanded row table.
 
+#[path = "local_primitive_unary_explode_groups.rs"]
+mod groups;
+
 use super::super::{
     native_local_selection::Take,
     native_relational_batch::{take_column, take_indices},
@@ -133,7 +136,6 @@ impl Explode {
         &mut self,
         plan: &BoundUnary,
         batch: &mut NativeBatch,
-        rows: usize,
         context: &NativeExecutionContext<'_>,
         output: &mut UnaryOutput<'_, '_>,
     ) -> Result<bool> {
@@ -141,11 +143,94 @@ impl Explode {
             .explode
             .as_ref()
             .ok_or_else(|| failed("explode is not bound"))?;
+        let (_metadata, lists) = compiled.lists(batch, context)?;
+        let mut selected = ReservedVec::new(context.memory())?;
+        let limit = plan.request.source_order_limit.unwrap_or(usize::MAX);
+        if output.rows >= limit {
+            return Ok(true);
+        }
+        let stopped = self.parents(plan, batch, &lists, context, |batch, row, _, count| {
+            for element in 0..count {
+                selected.push((row, element))?;
+                if selected.values.len() == BATCH_ROWS
+                    || output.rows.saturating_add(selected.values.len()) >= limit
+                {
+                    emit(compiled, batch, &lists, context, &mut selected, output)?;
+                    context.check_cancelled()?;
+                    if output.rows >= limit {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })?;
+        if stopped {
+            return Ok(true);
+        }
+        emit(compiled, batch, &lists, context, &mut selected, output)?;
+        Ok(false)
+    }
+
+    // A NULL list produces one absent element. Empty lists produce no
+    // elements. Every zipped length is checked before accepting any child.
+    fn parents(
+        &mut self,
+        plan: &BoundUnary,
+        batch: &mut NativeBatch,
+        lists: &[Option<ListColumn>],
+        context: &NativeExecutionContext<'_>,
+        mut visit: impl FnMut(&mut NativeBatch, usize, Option<usize>, usize) -> Result<bool>,
+    ) -> Result<bool> {
         let mut execution = context.native_session().create_execution_ctx();
-        let _metadata = context
-            .memory()
-            .reserve(compiled.columns.len() as u64 * 2048)?;
-        let lists = compiled
+        for row in 0..batch.source_rows {
+            if row % 256 == 0 {
+                context.check_cancelled()?;
+            }
+            if let Some(predicate) = &plan.predicate
+                && !predicate.matches_with(&mut |column| batch.stat(column, row))?
+            {
+                continue;
+            }
+            let mut count = None;
+            let mut start = None;
+            for list in lists.iter().flatten() {
+                let span = list.coordinates(row, &mut execution)?;
+                if count.is_none() {
+                    start = span.map(|(first, _)| first);
+                }
+                let length = span.map_or(1, |(_, count)| count);
+                if count.is_some_and(|count| count != length) {
+                    return Err(failed(
+                        "multi-column explode requires equal list lengths per selected source row",
+                    ));
+                }
+                count = Some(length);
+            }
+            let count = count.ok_or_else(|| failed("explode has no list column"))?;
+            self.produced = self
+                .produced
+                .checked_add(count)
+                .ok_or_else(|| failed("explode row count overflow"))?;
+            if count != 0 && visit(batch, row, start, count)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl Plan {
+    fn lists(
+        &self,
+        batch: &mut NativeBatch,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<(
+        shardloom_exec::live_memory::MemoryLease,
+        Vec<Option<ListColumn>>,
+    )> {
+        let mut execution = context.native_session().create_execution_ctx();
+        let metadata = context.memory().reserve(self.columns.len() as u64 * 2048)?;
+        let lists = self
             .columns
             .iter()
             .map(|column| match column {
@@ -160,52 +245,7 @@ impl Explode {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut selected = ReservedVec::new(context.memory())?;
-        let limit = plan.request.source_order_limit.unwrap_or(usize::MAX);
-        if output.rows >= limit {
-            return Ok(true);
-        }
-        for row in 0..rows {
-            if row % 256 == 0 {
-                context.check_cancelled()?;
-            }
-            if let Some(predicate) = &plan.predicate
-                && !predicate.matches_with(&mut |column| batch.stat(column, row))?
-            {
-                continue;
-            }
-            let mut count = None;
-            for list in lists.iter().flatten() {
-                let length = list
-                    .coordinates(row, &mut execution)?
-                    .map_or(1, |(_, count)| count);
-                if count.is_some_and(|count| count != length) {
-                    return Err(failed(
-                        "multi-column explode requires equal list lengths per selected source row",
-                    ));
-                }
-                count = Some(length);
-            }
-            let count = count.ok_or_else(|| failed("explode has no list column"))?;
-            self.produced = self
-                .produced
-                .checked_add(count)
-                .ok_or_else(|| failed("explode row count overflow"))?;
-            for element in 0..count {
-                selected.push((row, element))?;
-                if selected.values.len() == BATCH_ROWS
-                    || output.rows.saturating_add(selected.values.len()) >= limit
-                {
-                    emit(compiled, batch, &lists, context, &mut selected, output)?;
-                    context.check_cancelled()?;
-                    if output.rows >= limit {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        emit(compiled, batch, &lists, context, &mut selected, output)?;
-        Ok(false)
+        Ok((metadata, lists))
     }
 }
 

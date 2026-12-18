@@ -123,7 +123,7 @@ impl State {
             Self::Rolling(state) => state.consume(plan, batch, rows, context, output),
             Self::Expression(state) => state.consume(plan, batch, rows, context, output),
             Self::Melt(state) => state.consume(plan, batch, rows, context, output),
-            Self::Explode(state) => state.consume(plan, batch, rows, context, output),
+            Self::Explode(state) => state.consume(plan, batch, context, output),
             Self::Pivot(state) => {
                 state.consume(plan, batch, rows, context)?;
                 Ok(false)
