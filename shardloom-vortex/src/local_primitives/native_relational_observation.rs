@@ -204,6 +204,8 @@ pub(crate) struct Counts {
     pub(crate) join_validated_storage_cells: u64,
     pub(crate) join_reused_text_rows: u64,
     pub(crate) join_masked_text_rows: u64,
+    pub(crate) join_token_segments: u64,
+    pub(crate) join_token_bytes: u64,
     pub(crate) join_probe_value_visits: u64,
     pub(crate) join_build_value_visits: u64,
     pub(crate) join_validated_source_ordinals: u64,

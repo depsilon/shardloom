@@ -3194,6 +3194,7 @@ dependencies = [
  "tonic-prost",
  "vortex",
  "vortex-compressor",
+ "vortex-onpair",
  "vortex-zstd",
  "zstd",
 ]
