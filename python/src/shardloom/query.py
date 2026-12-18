@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import hashlib
-import html
 import importlib
 import json
 import math
@@ -21,34 +19,16 @@ from typing import Any, Iterable, Mapping, Sequence, Union, cast
 
 from ._compat import dataclass
 from . import _deferred_expression as _deferred
-from . import _sql_ast, _workflow_columns
+from . import _sql_ast
+from . import _workflow_reports as _reports
 from ._native_backend import NativePlanState
 from ._workflow_io import (
     SUPPORTED_SOURCE_FORMATS, _TABLE_SELECTORS, _embedded_vortex_input_uri,
     _is_declared_local_source, _is_local_vortex_source_ref, _normalize_local_output_format,
-    _normalize_optional_quarantine_output_format, _prepare_vortex_schema_hints,
+    _prepare_vortex_schema_hints,
     _public_workflow_default_execution_policy, _public_workflow_input_format,
     _public_write_request_for_format, _source_format_for_local_source_ref,
     _source_format_for_sql_input_ref, _source_kind_from_path, _workflow_source_bindings,
-)
-from ._workflow_quality import (
-    _parse_data_quality_checks,
-    _validate_workflow_schema,
-    classify as _classify,
-    default_checks as _default_checks,
-    inspect_sample as _inspect_sample,
-)
-from ._query_reports import (
-    WorkflowDataQualityCheckResult,
-    WorkflowDataQualityReport,
-    WorkflowNotebookPreview,
-    WorkflowProfileReport,
-    WorkflowQuarantineReport,
-    WorkflowSchemaField,
-    WorkflowSchemaMismatch,
-    WorkflowSchemaReport,
-    WorkflowSchemaValidationReport,
-    _WorkflowDataQualityCheckSpec,
 )
 from ._result_schema import ResultType, arrow_table, python_rows, schema_fields
 from ._temporal import parse_temporal_declaration
@@ -866,6 +846,7 @@ class ColumnExpression:
     ) -> PredicateExpression:
         """Return a scoped bounded local-source IN-subquery predicate."""
 
+        from ._subquery_predicates import _sql_in_subquery_source, _sql_in_subquery_tail
         source_column = _normalize_expression_column(column)
         source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
         tail = _sql_in_subquery_tail(
@@ -898,6 +879,7 @@ class ColumnExpression:
     ) -> PredicateExpression:
         """Return a scoped bounded local-source `ANY (SELECT ...)` predicate."""
 
+        from ._subquery_predicates import _quantified_source_predicate
         predicate = _quantified_source_predicate(
             self.sql,
             comparison,
@@ -930,6 +912,7 @@ class ColumnExpression:
     ) -> PredicateExpression:
         """Return a scoped bounded local-source `ALL (SELECT ...)` predicate."""
 
+        from ._subquery_predicates import _quantified_source_predicate
         predicate = _quantified_source_predicate(
             self.sql,
             comparison,
@@ -966,6 +949,7 @@ class ColumnExpression:
     ) -> PredicateExpression:
         """Return a scoped bounded local-source NOT IN-subquery predicate."""
 
+        from ._subquery_predicates import _sql_in_subquery_source, _sql_in_subquery_tail
         source_column = _normalize_expression_column(column)
         source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
         tail = _sql_in_subquery_tail(
@@ -1971,6 +1955,7 @@ class RollingFrame:
         check: bool = False,
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
+        from ._workflow_reshape import _normalize_rolling_aggregate_target, _vortex_rolling_window_payload
         target_ref = _normalize_rolling_aggregate_target(
             aggregate,
             column,
@@ -2058,248 +2043,6 @@ class RollingFrame:
         """Return a scoped source-order rolling maximum over one numeric column."""
 
         return self._aggregate("max", column, alias=alias, check=check, **kwargs)
-
-
-def _vortex_explode_projection_payload(columns: Sequence[str]) -> str | None:
-    if not columns:
-        return None
-    if len(columns) == 1:
-        dotted = _split_dotted_field_accessor(columns[0])
-        if dotted is not None:
-            source_column, element_field = dotted
-            return json.dumps(
-                {
-                    "column": source_column,
-                    "element_field": element_field,
-                    "output_column": element_field,
-                },
-                separators=(",", ":"),
-                sort_keys=True,
-            )
-    if any(not _is_sql_identifier(column) for column in columns):
-        return None
-    payload: dict[str, object]
-    if len(columns) == 1:
-        payload = {"column": columns[0]}
-    else:
-        payload = {"explode_columns": list(columns)}
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _split_dotted_field_accessor(value: str) -> tuple[str, str] | None:
-    parts = value.split(".")
-    if len(parts) != 2:
-        return None
-    source_column, field = (part.strip() for part in parts)
-    if not _is_sql_identifier(source_column) or not _is_sql_identifier(field):
-        return None
-    return source_column, field
-
-
-def _vortex_pivot_projection_payload(
-    *,
-    index: object | None,
-    columns: object | None,
-    values: object | None,
-    aggregate: str,
-    kwargs: Mapping[str, object],
-) -> str | None:
-    if index is None or columns is None or values is None:
-        return None
-    try:
-        index_columns = _normalize_columns((index,))
-        pivot_columns = _normalize_columns((columns,))
-        value_columns = _normalize_columns((values,))
-    except (TypeError, ValueError):
-        return None
-    if len(index_columns) != 1 or len(pivot_columns) != 1 or len(value_columns) != 1:
-        return None
-    index_column = index_columns[0]
-    pivot_column = pivot_columns[0]
-    value_column = value_columns[0]
-    if (
-        not _is_sql_identifier(index_column)
-        or not _is_sql_identifier(pivot_column)
-        or not _is_sql_identifier(value_column)
-        or len({index_column, pivot_column, value_column}) != 3
-    ):
-        return None
-    normalized_aggregate = aggregate.strip().lower().replace("-", "_")
-    policy_kwargs = _normalize_pivot_policy_kwargs(kwargs)
-    if policy_kwargs is None:
-        return None
-    aliases = {
-        "first": "first_unique",
-        "first_unique": "first_unique",
-        "unique": "first_unique",
-        "sum": "sum",
-        "count": "count",
-        "mean": "mean",
-        "avg": "mean",
-        "min": "min",
-        "max": "max",
-    }
-    aggregate_value = aliases.get(normalized_aggregate)
-    if aggregate_value is None:
-        return None
-    if aggregate_value == "first_unique" and bool(policy_kwargs.get("margins", False)):
-        return None
-    payload = {
-        "aggregate": aggregate_value,
-        "index_column": index_column,
-        "pivot_column": pivot_column,
-        "value_column": value_column,
-    }
-    payload.update(policy_kwargs)
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _normalize_pivot_policy_kwargs(kwargs: Mapping[str, object]) -> dict[str, object] | None:
-    allowed = {"fill_value", "dropna", "margins", "margins_name"}
-    if any(key not in allowed for key in kwargs):
-        return None
-    policy: dict[str, object] = {}
-    if "fill_value" in kwargs:
-        fill_value = _json_scalar_policy_value(kwargs["fill_value"])
-        if fill_value is None and kwargs["fill_value"] is not None:
-            return None
-        policy["fill_value"] = fill_value
-    if "dropna" in kwargs:
-        dropna = kwargs["dropna"]
-        if not isinstance(dropna, bool):
-            return None
-        policy["dropna"] = dropna
-    if "margins" in kwargs:
-        margins = kwargs["margins"]
-        if not isinstance(margins, bool):
-            return None
-        policy["margins"] = margins
-    if "margins_name" in kwargs:
-        margins_name = _require_non_empty("pivot_table margins_name", kwargs["margins_name"])
-        policy["margins_name"] = margins_name
-    return policy
-
-
-def _json_scalar_policy_value(value: object) -> object | None:
-    if value is None:
-        return None
-    if isinstance(value, bool | int | str):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return value
-    return _vortex_exact_scalar_payload(value)
-
-
-def _normalize_pivot_table_single_aggregate(
-    aggfunc: object | None,
-    *,
-    values: object | None,
-) -> str | None:
-    if aggfunc is None:
-        return "mean"
-    if isinstance(aggfunc, str):
-        return _require_non_empty("pivot_table aggfunc", aggfunc)
-    if isinstance(aggfunc, Mapping):
-        if len(aggfunc) != 1 or values is None:
-            return None
-        try:
-            value_columns = _normalize_columns((values,))
-        except (TypeError, ValueError):
-            return None
-        if len(value_columns) != 1:
-            return None
-        raw_key, raw_value = next(iter(aggfunc.items()))
-        if str(raw_key).strip() != value_columns[0]:
-            return None
-        return _normalize_pivot_table_single_aggregate(raw_value, values=values)
-    if _is_non_string_sequence(aggfunc):
-        if len(aggfunc) != 1:
-            return None
-        return _normalize_pivot_table_single_aggregate(aggfunc[0], values=values)
-    return None
-
-
-def _vortex_melt_projection_payload(
-    *,
-    id_vars: object | None,
-    value_vars: object | None,
-    var_name: object | None,
-    value_name: object | None,
-    kwargs: Mapping[str, object],
-) -> str | None:
-    if kwargs:
-        return None
-    try:
-        id_columns = _normalize_optional_columns(id_vars)
-        value_columns = None if value_vars is None else _normalize_columns((value_vars,))
-    except (TypeError, ValueError):
-        return None
-    variable_column = "variable" if var_name is None else str(var_name).strip()
-    value_column = "value" if value_name is None else str(value_name).strip()
-    if (
-        value_columns == ()
-        or not variable_column
-        or not value_column
-        or variable_column == value_column
-        or any(not _is_sql_identifier(column) for column in id_columns)
-        or any(not _is_sql_identifier(column) for column in value_columns or ())
-        or not _is_sql_identifier(variable_column)
-        or not _is_sql_identifier(value_column)
-        or variable_column in id_columns
-        or value_column in id_columns
-    ):
-        return None
-    payload = {
-        "id_columns": list(id_columns),
-        "value_columns": "*" if value_columns is None else list(value_columns),
-        "variable_column": variable_column,
-        "value_column": value_column,
-    }
-    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
-
-
-def _vortex_rolling_window_payload(
-    column: object,
-    *,
-    output_column: object | None,
-    window_size: int,
-    min_periods: int,
-    aggregate: str,
-    center: bool = False,
-) -> str | None:
-    source_column = _normalize_expression_column(column)
-    if "." in source_column:
-        return None
-    output = (
-        _normalize_output_column_name(output_column)
-        if output_column is not None
-        else _normalize_output_column_name(f"{source_column}_rolling_{aggregate}")
-    )
-    if output == source_column:
-        return None
-    normalized_window = _normalize_positive_int("rolling window", window_size)
-    normalized_min_periods = _normalize_positive_int("rolling min_periods", min_periods)
-    normalized_aggregate = aggregate.strip().lower()
-    if normalized_min_periods > normalized_window or normalized_aggregate not in {
-        "sum",
-        "mean",
-        "count",
-        "min",
-        "max",
-    }:
-        return None
-    return json.dumps(
-        {
-            "aggregate": normalized_aggregate,
-            "min_periods": normalized_min_periods,
-            "output_column": output,
-            "source_column": source_column,
-            "window_size": normalized_window,
-            "center": bool(center),
-        },
-        separators=(",", ":"),
-        sort_keys=True,
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2550,14 +2293,8 @@ class LazyFrame:
         **named_columns: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Rename columns simultaneously, preserving all other input fields in order."""
-
-        items = _normalize_rename_items("rename", columns, named_columns)
-        if all(_is_sql_identifier(source) for source, _ in items) and self._can_pass_relation():
-            projection = _workflow_columns.rename(self, items)
-            edits = ",".join(f"{source} AS {target}" for source, target in items)
-            return self._with_rewritten_projection(projection, wildcard=f"* RENAME ({edits})")
-        target_ref = ",".join(f"{source}={target}" for source, target in items)
-        return self._unsupported_operation("rename", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.rename(self, columns, check=check, **named_columns)
 
     def rename_columns(
         self,
@@ -2577,15 +2314,8 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Exclude the specified columns from the immediate input."""
-
-        target_columns = _normalize_drop_columns(labels, columns)
-        if all(_is_sql_identifier(name) for name in target_columns) and self._can_pass_relation():
-            projection = _workflow_columns.drop(self, target_columns)
-            return self._with_rewritten_projection(
-                projection, wildcard=f"* EXCLUDE ({','.join(target_columns)})",
-            )
-        target_ref = ",".join(target_columns)
-        return self._unsupported_operation("drop", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.drop(self, *labels, columns=columns, check=check)
 
     def drop_columns(
         self,
@@ -2607,26 +2337,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped schema-declared non-null filter when admitted."""
-
-        target_ref = _normalize_dropna_target(
-            subset=subset,
-            how=how,
-            axis=axis,
-            thresh=thresh,
-            kwargs=kwargs,
+        from . import _workflow_edits
+        return _workflow_edits.dropna(
+            self, subset=subset, how=how, axis=axis, thresh=thresh, check=check, **kwargs,
         )
-        predicate = _workflow_columns.dropna_predicate(
-            self, subset,
-            how=how,
-            axis=axis,
-            thresh=thresh,
-            kwargs=kwargs,
-        )
-        if predicate is not None:
-            if predicate == "":
-                return self
-            return self._with_filter_condition(predicate)
-        return self._unsupported_operation("dropna", target_ref, check=check)
 
     def astype(
         self,
@@ -2637,13 +2351,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped schema-declared cast projection when admitted."""
-
-        target_ref = _normalize_astype_target(dtype=dtype, errors=errors, kwargs=kwargs)
-        if not kwargs and _normalize_astype_errors(errors) == "raise":
-            result = _workflow_columns.replace(self, "astype", dtype)
-            if result is not None:
-                return result
-        return self._unsupported_operation("astype", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.astype(self, dtype, errors=errors, check=check, **kwargs)
 
     def sample(
         self,
@@ -2658,63 +2367,11 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped deterministic sample over admitted Vortex-backed rows."""
-
-        effective_fraction = _normalize_sample_fraction_alias(
-            fraction=fraction,
-            frac=frac,
+        from . import _workflow_sampling
+        return _workflow_sampling.sample(
+            self, n, fraction, seed, frac=frac, random_state=random_state, weights=weights, replace=replace,
+            check=check,
         )
-        effective_seed = _normalize_sample_seed_alias(
-            seed=seed,
-            random_state=random_state,
-        )
-        target_ref = _normalize_sample_target(
-            n=n,
-            fraction=effective_fraction,
-            seed=effective_seed,
-            weights=weights,
-            replace=replace,
-        )
-        if effective_seed is not None and (
-            isinstance(effective_seed, bool) or not isinstance(effective_seed, int)
-        ):
-            return self._unsupported_operation("sample", target_ref, check=check)
-        sample_weight_column = _normalize_sample_weight_column(weights)
-        if weights is not None and sample_weight_column is None:
-            return self._unsupported_operation("sample", target_ref, check=check)
-        sample_seed = (
-            0
-            if effective_seed is None
-            else _normalize_non_negative_int("sample seed", effective_seed)
-        )
-        if effective_fraction is not None:
-            sample_fraction = _normalize_sample_fraction_value(effective_fraction)
-            values = ["fraction", f"{sample_fraction:.12g}", str(sample_seed)]
-            if sample_weight_column is not None:
-                values = [
-                    f"fraction={sample_fraction:.12g}",
-                    f"seed={sample_seed}",
-                    f"weights={sample_weight_column}",
-                ]
-            if replace is True:
-                values.append("replacement")
-            return self._append(
-                WorkflowOperation(
-                    "sample",
-                    tuple(values),
-                )
-            )
-        sample_n = 1 if n is None else _normalize_non_negative_int("sample n", n)
-        _validate_positive_row_count("sample n", sample_n)
-        if sample_weight_column is not None:
-            values = [f"n={sample_n}", f"seed={sample_seed}", f"weights={sample_weight_column}"]
-            if replace is True:
-                values.append("replacement")
-            return self._append(WorkflowOperation("sample", tuple(values)))
-        if replace is True:
-            return self._append(
-                WorkflowOperation("sample", (str(sample_n), str(sample_seed), "replacement"))
-            )
-        return self._append(WorkflowOperation("sample", (str(sample_n), str(sample_seed))))
 
     def explode(
         self,
@@ -2723,15 +2380,8 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped native Vortex list explode plan when explicitly shaped."""
-
-        normalized_columns = _normalize_columns(columns)
-        target_ref = ",".join(normalized_columns)
-        if ignore_index:
-            target_ref = f"{target_ref};ignore_index=true"
-        payload = _vortex_explode_projection_payload(normalized_columns)
-        if payload is not None:
-            return self._append(WorkflowOperation("explode", (payload,)))
-        return self._unsupported_operation("explode", target_ref, check=check)
+        from . import _workflow_reshape
+        return _workflow_reshape.explode(self, *columns, ignore_index=ignore_index, check=check)
 
     def merge(
         self,
@@ -2745,21 +2395,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped explicit-key merge alias when admitted."""
-
-        if not kwargs and on is not None and left_on is None and right_on is None:
-            normalized_how = _normalize_join_how(how)
-            try:
-                columns = _join_key_names(on)
-            except (TypeError, ValueError):
-                columns = ""
-            if columns:
-                joined = self._joined_frame(other, columns, normalized_how)
-                if joined is not None:
-                    return joined
-        target_ref = _normalize_merge_target(
-            other, on=on, left_on=left_on, right_on=right_on, how=how, kwargs=kwargs,
+        from . import _workflow_reshape
+        return _workflow_reshape.merge(
+            self, other, on=on, left_on=left_on, right_on=right_on, how=how, check=check, **kwargs,
         )
-        return self._unsupported_operation("merge", target_ref, check=check)
 
     def concat(
         self,
@@ -2771,22 +2410,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped row-wise concat over matching projected local-source branches."""
-
-        target_ref = _normalize_concat_target(others, axis=axis, join=join, kwargs=kwargs)
-        other = _single_lazyframe_target(others)
-        projection = self._explicit_set_operation_projection_columns()
-        other_projection = (
-            other._explicit_set_operation_projection_columns() if other is not None else None
-        )
-        if (
-            axis == 0
-            and not kwargs
-            and other is not None
-            and projection == other_projection
-            and projection is not None
-        ):
-            return self.union_all(other, check=check)
-        return self._unsupported_operation("concat", target_ref, check=check)
+        from . import _workflow_reshape
+        return _workflow_reshape.concat(self, others, axis=axis, join=join, check=check, **kwargs)
 
     def pivot(
         self,
@@ -2798,23 +2423,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped native Vortex pivot plan when explicitly shaped."""
-
-        target_ref = _normalize_pivot_target(
-            index=index,
-            columns=columns,
-            values=values,
-            kwargs=kwargs,
+        from . import _workflow_reshape
+        return _workflow_reshape.pivot(
+            self, index=index, columns=columns, values=values, check=check, **kwargs,
         )
-        payload = _vortex_pivot_projection_payload(
-            index=index,
-            columns=columns,
-            values=values,
-            aggregate="first_unique",
-            kwargs=kwargs,
-        )
-        if payload is not None:
-            return self._append(WorkflowOperation("pivot", (payload,)))
-        return self._unsupported_operation("pivot", target_ref, check=check)
 
     def pivot_table(
         self,
@@ -2827,28 +2439,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped native Vortex pivot-table plan when explicitly shaped."""
-
-        target_ref = _normalize_pivot_table_target(
-            values=values,
-            index=index,
-            columns=columns,
-            aggfunc=aggfunc,
-            kwargs=kwargs,
+        from . import _workflow_reshape
+        return _workflow_reshape.pivot_table(
+            self, values=values, index=index, columns=columns, aggfunc=aggfunc, check=check, **kwargs,
         )
-        aggregate = _normalize_pivot_table_single_aggregate(
-            aggfunc,
-            values=values,
-        )
-        payload = _vortex_pivot_projection_payload(
-            index=index,
-            columns=columns,
-            values=values,
-            aggregate=aggregate or "",
-            kwargs=kwargs,
-        )
-        if payload is not None:
-            return self._append(WorkflowOperation("pivot", (payload,)))
-        return self._unsupported_operation("pivot-table", target_ref, check=check)
 
     def melt(
         self,
@@ -2862,32 +2456,11 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Reshape explicit value columns or all non-id fields of the preceding stage."""
-
-        target_ref = _normalize_melt_target(
-            id_vars=id_vars,
-            value_vars=value_vars,
-            var_name=var_name,
-            value_name=value_name,
-            ignore_index=ignore_index,
-            kwargs=kwargs,
+        from . import _workflow_reshape
+        return _workflow_reshape.melt(
+            self, id_vars=id_vars, value_vars=value_vars, var_name=var_name, value_name=value_name,
+            ignore_index=ignore_index, check=check, **kwargs,
         )
-        if not kwargs and self._can_pass_relation():
-            base = self
-            if value_vars is None:
-                value_vars = self._schema_declared_melt_value_columns(id_vars)
-            if not ignore_index:
-                indexed = self._with_row_number()
-                if indexed is None:
-                    return self._unsupported_operation("melt", target_ref, check=check)
-                base, index = indexed
-                id_vars = (index, *_normalize_optional_columns(id_vars))
-            payload = _vortex_melt_projection_payload(
-                id_vars=id_vars, value_vars=value_vars, var_name=var_name,
-                value_name=value_name, kwargs=kwargs,
-            )
-            if payload is not None:
-                return base._append(WorkflowOperation("melt", (payload,)))
-        return self._unsupported_operation("melt", target_ref, check=check)
 
     def rolling(
         self,
@@ -2899,31 +2472,9 @@ class LazyFrame:
         **kwargs: object,
     ) -> "RollingFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped source-order rolling builder when admitted."""
-
-        target_ref = _normalize_rolling_target(
-            window,
-            min_periods=min_periods,
-            center=center,
-            kwargs=kwargs,
-        )
-        if kwargs:
-            return self._unsupported_operation("rolling", target_ref, check=check)
-        try:
-            window_size = _normalize_positive_int("rolling window", window)
-            min_window_periods = (
-                window_size
-                if min_periods is None
-                else _normalize_positive_int("rolling min_periods", min_periods)
-            )
-        except (TypeError, ValueError):
-            return self._unsupported_operation("rolling", target_ref, check=check)
-        if min_window_periods > window_size:
-            return self._unsupported_operation("rolling", target_ref, check=check)
-        return RollingFrame(
-            frame=self,
-            window=window_size,
-            min_periods=min_window_periods,
-            center=bool(center),
+        from . import _workflow_reshape
+        return _workflow_reshape.rolling(
+            self, window, min_periods=min_periods, center=center, check=check, **kwargs,
         )
 
     def duplicated(
@@ -2935,16 +2486,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped row-duplicate mask for admitted Vortex-backed rows."""
-
-        target_ref = _normalize_duplicated_target(subset=subset, keep=keep, kwargs=kwargs)
-        normalized_keep = _normalize_duplicate_keep_value(keep)
-        if not kwargs and normalized_keep in {"first", "last", "false"}:
-            columns = self._duplicate_keys(subset)
-            if columns is not None:
-                return self._append(
-                    WorkflowOperation("duplicate_mask", (*columns, f"keep={normalized_keep}"))
-                )
-        return self._unsupported_operation("duplicated", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.duplicated(self, subset, keep=keep, check=check, **kwargs)
 
     def tail(
         self,
@@ -2963,27 +2506,11 @@ class LazyFrame:
         check: bool = False,
         **kwargs: object,
     ) -> (
-        WorkflowProfileReport | UnsupportedWorkflowOperationReport
+        _reports.WorkflowProfileReport | UnsupportedWorkflowOperationReport
     ):
         """Return a metadata-first profile for admitted local/Vortex columns."""
-
-        target_ref = _normalize_describe_target(columns, kwargs)
-        if not kwargs:
-            if not columns:
-                return self.profile(check=check)
-            normalized_columns = _normalize_columns(columns)
-            if self.source.source_format == "vortex":
-                projection_columns = self._declared_projection_columns()
-                if projection_columns is None:
-                    return self._unsupported_operation("describe", target_ref, check=check)
-                missing = tuple(
-                    column for column in normalized_columns if column not in projection_columns
-                )
-                if missing:
-                    return self._unsupported_operation("describe", target_ref, check=check)
-            if all(_is_sql_identifier(column) for column in normalized_columns):
-                return self.select(*normalized_columns).profile(check=check)
-        return self._unsupported_operation("describe", target_ref, check=check)
+        from . import _workflow_summary
+        return _workflow_summary.describe(self, *columns, check=check, **kwargs)
 
     def nunique(
         self,
@@ -2993,22 +2520,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped one-column count-distinct aggregate when admitted."""
-
-        target_ref = _normalize_distinct_count_target(
-            columns,
-            dropna=dropna,
-            kwargs=kwargs,
-        )
-        normalized_columns = _normalize_columns(columns)
-        if (
-            not kwargs
-            and dropna is True
-            and len(normalized_columns) == 1
-            and _is_sql_identifier(normalized_columns[0])
-            and self._can_pass_relation()
-        ):
-            return self.agg(unique_count=count_distinct(normalized_columns[0]))
-        return self._unsupported_operation("nunique", target_ref, check=check)
+        from . import _workflow_summary
+        return _workflow_summary.nunique(self, *columns, dropna=dropna, check=check, **kwargs)
 
     def value_counts(
         self,
@@ -3019,27 +2532,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped grouped `count(*)` workflow when admitted."""
-
-        target_ref = _normalize_value_counts_target(
-            columns,
-            sort=sort,
-            dropna=dropna,
-            kwargs=kwargs,
+        from . import _workflow_summary
+        return _workflow_summary.value_counts(
+            self, *columns, sort=sort, dropna=dropna, check=check, **kwargs,
         )
-        normalized_columns = _normalize_columns(columns)
-        if (not kwargs and normalized_columns and all(_is_sql_identifier(c) for c in normalized_columns)
-                and self._can_pass_relation()):
-            frame = self
-            if dropna:
-                frame = self._with_filter_condition(
-                    " AND ".join(
-                        f"{column} IS NOT NULL" for column in normalized_columns
-                    )
-                )
-            grouped = frame.group_by(*normalized_columns).count(alias="rows")
-            if isinstance(grouped, LazyFrame):
-                return grouped.sort("rows", descending=True) if sort else grouped
-        return self._unsupported_operation("value-counts", target_ref, check=check)
 
     def nlargest(
         self,
@@ -3050,15 +2546,8 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped descending top-N workflow when admitted."""
-
-        return self._top_n_by_columns(
-            "nlargest",
-            n,
-            columns,
-            descending=True,
-            keep=keep,
-            check=check,
-        )
+        from . import _workflow_summary
+        return _workflow_summary.nlargest(self, n, columns, keep=keep, check=check)
 
     def nsmallest(
         self,
@@ -3069,71 +2558,8 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped ascending top-N workflow when admitted."""
-
-        return self._top_n_by_columns(
-            "nsmallest",
-            n,
-            columns,
-            descending=False,
-            keep=keep,
-            check=check,
-        )
-
-    def _top_n_by_columns(
-        self,
-        operation: str,
-        n: int,
-        columns: object,
-        *,
-        descending: bool,
-        keep: str,
-        check: bool,
-    ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
-        normalized_n = _normalize_top_n_count(operation, n)
-        normalized_columns = _normalize_columns((columns,))
-        normalized_keep = _normalize_top_n_keep(operation, keep)
-        target_ref = _normalize_top_n_target(
-            n=normalized_n,
-            columns=normalized_columns,
-            keep=normalized_keep,
-        )
-        if normalized_keep in {"first", "last", "all"} and self._can_append_sort(
-            normalized_columns
-        ):
-            sort_values = (
-                ("desc" if descending else "asc", *normalized_columns)
-                if normalized_keep == "first"
-                else (
-                    "desc" if descending else "asc",
-                    f"keep={normalized_keep}",
-                    *normalized_columns,
-                )
-            )
-            sorted_frame = self._append(
-                WorkflowOperation(
-                    "sort",
-                    sort_values,
-                )
-            )
-            return sorted_frame.limit(normalized_n)
-        if self.source.source_format == "vortex":
-            sort_values = (
-                ("desc" if descending else "asc", *normalized_columns)
-                if normalized_keep == "first"
-                else (
-                    "desc" if descending else "asc",
-                    f"keep={normalized_keep}",
-                    *normalized_columns,
-                )
-            )
-            sorted_frame = self._append(
-                WorkflowOperation(
-                    "sort",
-                    sort_values,
-                )
-            )
-            return sorted_frame.limit(normalized_n)
-        return self._unsupported_operation(operation, target_ref, check=check)
+        from . import _workflow_summary
+        return _workflow_summary.nsmallest(self, n, columns, keep=keep, check=check)
 
     def fillna(
         self,
@@ -3147,37 +2573,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a bounded schema-declared null-fill projection when admitted."""
-
-        target_ref = _normalize_fillna_target(
-            value,
-            axis=axis,
-            inplace=inplace,
-            method=method,
-            limit=limit,
-            kwargs=kwargs,
+        from . import _workflow_rewrites
+        return _workflow_rewrites.fillna(
+            self, value, axis=axis, inplace=inplace, method=method, limit=limit, check=check, **kwargs,
         )
-        if (
-            not kwargs
-            and value is None
-            and _normalize_dropna_axis(axis) == "rows"
-            and not inplace
-            and (method_name := _normalize_fill_method(method)) == "ffill"
-        ):
-            fill_limit = _normalize_optional_positive_int("fillna limit", limit)
-            payload = self._forward_fill_null_expression_project_payload(fill_limit)
-            if payload is not None:
-                return self._append(WorkflowOperation("expression_project", (payload,)))
-        if (
-            not kwargs
-            and method is None
-            and limit is None
-            and _normalize_dropna_axis(axis) in {"rows", "columns"}
-            and not inplace
-        ):
-            result = _workflow_columns.replace(self, "fillna", value)
-            if result is not None:
-                return result
-        return self._unsupported_operation("fillna", target_ref, check=check)
 
     def fill_null(
         self,
@@ -3191,15 +2590,9 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Alias for `fillna(...)` using expression-engine null terminology."""
-
-        return self.fillna(
-            value,
-            axis=axis,
-            inplace=inplace,
-            method=method,
-            limit=limit,
-            check=check,
-            **kwargs,
+        from . import _workflow_rewrites
+        return _workflow_rewrites.fill_null(
+            self, value, axis=axis, inplace=inplace, method=method, limit=limit, check=check, **kwargs,
         )
 
     def isna(
@@ -3208,11 +2601,8 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a bounded schema-declared `IS NULL` mask projection when admitted."""
-
-        target_ref = _normalize_null_mask_target(columns)
-        if projection := _workflow_columns.null_mask(self, columns, is_not=False):
-            return self._with_rewritten_projection(projection)
-        return self._unsupported_operation("isna", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.isna(self, *columns, check=check)
 
     def isnull(
         self,
@@ -3229,11 +2619,8 @@ class LazyFrame:
         check: bool = False,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a bounded schema-declared `IS NOT NULL` mask projection when admitted."""
-
-        target_ref = _normalize_null_mask_target(columns)
-        if projection := _workflow_columns.null_mask(self, columns, is_not=True):
-            return self._with_rewritten_projection(projection)
-        return self._unsupported_operation("notna", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.notna(self, *columns, check=check)
 
     def notnull(
         self,
@@ -3256,40 +2643,10 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped scalar conditional rewrite when the native route can admit it."""
-
-        target_ref = _normalize_mask_target(
-            cond=cond,
-            other=other,
-            axis=axis,
-            inplace=inplace,
-            level=level,
-            kwargs=kwargs,
+        from . import _workflow_rewrites
+        return _workflow_rewrites.mask(
+            self, cond, other, axis=axis, inplace=inplace, level=level, check=check, **kwargs,
         )
-        if (
-            not kwargs
-            and _normalize_dropna_axis(axis) == "rows"
-            and not inplace
-            and level is None
-        ):
-            predicate = _vortex_tiny_predicate_from_sql(_predicate_sql(cond))
-            target_column = (
-                _vortex_tiny_predicate_column(predicate) if predicate is not None else None
-            )
-            if target_column is not None:
-                payload = self._expression_project_payload(
-                    (
-                        {
-                            "kind": "mask_scalar",
-                            "target_column": target_column,
-                            "predicate": predicate,
-                            "replacement": other,
-                        },
-                    ),
-                    required_columns=(target_column,),
-                )
-                if payload is not None:
-                    return self._append(WorkflowOperation("expression_project", (payload,)))
-        return self._unsupported_operation("mask", target_ref, check=check)
 
     def replace(
         self,
@@ -3304,38 +2661,11 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped scalar value rewrite when the native route can admit it."""
-
-        target_ref = _normalize_replace_target(
-            to_replace=to_replace,
-            value=value,
-            regex=regex,
-            inplace=inplace,
-            method=method,
-            limit=limit,
-            kwargs=kwargs,
+        from . import _workflow_rewrites
+        return _workflow_rewrites.replace(
+            self, to_replace, value, regex=regex, inplace=inplace, method=method, limit=limit, check=check,
+            **kwargs,
         )
-        if (
-            not kwargs
-            and not inplace
-            and method is None
-            and limit is None
-            and to_replace is not None
-        ):
-            rewrite_specs = (
-                self._regex_replace_rewrite_specs(to_replace, value)
-                if regex
-                else self._replace_rewrite_specs(to_replace, value)
-            )
-            if rewrite_specs is not None:
-                payload = self._expression_project_payload(
-                    rewrite_specs,
-                    required_columns=tuple(
-                        str(spec["target_column"]) for spec in rewrite_specs
-                    ),
-                )
-                if payload is not None:
-                    return self._append(WorkflowOperation("expression_project", (payload,)))
-        return self._unsupported_operation("replace", target_ref, check=check)
 
     def apply(
         self,
@@ -3472,24 +2802,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return a scoped expression-project assignment when admitted."""
-
-        target_ref = _normalize_eval_target(expr, kwargs)
-        if not kwargs:
-            rewrite_specs = _eval_numeric_scalar_assignment_rewrites(
-                expr, allow_zero_division=self.client.float_policy == "extended"
-            )
-            if rewrite_specs is not None:
-                target_columns = tuple(
-                    str(rewrite_spec["target_column"])
-                    for rewrite_spec in rewrite_specs
-                )
-                payload = self._expression_project_payload(
-                    rewrite_specs,
-                    required_columns=target_columns,
-                )
-                if payload is not None:
-                    return self._append(WorkflowOperation("expression_project", (payload,)))
-        return self._unsupported_operation("eval", target_ref, check=check)
+        from . import _workflow_rewrites
+        return _workflow_rewrites.eval(self, expr, check=check, **kwargs)
 
     def distinct(self) -> "LazyFrame":
         """Return a lazy plan with row-level duplicate removal."""
@@ -3575,23 +2889,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Return scoped retained rows after native Vortex row-key deduplication."""
-
-        if not kwargs:
-            normalized_keep = _normalize_duplicate_keep_value(keep)
-            try:
-                keys = self._duplicate_keys(subset)
-            except (TypeError, ValueError):
-                keys = None
-            if keys and normalized_keep in {"first", "last", "false"}:
-                return self._append(
-                    WorkflowOperation("drop_duplicates", (*keys, f"keep={normalized_keep}"))
-                )
-        target_ref = _normalize_duplicated_target(
-            subset=subset,
-            keep=keep,
-            kwargs=kwargs,
-        )
-        return self._unsupported_operation("drop-duplicates", target_ref, check=check)
+        from . import _workflow_edits
+        return _workflow_edits.drop_duplicates(self, subset, keep=keep, check=check, **kwargs)
 
     def unique(self) -> "LazyFrame":
         """Alias for `distinct()` using familiar DataFrame naming."""
@@ -3607,17 +2906,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Attach scoped index-state metadata without changing encoded row data."""
-
-        target_ref = _normalize_index_target(
-            "set_index",
-            keys=keys,
-            drop=drop,
-            kwargs=kwargs,
-        )
-        index_columns = _normalize_index_columns(keys)
-        if drop is False and not kwargs:
-            return self._append(WorkflowOperation("set_index", index_columns))
-        return self._unsupported_operation("set-index", target_ref, check=check)
+        from . import _workflow_rewrites
+        return _workflow_rewrites.set_index(self, keys, drop=drop, check=check, **kwargs)
 
     def reset_index(
         self,
@@ -3626,17 +2916,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Materialize an explicit source-order row number unless `drop=True` is requested."""
-
-        if kwargs == {"drop": True}:
-            return self._without_index_metadata()
-        if not kwargs or kwargs == {"drop": False}:
-            indexed = self._with_row_number()
-            if indexed is not None:
-                return indexed[0]
-            if _workflow_index_columns(self.operations):
-                return self._without_index_metadata()
-        target_ref = _normalize_index_target("reset_index", keys=None, kwargs=kwargs)
-        return self._unsupported_operation("reset-index", target_ref, check=check)
+        from . import _workflow_rewrites
+        return _workflow_rewrites.reset_index(self, check=check, **kwargs)
 
     def sort_index(
         self,
@@ -3646,15 +2927,8 @@ class LazyFrame:
         **kwargs: object,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         """Preserve source order when no explicit DataFrame index state exists."""
-
-        if not kwargs:
-            index_columns = _workflow_index_columns(self.operations)
-            if index_columns:
-                return self.sort(*index_columns, descending=not ascending, check=check)
-            if ascending is True:
-                return self
-        target_ref = _normalize_sort_index_target(ascending=ascending, kwargs=kwargs)
-        return self._unsupported_operation("sort-index", target_ref, check=check)
+        from . import _workflow_rewrites
+        return _workflow_rewrites.sort_index(self, ascending=ascending, check=check, **kwargs)
 
     def with_column(
         self,
@@ -3917,7 +3191,7 @@ class LazyFrame:
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
     ) -> (
-        WorkflowProfileReport
+        _reports.WorkflowProfileReport
         | Result
         | UnsupportedWorkflowOperationReport
     ):
@@ -3925,21 +3199,10 @@ class LazyFrame:
 
         This is a data-consuming diagnostic, not a metadata-only explain call.
         """
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.profile(
+            self, limit, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        _validate_positive_row_count("profile limit", limit)
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return WorkflowProfileReport(
-            workflow=self,
-            smoke_report=report,
-            schema_report=_inspect_sample(self, report).schema,
-            limit=limit,
         )
 
     def collect(
@@ -4983,7 +4246,7 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
         """Alias for exact bounded schema validation over admitted local-source workflows."""
 
         allocation = resolve_resources(
@@ -5026,15 +4289,13 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowSchemaReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowSchemaReport | UnsupportedWorkflowOperationReport:
         """Return detailed bounded schema evidence for admitted local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.describe_schema(
+            self, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
         )
-        return self._bounded_schema_report(check=check, resources=allocation)
 
     def validate_schema(
         self,
@@ -5045,21 +4306,13 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowSchemaValidationReport | UnsupportedWorkflowOperationReport:
         """Validate an expected schema against admitted local-source rows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.validate_schema(
+            self, schema, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
         )
-        normalized = _normalize_schema(schema)
-        if not normalized:
-            raise ValueError("schema validation contract must not be empty")
-        report = self._bounded_schema_report(check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _validate_workflow_schema(report, normalized)
 
     def data_quality_check(
         self,
@@ -5069,26 +4322,12 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
         """Run bounded data-quality checks for admitted local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.data_quality_check(
+            self, *checks, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        normalized_checks = _normalize_columns(checks)
-        parsed_checks = _parse_data_quality_checks(normalized_checks)
-        if parsed_checks is not None:
-            result = self._bounded_materialization_report(limit=100, check=check, resources=allocation)
-            if isinstance(result, UnsupportedWorkflowOperationReport):
-                return result
-            quality, _ = _classify(_inspect_sample(self, result), parsed_checks)
-            return quality
-        return self._unsupported_operation(
-            "data-quality",
-            ",".join(normalized_checks),
-            check=check,
         )
 
     def data_quality(
@@ -5099,7 +4338,7 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
         """Alias for bounded data-quality checks."""
 
         allocation = resolve_resources(
@@ -5117,18 +4356,13 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowDataQualityReport | UnsupportedWorkflowOperationReport:
         """Return bounded null-count and schema summary for admitted workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.data_quality_summary(
+            self, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
         )
-        report = self._bounded_schema_report(check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return WorkflowDataQualityReport(schema_report=report)
 
     def quarantine(
         self,
@@ -5142,63 +4376,13 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowQuarantineReport | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowQuarantineReport | UnsupportedWorkflowOperationReport:
         """Return bounded quarantine evidence for admitted local-source workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.quarantine(
+            self, target_uri, *checks, output_format=output_format, limit=limit,
+            allow_overwrite=allow_overwrite, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        _validate_positive_row_count("quarantine limit", limit)
-        parsed_checks: tuple[_WorkflowDataQualityCheckSpec, ...] | None = None
-        if checks:
-            normalized_checks = _normalize_columns(checks)
-            parsed_checks = _parse_data_quality_checks(normalized_checks)
-            if parsed_checks is None:
-                return self._unsupported_operation(
-                    "quarantine",
-                    ",".join(normalized_checks),
-                    check=check,
-                )
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        sample = _inspect_sample(self, report)
-        parsed_checks = parsed_checks or _default_checks(sample)
-        quality_report, flags = _classify(sample, parsed_checks, quarantine=True)
-        rows = tuple(row for row, failed in zip(sample.rows, flags) if failed)
-        normalized_output_format = _normalize_optional_quarantine_output_format(
-            target_uri, output_format,
-        )
-        sink_report: Result | None = None
-        if target_uri is not None and rows and normalized_output_format is not None:
-            schema = sample.schema.schema_map
-            # Keep unique and invalid-column checks report-only. A supported
-            # write consumes the same bounded result that was classified.
-            if all(
-                spec.kind in {"not_null", "regex"} and spec.column in schema
-                and (spec.kind != "regex" or schema[spec.column] == "utf8")
-                and _is_sql_identifier(spec.column)
-                for spec in parsed_checks
-            ):
-                selected = _selected_sample_frame(self, report, flags, rows, allocation)
-                sink = selected.write(
-                    target_uri, output_format=normalized_output_format,
-                    allow_overwrite=allow_overwrite, check=check, resources=allocation,
-                )
-                if isinstance(sink, UnsupportedWorkflowOperationReport):
-                    return sink
-                sink_report = sink
-        return WorkflowQuarantineReport(
-            workflow=self,
-            quality_report=quality_report,
-            checks=tuple(spec.raw for spec in parsed_checks),
-            rows=rows,
-            limit=limit,
-            target_uri=None if target_uri is None else str(target_uri),
-            output_format=normalized_output_format,
-            sink_report=sink_report,
         )
 
     def preview(
@@ -5270,22 +4454,12 @@ class LazyFrame:
         memory_bytes: int | None = None,
         max_parallelism: int | None = None,
         resources: ExecutionResources | None = None,
-    ) -> WorkflowNotebookPreview | UnsupportedWorkflowOperationReport:
+    ) -> _reports.WorkflowNotebookPreview | UnsupportedWorkflowOperationReport:
         """Return a bounded notebook/display preview for admitted workflows."""
-
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
+        from . import _workflow_inspection
+        return _workflow_inspection.display(
+            self, limit, check=check, memory_gb=memory_gb, memory_bytes=memory_bytes,
             max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        _validate_positive_row_count("display limit", limit)
-        report = self._bounded_materialization_report(limit=limit, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return WorkflowNotebookPreview(
-            workflow=self,
-            smoke_report=report,
-            limit=limit,
         )
 
     def certify(self, *, check: bool = False) -> WorkflowCertificationReport:
@@ -5499,314 +4673,6 @@ class LazyFrame:
             return None
         return visible_columns(self) or ("*",)
 
-    def _expression_project_projection_columns(
-        self,
-        required_columns: tuple[str, ...],
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._unary_projection_columns()
-        if projection_columns is None:
-            return None
-        required = tuple(dict.fromkeys(required_columns))
-        if any(not _is_sql_identifier(column) for column in required):
-            return None
-        if projection_columns != ("*",) and any(column not in projection_columns for column in required):
-            return None
-        return projection_columns
-
-    def _duplicate_keys(
-        self,
-        subset: object | None,
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._unary_projection_columns()
-        if projection_columns is None:
-            return None
-        if subset is None:
-            return ("*",)
-        subset_columns = _normalize_columns((subset,))
-        if not subset_columns or any(not _is_sql_identifier(column) for column in subset_columns):
-            return None
-        missing = tuple(column for column in subset_columns if column not in projection_columns) if projection_columns != ("*",) else ()
-        if missing:
-            raise ValueError(
-                "duplicated subset referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        return subset_columns
-
-    def _expression_project_payload(
-        self,
-        rewrite_specs: tuple[Mapping[str, object], ...],
-        *,
-        required_columns: tuple[str, ...],
-    ) -> str | None:
-        projection_columns = self._expression_project_projection_columns(required_columns)
-        if projection_columns is None:
-            return None
-        # Declared source types remain hints only while stages preserve those
-        # fields. Derived expressions bind their types in the native executor.
-        schema = self.source.schema_map if all(
-            operation.kind in {"filter", "select", "set_index", "sort", "limit", "tail", "sample", "distinct", "drop_duplicates"}
-            and (operation.kind != "select" or all(_is_sql_identifier(value) for value in operation.values))
-            for operation in self.operations
-        ) else {}
-        rewrites: list[dict[str, object]] = []
-        for spec in rewrite_specs:
-            kind = str(spec.get("kind", "")).strip()
-            target_column = str(spec.get("target_column", "")).strip()
-            all_fields = kind == "forward_fill_null" and target_column == "*"
-            if not kind or not (all_fields or _is_sql_identifier(target_column)):
-                return None
-            if kind == "row_number":
-                start = spec.get("start", 0)
-                if isinstance(start, bool) or not isinstance(start, int) or start < 0:
-                    return None
-                rewrites.append(
-                    {
-                        "kind": "row_number",
-                        "target_column": target_column,
-                        "start": start,
-                    }
-                )
-                continue
-            target_dtype = schema.get(target_column)
-            if kind == "mask_scalar":
-                predicate = str(spec.get("predicate", "")).strip()
-                replacement = _vortex_expression_scalar_payload(
-                    spec.get("replacement"),
-                    target_dtype=target_dtype,
-                )
-                if not predicate or replacement is None:
-                    return None
-                rewrites.append(
-                    {
-                        "kind": "mask_scalar",
-                        "target_column": target_column,
-                        "predicate": predicate,
-                        "replacement": replacement,
-                    }
-                )
-            elif kind == "replace_scalar":
-                to_replace = _vortex_expression_scalar_payload(
-                    spec.get("to_replace"),
-                    target_dtype=target_dtype,
-                    allow_null=False,
-                )
-                replacement = _vortex_expression_scalar_payload(
-                    spec.get("replacement"),
-                    target_dtype=target_dtype,
-                )
-                if to_replace is None or replacement is None:
-                    return None
-                rewrites.append(
-                    {
-                        "kind": "replace_scalar",
-                        "target_column": target_column,
-                        "to_replace": to_replace,
-                        "replacement": replacement,
-                    }
-                )
-            elif kind == "regex_replace_scalar":
-                dtype = target_dtype.strip().lower().replace("-", "_") if target_dtype else None
-                pattern = spec.get("pattern")
-                replacement = spec.get("replacement")
-                if (
-                    dtype not in {None, "utf8", "string", "str"}
-                    or not isinstance(pattern, str)
-                    or pattern == ""
-                    or not isinstance(replacement, str)
-                ):
-                    return None
-                rewrites.append(
-                    {
-                        "kind": "regex_replace_scalar",
-                        "target_column": target_column,
-                        "pattern": pattern,
-                        "replacement": replacement,
-                    }
-                )
-            elif kind == "numeric_scalar_arithmetic":
-                operator = str(spec.get("operator", "")).strip()
-                if operator not in {"+", "-", "*", "/"}:
-                    return None
-                operand = _vortex_expression_scalar_payload(
-                    spec.get("operand"),
-                    target_dtype=target_dtype,
-                    allow_null=False,
-                )
-                if operand is None:
-                    return None
-                rewrites.append(
-                    {
-                        "kind": "numeric_scalar_arithmetic",
-                        "target_column": target_column,
-                        "operator": operator,
-                        "operand": operand,
-                    }
-                )
-            elif kind == "forward_fill_null":
-                limit = spec.get("limit")
-                rewrite: dict[str, object] = {
-                    "kind": "forward_fill_null",
-                    "target_column": target_column,
-                }
-                if limit is not None:
-                    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
-                        return None
-                    rewrite["limit"] = limit
-                rewrites.append(rewrite)
-            else:
-                return None
-        if not rewrites:
-            return None
-        payload = {
-            # Any explicit selection has already been applied by the parent.
-            # Omitted file hints must never narrow the input of a rewrite.
-            "columns": "*",
-            "rewrites": rewrites,
-        }
-        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
-
-    def _without_index_metadata(self) -> "LazyFrame":
-        if not _workflow_index_columns(self.operations):
-            return self
-        operations = tuple(op for op in self.operations if op.kind != "set_index")
-        return _dataclass_replace(self, operations=operations)
-
-    def _with_row_number(self) -> tuple["LazyFrame", str] | None:
-        base = self._without_index_metadata()
-        columns = base._unary_projection_columns()
-        if columns is None:
-            return None
-        target = "index" if "index" not in columns else "__shardloom_row_number"
-        payload = base._expression_project_payload(
-            ({"kind": "row_number", "target_column": target, "start": 0},),
-            required_columns=(),
-        )
-        if payload is None:
-            return None
-        return base._append(WorkflowOperation("expression_project", (payload,))), target
-
-    def _forward_fill_null_expression_project_payload(
-        self,
-        limit: int | None,
-    ) -> str | None:
-        return self._expression_project_payload(
-            ({"kind": "forward_fill_null", "target_column": "*", "limit": limit},),
-            required_columns=(),
-        )
-
-    def _replace_rewrite_specs(
-        self,
-        to_replace: object,
-        value: object,
-    ) -> tuple[Mapping[str, object], ...] | None:
-        projection_columns = self._expression_project_projection_columns(())
-        if projection_columns is None:
-            return None
-        specs: list[Mapping[str, object]] = []
-        if isinstance(to_replace, Mapping):
-            if not to_replace:
-                return None
-            replacement_map = value if isinstance(value, Mapping) else None
-            for raw_column, old_value in to_replace.items():
-                column = str(raw_column).strip()
-                if not _is_sql_identifier(column) or (
-                    projection_columns != ("*",) and column not in projection_columns
-                ):
-                    return None
-                if isinstance(old_value, Mapping) and value is None:
-                    if not old_value:
-                        return None
-                    for nested_old, nested_new in old_value.items():
-                        specs.append(
-                            {
-                                "kind": "replace_scalar",
-                                "target_column": column,
-                                "to_replace": nested_old,
-                                "replacement": nested_new,
-                            }
-                        )
-                    continue
-                if replacement_map is not None:
-                    if raw_column not in replacement_map and column not in replacement_map:
-                        return None
-                    new_value = replacement_map.get(raw_column, replacement_map.get(column))
-                else:
-                    new_value = value
-                specs.append(
-                    {
-                        "kind": "replace_scalar",
-                        "target_column": column,
-                        "to_replace": old_value,
-                        "replacement": new_value,
-                    }
-                )
-            return tuple(specs)
-        if len(projection_columns) != 1:
-            return None
-        return (
-            {
-                "kind": "replace_scalar",
-                "target_column": projection_columns[0],
-                "to_replace": to_replace,
-                "replacement": value,
-            },
-        )
-
-    def _regex_replace_rewrite_specs(
-        self,
-        to_replace: object,
-        value: object,
-    ) -> tuple[Mapping[str, object], ...] | None:
-        projection_columns = self._expression_project_projection_columns(())
-        if projection_columns is None:
-            return None
-        specs: list[Mapping[str, object]] = []
-        if isinstance(to_replace, Mapping):
-            if not to_replace:
-                return None
-            replacement_map = value if isinstance(value, Mapping) else None
-            for raw_column, pattern in to_replace.items():
-                column = str(raw_column).strip()
-                if not _is_sql_identifier(column) or (
-                    projection_columns != ("*",) and column not in projection_columns
-                ):
-                    return None
-                if not isinstance(pattern, str) or pattern == "":
-                    return None
-                if replacement_map is not None:
-                    if raw_column not in replacement_map and column not in replacement_map:
-                        return None
-                    replacement = replacement_map.get(raw_column, replacement_map.get(column))
-                else:
-                    replacement = value
-                if not isinstance(replacement, str):
-                    return None
-                specs.append(
-                    {
-                        "kind": "regex_replace_scalar",
-                        "target_column": column,
-                        "pattern": pattern,
-                        "replacement": replacement,
-                    }
-                )
-            return tuple(specs)
-        if (
-            len(projection_columns) != 1
-            or not isinstance(to_replace, str)
-            or to_replace == ""
-            or not isinstance(value, str)
-        ):
-            return None
-        return (
-            {
-                "kind": "regex_replace_scalar",
-                "target_column": projection_columns[0],
-                "pattern": to_replace,
-                "replacement": value,
-            },
-        )
-
     def _declared_projection_columns(
         self,
         *,
@@ -5830,45 +4696,6 @@ class LazyFrame:
             else:
                 return None
         return projection_columns
-
-    def _schema_declared_melt_value_columns(
-        self,
-        id_vars: object | None,
-    ) -> tuple[str, ...] | None:
-        projection_columns = self._unary_projection_columns()
-        if projection_columns is None or projection_columns == ("*",):
-            return None
-        try:
-            id_columns = _normalize_optional_columns(id_vars)
-        except (TypeError, ValueError):
-            return None
-        if any(not _is_sql_identifier(column) for column in id_columns):
-            return None
-        missing = tuple(column for column in id_columns if column not in projection_columns)
-        if missing:
-            raise ValueError(
-                "melt id_vars referenced unknown declared/projection column(s): "
-                + ", ".join(missing)
-            )
-        ids = set(id_columns)
-        return tuple(name for name in projection_columns if name not in ids)
-
-    def _bounded_schema_report(
-        self, *, check: bool,
-        memory_gb: int | None = None,
-        memory_bytes: int | None = None,
-        max_parallelism: int | None = None,
-        resources: ExecutionResources | None = None,
-    ) -> WorkflowSchemaReport | UnsupportedWorkflowOperationReport:
-        allocation = resolve_resources(
-            memory_gb=memory_gb, memory_bytes=memory_bytes,
-            max_parallelism=max_parallelism, resources=resources,
-            inherited=self.resources, limits=self.resource_limits,
-        )
-        report = self._bounded_materialization_report(limit=100, check=check, resources=allocation)
-        if isinstance(report, UnsupportedWorkflowOperationReport):
-            return report
-        return _inspect_sample(self, report).schema
 
     def _bounded_materialization_report(
         self,
@@ -6150,12 +4977,14 @@ def interval_seconds(value: object) -> IntervalLiteral:
 def row_in(columns: object, rows: object) -> PredicateExpression:
     """Return a scoped bounded row-value `IN ((...),...)` predicate."""
 
+    from ._subquery_predicates import _row_value_in_predicate
     return _row_value_in_predicate(columns, rows, negated=False)
 
 
 def row_not_in(columns: object, rows: object) -> PredicateExpression:
     """Return a scoped bounded row-value `NOT IN ((...),...)` predicate."""
 
+    from ._subquery_predicates import _row_value_in_predicate
     return _row_value_in_predicate(columns, rows, negated=True)
 
 
@@ -6174,6 +5003,7 @@ def row_in_source(
 ) -> PredicateExpression:
     """Return a scoped bounded row-value local-source `IN (SELECT ...)` predicate."""
 
+    from ._subquery_predicates import _row_value_in_source_predicate
     return _row_value_in_source_predicate(
         columns,
         source,
@@ -6204,6 +5034,7 @@ def row_not_in_source(
 ) -> PredicateExpression:
     """Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate."""
 
+    from ._subquery_predicates import _row_value_in_source_predicate
     return _row_value_in_source_predicate(
         columns,
         source,
@@ -6235,6 +5066,7 @@ def any_source(
 ) -> PredicateExpression:
     """Return a scoped bounded local-source `ANY (SELECT ...)` predicate."""
 
+    from ._subquery_predicates import _quantified_source_predicate
     return _quantified_source_predicate(
         _normalize_expression_column(column),
         comparison,
@@ -6267,6 +5099,7 @@ def all_source(
 ) -> PredicateExpression:
     """Return a scoped bounded local-source `ALL (SELECT ...)` predicate."""
 
+    from ._subquery_predicates import _quantified_source_predicate
     return _quantified_source_predicate(
         _normalize_expression_column(column),
         comparison,
@@ -6297,6 +5130,7 @@ def exists_source(
 ) -> PredicateExpression:
     """Return a scoped local-source `EXISTS (SELECT ... FROM ...)` predicate."""
 
+    from ._subquery_predicates import _exists_source_predicate
     return _exists_source_predicate(
         source,
         source_alias=source_alias,
@@ -6325,6 +5159,7 @@ def not_exists_source(
 ) -> PredicateExpression:
     """Return a scoped local-source `NOT EXISTS (SELECT ... FROM ...)` predicate."""
 
+    from ._subquery_predicates import _exists_source_predicate
     return _exists_source_predicate(
         source,
         source_alias=source_alias,
@@ -6891,24 +5726,9 @@ def from_batches(
     Results remain provisional until every producer ends and final validation
     succeeds.
     """
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-    from ._batches import BatchInput
-    from ._input_schema import normalize_schema, schema_hints, wire_schema
-    from uuid import uuid4
-
-    if not isinstance(streaming, bool):
-        raise TypeError("streaming must be a bool")
-    fields = normalize_schema(schema)
-    if not fields:
-        raise ValueError("batch schema requires nonempty distinct fields")
-    declared = wire_schema(fields)
-    source = BatchInput(batches, declared, types=fields)
-    return LazyFrame(
-        source=WorkflowSource("memory", "memory://batches/" + uuid4().hex, schema_hints(fields),
-                              (("kind", "batches"), ("schema", declared), ("streaming", streaming)), source),
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
+    from . import _memory_sources
+    return _memory_sources.from_batches(
+        batches, schema=schema, streaming=streaming, client=client, **client_config,
     )
 
 
@@ -6922,6 +5742,7 @@ def from_rows(
     """Declare native rows; use an explicit schema for rich types or empty columns."""
     resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
 
+    from ._memory_sources import _memory_rows_source
     return _memory_rows_source(
         rows,
         client=resolved_client,
@@ -6958,6 +5779,7 @@ def dataframe_source_free_projection(
     Literal values become typed native input. Later expressions and output
     use the same native engine as file-backed DataFrame workflows.
     """
+    from ._memory_sources import _dataframe_source_free_projection_row, _memory_rows_source
     resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
 
     return _memory_rows_source(
@@ -6986,6 +5808,7 @@ def dataframe_generated_with_column(
 
     column = _require_non_empty("generated DataFrame column name", name)
     literal = _generated_literal_expression(expression)
+    from ._memory_sources import _memory_rows_source
     return _memory_rows_source(
         [{column: literal}],
         client=resolved_client,
@@ -7004,6 +5827,7 @@ def range(
     **client_config: object,
 ) -> LazyFrame:
     """Declare a native integer input with an exclusive end for the shared engine."""
+    from ._memory_sources import _native_memory_frame
     resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
 
     normalized_start = _require_range_int("start", start)
@@ -7183,44 +6007,9 @@ def from_pandas(
     **client_config: object,
 ) -> LazyFrame | UnsupportedWorkflowOperationReport:
     """Create a scoped generated-row source from a pandas DataFrame-like object."""
-
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-    workflow = _materialized_boundary_workflow(
-        "pandas",
-        _python_object_boundary_ref("pandas", dataframe),
-        client=resolved_client,
-        engine_mode=engine_mode,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-    rows = _pandas_like_records(dataframe)
-    if rows is None:
-        return workflow._unsupported_operation("from-pandas", workflow.uri, check=check)
-    try:
-        return _memory_rows_source(
-            rows,
-            client=resolved_client,
-            schema=schema,
-            engine_mode=engine_mode,
-            resources=resources,
-            resource_limits=resource_limits,
-        )
-    except (TypeError, ValueError):
-        return workflow._unsupported_operation("from-pandas", workflow.uri, check=check)
-
-
-def _native_input_frame(owner, *, client, engine_mode, resources, resource_limits, schema=None):
-    from ._input_schema import normalize_schema, schema_hints
-    from uuid import uuid4
-
-    fields = schema_fields(owner.schema_json, "vortex.dtype.serde.v1")
-    if schema is not None and normalize_schema(schema) != fields:
-        raise ValueError("declared schema differs from the native columnar input schema")
-    return LazyFrame(
-        source=WorkflowSource("memory", "memory://native/" + uuid4().hex,
-                              schema_hints(fields), native_input=owner),
-        client=client, engine_mode=_normalize_engine_mode(engine_mode),
-        resources=resources, resource_limits=resource_limits,
+    from . import _memory_sources
+    return _memory_sources.from_pandas(
+        dataframe, schema=schema, client=client, engine_mode=engine_mode, check=check, **client_config,
     )
 
 
@@ -7239,42 +6028,9 @@ def from_vortex_ipc(
     and encoding tree, discards wire statistics and copies into the receiving
     allocation. The resulting source can serve multiple native queries.
     """
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-    if resolved_client.transport != "native":
-        raise ValueError("from_vortex_ipc requires transport='native'; use read_vortex for a native file")
-    if type(array_message) is not bytes or type(dtype_message) is not bytes:
-        raise TypeError("from_vortex_ipc requires complete array_message and dtype_message bytes")
-    mode = _normalize_engine_mode(engine_mode)
-    owner = resolved_client._native_backend_for(resources).from_vortex_ipc(
-        array_message, dtype_message, resources,
-    )
-    return _native_input_frame(
-        owner, client=resolved_client, engine_mode=mode,
-        resources=resources, resource_limits=resource_limits,
-    )
-
-
-def _selected_sample_frame(
-    frame: LazyFrame,
-    result: Result,
-    flags: bytes,
-    rows: tuple[Mapping[str, Any], ...],
-    allocation: ExecutionResources,
-) -> LazyFrame:
-    """Admit one completed selection through the result's existing input boundary."""
-    if result.native_result is not None:
-        backend = frame.client._native_backend_for(allocation)
-        owner = backend.selected_result(result.native_result, flags, allocation)
-        return _native_input_frame(
-            owner, client=frame.client, engine_mode=frame.engine_mode,
-            resources=allocation, resource_limits=frame.resource_limits,
-        )
-    # The process transport has already delivered typed rows. Only the
-    # selected rows cross that boundary again. Never reopen the input.
-    fields = result.result_schema
-    return _memory_rows_source(
-        tuple(python_rows(rows, fields)), schema=dict(fields), client=frame.client,
-        engine_mode=frame.engine_mode, resources=allocation, resource_limits=frame.resource_limits,
+    from . import _memory_sources
+    return _memory_sources.from_vortex_ipc(
+        array_message, dtype_message=dtype_message, client=client, engine_mode=engine_mode, **client_config,
     )
 
 
@@ -7291,31 +6047,8 @@ def from_result(
     boundary. Moving a process result uses an explicit typed Python payload
     conversion; no cross-process zero-copy claim is made.
     """
-    from ._batches import ResultBatch
-    from ._native_backend import NativeResultBatch
-    from .session import SessionSqlResult
-
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-    mode = _normalize_engine_mode(engine_mode)
-    if type(result) is SessionSqlResult:
-        result = result.report
-    if resolved_client.transport == "native":
-        backend = resolved_client._native_backend_for(resources)
-        if type(result) is backend.module.Result or type(result) is backend.module.ColumnarBatch:
-            owner = backend.from_arrow(result, resources)
-            return _native_input_frame(owner, client=resolved_client, engine_mode=mode,
-                                       resources=resources, resource_limits=resource_limits)
-        if (type(result) is Result or type(result) is NativeResultBatch) and result.native_result is not None:
-            owner = backend.from_arrow(result, resources)
-            return _native_input_frame(owner, client=resolved_client, engine_mode=mode,
-                                       resources=resources, resource_limits=resource_limits)
-    if not any(type(result) is candidate for candidate in (Result, ResultBatch, NativeResultBatch)):
-        raise TypeError("from_result requires a completed ShardLoom Result or result batch")
-    if isinstance(result, Result) and (result.is_error or result.operation != "collect"):
-        raise ValueError("from_result requires successful collected data, not a write or error receipt")
-    schema = dict(result.result_schema)
-    return _memory_rows_source(result.python_objects, schema=schema, client=resolved_client,
-                               engine_mode=mode, resources=resources, resource_limits=resource_limits)
+    from . import _memory_sources
+    return _memory_sources.from_result(result, client=client, engine_mode=engine_mode, **client_config)
 
 
 def from_arrow_table(
@@ -7333,6 +6066,7 @@ def from_arrow_table(
     adapter; subprocess transport uses the explicit bounded row conversion.
     """
 
+    from ._memory_sources import _arrow_input_source
     return _arrow_input_source(
         table, ipc=False, schema=schema, client=client, engine_mode=engine_mode,
         check=check, client_config=client_config,
@@ -7355,157 +6089,10 @@ def from_arrow_ipc(
     uses the bounded row declaration. Use read_arrow_ipc for a lazy file scan.
     """
 
+    from ._memory_sources import _arrow_input_source
     return _arrow_input_source(
         source, ipc=True, schema=schema, client=client, engine_mode=engine_mode,
         check=check, client_config=client_config,
-    )
-
-
-def _arrow_input_source(
-    source: object,
-    *,
-    ipc: bool,
-    schema: Mapping[str, object] | None,
-    client: ShardLoomClient | None,
-    engine_mode: str,
-    check: bool,
-    client_config: Mapping[str, object],
-) -> LazyFrame | UnsupportedWorkflowOperationReport:
-    """Select the decoder at the input edge, then use the transport's memory owner."""
-    from contextlib import ExitStack
-
-    client, resources, limits = _source_configuration(client, client_config, required=True)
-    mode = _normalize_engine_mode(engine_mode)
-
-    def unsupported(reason: str | None = None) -> UnsupportedWorkflowOperationReport:
-        kind = "arrow_ipc" if ipc else "arrow_table"
-        target = (os.fsdecode(source) if ipc and isinstance(source, (str, os.PathLike))
-                  else _python_object_boundary_ref(kind, source))
-        workflow = _materialized_boundary_workflow(
-            kind, target, client=client, engine_mode=mode, resources=resources, resource_limits=limits,
-        )
-        return workflow._unsupported_operation(
-            "from-arrow-ipc" if ipc else "from-arrow-table", reason or workflow.uri, check=check,
-        )
-
-    pa = _optional_module("pyarrow") if ipc else None
-    if ipc and pa is None:
-        return unsupported("missing optional dependency: pyarrow")
-    if getattr(client, "transport", "subprocess") == "native":
-        backend = client._native_backend_for(resources)
-        with ExitStack() as files:
-            producer = source
-            if ipc:
-                from ._arrow_ipc import IpcInput
-                producer = IpcInput(source, pa, files, schema)
-            try:
-                owner = backend.from_arrow(producer, resources)
-            except (OSError, TypeError, ValueError):
-                if ipc:
-                    return unsupported()
-                raise
-        return _native_input_frame(
-            owner, schema=schema, client=client, engine_mode=mode, resources=resources, resource_limits=limits,
-        )
-
-    from ._arrow_ipc import read_rows
-    if not ipc and getattr(source, "schema", None) is not None:
-        pa = _optional_module("pyarrow")
-    try:
-        rows, schema = read_rows(source, pa, ipc=ipc, schema=schema)
-        return _memory_rows_source(
-            rows, client=client, schema=schema, engine_mode=mode, resources=resources, resource_limits=limits,
-        )
-    except (OSError, TypeError, ValueError):
-        return unsupported()
-
-
-def _memory_rows_source(
-    rows: Sequence[Mapping[str, object]],
-    *,
-    client: ShardLoomClient,
-    schema: Mapping[str, object] | None = None,
-    engine_mode: str = "auto",
-    resources: ExecutionResources | None = None,
-    resource_limits: ExecutionResourceLimits | None = None,
-) -> LazyFrame:
-    """Declare bounded native rows without executing any expressions."""
-    limits = merge_resource_limits(resource_limits, getattr(client, "resource_limits", None))
-    resources = resolve_resources(
-        resources=resources, inherited=getattr(client, "resources", None), limits=limits,
-    )
-    limits = merge_resource_limits(limits, resources.limits)
-    if getattr(client, "transport", "subprocess") == "native":
-        owner = client._native_backend_for(resources).from_rows(rows, schema, resources)
-        return _native_input_frame(
-            owner, client=client, engine_mode=engine_mode, resources=resources, resource_limits=limits,
-        )
-    from ._input_schema import MAX_PROCESS_ROWS, encode_cell, normalize_schema, schema_hints, wire_schema
-    from ._result_schema import ResultType
-    if isinstance(rows, (str, bytes, bytearray)) or not isinstance(rows, Sequence):
-        raise TypeError("rows must be a sequence of mappings")
-    if len(rows) > MAX_PROCESS_ROWS:
-        raise ValueError("native row input exceeds 65,536 rows")
-    declared = normalize_schema(schema)
-    if declared:
-        columns = tuple(name for name, _ in declared)
-    elif rows and isinstance(rows[0], Mapping):
-        columns = tuple(rows[0])
-    elif rows:
-        raise TypeError("rows must contain mappings")
-    else:
-        raise ValueError("empty row input requires an explicit schema")
-    if not columns:
-        raise ValueError("native row input requires at least one column")
-    if any(not isinstance(name, str) for name in columns):
-        raise TypeError("row column names must be strings")
-    if any(not name or len(name.encode("utf-8")) > 256 for name in columns):
-        raise ValueError("row column names must contain 1..=256 UTF8 bytes")
-    keys = set(columns)
-    for index, row in enumerate(rows):
-        if not isinstance(row, Mapping):
-            raise TypeError(f"row {index} is not a mapping")
-        if set(row) != keys:
-            raise ValueError("all rows must match the declared column names")
-    if declared:
-        fields = declared
-    else:
-        fields = tuple((name, ResultType(_infer_memory_column_type(row[name] for row in rows), True))
-                       for name in columns)
-    declared_fields = wire_schema(fields)
-    encoded_rows = tuple(tuple(encode_cell(dtype, row[name]) for name, dtype in fields) for row in rows)
-    return _native_memory_frame(
-        {"kind": "rows", "schema": declared_fields, "rows": encoded_rows},
-        schema=schema_hints(fields), client=client, engine_mode=engine_mode, resources=resources,
-        resource_limits=limits,
-    )
-
-
-def _infer_memory_column_type(values: Iterable[object]) -> str:
-    kinds = {_memory_value_type(value) for value in values if value is not None}
-    if not kinds:
-        return "bool"
-    if kinds <= {"int64", "float64"}:
-        return "float64" if "float64" in kinds else "int64"
-    if len(kinds) == 1:
-        return next(iter(kinds))
-    raise TypeError("row values in a column must share one scalar type")
-
-
-def _native_memory_frame(
-    declaration: Mapping[str, object], *, schema: tuple[tuple[str, str], ...],
-    client: ShardLoomClient, engine_mode: str = "auto",
-    resources: ExecutionResources | None = None,
-    resource_limits: ExecutionResourceLimits | None = None,
-) -> LazyFrame:
-    payload = json.dumps(declaration, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    if len(payload) > 8 * 1024 * 1024:
-        raise ValueError("native memory declaration exceeds 8 MiB")
-    uri = "memory://input/" + hashlib.sha256(payload).hexdigest()
-    return LazyFrame(
-        source=WorkflowSource("memory", uri, schema, tuple(declaration.items())),
-        client=client, engine_mode=_normalize_engine_mode(engine_mode), resources=resources,
-        resource_limits=resource_limits,
     )
 
 
@@ -7525,118 +6112,6 @@ def _memory_value_type(value: object) -> str:
     raise TypeError(
         "native row values must be None, bool, int, float, or str"
     )
-
-
-def _memory_value(value_type: str, value: object) -> str:
-    if value_type == "bool":
-        if not isinstance(value, bool):
-            raise TypeError("native bool columns must contain only bool values")
-        return "true" if value else "false"
-    if value_type == "int64":
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError("native int64 columns must contain only int values")
-        if not -(1 << 63) <= value < (1 << 63):
-            raise ValueError("native row integers must fit int64")
-        return str(value)
-    if value_type == "float64":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise TypeError("native float64 columns must contain only numeric values")
-        if isinstance(value, int) and builtins.abs(value) > (1 << 53):
-            raise ValueError("integer-to-float row conversion exceeds the exact integer range")
-        numeric = float(value)
-        if not math.isfinite(numeric):
-            raise ValueError("float native row values must be finite")
-        return str(numeric)
-    if value_type == "utf8":
-        if not isinstance(value, str):
-            raise TypeError("native utf8 columns must contain only str values")
-        return value
-    raise ValueError(f"unsupported native input value type {value_type!r}")
-
-
-def _dataframe_source_free_projection_row(
-    expressions: tuple[object, ...],
-) -> dict[str, object]:
-    if not expressions:
-        raise ValueError("DataFrame source-free projection must include at least one expression")
-    if len(expressions) == 1 and isinstance(expressions[0], Mapping):
-        row: dict[str, object] = {}
-        for raw_name, raw_value in expressions[0].items():
-            name = _normalize_output_column_name(raw_name)
-            if name in row:
-                raise ValueError("DataFrame source-free projection aliases must be unique")
-            _memory_value_type(raw_value)
-            row[name] = raw_value
-        if not row:
-            raise ValueError("DataFrame source-free projection mapping must not be empty")
-        return row
-
-    row = {}
-    for expression in expressions:
-        name, value = _dataframe_source_free_projection_item(expression)
-        if name in row:
-            raise ValueError("DataFrame source-free projection aliases must be unique")
-        row[name] = value
-    return row
-
-
-def _dataframe_source_free_projection_item(expression: object) -> tuple[str, object]:
-    if (
-        isinstance(expression, Sequence)
-        and not isinstance(expression, (str, bytes, bytearray))
-        and len(expression) == 2
-    ):
-        name = _normalize_output_column_name(expression[0])
-        value = expression[1]
-        if isinstance(value, str) and value.strip().startswith("lit("):
-            value = _generated_literal_expression(value)
-        else:
-            _memory_value_type(value)
-        return name, value
-    if isinstance(expression, str):
-        return _parse_dataframe_literal_alias_expression(expression)
-    raise TypeError(
-        "DataFrame source-free projection expressions must be mappings, "
-        "(alias, literal) pairs, or lit(...).alias(...) strings"
-    )
-
-
-def _parse_dataframe_literal_alias_expression(expression: str) -> tuple[str, object]:
-    text = expression.strip()
-    if not text:
-        raise ValueError("DataFrame source-free projection expression must not be empty")
-    try:
-        parsed = ast.parse(text, mode="eval").body
-    except SyntaxError as exc:
-        raise ValueError(
-            "DataFrame source-free projection strings must use lit(...).alias('name')"
-        ) from exc
-    if not (
-        isinstance(parsed, ast.Call)
-        and isinstance(parsed.func, ast.Attribute)
-        and parsed.func.attr == "alias"
-        and isinstance(parsed.func.value, ast.Call)
-        and isinstance(parsed.func.value.func, ast.Name)
-        and parsed.func.value.func.id == "lit"
-        and len(parsed.func.value.args) == 1
-        and not parsed.func.value.keywords
-        and len(parsed.args) == 1
-        and not parsed.keywords
-    ):
-        raise ValueError(
-            "DataFrame source-free projection strings must use lit(...).alias('name')"
-        )
-    alias_node = parsed.args[0]
-    if not isinstance(alias_node, ast.Constant) or not isinstance(alias_node.value, str):
-        raise ValueError("DataFrame source-free projection alias must be a string literal")
-    try:
-        value = ast.literal_eval(parsed.func.value.args[0])
-    except (SyntaxError, ValueError) as exc:
-        raise ValueError(
-            "DataFrame source-free projection lit(...) must contain a bool, int, float, or string literal"
-        ) from exc
-    _memory_value_type(value)
-    return _normalize_output_column_name(alias_node.value), value
 
 
 def _generated_literal_expression(expression: object) -> object:
@@ -8018,651 +6493,9 @@ def _normalize_named_projection_items(
     return tuple(normalized)
 
 
-def _normalize_rename_items(
-    context: str,
-    columns: Mapping[str, object] | Sequence[tuple[object, object]] | None,
-    named_columns: Mapping[str, object],
-) -> tuple[tuple[str, str], ...]:
-    """Normalize ordered source/target column pairs for rename diagnostics."""
-
-    raw_items: list[tuple[object, object]] = []
-    if columns is not None:
-        if isinstance(columns, Mapping):
-            raw_items.extend(columns.items())
-        elif _is_non_string_sequence(columns):
-            for item in columns:
-                if not _is_non_string_sequence(item) or len(item) != 2:
-                    raise ValueError(f"{context} sequence entries must be (source, target) pairs")
-                source, target = item
-                raw_items.append((source, target))
-        else:
-            raise TypeError(
-                f"{context} columns must be a mapping or sequence of (source, target) pairs"
-            )
-    raw_items.extend(named_columns.items())
-    if not raw_items:
-        raise ValueError(f"{context} columns must not be empty")
-
-    normalized: list[tuple[str, str]] = []
-    seen_sources: set[str] = set()
-    seen_targets: set[str] = set()
-    for source, target in raw_items:
-        source_name = _require_non_empty("source column name", source)
-        target_name = _normalize_output_column_name(target)
-        if source_name in seen_sources:
-            raise ValueError(f"{context} source column names must be unique")
-        if target_name in seen_targets:
-            raise ValueError(f"{context} target column names must be unique")
-        seen_sources.add(source_name)
-        seen_targets.add(target_name)
-        normalized.append((source_name, target_name))
-    return tuple(normalized)
-
-
-def _normalize_drop_columns(
-    labels: Sequence[object],
-    columns: object | None,
-) -> tuple[str, ...]:
-    raw_columns: list[object] = []
-    if len(labels) == 1 and _is_non_string_sequence(labels[0]):
-        raw_columns.extend(labels[0])
-    else:
-        raw_columns.extend(labels)
-    if columns is not None:
-        if _is_non_string_sequence(columns):
-            raw_columns.extend(columns)
-        else:
-            raw_columns.append(columns)
-    values = [_require_non_empty("drop column", column) for column in raw_columns]
-    if not values:
-        raise ValueError("drop columns must not be empty")
-    duplicates = [column for column in dict.fromkeys(values) if values.count(column) > 1]
-    if duplicates:
-        raise ValueError("drop columns must be unique")
-    return tuple(values)
-
-
-def _normalize_sample_target(
-    *,
-    n: int | None,
-    fraction: float | None,
-    seed: int | None,
-    weights: object | None = None,
-    replace: bool = False,
-) -> str:
-    if n is not None and fraction is not None:
-        raise ValueError("sample accepts either n or fraction, not both")
-    if not isinstance(replace, bool):
-        raise TypeError("sample replace must be boolean")
-    parts: list[str] = []
-    if fraction is None:
-        sample_n = 1 if n is None else _normalize_non_negative_int("sample n", n)
-        parts.append(f"n={sample_n}")
-    else:
-        if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
-            raise TypeError("sample fraction must be numeric")
-        fraction_value = float(fraction)
-        if not math.isfinite(fraction_value) or fraction_value <= 0:
-            raise ValueError("sample fraction must be positive and finite")
-        parts.append(f"fraction={fraction_value:.12g}")
-    if seed is not None:
-        if isinstance(seed, bool) or not isinstance(seed, int):
-            parts.append(f"seed={_stable_target_value(seed)}")
-        else:
-            parts.append(f"seed={_normalize_non_negative_int('sample seed', seed)}")
-    if weights is not None:
-        parts.append(f"weights={_stable_target_value(weights)}")
-    if replace:
-        parts.append("replace=true")
-    return ",".join(parts)
-
-
-def _normalize_sample_fraction_alias(
-    *,
-    fraction: float | None,
-    frac: float | None,
-) -> float | None:
-    if fraction is not None and frac is not None:
-        raise ValueError("sample accepts either fraction or frac, not both")
-    return fraction if fraction is not None else frac
-
-
-def _normalize_sample_fraction_value(fraction: float) -> float:
-    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)):
-        raise TypeError("sample fraction must be numeric")
-    value = float(fraction)
-    if not math.isfinite(value) or value <= 0 or value > 1:
-        raise ValueError("sample fraction must be finite and in the range (0, 1]")
-    return value
-
-
-def _normalize_sample_weight_column(weights: object | None) -> str | None:
-    if weights is None:
-        return None
-    if not isinstance(weights, str):
-        return None
-    column = weights.strip()
-    if not _is_sql_identifier(column):
-        return None
-    return column
-
-
-def _sample_operation_parts(
-    values: tuple[str, ...],
-) -> tuple[int | None, float | None, int, bool, str | None] | None:
-    """One declaration parser for standalone and composed native sampling."""
-    sample_count = None
-    sample_fraction = None
-    sample_seed = 0
-    sample_with_replacement = False
-    sample_weight_column = None
-    try:
-        if any("=" in value for value in values):
-            parsed_sample: int | None = None
-            parsed_fraction: float | None = None
-            parsed_seed = 0
-            parsed_replacement = False
-            parsed_weight_column: str | None = None
-            for value in values:
-                if value in {"replacement", "replace=true"}:
-                    if parsed_replacement:
-                        return None
-                    parsed_replacement = True
-                elif value.startswith("n="):
-                    if parsed_sample is not None:
-                        return None
-                    parsed_sample = int(value.removeprefix("n="))
-                elif value.startswith("fraction=") or value.startswith("frac="):
-                    if parsed_fraction is not None:
-                        return None
-                    _, raw_fraction = value.split("=", 1)
-                    parsed_fraction = float(raw_fraction)
-                elif value.startswith("seed=") or value.startswith("random_state="):
-                    _, raw_seed = value.split("=", 1)
-                    parsed_seed = int(raw_seed)
-                elif value.startswith("weights=") or value.startswith("weight="):
-                    if parsed_weight_column is not None:
-                        return None
-                    _, raw_weight_column = value.split("=", 1)
-                    if not _is_sql_identifier(raw_weight_column):
-                        return None
-                    parsed_weight_column = raw_weight_column
-                else:
-                    return None
-            if (parsed_sample is None) == (parsed_fraction is None):
-                return None
-            if parsed_sample is not None and parsed_sample <= 0:
-                return None
-            if parsed_fraction is not None and (
-                not math.isfinite(parsed_fraction)
-                or parsed_fraction <= 0
-                or parsed_fraction > 1
-            ):
-                return None
-            if parsed_seed < 0:
-                return None
-            sample_count = parsed_sample
-            sample_fraction = parsed_fraction
-            sample_seed = parsed_seed
-            sample_with_replacement = parsed_replacement
-            sample_weight_column = parsed_weight_column
-        elif values and values[0] == "fraction":
-            if len(values) < 2:
-                return None
-            parsed_fraction = float(values[1])
-            parsed_seed = int(values[2]) if len(values) > 2 else 0
-            parsed_replacement = (
-                len(values) > 3 and values[3] == "replacement"
-            )
-            if len(values) > (4 if parsed_replacement else 3):
-                return None
-            if (
-                not math.isfinite(parsed_fraction)
-                or parsed_fraction <= 0
-                or parsed_fraction > 1
-                or parsed_seed < 0
-            ):
-                return None
-            sample_fraction = parsed_fraction
-            sample_seed = parsed_seed
-            sample_with_replacement = parsed_replacement
-        else:
-            parsed_sample = int(values[0])
-            parsed_seed = int(values[1]) if len(values) > 1 else 0
-            parsed_replacement = len(values) > 2 and values[2] == "replacement"
-            if len(values) > (3 if parsed_replacement else 2):
-                return None
-            if parsed_sample <= 0 or parsed_seed < 0:
-                return None
-            sample_count = parsed_sample
-            sample_seed = parsed_seed
-            sample_with_replacement = parsed_replacement
-    except (ValueError, TypeError, IndexError):
-        return None
-    return sample_count, sample_fraction, sample_seed, sample_with_replacement, sample_weight_column
-
-
-def _normalize_sample_seed_alias(
-    *,
-    seed: int | None,
-    random_state: int | None,
-) -> int | None:
-    if seed is None:
-        return random_state
-    if random_state is None:
-        return seed
-    normalized_seed = _normalize_non_negative_int("sample seed", seed)
-    normalized_random_state = _normalize_non_negative_int(
-        "sample random_state",
-        random_state,
-    )
-    if normalized_seed != normalized_random_state:
-        raise ValueError("sample seed and random_state must match when both are provided")
-    return normalized_seed
-
-
-def _normalize_merge_target(
-    other: "LazyFrame | str",
-    *,
-    on: object | None,
-    left_on: object | None,
-    right_on: object | None,
-    how: str,
-    kwargs: Mapping[str, object],
-) -> str:
-    normalized_how = _normalize_join_how(how)
-    if on is not None and (left_on is not None or right_on is not None):
-        raise ValueError("merge accepts either on= or left_on=/right_on=, not both")
-    parts = [f"how={normalized_how}"]
-    if on is not None:
-        parts.append(f"on={_join_columns_for_target('merge on', on)}")
-    elif left_on is not None or right_on is not None:
-        if left_on is None or right_on is None:
-            raise ValueError("merge requires both left_on and right_on when using sided keys")
-        parts.append(f"left_on={_join_columns_for_target('merge left_on', left_on)}")
-        parts.append(f"right_on={_join_columns_for_target('merge right_on', right_on)}")
-    else:
-        parts.append("on=implicit_common_columns")
-    parts.extend(_normalize_extra_kwargs("merge", kwargs))
-    parts.append(_workflow_target_summary(other))
-    return ";".join(parts)
-
-
-def _normalize_concat_target(
-    others: "LazyFrame | str | Sequence[LazyFrame | str]",
-    *,
-    axis: int,
-    join: str,
-    kwargs: Mapping[str, object],
-) -> str:
-    if isinstance(axis, bool) or axis not in (0, 1):
-        raise ValueError("concat axis must be 0 or 1")
-    normalized_join = _require_non_empty("concat join", join).lower()
-    if normalized_join not in {"inner", "outer"}:
-        raise ValueError("concat join must be inner or outer")
-    targets = _normalize_workflow_targets(others)
-    parts = [f"axis={axis}", f"join={normalized_join}"]
-    parts.extend(_normalize_extra_kwargs("concat", kwargs))
-    parts.extend(targets)
-    return ";".join(parts)
-
-
-def _normalize_pivot_target(
-    *,
-    index: object | None,
-    columns: object | None,
-    values: object | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"index={_optional_columns_for_target(index)}",
-        f"columns={_optional_columns_for_target(columns)}",
-        f"values={_optional_columns_for_target(values)}",
-    ]
-    parts.extend(_normalize_extra_kwargs("pivot", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_pivot_table_target(
-    *,
-    values: object | None,
-    index: object | None,
-    columns: object | None,
-    aggfunc: object | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"index={_optional_columns_for_target(index)}",
-        f"columns={_optional_columns_for_target(columns)}",
-        f"values={_optional_columns_for_target(values)}",
-        f"aggfunc={_require_non_empty('pivot_table aggfunc', aggfunc or 'mean')}",
-    ]
-    parts.extend(_normalize_extra_kwargs("pivot_table", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_melt_target(
-    *,
-    id_vars: object | None,
-    value_vars: object | None,
-    var_name: object | None,
-    value_name: object | None,
-    ignore_index: bool,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"id_vars={_optional_columns_for_target(id_vars)}",
-        f"value_vars={_optional_columns_for_target(value_vars)}",
-        f"ignore_index={str(bool(ignore_index)).lower()}",
-    ]
-    if var_name is not None:
-        parts.append(f"var_name={_require_non_empty('melt var_name', var_name)}")
-    if value_name is not None:
-        parts.append(f"value_name={_require_non_empty('melt value_name', value_name)}")
-    parts.extend(_normalize_extra_kwargs("melt", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_rolling_target(
-    window: object,
-    *,
-    min_periods: int | None,
-    center: bool,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [f"window={_require_non_empty('rolling window', window)}"]
-    if min_periods is not None:
-        parts.append(
-            f"min_periods={_normalize_non_negative_int('rolling min_periods', min_periods)}"
-        )
-    parts.append(f"center={str(bool(center)).lower()}")
-    parts.extend(_normalize_extra_kwargs("rolling", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_rolling_aggregate_target(
-    aggregate: str,
-    column: object,
-    *,
-    alias: object | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"aggregate={_require_non_empty('rolling aggregate', aggregate)}",
-        f"column={_require_non_empty('rolling column', column)}",
-    ]
-    if alias is not None:
-        parts.append(f"alias={_require_non_empty('rolling alias', alias)}")
-    parts.extend(_normalize_extra_kwargs("rolling aggregate", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_describe_target(
-    columns: Sequence[object],
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [f"columns={_optional_columns_for_target(columns or None)}"]
-    parts.extend(_normalize_extra_kwargs("describe", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_distinct_count_target(
-    columns: Sequence[object],
-    *,
-    dropna: bool,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"columns={_optional_columns_for_target(columns or None)}",
-        f"dropna={str(bool(dropna)).lower()}",
-    ]
-    parts.extend(_normalize_extra_kwargs("nunique", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_value_counts_target(
-    columns: Sequence[object],
-    *,
-    sort: bool,
-    dropna: bool,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"columns={_optional_columns_for_target(columns or None)}",
-        f"sort={str(bool(sort)).lower()}",
-        f"dropna={str(bool(dropna)).lower()}",
-    ]
-    parts.extend(_normalize_extra_kwargs("value_counts", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_fillna_target(
-    value: object | None,
-    *,
-    axis: object | None,
-    inplace: bool,
-    method: object | None,
-    limit: object | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"value={_stable_target_value(value)}",
-        f"axis={_normalize_dropna_axis(axis)}",
-        f"inplace={str(bool(inplace)).lower()}",
-    ]
-    if method is not None:
-        parts.append(f"method={_stable_target_value(method)}")
-    if limit is not None:
-        parts.append(f"limit={_stable_target_value(limit)}")
-    parts.extend(_normalize_extra_kwargs("fillna", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_fill_method(method: object | None) -> str | None:
-    if method is None:
-        return None
-    normalized = _require_non_empty("fillna method", method).lower().replace("-", "_")
-    if normalized in {"ffill", "pad", "forward_fill", "forwardfill"}:
-        return "ffill"
-    if normalized in {"bfill", "backfill", "backward_fill", "backwardfill"}:
-        return "bfill"
-    raise ValueError("fillna method must be 'ffill'/'pad' or 'bfill'/'backfill'")
-
-
-def _normalize_optional_positive_int(name: str, value: object | None) -> int | None:
-    if value is None:
-        return None
-    return _normalize_positive_int(name, value)
-
-
-def _normalize_null_mask_target(columns: Sequence[object]) -> str:
-    return f"columns={_optional_columns_for_target(columns or None)}"
-
-
 def _normalize_query_target(expr: object, kwargs: Mapping[str, object]) -> str:
     parts = [f"expr={_require_non_empty('query expression', expr)}"]
     parts.extend(_normalize_extra_kwargs("query", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_dropna_how(value: str) -> str:
-    normalized = _require_non_empty("dropna how", value).lower().replace("_", "-")
-    if normalized not in {"any", "all"}:
-        raise ValueError("dropna how must be 'any' or 'all'")
-    return normalized
-
-
-def _normalize_dropna_axis(value: object | None) -> str:
-    if value is None:
-        return "rows"
-    if value in (0, "0", "index", "row", "rows"):
-        return "rows"
-    if value in (1, "1", "columns", "column", "cols"):
-        return "columns"
-    raise ValueError("dropna axis must be 0/'index' or 1/'columns'")
-
-
-def _normalize_dropna_target(
-    *,
-    subset: object | None,
-    how: str,
-    axis: object | None,
-    thresh: int | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"subset={_optional_columns_for_target(subset)}",
-        f"how={_normalize_dropna_how(how)}",
-        f"axis={_normalize_dropna_axis(axis)}",
-    ]
-    if thresh is not None:
-        parts.append(f"thresh={_normalize_non_negative_int('dropna thresh', thresh)}")
-    parts.extend(_normalize_extra_kwargs("dropna", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_astype_errors(value: str) -> str:
-    normalized = _require_non_empty("astype errors", value).lower().replace("_", "-")
-    if normalized not in {"raise", "ignore"}:
-        raise ValueError("astype errors must be 'raise' or 'ignore'")
-    return normalized
-
-
-def _normalize_astype_target(
-    *,
-    dtype: object,
-    errors: str,
-    kwargs: Mapping[str, object],
-) -> str:
-    if isinstance(dtype, Mapping):
-        dtype_ref = "{" + ",".join(
-            f"{_require_non_empty('astype column', column)}={_normalize_cast_dtype(raw_dtype)}"
-            for column, raw_dtype in sorted(dtype.items(), key=lambda item: str(item[0]))
-        ) + "}"
-    else:
-        dtype_ref = _normalize_cast_dtype(dtype)
-    parts = [f"dtype={dtype_ref}", f"errors={_normalize_astype_errors(errors)}"]
-    parts.extend(_normalize_extra_kwargs("astype", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_top_n_count(operation: str, value: object) -> int:
-    _validate_positive_row_count(f"{operation} n", value)
-    return int(value)
-
-
-def _normalize_top_n_keep(operation: str, value: str) -> str:
-    normalized = _require_non_empty(f"{operation} keep", value).lower().replace("_", "-")
-    if normalized not in {"first", "last", "all"}:
-        raise ValueError(f"{operation} keep must be 'first', 'last', or 'all'")
-    return normalized
-
-
-def _normalize_top_n_target(
-    *,
-    n: int,
-    columns: tuple[str, ...],
-    keep: str,
-) -> str:
-    return f"n={n};columns={','.join(columns)};keep={keep}"
-
-
-def _normalize_duplicated_target(
-    *,
-    subset: object | None,
-    keep: str | bool,
-    kwargs: Mapping[str, object],
-) -> str:
-    normalized_keep = _normalize_duplicate_keep_value(keep)
-    parts = [
-        f"subset={_optional_columns_for_target(subset)}",
-        f"keep={normalized_keep}",
-    ]
-    parts.extend(_normalize_extra_kwargs("duplicated", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_duplicate_keep_value(keep: str | bool) -> str:
-    if keep is False:
-        return "false"
-    normalized_keep = _require_non_empty("duplicate keep", keep).lower().replace("_", "-")
-    if normalized_keep not in {"first", "last"}:
-        raise ValueError("duplicate keep must be 'first', 'last', or False")
-    return normalized_keep
-
-
-def _normalize_mask_target(
-    *,
-    cond: object,
-    other: object | None,
-    axis: object | None,
-    inplace: bool,
-    level: object | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"cond={_require_non_empty('mask condition', cond)}",
-        f"other={_stable_target_value(other)}",
-        f"axis={_normalize_dropna_axis(axis)}",
-        f"inplace={str(bool(inplace)).lower()}",
-        f"level={_stable_target_value(level)}",
-    ]
-    parts.extend(_normalize_extra_kwargs("mask", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_replace_target(
-    *,
-    to_replace: object | None,
-    value: object | None,
-    regex: bool,
-    inplace: bool,
-    method: object | None,
-    limit: object | None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [
-        f"to_replace={_stable_target_value(to_replace)}",
-        f"value={_stable_target_value(value)}",
-        f"regex={str(bool(regex)).lower()}",
-        f"inplace={str(bool(inplace)).lower()}",
-        f"method={_stable_target_value(method)}",
-        f"limit={_stable_target_value(limit)}",
-    ]
-    parts.extend(_normalize_extra_kwargs("replace", kwargs))
-    return ";".join(parts)
-
-
-def _normalize_index_target(
-    context: str,
-    *,
-    keys: object | None,
-    drop: bool | None = None,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [f"keys={_optional_columns_for_target(keys)}"]
-    if drop is not None:
-        parts.append(f"drop={str(bool(drop)).lower()}")
-    parts.extend(_normalize_extra_kwargs(context, kwargs))
-    return ";".join(parts)
-
-
-def _normalize_index_columns(keys: object) -> tuple[str, ...]:
-    columns = _normalize_columns((keys,))
-    if any(not _is_sql_identifier(column) for column in columns):
-        raise ValueError("set_index keys admit only bare SQL identifiers")
-    if len(set(columns)) != len(columns):
-        raise ValueError("set_index keys must be unique")
-    return columns
-
-
-def _normalize_sort_index_target(
-    *,
-    ascending: bool,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [f"ascending={str(bool(ascending)).lower()}"]
-    parts.extend(_normalize_extra_kwargs("sort_index", kwargs))
     return ";".join(parts)
 
 
@@ -8684,104 +6517,6 @@ def _normalize_plan_transform_name(value: object) -> str:
     if any(char in text for char in (";", "\n", "\r", "\t")):
         raise ValueError("plan transform name must be a compact label")
     return text
-
-
-def _normalize_eval_target(
-    expr: object,
-    kwargs: Mapping[str, object],
-) -> str:
-    parts = [f"expr={_require_non_empty('eval expression', expr)}"]
-    parts.extend(_normalize_extra_kwargs("eval", kwargs))
-    return ";".join(parts)
-
-
-def _eval_numeric_scalar_assignment_rewrites(
-    expr: object,
-    *,
-    allow_zero_division: bool = False,
-) -> tuple[dict[str, object], ...] | None:
-    if not isinstance(expr, str):
-        return None
-    try:
-        parsed = ast.parse(_require_non_empty("eval expression", expr), mode="exec")
-    except SyntaxError:
-        return None
-    if not parsed.body:
-        return None
-    rewrites: list[dict[str, object]] = []
-    target_columns: set[str] = set()
-    for statement in parsed.body:
-        if not isinstance(statement, ast.Assign):
-            return None
-        if len(statement.targets) != 1 or not isinstance(statement.targets[0], ast.Name):
-            return None
-        target_column = _normalize_output_column_name(statement.targets[0].id)
-        if target_column in target_columns:
-            return None
-        target_columns.add(target_column)
-        value = statement.value
-        if not isinstance(value, ast.BinOp) or not isinstance(value.left, ast.Name):
-            return None
-        if _normalize_output_column_name(value.left.id) != target_column:
-            return None
-        rewrite = _numeric_scalar_assignment_rewrite_from_binop(
-            target_column, value, allow_zero_division=allow_zero_division
-        )
-        if rewrite is None:
-            return None
-        rewrites.append(rewrite)
-    return tuple(rewrites) if rewrites else None
-
-
-def _numeric_scalar_assignment_rewrite_from_binop(
-    target_column: str,
-    value: ast.BinOp,
-    *,
-    allow_zero_division: bool = False,
-) -> dict[str, object] | None:
-    operator = _eval_numeric_scalar_operator(value.op)
-    if operator is None:
-        return None
-    operand = _eval_numeric_scalar_literal(value.right)
-    if operand is None:
-        return None
-    if operator == "/" and float(operand) == 0.0 and not allow_zero_division:
-        return None
-    return {
-        "kind": "numeric_scalar_arithmetic",
-        "target_column": target_column,
-        "operator": operator,
-        "operand": operand,
-    }
-
-
-def _eval_numeric_scalar_operator(operator: ast.operator) -> str | None:
-    if isinstance(operator, ast.Add):
-        return "+"
-    if isinstance(operator, ast.Sub):
-        return "-"
-    if isinstance(operator, ast.Mult):
-        return "*"
-    if isinstance(operator, ast.Div):
-        return "/"
-    return None
-
-
-def _eval_numeric_scalar_literal(node: ast.AST) -> int | float | None:
-    if isinstance(node, ast.Constant) and not isinstance(node.value, bool):
-        if isinstance(node.value, (int, float)) and math.isfinite(float(node.value)):
-            return node.value
-        return None
-    if (
-        isinstance(node, ast.UnaryOp)
-        and isinstance(node.op, ast.USub)
-        and isinstance(node.operand, ast.Constant)
-        and not isinstance(node.operand.value, bool)
-        and isinstance(node.operand.value, (int, float))
-    ):
-        value = -node.operand.value
-        return value if math.isfinite(float(value)) else None
-    return None
 
 
 def _stable_callable_name(function: object) -> str:
@@ -8821,30 +6556,6 @@ def _join_columns_for_target(name: str, value: object) -> str:
 def _optional_columns_for_target(value: object | None) -> str:
     columns = _normalize_optional_columns(value)
     return ",".join(columns) if columns else "none"
-
-
-def _normalize_workflow_targets(
-    value: "LazyFrame | str | Sequence[LazyFrame | str]",
-) -> tuple[str, ...]:
-    if isinstance(value, LazyFrame) or isinstance(value, (str, os.PathLike)):
-        targets = (_workflow_target_summary(value),)
-    elif _is_non_string_sequence(value):
-        targets = tuple(_workflow_target_summary(item) for item in value)
-    else:
-        raise TypeError("concat others must be a workflow, path, or sequence of workflows/paths")
-    if not targets:
-        raise ValueError("concat others must not be empty")
-    return targets
-
-
-def _single_lazyframe_target(
-    value: "LazyFrame | str | Sequence[LazyFrame | str]",
-) -> LazyFrame | None:
-    if isinstance(value, LazyFrame):
-        return value
-    if _is_non_string_sequence(value) and len(value) == 1 and isinstance(value[0], LazyFrame):
-        return value[0]
-    return None
 
 
 def _workflow_target_summary(value: "LazyFrame | str | os.PathLike[str]") -> str:
@@ -9056,15 +6767,6 @@ def _normalize_decimal_cast_dtype(dtype: str) -> str | None:
 
 def _interval_literal(value: object, unit: str) -> IntervalLiteral:
     return IntervalLiteral(_normalize_interval_integer(value), unit)
-
-
-def _normalize_interval_unit(unit: object) -> str:
-    text = _require_non_empty("interval literal unit", unit).upper()
-    if text in _INTERVAL_SECOND_MULTIPLIERS:
-        return text
-    if text.endswith("S") and text[:-1] in _INTERVAL_SECOND_MULTIPLIERS:
-        return text[:-1]
-    raise ValueError("interval literal unit must be DAY, HOUR, MINUTE, or SECOND")
 
 
 def _normalize_interval_integer(value: object) -> int:
@@ -9304,96 +7006,6 @@ def _vortex_exact_scalar_payload(value: object) -> dict[str, object] | None:
     return None
 
 
-def _vortex_expression_scalar_payload(
-    value: object,
-    *,
-    target_dtype: str | None,
-    allow_null: bool = True,
-) -> dict[str, object] | None:
-    if target_dtype is None:
-        # Literal typing is independent of input schema; native binding and
-        # checked coercion remain authoritative for the produced column.
-        if value is None:
-            return {"type": "null", "value": None} if allow_null else None
-        if isinstance(value, bool):
-            return {"type": "boolean", "value": value}
-        if isinstance(value, int) and -(1 << 63) <= value < (1 << 64):
-            return {"type": "int64" if value < (1 << 63) else "uint64", "value": value}
-        if isinstance(value, float) and math.isfinite(value):
-            return {"type": "float64", "value": value}
-        if isinstance(value, str):
-            return {"type": "utf8", "value": value}
-        return _vortex_exact_scalar_payload(value)
-    temporal = parse_temporal_declaration(target_dtype)
-    dtype = temporal or target_dtype.strip().lower().replace("-", "_")
-    decimal_dtype = _normalize_decimal_cast_dtype(dtype)
-    supported_dtype = dtype in {
-        "bool",
-        "boolean",
-        "int64",
-        "int",
-        "integer",
-        "uint64",
-        "uint",
-        "unsigned",
-        "float64",
-        "float",
-        "double",
-        "utf8",
-        "string",
-        "str",
-        "binary",
-        "date32",
-        "timestamp_micros",
-    } or decimal_dtype is not None or temporal is not None
-    if value is None:
-        if not allow_null:
-            return None
-        return {"type": "null", "value": None} if supported_dtype else None
-    if decimal_dtype is not None:
-        if isinstance(value, Decimal):
-            return _vortex_exact_scalar_payload(value)
-        if isinstance(value, int) and not isinstance(value, bool) and -(1 << 63) <= value < (1 << 64):
-            return {"type": "int64" if value < (1 << 63) else "uint64", "value": value}
-        return None
-    if temporal is not None:
-        if temporal in {"date32", "timestamp_micros"}:
-            literal = _vortex_exact_scalar_payload(value)
-            return literal if literal is not None and literal["type"] == temporal else None
-        from ._input_schema import temporal_input_value
-        try:
-            return {"type": temporal, "value": str(temporal_input_value(temporal, value))}
-        except (ValueError, TypeError):
-            return None
-    if dtype in {"binary", "date32", "timestamp_micros"}:
-        literal = _vortex_exact_scalar_payload(value)
-        return literal if literal is not None and literal["type"] == dtype else None
-    if dtype in {"bool", "boolean"}:
-        if isinstance(value, bool):
-            return {"type": "boolean", "value": value}
-        return None
-    if dtype in {"int64", "int", "integer"}:
-        if isinstance(value, bool) or not isinstance(value, int):
-            return None
-        return {"type": "int64", "value": value}
-    if dtype in {"uint64", "uint", "unsigned"}:
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            return None
-        return {"type": "uint64", "value": value}
-    if dtype in {"float64", "float", "double"}:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        parsed = float(value)
-        if not math.isfinite(parsed):
-            return None
-        return {"type": "float64", "value": parsed}
-    if dtype in {"utf8", "string", "str"}:
-        if isinstance(value, str):
-            return {"type": "utf8", "value": value}
-        return None
-    return None
-
-
 def _sql_complex_projection_literal(value: object) -> str:
     if value is None:
         return "NULL"
@@ -9412,62 +7024,6 @@ def _sql_numeric_literal(value: object) -> str:
     if isinstance(value, Decimal):
         return _sql_decimal_literal(value)
     raise TypeError("numeric arithmetic literals must be int, finite float, or finite Decimal values")
-
-
-def _sql_numeric_arithmetic_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    parts = text.split()
-    if len(parts) != 3 or parts[1] not in {"+", "-", "*", "/"}:
-        raise ValueError(
-            "computed with_column currently admits sl.col(...) numeric arithmetic "
-            "expressions of the form column (+|-|*|/) literal"
-        )
-    _normalize_expression_column(parts[0])
-    literal = _parse_numeric_literal_token(parts[2])
-    _sql_numeric_literal(literal)
-    if parts[1] == "/" and literal == 0:
-        raise ValueError("numeric arithmetic projection division by zero is not admitted")
-    return text
-
-
-def _sql_generic_expression_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    function = text.split("(", 1)[0].strip().upper() if "(" in text else ""
-    scalar_call = function in {
-        "CAST", "TRY_CAST", "ABS", "FLOOR", "CEIL", "CEILING", "ROUND",
-        "LOWER", "UPPER", "TRIM", "LENGTH", "CONCAT", "SUBSTR", "SUBSTRING",
-        "LEFT", "RIGHT", "REPLACE", "BYTE_LENGTH", "OCTET_LENGTH", "UNHEX",
-        "FROM_BASE64", "COALESCE", "NULLIF", "DATE_YEAR", "DATE_MONTH", "DATE_DAY",
-        "YEAR", "MONTH", "DAY", "TIMESTAMP_YEAR", "TIMESTAMP_MONTH", "TIMESTAMP_DAY",
-        "TIMESTAMP_HOUR", "TIMESTAMP_MINUTE", "TIMESTAMP_SECOND", "DATE_ADD_DAYS",
-        "DATE_SUB_DAYS", "TIMESTAMP_ADD_SECONDS", "TIMESTAMP_SUB_SECONDS",
-        "DATE_DIFF_DAYS", "TIMESTAMP_DIFF_SECONDS",
-        "TEMPORAL_BUCKET",
-        "EXTRACT_MINUTE", "MINUTE", "DATE_TRUNC_MINUTE", "TRUNCATE_MINUTE",
-        "URL_DOMAIN", "REGEX_DOMAIN", "REGEX_REPLACE_DOMAIN", "REGEXP_REPLACE", "REGEX_REPLACE",
-    }
-    if not (
-        _expression_has_numeric_operator(text)
-        or scalar_call
-        or _is_scalar_subquery_expression(text)
-        or text.upper().startswith(("-", "+", "CASE "))
-    ):
-        raise ValueError(
-            "computed with_column requires an admitted scalar expression"
-        )
-    _validate_balanced_expression_parentheses(text)
-    return text
-
-
-def _is_scalar_subquery_expression(text: str) -> bool:
-    if re.match(r"^\(\s*SELECT\b", text, re.IGNORECASE) is None or not text.endswith(")"):
-        return False
-    _validate_balanced_expression_parentheses(text)
-    return True
 
 
 def _parenthesize_numeric_operand(value: str) -> str:
@@ -9525,204 +7081,9 @@ def _validate_balanced_expression_parentheses(value: str) -> None:
     _sql_ast.validate_balanced_parentheses(value)
 
 
-def _sql_numeric_abs_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError("computed with_column currently admits ABS column expressions")
-    function = text[:open_index].strip().upper()
-    if function != "ABS":
-        raise ValueError("computed with_column currently admits ABS column expressions")
-    column = text[open_index + 1 : -1].strip()
-    normalized = _normalize_expression_column(column)
-    return f"ABS({normalized})"
-
-
-def _sql_numeric_rounding_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits numeric rounding column expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"FLOOR", "CEIL", "ROUND"}:
-        raise ValueError(
-            "computed with_column currently admits numeric rounding column expressions"
-        )
-    column = text[open_index + 1 : -1].strip()
-    normalized = _normalize_expression_column(column)
-    return f"{function}({normalized})"
-
-
 def _sql_computed_projection_expression(expression: object) -> str:
-    if isinstance(expression, ColumnExpression):
-        if expression.source_bindings:
-            return expression.sql
-        try:
-            return _normalize_expression_column(expression.sql)
-        except (TypeError, ValueError):
-            pass
-    parsers = (
-        _sql_complex_projection_expression,
-        _sql_cast_projection_expression,
-        _sql_null_coalesce_projection_expression,
-        _sql_nullif_projection_expression,
-        _sql_conditional_projection_expression,
-        _sql_predicate_projection_expression,
-        _sql_numeric_arithmetic_projection_expression,
-        _sql_numeric_abs_projection_expression,
-        _sql_numeric_rounding_projection_expression,
-        _sql_generic_expression_projection_expression,
-        _sql_date_arithmetic_projection_expression,
-        _sql_timestamp_arithmetic_projection_expression,
-        _sql_string_length_projection_expression,
-        _sql_string_transform_projection_expression,
-        _sql_string_function_projection_expression,
-        _sql_binary_helper_projection_expression,
-        _sql_binary_byte_length_projection_expression,
-        _sql_temporal_extract_projection_expression,
-    )
-    last_error: TypeError | ValueError | None = None
-    for parser in parsers:
-        try:
-            return parser(expression)
-        except (TypeError, ValueError) as error:
-            last_error = error
-    if last_error is None:
-        raise ValueError("computed with_column expression is not admitted")
-    raise last_error
-
-
-def _sql_complex_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ComplexProjectionExpression):
-        raise TypeError("complex projections require sl.array(...) or sl.struct(...)")
-    text = expression.sql.strip()
-    if not text:
-        raise ValueError("complex projection expression must not be empty")
-    return text
-
-
-def _sql_predicate_projection_expression(expression: object) -> str:
-    if not isinstance(expression, PredicateExpression):
-        raise TypeError("computed with_column predicate projections require a PredicateExpression")
-    text = _predicate_sql(expression).strip()
-    if not text:
-        raise ValueError("predicate with_column expression must not be empty")
-    return text
-
-
-def _split_cast_source_and_dtype(inner: str, syntax_error: str) -> tuple[str, str]:
-    marker_index = _find_top_level_sql_keyword_outside_quotes(inner, "as")
-    if marker_index is None:
-        raise ValueError(syntax_error)
-    source = inner[:marker_index].strip()
-    dtype = _normalize_cast_dtype(inner[marker_index + len("as") :].strip())
-    if not source:
-        raise ValueError(syntax_error)
-    return source, dtype
-
-
-def _sql_cast_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    upper_text = text.upper()
-    if not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits CAST/TRY_CAST column expressions"
-        )
-    if upper_text.startswith("TRY_CAST("):
-        function = "TRY_CAST"
-        inner = text[len("TRY_CAST(") : -1].strip()
-    elif upper_text.startswith("CAST("):
-        function = "CAST"
-        inner = text[len("CAST(") : -1].strip()
-    else:
-        raise ValueError(
-            "computed with_column currently admits CAST/TRY_CAST column expressions"
-        )
-    source, dtype = _split_cast_source_and_dtype(
-        inner,
-        "CAST/TRY_CAST column expressions must use CAST(column AS dtype) syntax",
-    )
-    _validate_balanced_expression_parentheses(source)
-    return f"{function}({source} AS {dtype})"
-
-
-def _sql_null_coalesce_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError("computed with_column currently admits COALESCE column expressions")
-    function = text[:open_index].strip().upper()
-    if function != "COALESCE":
-        raise ValueError("computed with_column currently admits COALESCE column expressions")
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if len(args) != 2:
-        raise ValueError("COALESCE with_column expressions require exactly two arguments")
-    column = _normalize_nullable_projection_column(args[0])
-    fallback = args[1].strip()
-    if fallback.upper() == "NULL":
-        raise ValueError("COALESCE with_column expressions require a non-NULL fallback")
-    return f"COALESCE({column}, {fallback})"
-
-
-def _sql_nullif_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError("computed with_column currently admits NULLIF column expressions")
-    function = text[:open_index].strip().upper()
-    if function != "NULLIF":
-        raise ValueError("computed with_column currently admits NULLIF column expressions")
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if len(args) != 2:
-        raise ValueError("NULLIF with_column expressions require exactly two arguments")
-    column = _normalize_nullable_projection_column(args[0])
-    sentinel = args[1].strip()
-    if sentinel.upper() == "NULL":
-        raise ValueError("NULLIF with_column expressions require a non-NULL sentinel")
-    return f"NULLIF({column}, {sentinel})"
-
-
-def _sql_conditional_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    upper = text.upper()
-    if not upper.startswith("CASE "):
-        raise ValueError("computed with_column currently admits CASE WHEN expressions")
-    when_marker = "WHEN "
-    then_marker = " THEN "
-    else_marker = " ELSE "
-    end_marker = " END"
-    when_index = upper.find(when_marker)
-    then_index = upper.find(then_marker)
-    else_index = upper.find(else_marker)
-    end_index = upper.rfind(end_marker)
-    if not (0 <= when_index < then_index < else_index < end_index):
-        raise ValueError(
-            "CASE with_column expressions must use CASE WHEN <predicate> THEN <literal-or-column> ELSE <literal-or-column> END"
-        )
-    if upper[:when_index].strip() != "CASE" or upper[end_index + len(end_marker) :].strip():
-        raise ValueError(
-            "CASE with_column expressions must be a single CASE WHEN expression"
-        )
-    predicate = _predicate_sql(text[when_index + len(when_marker) : then_index].strip())
-    then_literal = text[then_index + len(then_marker) : else_index].strip()
-    else_literal = text[else_index + len(else_marker) : end_index].strip()
-    if not then_literal or not else_literal:
-        raise ValueError("CASE with_column expressions require THEN and ELSE branches")
-    return f"CASE WHEN {predicate} THEN {then_literal} ELSE {else_literal} END"
+    from . import _projection_sql
+    return _projection_sql._sql_computed_projection_expression(expression)
 
 
 def _sql_case_branch(value: object) -> str:
@@ -9737,380 +7098,10 @@ def _sql_case_branch(value: object) -> str:
     return _sql_literal(value)
 
 
-def _sql_date_arithmetic_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits DATE_ADD_DAYS/DATE_SUB_DAYS expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"DATE_ADD_DAYS", "DATE_SUB_DAYS"}:
-        raise ValueError(
-            "computed with_column currently admits DATE_ADD_DAYS/DATE_SUB_DAYS expressions"
-        )
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if len(args) != 2:
-        raise ValueError(
-            "date arithmetic with_column expressions require exactly two arguments"
-        )
-    column = _normalize_temporal_extract_column(args[0], "date32")
-    days = _normalize_date_arithmetic_days(args[1])
-    return f"{function}({column}, {days})"
-
-
-def _sql_timestamp_arithmetic_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits TIMESTAMP_ADD_SECONDS/TIMESTAMP_SUB_SECONDS expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"TIMESTAMP_ADD_SECONDS", "TIMESTAMP_SUB_SECONDS"}:
-        raise ValueError(
-            "computed with_column currently admits TIMESTAMP_ADD_SECONDS/TIMESTAMP_SUB_SECONDS expressions"
-        )
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if len(args) != 2:
-        raise ValueError(
-            "timestamp arithmetic with_column expressions require exactly two arguments"
-        )
-    column = _normalize_temporal_extract_column(args[0], "timestamp_micros")
-    seconds = _normalize_timestamp_arithmetic_seconds(args[1])
-    return f"{function}({column}, {seconds})"
-
-
-def _sql_string_transform_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits LOWER/UPPER/TRIM column expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"LOWER", "UPPER", "TRIM"}:
-        raise ValueError(
-            "computed with_column currently admits LOWER/UPPER/TRIM column expressions"
-        )
-    column = text[open_index + 1 : -1].strip()
-    normalized, has_source_column = _normalize_string_scalar_expression_sql(column)
-    if not has_source_column:
-        raise ValueError(
-            "string transform with_column expressions require at least one source column"
-        )
-    return f"{function}({normalized})"
-
-
-def _sql_string_length_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError("computed with_column currently admits LENGTH column expressions")
-    function = text[:open_index].strip().upper()
-    if function != "LENGTH":
-        raise ValueError("computed with_column currently admits LENGTH column expressions")
-    column = text[open_index + 1 : -1].strip()
-    normalized, has_source_column = _normalize_string_scalar_expression_sql(column)
-    if not has_source_column:
-        raise ValueError("LENGTH with_column expressions require at least one source column")
-    return f"LENGTH({normalized})"
-
-
-def _sql_string_function_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits CONCAT/SUBSTR/LEFT/RIGHT/REPLACE expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"CONCAT", "SUBSTR", "SUBSTRING", "LEFT", "RIGHT", "REPLACE"}:
-        raise ValueError(
-            "computed with_column currently admits CONCAT/SUBSTR/LEFT/RIGHT/REPLACE expressions"
-        )
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if function == "CONCAT":
-        if len(args) < 2:
-            raise ValueError("CONCAT with_column expressions require at least two arguments")
-        normalized_args: list[str] = []
-        has_source_column = False
-        for arg in args:
-            normalized, is_source_column = _normalize_string_scalar_expression_sql(arg)
-            normalized_args.append(normalized)
-            has_source_column = has_source_column or is_source_column
-        if not has_source_column:
-            raise ValueError(
-                "CONCAT with_column expressions require at least one source column"
-            )
-        return f"CONCAT({', '.join(normalized_args)})"
-    if function in {"SUBSTR", "SUBSTRING"}:
-        if len(args) != 3:
-            raise ValueError(
-                "SUBSTR/SUBSTRING with_column expressions require exactly three arguments"
-            )
-        value_arg, is_source_column = _normalize_string_scalar_expression_sql(args[0])
-        if not is_source_column:
-            raise ValueError(
-                "SUBSTR/SUBSTRING with_column expressions require a source column argument"
-            )
-        start = _normalize_substring_bound("substring start", args[1], minimum=1)
-        length = _normalize_substring_bound("substring length", args[2], minimum=0)
-        return f"SUBSTR({value_arg}, {start}, {length})"
-    if function in {"LEFT", "RIGHT"}:
-        if len(args) != 2:
-            raise ValueError(
-                "LEFT/RIGHT with_column expressions require exactly two arguments"
-            )
-        value_arg, is_source_column = _normalize_string_scalar_expression_sql(args[0])
-        if not is_source_column:
-            raise ValueError(
-                "LEFT/RIGHT with_column expressions require a source column argument"
-            )
-        count = _normalize_substring_bound("left/right count", args[1], minimum=0)
-        return f"{function}({value_arg}, {count})"
-    if len(args) != 3:
-        raise ValueError("REPLACE with_column expressions require exactly three arguments")
-    value_arg, is_source_column = _normalize_string_scalar_expression_sql(args[0])
-    if not is_source_column:
-        raise ValueError("REPLACE with_column expressions require a source column argument")
-    needle = _parse_sql_string_literal_token(args[1])
-    if needle == "":
-        raise ValueError("REPLACE with_column expressions require a non-empty search literal")
-    replacement = _parse_sql_string_literal_token(args[2])
-    return (
-        f"REPLACE({value_arg}, "
-        f"{_sql_string_function_literal('replace search literal', needle, allow_empty=False)}, "
-        f"{_sql_string_function_literal('replace replacement literal', replacement, allow_empty=True)})"
-    )
-
-
-def _sql_binary_helper_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits UNHEX/FROM_BASE64 binary helper expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"UNHEX", "FROM_BASE64"}:
-        raise ValueError(
-            "computed with_column currently admits UNHEX/FROM_BASE64 binary helper expressions"
-        )
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if len(args) != 1:
-        raise ValueError("binary helper with_column expressions require exactly one argument")
-    expression_sql, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-    if not has_source_column:
-        raise ValueError("binary helper with_column expressions require a source column argument")
-    return f"{function}({expression_sql})"
-
-
-def _sql_binary_byte_length_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits BYTE_LENGTH/OCTET_LENGTH binary expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {"BYTE_LENGTH", "OCTET_LENGTH"}:
-        raise ValueError(
-            "computed with_column currently admits BYTE_LENGTH/OCTET_LENGTH binary expressions"
-        )
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if len(args) != 1:
-        raise ValueError("binary byte length with_column expressions require exactly one argument")
-    expression_sql, has_source_column = _normalize_binary_scalar_expression_sql(args[0])
-    if not has_source_column:
-        raise ValueError(
-            "binary byte length with_column expressions require a source-backed binary expression"
-        )
-    return f"{function}({expression_sql})"
-
-
-def _sql_temporal_extract_projection_expression(expression: object) -> str:
-    if not isinstance(expression, ColumnExpression):
-        raise TypeError("computed with_column requires a shardloom ColumnExpression")
-    text = expression.sql.strip()
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "computed with_column currently admits DATE/TIMESTAMP extract column expressions"
-        )
-    function = text[:open_index].strip().upper()
-    if function not in {
-        "DATE_YEAR",
-        "DATE_MONTH",
-        "DATE_DAY",
-        "TIMESTAMP_YEAR",
-        "TIMESTAMP_MONTH",
-        "TIMESTAMP_DAY",
-        "TIMESTAMP_HOUR",
-        "TIMESTAMP_MINUTE",
-        "TIMESTAMP_SECOND",
-    }:
-        raise ValueError(
-            "computed with_column currently admits DATE/TIMESTAMP extract column expressions"
-        )
-    column = text[open_index + 1 : -1].strip()
-    if function.startswith("DATE_"):
-        normalized = _normalize_temporal_extract_column(column, "date32")
-    else:
-        normalized = _normalize_temporal_extract_column(column, "timestamp_micros")
-    return f"{function}({normalized})"
-
-
-def _split_projection_function_args(expression: str) -> tuple[str, ...]:
-    return _sql_ast.split_top_level_csv(expression)
-
-
 def _sql_string_function_text_arg(value: object, name: str) -> tuple[str, bool]:
     if isinstance(value, ColumnExpression):
         return _require_non_empty(name, value.sql), True
     return _sql_string_function_literal(name, value, allow_empty=True), False
-
-
-def _normalize_string_scalar_expression_sql(raw: str) -> tuple[str, bool]:
-    text = _require_non_empty("string expression", raw)
-    if _is_scalar_subquery_expression(text):
-        # The native binder admits the inner query and its output dtype.
-        return text, True
-    if text.startswith("'"):
-        value = _parse_sql_string_literal_token(text)
-        return (
-            _sql_string_function_literal(
-                "string function literal", value, allow_empty=True
-            ),
-            False,
-        )
-    open_index = text.find("(")
-    if open_index < 0:
-        return _normalize_expression_column(text), True
-    if not text.endswith(")"):
-        raise ValueError("string expression function call must be closed")
-    function = text[:open_index].strip().upper()
-    args = _split_projection_function_args(text[open_index + 1 : -1].strip())
-    if function in {"LOWER", "UPPER", "TRIM"}:
-        if len(args) != 1:
-            raise ValueError("string transform expressions require exactly one argument")
-        arg_sql, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-        return f"{function}({arg_sql})", has_source_column
-    if function == "CONCAT":
-        if len(args) < 2:
-            raise ValueError("CONCAT string expressions require at least two arguments")
-        normalized_args: list[str] = []
-        has_source_column = False
-        for arg in args:
-            arg_sql, arg_has_source = _normalize_string_scalar_expression_sql(arg)
-            normalized_args.append(arg_sql)
-            has_source_column = has_source_column or arg_has_source
-        return f"CONCAT({', '.join(normalized_args)})", has_source_column
-    if function in {"SUBSTR", "SUBSTRING"}:
-        if len(args) != 3:
-            raise ValueError("SUBSTR/SUBSTRING string expressions require exactly three arguments")
-        value_arg, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-        start = _normalize_substring_bound("substring start", args[1], minimum=1)
-        length = _normalize_substring_bound("substring length", args[2], minimum=0)
-        return f"SUBSTR({value_arg}, {start}, {length})", has_source_column
-    if function in {"LEFT", "RIGHT"}:
-        if len(args) != 2:
-            raise ValueError("LEFT/RIGHT string expressions require exactly two arguments")
-        value_arg, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-        count = _normalize_substring_bound("left/right count", args[1], minimum=0)
-        return f"{function}({value_arg}, {count})", has_source_column
-    if function == "REPLACE":
-        if len(args) != 3:
-            raise ValueError("REPLACE string expressions require exactly three arguments")
-        value_arg, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-        needle = _parse_sql_string_literal_token(args[1])
-        if needle == "":
-            raise ValueError("REPLACE string expressions require a non-empty search literal")
-        replacement = _parse_sql_string_literal_token(args[2])
-        return (
-            f"REPLACE({value_arg}, "
-            f"{_sql_string_function_literal('replace search literal', needle, allow_empty=False)}, "
-            f"{_sql_string_function_literal('replace replacement literal', replacement, allow_empty=True)})",
-            has_source_column,
-        )
-    raise ValueError(
-        "string expressions currently admit columns, string literals, LOWER/UPPER/TRIM, CONCAT, SUBSTR/SUBSTRING, LEFT/RIGHT, and REPLACE"
-    )
-
-
-def _normalize_binary_scalar_expression_sql(raw: str) -> tuple[str, bool]:
-    text = _require_non_empty("binary expression", raw)
-    open_index = text.find("(")
-    if open_index < 0 or not text.endswith(")"):
-        raise ValueError(
-            "binary byte length expressions admit UNHEX(...), FROM_BASE64(...), or CAST(... AS binary)"
-        )
-    function = text[:open_index].strip().upper()
-    inner = text[open_index + 1 : -1].strip()
-    if function in {"UNHEX", "FROM_BASE64"}:
-        args = _split_projection_function_args(inner)
-        if len(args) != 1:
-            raise ValueError("binary helper expressions require exactly one argument")
-        expression_sql, has_source_column = _normalize_string_scalar_expression_sql(args[0])
-        if not has_source_column:
-            raise ValueError(
-                "binary helper expressions require a source-backed string expression"
-            )
-        return f"{function}({expression_sql})", True
-    if function in {"CAST", "TRY_CAST"}:
-        source, dtype = _split_cast_source_and_dtype(
-            inner,
-            "binary byte length CAST expressions must use CAST(expression AS binary)",
-        )
-        if dtype != "binary":
-            raise ValueError(
-                "binary byte length CAST expressions must target binary, blob, or varbinary"
-            )
-        expression_sql, has_source_column = _normalize_string_scalar_expression_sql(source)
-        if not has_source_column:
-            raise ValueError(
-                "binary byte length CAST expressions require a source-backed string expression"
-            )
-        return f"{function}({expression_sql} AS {dtype})", True
-    raise ValueError(
-        "binary byte length expressions admit UNHEX(...), FROM_BASE64(...), or CAST(... AS binary)"
-    )
-
-
-def _parse_sql_string_literal_token(raw: str) -> str:
-    text = raw.strip()
-    if not text.startswith("'") or not text.endswith("'") or len(text) < 2:
-        raise ValueError("string function literals must be single quoted")
-    body = text[1:-1]
-    output: list[str] = []
-    index = 0
-    while index < len(body):
-        char = body[index]
-        if char == "'":
-            if index + 1 < len(body) and body[index + 1] == "'":
-                output.append("'")
-                index += 2
-                continue
-            raise ValueError(
-                "single quotes inside string function literals must be escaped as doubled quotes"
-            )
-        output.append(char)
-        index += 1
-    return "".join(output)
 
 
 def _normalize_substring_bound(name: str, value: object, *, minimum: int) -> int:
@@ -10129,59 +7120,6 @@ def _normalize_substring_bound(name: str, value: object, *, minimum: int) -> int
     if parsed < minimum:
         raise ValueError(f"{name} must be >= {minimum}")
     return parsed
-
-
-def _normalize_temporal_extract_column(expression: str, dtype: str) -> str:
-    text = _require_non_empty("temporal extract column expression", expression)
-    if text.upper().startswith("CAST("):
-        if not text.endswith(")"):
-            raise ValueError("temporal extract CAST expression must be closed")
-        inner = text[5:-1].strip()
-        upper_inner = inner.upper()
-        marker = " AS "
-        marker_index = upper_inner.find(marker)
-        if marker_index < 0:
-            raise ValueError("temporal extract CAST expression must use CAST(column AS dtype)")
-        column = inner[:marker_index].strip()
-        target = inner[marker_index + len(marker) :].strip().lower()
-        if target == "timestamp":
-            target = "timestamp_micros"
-        if target != dtype:
-            raise ValueError(f"temporal extract CAST target must be {dtype}")
-        return f"CAST({_normalize_expression_column(column)} AS {dtype})"
-    return _normalize_expression_column(text)
-
-
-def _normalize_nullable_projection_column(expression: str) -> str:
-    text = _require_non_empty("COALESCE column expression", expression)
-    if text.upper().startswith("CAST("):
-        if not text.endswith(")"):
-            raise ValueError("COALESCE CAST expression must be closed")
-        inner = text[5:-1].strip()
-        upper_inner = inner.upper()
-        marker = " AS "
-        marker_index = upper_inner.find(marker)
-        if marker_index < 0:
-            raise ValueError("COALESCE CAST expression must use CAST(column AS dtype)")
-        column = _normalize_expression_column(inner[:marker_index].strip())
-        dtype = _normalize_cast_dtype(inner[marker_index + len(marker) :].strip())
-        if dtype not in {"date32", "timestamp_micros"}:
-            raise ValueError("COALESCE CAST target must be date32 or timestamp_micros")
-        return f"CAST({column} AS {dtype})"
-    return _normalize_expression_column(text)
-
-
-def _parse_numeric_literal_token(value: str) -> int | float:
-    try:
-        return int(value)
-    except ValueError:
-        try:
-            parsed = float(value)
-        except ValueError as exc:
-            raise ValueError("numeric arithmetic projection literal must be numeric") from exc
-        if not math.isfinite(parsed):
-            raise ValueError("numeric arithmetic projection float literal must be finite")
-        return parsed
 
 
 def _sql_in_literal(value: object) -> str:
@@ -10368,312 +7306,6 @@ def _normalize_in_values(values: tuple[object, ...]) -> tuple[object, ...]:
     if len(normalized) > 32:
         raise ValueError("IN predicates admit at most 32 values")
     return normalized
-
-
-def _row_value_in_predicate(
-    columns: object, rows: object, *, negated: bool
-) -> PredicateExpression:
-    normalized_columns = _normalize_row_value_columns(columns)
-    normalized_rows = _normalize_row_value_in_rows(rows, arity=len(normalized_columns))
-    column_sql = ",".join(normalized_columns)
-    row_sql = ",".join(
-        "(" + ",".join(_sql_in_literal(value) for value in row) + ")"
-        for row in normalized_rows
-    )
-    operator = "NOT IN" if negated else "IN"
-    return PredicateExpression(f"({column_sql}) {operator} ({row_sql})")
-
-
-def _row_value_in_source_predicate(
-    columns: object,
-    source: object,
-    source_columns: object,
-    *,
-    source_alias: object | None,
-    where: object | None,
-    group_by: object | None,
-    having: object | None,
-    order_by: object | None,
-    descending: bool,
-    limit: int | None,
-    negated: bool,
-) -> PredicateExpression:
-    normalized_columns = _normalize_row_value_columns(columns)
-    normalized_source_columns = _normalize_row_value_columns(source_columns)
-    if len(normalized_source_columns) != len(normalized_columns):
-        raise ValueError(
-            "row-value IN subquery selected-column arity must match the source column count"
-        )
-    column_sql = ",".join(normalized_columns)
-    source_column_sql = ",".join(normalized_source_columns)
-    source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
-    tail = _sql_in_subquery_tail(
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-    )
-    operator = "NOT IN" if negated else "IN"
-    return PredicateExpression(
-        f"({column_sql}) {operator} (SELECT {source_column_sql} FROM {source_ref}{tail})",
-        _predicate_sources(source, where, having),
-        resource_limits=_predicate_limits(source, where, having),
-    )
-
-
-def _exists_source_predicate(
-    source: object,
-    *,
-    source_alias: object | None,
-    select: object,
-    where: object | None,
-    group_by: object | None,
-    having: object | None,
-    order_by: object | None,
-    descending: bool,
-    limit: int | None,
-    negated: bool,
-) -> PredicateExpression:
-    projection_sql = _normalize_exists_subquery_projection(select)
-    source_ref = _sql_local_subquery_source(
-        source, "EXISTS subquery source", source_alias=source_alias
-    )
-    tail = _sql_local_subquery_tail(
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        limit_name="EXISTS subquery limit",
-        positive_limit=False,
-    )
-    operator = "NOT EXISTS" if negated else "EXISTS"
-    return PredicateExpression(
-        f"{operator} (SELECT {projection_sql} FROM {source_ref}{tail})",
-        _predicate_sources(source, where, having),
-        resource_limits=_predicate_limits(source, where, having),
-    )
-
-
-def _quantified_source_predicate(
-    column_sql: str,
-    comparison: object,
-    quantifier: str,
-    source: object,
-    source_column: object,
-    *,
-    source_alias: object | None,
-    where: object | None,
-    group_by: object | None,
-    having: object | None,
-    order_by: object | None,
-    descending: bool,
-    limit: int | None,
-) -> PredicateExpression:
-    operator = _normalize_quantified_comparison_operator(comparison)
-    source_column_sql = _normalize_expression_column(source_column)
-    source_ref = _sql_local_subquery_source(
-        source, "ANY/ALL subquery source", source_alias=source_alias
-    )
-    tail = _sql_local_subquery_tail(
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        limit_name="ANY/ALL subquery limit",
-        positive_limit=True,
-    )
-    return PredicateExpression(
-        f"{column_sql} {operator} {quantifier} "
-        f"(SELECT {source_column_sql} FROM {source_ref}{tail})",
-        _predicate_sources(source, where, having),
-        resource_limits=_predicate_limits(source, where, having),
-    )
-
-
-def _normalize_quantified_comparison_operator(operator: object) -> str:
-    text = _require_non_empty("ANY/ALL comparison operator", operator).lower()
-    operators = {
-        "=": "=",
-        "==": "=",
-        "eq": "=",
-        "!=": "!=",
-        "<>": "!=",
-        "ne": "!=",
-        "neq": "!=",
-        "<": "<",
-        "lt": "<",
-        "<=": "<=",
-        "le": "<=",
-        "lte": "<=",
-        ">": ">",
-        "gt": ">",
-        ">=": ">=",
-        "ge": ">=",
-        "gte": ">=",
-    }
-    try:
-        return operators[text]
-    except KeyError as exc:
-        raise ValueError(
-            "ANY/ALL comparison operator must be one of =, !=, <>, <, <=, >, >=, "
-            "eq, ne, lt, le, gt, or ge"
-        ) from exc
-
-
-def _normalize_exists_subquery_projection(select: object) -> str:
-    if isinstance(select, str) and select.strip() == "*":
-        return "*"
-    if isinstance(select, ColumnExpression):
-        return _normalize_expression_column(select.sql)
-    if _is_non_string_sequence(select):
-        columns = tuple(_normalize_expression_column(item) for item in select)
-        if not columns:
-            raise ValueError("EXISTS subquery projection columns must not be empty")
-        if len(set(columns)) != len(columns):
-            raise ValueError("EXISTS subquery projection columns must be unique")
-        return ",".join(columns)
-    if isinstance(select, str):
-        return _normalize_expression_column(select)
-    return _sql_literal(select)
-
-
-def _normalize_row_value_columns(columns: object) -> tuple[str, ...]:
-    if _is_non_string_sequence(columns):
-        raw_columns = tuple(columns)
-    else:
-        raw_columns = (columns,)
-    normalized = tuple(_normalize_expression_column(column) for column in raw_columns)
-    if len(normalized) < 2:
-        raise ValueError("row-value IN predicates require at least two columns")
-    if len(set(normalized)) != len(normalized):
-        raise ValueError("row-value IN predicate columns must be unique")
-    return normalized
-
-
-def _normalize_row_value_in_rows(
-    rows: object, *, arity: int
-) -> tuple[tuple[object, ...], ...]:
-    if not _is_non_string_sequence(rows):
-        raise TypeError("row-value IN predicates require a sequence of literal rows")
-    normalized_rows: list[tuple[object, ...]] = []
-    for row in rows:
-        if not _is_non_string_sequence(row):
-            raise TypeError("row-value IN literal rows must be sequences")
-        normalized_row = tuple(row)
-        if len(normalized_row) != arity:
-            raise ValueError(
-                "row-value IN literal row arity must match the source column count"
-            )
-        normalized_rows.append(normalized_row)
-    if not normalized_rows:
-        raise ValueError("row-value IN predicates require at least one literal row")
-    if len(normalized_rows) > 32:
-        raise ValueError("row-value IN predicates admit at most 32 literal rows")
-    return tuple(normalized_rows)
-
-
-def _sql_in_subquery_source(
-    source: object, *, source_alias: object | None = None
-) -> str:
-    return _sql_local_subquery_source(
-        source, "IN subquery source", source_alias=source_alias
-    )
-
-
-def _sql_local_subquery_source(
-    source: object, name: str, *, source_alias: object | None = None
-) -> str:
-    if isinstance(source, LazyFrame):
-        if source.client.transport == "native":
-            source_ref = source._bound_relation_source().uri
-        elif source.operations or source.source.relation is not None:
-            statement = source._relation_statement()
-            if statement is None:
-                raise ValueError("source subquery contains an operation without native relational lowering")
-            source_ref = f"({statement})"
-            if source_alias is None:
-                source_alias = "_sl_subquery"
-        else:
-            source_ref = _quote_sql_local_source_path(source.source.uri)
-    else:
-        source_ref = _quote_sql_local_source_path(_require_non_empty(name, source))
-    if source_alias is None:
-        return source_ref
-    alias = _normalize_output_column_name(source_alias)
-    if alias.lower() == "outer":
-        raise ValueError("local subquery source alias 'outer' is reserved")
-    return f"{source_ref} AS {alias}"
-
-
-def _sql_in_subquery_tail(
-    *,
-    where: object | None,
-    group_by: object | None,
-    having: object | None,
-    order_by: object | None,
-    descending: bool,
-    limit: int | None,
-) -> str:
-    return _sql_local_subquery_tail(
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        limit_name="IN subquery limit",
-        positive_limit=True,
-    )
-
-
-def _sql_local_subquery_tail(
-    *,
-    where: object | None,
-    group_by: object | None,
-    having: object | None,
-    order_by: object | None,
-    descending: bool,
-    limit: int | None,
-    limit_name: str,
-    positive_limit: bool,
-) -> str:
-    tail = ""
-    if where is not None:
-        tail = f"{tail} WHERE {_predicate_sql(where)}"
-    group_columns = _normalize_in_subquery_order_by(group_by)
-    if having is not None and not group_columns:
-        raise ValueError("source subquery HAVING requires group_by in this scoped helper")
-    if group_columns:
-        tail = f"{tail} GROUP BY {','.join(group_columns)}"
-    if having is not None:
-        tail = f"{tail} HAVING {_predicate_sql(having)}"
-    order_columns = _normalize_in_subquery_order_by(order_by)
-    if order_columns:
-        direction = "desc" if descending else "asc"
-        tail = f"{tail}{_format_order_by_clause(order_columns, direction)}"
-    if limit is not None:
-        if positive_limit:
-            normalized_limit = _normalize_positive_int(limit_name, limit)
-        else:
-            normalized_limit = _normalize_non_negative_int(limit_name, limit)
-        tail = f"{tail} LIMIT {normalized_limit}"
-    return tail
-
-
-def _normalize_in_subquery_order_by(value: object | None) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if isinstance(value, ColumnExpression):
-        return (_normalize_expression_column(value.sql),)
-    if _is_non_string_sequence(value):
-        return tuple(_normalize_expression_column(item) for item in value)
-    return (_normalize_expression_column(value),)
 
 
 def _workflow_has_limit(operations: Sequence[WorkflowOperation]) -> bool:
@@ -11053,6 +7685,18 @@ def _optional_timeout(value: object) -> float | None:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from ._query_reports import (
+        WorkflowDataQualityCheckResult as WorkflowDataQualityCheckResult,
+        WorkflowDataQualityReport as WorkflowDataQualityReport,
+        WorkflowNotebookPreview as WorkflowNotebookPreview,
+        WorkflowProfileReport as WorkflowProfileReport,
+        WorkflowQuarantineReport as WorkflowQuarantineReport,
+        WorkflowSchemaField as WorkflowSchemaField,
+        WorkflowSchemaMismatch as WorkflowSchemaMismatch,
+        WorkflowSchemaReport as WorkflowSchemaReport,
+        WorkflowSchemaValidationReport as WorkflowSchemaValidationReport,
+        _WorkflowDataQualityCheckSpec as _WorkflowDataQualityCheckSpec,
+    )
     from . import _reductions
     from .client import (
         EngineSelectionPlan as EngineSelectionPlan,
@@ -11062,6 +7706,7 @@ if _TYPE_CHECKING:
 __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
+        **_reports._REPORTS,
         "EngineSelectionPlan": "client",
         "VortexIngestSmokeReport": "client",
     },

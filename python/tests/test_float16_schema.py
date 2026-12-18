@@ -51,7 +51,7 @@ class Float16SchemaTests(unittest.TestCase):
                 encode_cell(dtype, value)
 
     def test_inferred_float_and_scalar_contracts_are_unchanged(self):
-        from shardloom.query import _infer_memory_column_type
+        from shardloom._memory_sources import _infer_memory_column_type
         self.assertEqual(_infer_memory_column_type([0.1]), "float64")
         with self.assertRaisesRegex(ValueError, "no native scalar parameter"):
             t.scalar(1.5, t.float16())

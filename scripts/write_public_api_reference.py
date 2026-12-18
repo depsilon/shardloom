@@ -141,7 +141,10 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
             "source": relative, "signature": signature,
             "summary": (inspect.getdoc(value) or "").split("\n")[0] if callable(value) else "Package constant.",
         })
-    for owner in ("_exports", "_client_fields", "_client_reports", "_dataframe_catalog", "_workflow_catalog"):
+    for owner in (
+        "_exports", "_client_fields", "_client_reports", "_workflow_reports",
+        "_dataframe_catalog", "_workflow_catalog",
+    ):
         authority = f"python/src/shardloom/{owner}.py"
         sources[authority] = digest(root / authority)
     for name in ("functions", "types", "adbc", "dbapi", "notebook"):

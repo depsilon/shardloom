@@ -1259,7 +1259,7 @@ assert later.row_count == 2
 
         def run(mode, profile, path):
             process = subprocess.run(
-                [sys.executable, "-I", "-c", command, package_root, test_path,
+                [sys.executable, "-I", "-B", "-c", command, package_root, test_path,
                  library, mode, profile, str(path)],
                 capture_output=True, text=True, timeout=120, check=False,
             )
@@ -1774,8 +1774,8 @@ assert later.row_count == 2
                          UserDict(id=3, value=4, active=None, name=None)])
         expected = [dict(row) for row in rows]
         with patch("shardloom._input_schema.encode_cell", side_effect=AssertionError("JSON cell bridge")), \
-             patch("shardloom.query._infer_memory_column_type", side_effect=AssertionError("Python per-cell inference")), \
-             patch("shardloom.query._native_memory_frame", side_effect=AssertionError("JSON memory frame")), \
+             patch("shardloom._memory_sources._infer_memory_column_type", side_effect=AssertionError("Python per-cell inference")), \
+             patch("shardloom._memory_sources._native_memory_frame", side_effect=AssertionError("JSON memory frame")), \
              patch("subprocess.Popen", side_effect=AssertionError("child process")):
             frame = sl.from_rows(rows, client=client)
             rows[0]["id"] = 999
