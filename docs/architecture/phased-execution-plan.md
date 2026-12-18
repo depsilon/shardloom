@@ -350,21 +350,21 @@ in input data bytes. Preserve those observations before changing read
 policy.
 
 The [source reuse and operator record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
-covers the following 37 single passes. Sixteen lowered both complete
-engine totals and 21 were dropped. The retained reference is
-[`4cfb042b7`](../benchmarks/native-requests-source-reuse-2026-12-16/native-domain-proofs/observations.csv),
-with 9.033484581 s for the 318 matched requests and 6.862603664 s
-for the 159 prepared requests. Keep the other 12 requests as interface
+covers 69 more single passes, including the [operator experiments](operator-experiments-2026-12-17.md#results-by-proposal).
+Of these, 23 lowered both complete engine totals and 46 were dropped.
+The retained build is [`4e6986705`](../benchmarks/native-requests-source-reuse-2026-12-16/grouped-list-spans/observations.csv).
+It ran 318 matched requests in 7.669422 s and 159 prepared requests
+in 5.424282 s of engine time. The remaining twelve are interface
 controls. The [ledger](phased-execution-completed-ledger.md#recent-completed-session-ledger)
-records completed decisions, including the regressions within these totals.
+records completed decisions. Preserve the per-request regressions.
 
 ### Remaining work within item 20
 
 - [ ] **Remove repeated work between declaration and consumption (item 20, RFC 0044)**
   - Source and current state: the [request traces and research decisions](request-costs-2026-12-17.md)
-    identify where to start. One plan ran per action. The cost of
-    constructing its inputs and validating hidden values remains open.
-    The operator figures below describe earlier builds.
+    identify the owners. Every traced action ran a single plan.
+    Its construction and conversion to a public result remain open.
+    The numbered observations below refer to the earlier intake.
   - Intake and scope: extend the existing join, reader, ordered output
     and public request work. Correctness and ownership are
     `required_for_v1`. Speed changes are `v1_candidate_pending_feasibility`.
@@ -378,19 +378,16 @@ records completed decisions, including the regressions within these totals.
       reconciles all 6,898 calls in join 791. One build label accounts
       for 2,015 of them and 911.473 ms of active conversion. Limit reuse
       to that immutable column and the positions actually proved.
-    - [ ] **Validate hidden values in place.** Test a shared proof in
-      the [value validator](../../shardloom-vortex/src/local_primitives/native_payload_validation.rs).
-      [Whole-chunk coverage](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#hidden-build-text-coverage)
-      lost on the matched files. Try a selection-only proof for a
-      resident OnPair value, including a nullable index mask over a
-      required source. A split UTF-8 character or an inconclusive
-      token range must still reach ordered validation. Count present
-      positions, distinct checked rows and ordinary conversions.
-      Compare first errors for late bad values, masks, duplicate and
-      unmatched rows, changed generations and both join orders.
-    - [ ] **Collapse redundant declarations.** Account for three typed and
-      three SQL declarations on each traced DataFrame join. Distinguish
-      required stages from rendering and rebinding in the [graph binder](../../python/src/shardloom/_connected.py).
+    - [x] **Validate selected hidden values in place.** A proof [per take](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#selected-onpair-text)
+      lost. The [directory of token runs](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#hidden-vortex-token-runs)
+      shares physical evidence across frames of one immutable build
+      column. Request 791 fell from 1.310147 s to 0.622285 s. Retain
+      checks for unproved values, changed owners, unmatched rows,
+      cancellation, memory refusal, UTF-8 seams and first errors.
+    - [ ] **Collapse redundant declarations.** [Batching adjacent calls](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations)
+      lost. Avoid constructing redundant declarations at their source.
+      Account for the three typed and three SQL stages on each traced join.
+      Separate required stages from rendering and rebinding in the [graph binder](../../python/src/shardloom/_connected.py).
       Carry representable arguments to the same Rust binder. Compare
       requests 20, 797 and 798 and the two other interface triples.
       Check one action, matching plans, fields and rows, parameters,
@@ -410,20 +407,19 @@ records completed decisions, including the regressions within these totals.
       loaded modules on both sides before attributing startup costs.
       Separate query construction, fresh and reused clients. Check
       public exports, installed wheels and first errors.
-    - [ ] **Test shared operator work.** The [thirty experiments](operator-experiments-2026-12-17.md)
-      give five tests per family with current owners, earlier losses,
-      expected work removed and controls. Begin with ordering shuffled
-      integer keys, borrowing accepted match positions and checking
-      exact ownership of groups. Preserve the matched and prepared
-      controls even when a change has only one intended target.
+    - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
+      map all thirty proposals to their trials or inspection evidence.
+      Stable integer placement avoided comparisons across shuffled
+      windows. The [match-position experiment](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#borrowed-match-positions)
+      did not justify retaining a second position cache.
     - [ ] **Check the remaining shared costs.** Use the [owner map](request-costs-2026-12-17.md#where-the-work-belongs)
       to test group and frame state, source generation checks, footer
       reads, scheduling, report conversion and writer probes at their
       callers. Record a decision and a negative control for each.
-    - [x] **Record decisions through validated ordering keys.** The
-      [offline verifier](../benchmarks/native-requests-source-reuse-2026-12-16/verify.py) checks the retained
-      parent, complete totals, work counters, public comparison and
-      individual regressions. Preserve later trials as separate records.
+    - [x] **Record all thirty operator decisions.** The
+      [offline verifier](../benchmarks/native-requests-source-reuse-2026-12-16/verify.py) reconciles
+      each change with its retained parent, the two cohort totals,
+      work counters, six public families and individual regressions.
   - Next outcome and verification: count work at its owner and compare
     ordinary DataFrame, Python SQL and typed calls. Run the [focused checks](request-costs-2026-12-17.md#verification)
     and workspace gates. For authorized performance trials retain only
@@ -434,12 +430,12 @@ records completed decisions, including the regressions within these totals.
     `external_engine_invoked=false`. Do not change benchmark declarations,
     trust a type as a validity proof or suppress errors on discarded rows.
 
-Windows, joins and grouped aggregates account for 66.06% of the
+At intake, windows, joins and grouped aggregates accounted for 66.06% of the
 [same-file public collection gap](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#public-collection)
 on `4cfb042b7`. Sum the differences between the public calls for
 those three families and divide by the total difference for all 318
-requests. Use that gap to prioritize operators. Only the two complete
-engine cohorts decide a performance change. The [trial record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#what-the-trials-tested)
+requests. The [retained comparison](operator-experiments-2026-12-17.md#results-on-the-retained-build) puts the same three at 59.65%.
+Only the two complete engine cohorts decide a performance change. The [trial record](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#what-the-trials-tested)
 lists the measured preconditions and negative controls. Keep discarded
 mechanisms retired unless an input or ownership condition changes.
 

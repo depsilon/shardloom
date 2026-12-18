@@ -17,6 +17,17 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Shared operators and public costs, December 17–18 UTC**
+  — [Thirty operator comparisons](operator-experiments-2026-12-17.md#results-by-proposal)
+  tested 26 ideas. Four others stopped at inspection. The [report](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#ordered-report-fields)
+  and [DataFrame](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#adjacent-dataframe-declarations) experiments are separate.
+  Of these 32 changes, 7 lowered both complete totals. Retain the other
+  25 observations as losses. The matched engine total fell from 9.033485 s
+  to 7.669422 s. Prepared Vortex fell from 6.862604 s to 5.424282 s.
+  The [retained build](../benchmarks/native-requests-source-reuse-2026-12-16/grouped-list-spans/observations.csv) is `4e6986705`.
+  Each isolated pass checked all 489 answers with the same limits.
+  The twelve interface controls stay outside both decisions.
+
 - [x] **Source reuse, shared operators and request attribution, December 16–17 UTC**
   — [37 local comparisons](../benchmarks/native-requests-source-reuse-2026-12-16/README.md)
   each verified 489 native results. Sixteen retained steps moved
