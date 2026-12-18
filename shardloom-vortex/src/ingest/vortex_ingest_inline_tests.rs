@@ -2410,6 +2410,38 @@ fn local_flat_columnar_source_writes_and_reopens_vortex_artifact() {
 
 #[cfg(feature = "universal-format-io")]
 #[test]
+fn streaming_ingest_split_accounts_for_zero_ticks_and_shared_stage_updates() {
+    use std::time::Duration;
+
+    let derived = std::sync::Arc::new(AtomicU64::new(0));
+    let timing = VortexStreamingIngestTiming::with_derived_metadata_build_micros(
+        std::sync::Arc::clone(&derived),
+    );
+    let reader = timing.clone();
+    reader.add_source_pull_elapsed(Duration::ZERO);
+    reader.add_array_convert_elapsed(Duration::ZERO);
+    assert_eq!(timing.source_pull_micros(), 0);
+    assert_eq!(timing.array_convert_micros(), 0);
+    assert_eq!(timing.decode_without_derived_micros(), 0);
+
+    reader.add_source_pull_elapsed(Duration::from_nanos(1));
+    reader.add_source_pull_elapsed(Duration::from_micros(7));
+    reader.add_array_convert_elapsed(Duration::from_micros(3));
+    reader.add_array_convert_elapsed(Duration::from_micros(2));
+    assert_eq!(timing.source_pull_micros(), 8);
+    assert_eq!(timing.array_convert_micros(), 5);
+    assert_eq!(timing.decode_without_derived_micros(), 8);
+
+    // Metadata construction takes place inside a pull. Independent rounding
+    // of the nested durations can exhaust the measured source interval.
+    derived.store(6, Ordering::Relaxed);
+    assert_eq!(timing.decode_without_derived_micros(), 2);
+    derived.store(9, Ordering::Relaxed);
+    assert_eq!(timing.decode_without_derived_micros(), 0);
+}
+
+#[cfg(feature = "universal-format-io")]
+#[test]
 #[allow(clippy::too_many_lines)]
 fn local_flat_columnar_stream_source_writes_without_buffered_batch_source() {
     use std::collections::VecDeque;
@@ -2567,13 +2599,11 @@ fn local_flat_columnar_stream_source_writes_without_buffered_batch_source() {
         report.stream_timing_split_status,
         "streaming_source_pull_decode_derive_and_arrow_to_vortex_convert_timing_recorded"
     );
-    assert!(
-        report.stream_source_pull_micros > 0,
-        "streaming source pull timing should be recorded"
-    );
-    assert!(
-        report.stream_array_convert_micros > 0,
-        "streaming Arrow-to-Vortex conversion timing should be recorded"
+    // The in-memory reader can return within one clock tick. With no
+    // derived fields, the entire measured pull belongs to decode.
+    assert_eq!(
+        report.stream_decode_micros,
+        report.stream_source_pull_micros
     );
     assert_eq!(
         report.stream_derived_metadata_build_micros, 0,
@@ -2833,6 +2863,7 @@ fn streaming_vortex_write_preserves_compact_embedded_derived_columns() {
         "JSONL",
     )
     .expect("text stream with embedded derived columns");
+    let derived = std::sync::Arc::clone(&source.embedded_derived_build_micros);
     let schema = source.reader.schema();
     assert!(
         schema
@@ -2884,9 +2915,15 @@ fn streaming_vortex_write_preserves_compact_embedded_derived_columns() {
 
     assert_eq!(report.row_count, 2);
     assert_eq!(report.reopen_row_count, 2);
-    assert!(
-        report.stream_derived_metadata_build_micros > 0,
-        "embedded derived metadata build timing should be recorded"
+    assert_eq!(
+        report.stream_derived_metadata_build_micros,
+        u128::from(derived.load(Ordering::Relaxed))
+    );
+    assert_eq!(
+        report.stream_decode_micros,
+        report
+            .stream_source_pull_micros
+            .saturating_sub(report.stream_derived_metadata_build_micros)
     );
     assert_eq!(
         report
