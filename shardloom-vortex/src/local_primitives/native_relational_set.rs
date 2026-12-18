@@ -16,6 +16,17 @@ use vortex::array::{ArrayRef, dtype::DType};
 mod dictionary;
 use dictionary::EpochDomainMap;
 
+#[path = "native_relational_set_distinct.rs"]
+mod distinct;
+pub(super) use distinct::Contributions;
+
+// A set can retain one of these exact domains, never both. Neither
+// retains the batch or changes ownership of the full membership index.
+enum Domain {
+    Dictionary(EpochDomainMap),
+    Contributions(Contributions),
+}
+
 #[path = "native_relational_set_integer.rs"]
 mod integer;
 use integer::{Columns, Index};
@@ -119,7 +130,7 @@ pub(super) struct RowSet<'a> {
     nulls_equal: bool,
     table: Table,
     index: Index,
-    epoch_domain: Option<EpochDomainMap>,
+    epoch_domain: Option<Domain>,
 }
 
 impl<'a> RowSet<'a> {
@@ -493,7 +504,7 @@ impl<'a> RowSet<'a> {
         if batch_rows == 0 {
             return Err(failed("set output batch rows must be positive"));
         }
-        let (other, mut mapping) = match target {
+        let (other, mapping) = match target {
             Target::Distinct(other) => (other, None),
             Target::Groups(mapping) => (None, Some(mapping)),
         };
@@ -504,7 +515,10 @@ impl<'a> RowSet<'a> {
             && matches!(self.fields[0].1, DType::Utf8(_) | DType::Binary(_))
             && let Some((domain, valid, codes, binary)) = batch.variable_dict_epoch()
             && let Some(mut slots) = EpochDomainMap::admit(
-                self.epoch_domain.take(),
+                match self.epoch_domain.take() {
+                    Some(Domain::Dictionary(domain)) => Some(domain),
+                    _ => None,
+                },
                 domain,
                 valid,
                 binary,
@@ -528,10 +542,44 @@ impl<'a> RowSet<'a> {
                 batch_rows,
                 consume,
             )?;
-            self.epoch_domain = next;
+            self.epoch_domain = next.map(Domain::Dictionary);
             return Ok(result);
         }
-        self.epoch_domain = None;
+        let previous = match self.epoch_domain.take() {
+            Some(Domain::Contributions(coverage)) => Some(coverage),
+            _ => None,
+        };
+        if other.is_none()
+            && mapping.is_none()
+            && self.nulls_equal
+            && integer.is_none()
+            && let Some(coverage) = batch.visit_contributions(previous, context, |row| {
+                self.intern_row(batch, row, &mut selected, None, None, context)
+            })?
+        {
+            let count = self.publish_selected_rows(
+                batch,
+                &selected.finish(),
+                context,
+                batch_rows,
+                consume,
+            )?;
+            self.epoch_domain = Some(Domain::Contributions(coverage));
+            return Ok(count);
+        }
+        self.visit_row_keys(batch, integer, other, mapping, &mut selected, context)?;
+        self.publish_selected_rows(batch, &selected.finish(), context, batch_rows, consume)
+    }
+
+    fn visit_row_keys(
+        &mut self,
+        batch: &impl Rows,
+        integer: Option<Columns<'_>>,
+        other: Option<(&RowSet<'_>, bool)>,
+        mut mapping: Option<&mut ReservedVec<usize>>,
+        selected: &mut OrderedSelection,
+        context: &NativeExecutionContext<'_>,
+    ) -> Result<()> {
         let mut cache = if integer.is_some() {
             None
         } else {
@@ -577,7 +625,7 @@ impl<'a> RowSet<'a> {
                 }
             }
             let Some(group) =
-                self.intern_row(batch, row, &mut selected, bound.as_ref(), hash, context)?
+                self.intern_row(batch, row, selected, bound.as_ref(), hash, context)?
             else {
                 continue;
             };
@@ -588,8 +636,7 @@ impl<'a> RowSet<'a> {
                 cache.insert(probe, group);
             }
         }
-        drop(cache);
-        self.publish_selected_rows(batch, &selected.finish(), context, batch_rows, consume)
+        Ok(())
     }
 
     fn intern_row(

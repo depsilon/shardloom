@@ -8,7 +8,7 @@ use super::{
     native_relational_batch::{Batch, copy_batch, failed, index_array, take_column},
     native_relational_keys::{Cell, KeyColumn, KeyLookupCache, VariableDomain},
     native_relational_order::Rows as Positions,
-    native_relational_set::IndexedBatch,
+    native_relational_set::{Contributions, IndexedBatch},
     vortex_error,
 };
 use crate::resident_session::NativeExecutionContext;
@@ -29,6 +29,17 @@ pub(super) trait Rows {
     /// Derived measures and match frames cannot lend this identity.
     fn key_batch(&self) -> Option<&Batch> {
         None
+    }
+
+    /// Only a DISTINCT measure can prove the integer axis and resolved
+    /// group ordinal for a pair. A decline must not visit any input.
+    fn visit_contributions(
+        &self,
+        _previous: Option<Contributions>,
+        _context: &NativeExecutionContext<'_>,
+        _resolve: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<Option<Contributions>> {
+        Ok(None)
     }
     fn len(&self) -> usize;
     fn hash(&self, row: usize, nulls_equal: bool) -> Result<Option<u64>>;
@@ -155,6 +166,7 @@ impl Rows for IndexedBatch<'_> {
 pub(super) struct DistinctMeasureRows<'a, G> {
     pub(super) measure_column: &'a ArrayRef,
     pub(super) measure_values: &'a KeyColumn,
+    pub(super) group_count: usize,
     pub(super) group_at: G,
 }
 
@@ -164,6 +176,25 @@ where
 {
     fn len(&self) -> usize {
         self.measure_values.len()
+    }
+
+    fn visit_contributions(
+        &self,
+        previous: Option<Contributions>,
+        context: &NativeExecutionContext<'_>,
+        resolve: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<Option<Contributions>> {
+        let KeyColumn::Numeric(values) = self.measure_values else {
+            return Ok(None);
+        };
+        Contributions::visit(
+            previous,
+            values,
+            self.group_count,
+            context,
+            |row| (self.group_at)(row).map(|(group, _)| group),
+            resolve,
+        )
     }
 
     fn hash(&self, row: usize, _nulls_equal: bool) -> Result<Option<u64>> {

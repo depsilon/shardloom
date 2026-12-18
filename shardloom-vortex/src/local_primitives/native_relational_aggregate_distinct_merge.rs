@@ -69,6 +69,7 @@ pub(super) fn merge_grouped(
             let distinct_rows = DistinctMeasureRows {
                 measure_column: &column,
                 measure_values: values,
+                group_count: states.len() / width,
                 group_at: |row| {
                     let Cell::NonnegativeInteger(group) = groups.cell(row)? else {
                         return Err(failed("distinct source group ordinal is invalid"));

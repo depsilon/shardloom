@@ -127,6 +127,135 @@ fn first_occurrence_small_domain_preserves_headroom_and_refunds_after_denial() {
 }
 
 #[test]
+fn distinct_contribution_coverage_crosses_pages_and_probes_outliers_exactly() {
+    let session = ResidentVortexSession::new(8 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    let fields = vec![
+        (
+            "group".into(),
+            DType::Primitive(PType::U64, Nullability::NonNullable),
+        ),
+        (
+            "value".into(),
+            DType::Primitive(PType::I64, Nullability::Nullable),
+        ),
+    ];
+    let names = vec!["group".to_owned(), "value".to_owned()];
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let mut set = RowSet::new(&fields, &names, context.memory())?;
+            let mut published = vec![];
+            let mut insert =
+                |set: &mut RowSet<'_>, values: ArrayRef, groups: &[usize], group_count| {
+                    let keys = crate::local_primitives::native_relational_expression::keys(
+                        &values, context,
+                    )?;
+                    let rows = DistinctMeasureRows {
+                        measure_column: &values,
+                        measure_values: &keys,
+                        group_count,
+                        group_at: |row| Ok((groups[row % groups.len()], None)),
+                    };
+                    set.insert_rows(&rows, context, 1, &mut |batch| {
+                        assert_eq!(batch.array.len(), 1);
+                        published.push((batch.raw_cell(0, 0)?, batch.raw_cell(0, 1)?));
+                        Ok(())
+                    })
+                };
+            let repeated = PrimitiveArray::from_option_iter(
+                [Some(-2_i64), Some(1), None, Some(-2), Some(1), Some(1)]
+                    .into_iter()
+                    .cycle()
+                    .take(6144),
+            )
+            .into_array();
+            #[cfg(debug_assertions)]
+            let work = Observation::start();
+            insert(&mut set, repeated.clone(), &[1, 1, 0, 0, 0, 1], 2)?;
+            assert!(matches!(set.epoch_domain, Some(Domain::Contributions(_))));
+            insert(&mut set, repeated, &[0, 0, 1, 1, 1, 0], 2)?;
+            #[cfg(debug_assertions)]
+            assert_eq!(work.finish().key_exact_lookups, 4);
+            let late = PrimitiveArray::from_option_iter([
+                Some(i64::MAX),
+                Some(-2),
+                None,
+                Some(i64::MIN),
+                Some(1),
+                Some(1),
+            ])
+            .into_array();
+            insert(&mut set, late.clone(), &[1, 2, 0, 1, 0, 2], 3)?;
+            set.release_transient_caches();
+            assert!(set.epoch_domain.is_none());
+            insert(&mut set, late, &[1, 2, 0, 1, 0, 2], 3)?;
+            assert_eq!(set.rows(), 8);
+            assert_eq!(
+                published,
+                [
+                    (1, -2),
+                    (1, 1),
+                    (0, -2),
+                    (0, 1),
+                    (1, i64::MAX),
+                    (2, -2),
+                    (1, i64::MIN),
+                    (2, 1),
+                ]
+                .map(|(g, v)| (
+                    Cell::NonnegativeInteger(g),
+                    if v < 0 {
+                        Cell::NegativeInteger(v)
+                    } else {
+                        Cell::NonnegativeInteger(u64::try_from(v).unwrap())
+                    }
+                ))
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn distinct_contribution_credit_and_density_decline_before_the_first_probe() {
+    let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            for (width, groups, available) in [
+                (4096, 1, 8000),
+                (4096, 2, 512 << 10),
+                (2, usize::MAX, 512 << 10),
+            ] {
+                let array =
+                    PrimitiveArray::from_iter((0_i64..4096).map(|v| v % width)).into_array();
+                let keys =
+                    crate::local_primitives::native_relational_expression::keys(&array, context)?;
+                let rows = DistinctMeasureRows {
+                    measure_column: &array,
+                    measure_values: &keys,
+                    group_count: groups,
+                    group_at: |_| Ok((0, None)),
+                };
+                let before = memory.snapshot();
+                let _held =
+                    memory.reserve(before.limit_bytes - before.reserved_bytes - available)?;
+                let result =
+                    rows.visit_contributions(None, context, |_| panic!("unexpected probe"))?;
+                assert!(result.is_none());
+                assert_eq!(
+                    memory.snapshot().denied_reservations,
+                    before.denied_reservations
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn first_occurrence_distinct_preserves_group_translation_and_drops_unselected_nulls() {
     let session = ResidentVortexSession::new(4 << 20, 1).unwrap();
     let memory = session.memory().clone();
@@ -150,6 +279,7 @@ fn first_occurrence_distinct_preserves_group_translation_and_drops_unselected_nu
             let rows = DistinctMeasureRows {
                 measure_column: &values,
                 measure_values: &keys,
+                group_count: 10,
                 group_at: |row| Ok((mapping[row], None)),
             };
             let mut output = vec![];

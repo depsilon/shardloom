@@ -244,6 +244,85 @@ fn counts_and_totals(unique: u64, filtered: u64, count: u64, sum: f64) -> Vec<Ce
     ]
 }
 
+fn integer_distinct_spec(function: Function) -> Spec {
+    let mut spec = specification(true);
+    spec.fields.truncate(2);
+    spec.measures.truncate(1);
+    let value = DType::Primitive(PType::I64, Nullability::Nullable);
+    let m = &mut spec.measures[0];
+    m.function = function;
+    m.input_ptype = Some(PType::I64);
+    Arc::make_mut(&mut m.distinct_fields)[1].1 = value;
+    if function != Function::CountDistinct {
+        m.dtype = DType::Primitive(PType::F64, Nullability::Nullable);
+        spec.fields[1].1 = m.dtype.clone();
+    }
+    spec
+}
+
+#[test]
+fn distinct_contribution_integer_pairs_keep_checked_totals_and_remapped_counts() {
+    let session = ResidentVortexSession::new(16 << 20, 1).unwrap();
+    let memory = session.memory().clone();
+    session
+        .with_native_execution_context(&CancellationToken::default(), |context| {
+            let make_batch = |groups: [Option<i64>; 6], values: [Option<i64>; 6]| {
+                let groups = groups.into_iter().cycle().take(6144).collect::<Vec<_>>();
+                input(
+                    &groups,
+                    PrimitiveArray::from_option_iter(values.into_iter().cycle().take(6144))
+                        .into_array(),
+                    &vec![Some(true); groups.len()],
+                )
+            };
+            let a = make_batch(
+                [Some(7), None, Some(7), None, Some(7), Some(9)],
+                [Some(-3), Some(-3), Some(2), None, Some(-3), None],
+            );
+            let b = make_batch(
+                [None, Some(9), Some(7), None, Some(7), Some(7)],
+                [Some(3), None, Some(2), Some(-3), Some(7), Some(-3)],
+            );
+            for function in [
+                Function::SumDistinct,
+                Function::AvgDistinct,
+                Function::CountDistinct,
+            ] {
+                let program = Program::new(integer_distinct_spec(function));
+                let mut serial = program.start(context.memory())?;
+                for array in [&a, &b, &a, &b] {
+                    serial.consume(array, context, 1)?;
+                }
+                let pair = |count: u32, sum: f64| match function {
+                    Function::CountDistinct => Cell::NonnegativeInteger(u64::from(count)),
+                    _ if count == 0 => Cell::Null,
+                    Function::SumDistinct => Cell::Float(sum.to_bits()),
+                    _ => Cell::Float((sum / f64::from(count)).to_bits()),
+                };
+                let expected = vec![
+                    vec![Cell::NonnegativeInteger(7), pair(3, 6.0)],
+                    vec![Cell::Null, pair(2, 0.0)],
+                    vec![Cell::NonnegativeInteger(9), pair(0, 0.0)],
+                ];
+                assert_eq!(output(&serial, context)?, expected);
+                assert_eq!(program.mergeable, function == Function::CountDistinct);
+                if program.mergeable {
+                    let mut target = program.start(context.memory())?;
+                    target.consume(&a, context, 2)?;
+                    for input in [&b, &a] {
+                        let mut partial = program.start(context.memory())?;
+                        partial.consume(input, context, 2)?;
+                        target.merge_from(partial, context, 2)?;
+                    }
+                    assert_eq!(output(&target, context)?, expected);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 #[test]
 fn count_distinct_range_merge_unions_overlaps_filters_and_canonical_measures() {
     let session = ResidentVortexSession::new(16 << 20, 4).unwrap();

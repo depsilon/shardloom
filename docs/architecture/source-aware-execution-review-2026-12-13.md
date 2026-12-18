@@ -2411,6 +2411,25 @@ on four lanes. The [key tests](../../shardloom-vortex/src/local_primitives/nativ
 cover a third column that breaks a tie, a changed dictionary and a
 previously selected frame that remains live through publication.
 
+### Repeated integer contributions to DISTINCT measures
+
+One aggregate already binds each group to a stable ordinal, including
+the NULL group. Its input and remapped partials both submit the pair
+of that ordinal and the original value to the same exact set. A narrow
+integer domain can reuse [row coverage](../../shardloom-vortex/src/local_primitives/native_row_coverage.rs)
+to remember which of those pairs the set has accepted. Only a confirmed
+repeat can skip the ordinary probe. First occurrences still go through
+the exact set and publish the original value in source order to the
+existing COUNT, SUM or AVG state.
+
+The [set owner](../../shardloom-vortex/src/local_primitives/native_relational_set_distinct.rs)
+bounds coverage by the live grant and incoming rows. A NULL measure
+contributes nothing. Larger group ordinals, late outliers and an
+unavailable grant keep the ordinary exact probe. Coverage holds no
+source buffers and cannot travel to a different set. Remapped partials
+keep the normal merge contract. This grants no new parallel merge,
+floating-point reassociation or spill behavior.
+
 ### Counting repeated values in resident quantiles
 
 The December 15 median requests at positions 534, 585 and 703 each
