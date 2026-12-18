@@ -206,6 +206,61 @@ for name in (
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_plain_declarations_defer_optional_workflows_and_report_models(self) -> None:
+        script = r'''
+import pickle
+import sys
+from typing import get_args, get_type_hints
+
+import shardloom as sl
+from shardloom import query
+
+deferred = {f"shardloom._{module}" for module in (
+    "workflow_edits", "workflow_inspection", "workflow_quality", "workflow_rewrites",
+    "workflow_reshape", "workflow_sampling", "workflow_summary", "query_reports",
+    "memory_sources", "projection_sql", "subquery_predicates",
+)}
+client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parallelism=2)
+frame = sl.read_parquet("absent.parquet", client=client)
+other = sl.read_vortex("absent.vortex", client=client)
+plan = frame.filter(sl.col("x") > 0).select("x").sort("x").limit(3)
+combined = frame.join(other, on="id", how="inner").select("id")
+assert plan.operation_summary.endswith("select(x) -> sort(asc,x) -> limit(3)")
+assert "join(absent.vortex,id,id,inner" in combined.operation_summary
+assert not deferred.intersection(sys.modules), deferred.intersection(sys.modules)
+assert "shardloom._native" not in sys.modules
+assert "WorkflowProfileReport" in dir(query) and "WorkflowProfileReport" in query.__all__
+sample = frame.sample(n=2, seed=7)
+assert sample.operation_summary.endswith("sample(2,7)")
+assert deferred.intersection(sys.modules) == {"shardloom._workflow_sampling"}
+renamed = frame.rename(source_frame="alias")
+assert "source_frame AS alias" in renamed.operation_summary
+assert "shardloom._query_reports" not in sys.modules
+report = next(t for t in get_args(get_type_hints(sl.LazyFrame.profile)["return"])
+              if t.__name__ == "WorkflowProfileReport")
+assert report is query.WorkflowProfileReport is sl.diagnostics.WorkflowProfileReport
+for method, expected in (
+    ("describe_schema", "WorkflowSchemaReport"),
+    ("validate_schema", "WorkflowSchemaValidationReport"),
+    ("data_quality_check", "WorkflowDataQualityReport"),
+    ("quarantine", "WorkflowQuarantineReport"),
+    ("display", "WorkflowNotebookPreview"),
+):
+    reports = get_args(get_type_hints(getattr(sl.LazyFrame, method))["return"])
+    assert getattr(query, expected) in reports, (method, reports)
+assert pickle.loads(b"cshardloom.query\nWorkflowProfileReport\n.") is report
+assert "shardloom._workflow_quality" not in sys.modules
+assert "shardloom._workflow_inspection" not in sys.modules
+assert client._native_backend is None
+client.close()
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_workflows_only_import_the_report_family_requested(self) -> None:
         script = r'''
 import pickle

@@ -164,7 +164,8 @@ def unary_request(operation: WorkflowOperation) -> UnaryRequest | None:
         keys, keep = q._duplicate_mask_operation_parts(values)
         return None if keys is None else UnaryRequest(function, ",".join(keys), keep)
     if kind == "sample":
-        parts = q._sample_operation_parts(values)
+        from ._workflow_sampling import _sample_operation_parts
+        parts = _sample_operation_parts(values)
         if parts is None:
             return None
         count, fraction, seed, replace, weights = parts

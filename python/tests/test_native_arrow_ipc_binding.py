@@ -59,7 +59,7 @@ class NativeArrowIpcInputTests(unittest.TestCase):
                     with (
                         self.subTest(kind=kind, rows=len(part)),
                         patch("shardloom._arrow_ipc.read_rows", side_effect=AssertionError("Python rows")),
-                        patch("shardloom.query._memory_rows_source", side_effect=AssertionError("row input")),
+                        patch("shardloom._memory_sources._memory_rows_source", side_effect=AssertionError("row input")),
                         patch("shardloom.query._materialized_boundary_workflow",
                               side_effect=AssertionError("unused input declaration")),
                         patch("shardloom.client.subprocess.run", side_effect=AssertionError("subprocess")),
@@ -112,7 +112,7 @@ class NativeArrowIpcInputTests(unittest.TestCase):
             frame = ctx.from_arrow_ipc(payload, check=True)
             self.assertEqual(frame.source.schema, (("key", "int32"), ("name", "utf8")))
             self.assertEqual(frame.filter("key > 1").collect(check=True).to_rows(), ({"key": 320, "name": "c"},))
-            with patch("shardloom.query._memory_rows_source", side_effect=AssertionError("row input")):
+            with patch("shardloom._memory_sources._memory_rows_source", side_effect=AssertionError("row input")):
                 matching = ctx.from_arrow_ipc(payload, schema={"key": "int32", "name": "utf8"}, check=True)
                 self.assertEqual(matching.collect(check=True).to_arrow().to_pylist(), table.to_pylist())
             changed = ctx.from_arrow_ipc(payload, schema={"name": "utf8", "key": "int64"}, check=True)

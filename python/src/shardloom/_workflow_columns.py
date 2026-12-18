@@ -120,16 +120,35 @@ def null_mask(frame: LazyFrame, columns: tuple[object, ...], *, is_not: bool) ->
     return tuple(f"{name} {predicate} AS {name}" for name in targets)
 
 
+def normalize_dropna_how(value: str) -> str:
+    from .query import _require_non_empty
+
+    normalized = _require_non_empty("dropna how", value).lower().replace("_", "-")
+    if normalized not in {"any", "all"}:
+        raise ValueError("dropna how must be 'any' or 'all'")
+    return normalized
+
+
+def normalize_dropna_axis(value: object | None) -> str:
+    if value is None:
+        return "rows"
+    if value in (0, "0", "index", "row", "rows"):
+        return "rows"
+    if value in (1, "1", "columns", "column", "cols"):
+        return "columns"
+    raise ValueError("dropna axis must be 0/'index' or 1/'columns'")
+
+
 def dropna_predicate(
     frame: LazyFrame, subset: object | None, *, how: str, axis: object | None,
     thresh: int | None, kwargs: Mapping[str, object],
 ) -> str | None:
     from . import query as q
 
-    if (kwargs or q._normalize_dropna_axis(axis) != "rows"
+    if (kwargs or normalize_dropna_axis(axis) != "rows"
             or any(operation.kind == "limit" for operation in frame.operations)):
         return None
-    how = q._normalize_dropna_how(how)
+    how = normalize_dropna_how(how)
     targets = _targets(frame, "dropna", (subset,) if subset is not None else ())
     if subset is not None and not targets:
         return None

@@ -430,7 +430,7 @@ def encode_cell(dtype: ResultType, value: object) -> str | None:
         return None
     if dtype.name in _LEGACY and dtype.nullable:
         # Preserve existing declaration hashes, aliases and float promotion policy.
-        from .query import _memory_value
+        from ._memory_sources import _memory_value
         return _memory_value(dtype.name, value)
     if dtype.name == "binary_object":
         raise ValueError("managed binary object values require in-process native handles; JSON cell encoding is unavailable")

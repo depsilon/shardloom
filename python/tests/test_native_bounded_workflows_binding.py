@@ -164,7 +164,7 @@ class ProcessBoundedWorkflows(unittest.TestCase):
         import pyarrow as pa
         import pyarrow.parquet as parquet
         import shardloom as sl
-        from shardloom import query
+        from shardloom import _workflow_quality
 
         with tempfile.TemporaryDirectory(prefix="shardloom-process-") as directory, sl.context(
             transport="subprocess", binary=os.environ.get("SHARDLOOM_SURFACE_TEST_BINARY"),
@@ -175,7 +175,7 @@ class ProcessBoundedWorkflows(unittest.TestCase):
             rows = [{"id": 2**54 + i, "label": label}
                     for i, label in enumerate(("ok", None, "ok", None, "unseen"))]
             source = root / "sample.parquet"
-            inspect = query._inspect_sample
+            inspect = _workflow_quality.inspect_sample
 
             def remove_after_collect(workflow, result):
                 sample = inspect(workflow, result)
@@ -189,7 +189,7 @@ class ProcessBoundedWorkflows(unittest.TestCase):
                          ctx.sql(f"SELECT * FROM '{source}'"))[index]
                 with self.subTest(index=index):
                     target = root / f"bad-{index}.vortex"
-                    with patch.object(query, "_inspect_sample", side_effect=remove_after_collect) as audited:
+                    with patch.object(_workflow_quality, "inspect_sample", side_effect=remove_after_collect) as audited:
                         report = frame.quarantine(target, "not_null:label", limit=2, check=True)
                     audited.assert_called_once()
                     self.assertEqual(report.rows, (rows[1],))

@@ -10,10 +10,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import shardloom as sl
-from shardloom.query import (
-    _normalize_pivot_policy_kwargs,
-    _vortex_expression_scalar_payload,
-)
+from shardloom._workflow_reshape import _normalize_pivot_policy_kwargs
+from shardloom._workflow_rewrites import _vortex_expression_scalar_payload
 
 
 class TypedUnaryDeclarations(unittest.TestCase):
