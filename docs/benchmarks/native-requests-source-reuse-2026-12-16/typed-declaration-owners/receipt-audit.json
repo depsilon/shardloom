@@ -1,0 +1,89 @@
+{
+  "archived_jobs": 807,
+  "candidate": "d076cefa1ee3cede8565508efa1da4964d6edefb",
+  "candidate_seal_sha256": "e29328604c373e27900181ffd6b1103cdd849b91d0961e5e80455acff4e1a88f",
+  "cohorts": {
+    "interface": {
+      "current_native_nanos": 21475750,
+      "current_public_seconds": "0.6566925012739375507",
+      "previous_native_nanos": 60467916,
+      "previous_public_seconds": "0.1721637900045607256",
+      "public_ratio": null,
+      "requests": 12,
+      "saved_polars_engine_seconds": null,
+      "saved_polars_public_seconds": null
+    },
+    "matched": {
+      "current_native_nanos": 7872397280,
+      "current_public_seconds": "9.8297942678909748706",
+      "previous_native_nanos": 60256308997,
+      "previous_public_seconds": "61.8326627971546254076",
+      "public_ratio": "2.248911846574464201758596796",
+      "requests": 318,
+      "saved_polars_engine_seconds": null,
+      "saved_polars_public_seconds": "4.37091132890054721295"
+    },
+    "prepared": {
+      "current_native_nanos": 5635695499,
+      "current_public_seconds": "6.5655843733111396374",
+      "previous_native_nanos": null,
+      "previous_public_seconds": null,
+      "public_ratio": null,
+      "requests": 159,
+      "saved_polars_engine_seconds": null,
+      "saved_polars_public_seconds": null
+    }
+  },
+  "current_jobs": 489,
+  "current_result_rows": 10311,
+  "current_successes": 489,
+  "current_tolerance_fields": 9,
+  "distinct_frozen_files": 375,
+  "evidence": {
+    "audit_archive.py": "753d91e254083c54a946ad46aaee1859415bd4d52d4d4fdf9eb97c36d3100027",
+    "finished.json": "d5e3cb9cfb6c4c0b90c32c8d8eb091f5bad36822da3600ddaa7d3a2db374e83a",
+    "report/comparisons.csv": "24043bd2b2ecabca2c751b65509acd39070dbeef99ac15a02a43a7a3a1cb7709",
+    "report/groups.csv": "246780cb5faef73235c24c5b3073db65853613cb6ce2aec49707f4e0d8b32998",
+    "report/native_work.csv": "dbaeba40c32b797e7595df4f6fe154c4ffb93c0159ab6fd570e6f245c73b8bed",
+    "report/summary.json": "671358519aef5dda25c4fda3c41a7754139ce4e9c232c10afa7b250a1478daa7"
+  },
+  "frozen_entries": 395,
+  "new_polars": 0,
+  "paired_median": "3.070082627768158220388865366",
+  "present_native_no_fallback": 489,
+  "previous": "8043f0723187deb969d73891dbd26f34049bc0dd",
+  "previous_failures": [
+    789,
+    792
+  ],
+  "prior_tolerance_fields": 22,
+  "public_wins": [
+    184,
+    493,
+    514,
+    517,
+    525,
+    553,
+    578,
+    589,
+    597,
+    606,
+    637,
+    658,
+    685,
+    735,
+    738,
+    743,
+    746,
+    751,
+    774,
+    775,
+    779,
+    782
+  ],
+  "reused_polars": 318,
+  "schema": "shardloom.frozen_receipt_crosscheck.v1",
+  "shared_parquet_files": 20,
+  "total_packets": 1296,
+  "tree": "2e2b15233effb21f4de93e6b160b62ca69c89992"
+}

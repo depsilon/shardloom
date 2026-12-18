@@ -9,9 +9,11 @@ import hashlib
 import json
 import math
 import os
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
 from . import query as q
+from .query import LazyFrame, UnsupportedWorkflowOperationReport
 from ._result_schema import python_rows, schema_fields
 from .client import ShardLoomClient
 from .execution_resources import (
@@ -22,10 +24,285 @@ from .execution_resources import (
 )
 
 
+def from_rows(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    client: ShardLoomClient | None = None,
+    schema: Mapping[str, object] | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Declare native rows; use an explicit schema for rich types or empty columns."""
+    resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
+
+    return _memory_rows_source(
+        rows,
+        client=resolved_client,
+        schema=schema,
+        resources=resources,
+        resource_limits=resource_limits,
+    )
+
+
+def literal_table(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    schema: Mapping[str, object] | None = None,
+    client: ShardLoomClient | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Declare a literal table for the shared native engine."""
+
+    return from_rows(
+        rows,
+        schema=schema,
+        client=client,
+        **client_config,
+    )
+
+
+def dataframe_source_free_projection(
+    *expressions: object,
+    client: ShardLoomClient | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Create a scoped one-row DataFrame-style literal projection.
+
+    Literal values become typed native input. Later expressions and output
+    use the same native engine as file-backed DataFrame workflows.
+    """
+    resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
+
+    return _memory_rows_source(
+        [_dataframe_source_free_projection_row(expressions)],
+        client=resolved_client,
+        resources=resources,
+        resource_limits=resource_limits,
+    )
+
+
+def dataframe_generated_with_column(
+    name: object,
+    expression: object,
+    *,
+    client: ShardLoomClient | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Create a scoped one-row generated DataFrame with one literal column.
+
+    This admits the narrow source-free `with_column` helper advertised by the
+    generated-output capability matrix. It is not broad DataFrame expression
+    execution; source-backed native rows and range expressions still use
+    `from_rows(...).with_column(...)` and `range(...).with_column(...)`.
+    """
+    resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
+
+    column = q._require_non_empty("generated DataFrame column name", name)
+    literal = q._generated_literal_expression(expression)
+    return _memory_rows_source(
+        [{column: literal}],
+        client=resolved_client,
+        resources=resources,
+        resource_limits=resource_limits,
+    )
+
+
+def range(
+    start: int,
+    end: int,
+    *,
+    step: int = 1,
+    column: str = "value",
+    client: ShardLoomClient | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Declare a native integer input with an exclusive end for the shared engine."""
+    resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=False)
+
+    normalized_start = _require_range_int("start", start)
+    normalized_end = _require_range_int("end", end)
+    normalized_step = _require_range_int("step", step)
+    if normalized_step == 0:
+        raise ValueError("range step must not be zero")
+    normalized_column = q._require_non_empty("range column", column)
+    return _native_memory_frame(
+        {"kind": "range", "start": normalized_start, "end": normalized_end,
+         "step": normalized_step, "column": normalized_column, "inclusive": False},
+        schema=((normalized_column, "int64"),),
+        client=resolved_client,
+        resources=resources,
+        resource_limits=resource_limits,
+    )
+
+
+def sequence(
+    start: int,
+    end: int,
+    *,
+    step: int = 1,
+    column: str = "value",
+    client: ShardLoomClient | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Alias for the native integer range, including its exclusive end."""
+
+    return range(start, end, step=step, column=column, client=client, **client_config)
+
+
+def calendar(
+    start: str | date,
+    end: str | date,
+    *,
+    column: str = "date",
+    include_parts: bool = True,
+    client: ShardLoomClient | None = None,
+    **client_config: object,
+) -> LazyFrame:
+    """Create a scoped source-free calendar/date dimension for local output.
+
+    Dates are generated in Python with an inclusive `start` and exclusive `end`,
+    mirroring `range(start, end)`. ShardLoom writes the generated data to the
+    selected local output. No input dataset is read, so the execution details
+    contain no source-read validation report.
+    """
+
+    resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
+    start_date = _normalize_date("calendar start", start)
+    end_date = _normalize_date("calendar end", end)
+    if start_date >= end_date:
+        raise ValueError("calendar start must be before end")
+    column_name = q._require_non_empty("calendar column", column)
+    rows = []
+    current = start_date
+    while current < end_date:
+        row: dict[str, object] = {column_name: current.isoformat()}
+        if include_parts:
+            row.update(
+                {
+                    "year": current.year,
+                    "month": current.month,
+                    "day": current.day,
+                    "day_of_week": current.isoweekday(),
+                }
+            )
+        rows.append(row)
+        current += timedelta(days=1)
+    return from_rows(
+        rows,
+        client=resolved_client,
+        resources=resources,
+        resource_limits=resource_limits,
+    )
+
+
+def from_arrow_table(
+    table: object,
+    *,
+    schema: Mapping[str, object] | None = None,
+    client: ShardLoomClient | None = None,
+    engine_mode: str = "auto",
+    check: bool = False,
+    **client_config: object,
+) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    """Create a source from an Arrow-compatible input or retained native result.
+
+    Native transport preserves columnar ownership through the shared input
+    adapter; subprocess transport uses the explicit bounded row conversion.
+    """
+
+    return _arrow_input_source(
+        table, ipc=False, schema=schema, client=client, engine_mode=engine_mode,
+        check=check, client_config=client_config,
+    )
+
+
+def from_arrow_ipc(
+    source: object,
+    *,
+    schema: Mapping[str, object] | None = None,
+    client: ShardLoomClient | None = None,
+    engine_mode: str = "auto",
+    check: bool = False,
+    **client_config: object,
+) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    """Import an Arrow IPC file or stream into a reusable memory source.
+
+    Native transport copies decoded Arrow batches into the receiving allocation.
+    A declared type change requests checked input conversion. Process transport
+    uses the bounded row declaration. Use read_arrow_ipc for a lazy file scan.
+    """
+
+    return _arrow_input_source(
+        source, ipc=True, schema=schema, client=client, engine_mode=engine_mode,
+        check=check, client_config=client_config,
+    )
+
+
+def _normalize_date(name: str, value: str | date) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a date or ISO date string")
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{name} must not be empty")
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an ISO date string like YYYY-MM-DD") from exc
+
+
+def _require_range_int(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"range {name} must be an integer")
+    return value
+
+
 def from_batches(
     batches: object, *, schema: Mapping[str, object],
     streaming: bool = False, client: ShardLoomClient | None = None, **client_config: object,
-) -> q.LazyFrame:
+) -> LazyFrame:
+    """Declare native input in batches of up to 2,048 rows.
+
+    Each batch is a sequence of row mappings. Schema is explicit and supports
+    exact numeric widths, decimal, binary, temporal and nested native types.
+    Input is pulled at execution;
+    pass a factory for repeated calls, or an iterable for one execution. Total
+    input has no fixed batch-count or field-count ceiling. Schema metadata and
+    native payloads share the query memory grant; each transport frame remains
+    bounded. The default resident mode retains all native input under that grant.
+    ``streaming=True`` admits distinct finite batch sources through
+    filters/projections, sorting, aggregation, joins, analytic windows, set
+    operations, dynamic pivot and limits, alongside ordinary file or resident
+    sources. Existing unary stages also compose:
+    distinct, deduplication, duplicate masks, tail, sampling, scalar rewrites,
+    melt, explode and rolling.
+    Incremental results, bounded small collection and all eight existing local
+    writers (Vortex, Parquet, Arrow IPC, Avro, ORC, JSON, JSONL and CSV) are
+    admitted under each writer's existing type, fidelity and feature limits. A
+    single output streams directly. Multiple outputs consume each producer once
+    and execute the plan once, then use credited native result replay under the
+    same memory grant and explicit spill policy. This is distinct from
+    repeated-source replay. All producers must end, and all writers and owned
+    spill cleanup must succeed before publication. Local multi-file publication
+    is not group-atomic and retains existing partial-publication diagnostics.
+    Limits drain and validate every source. Stateful work shares the query grant;
+    ordering, aggregation, joins, windows, pivot, distinct set membership and
+    relational distinct/deduplication/duplicate-mask state can use explicit
+    native spill. Future-dependent duplicate masks can spill row identities.
+    Unknown-bound fractional sampling without replacement and fixed/fractional
+    sampling with replacement can spill their weighted or unweighted populations.
+    Relational IN, EXISTS and quantified ANY/ALL subquery membership/index state
+    can also use explicit native spill, including correlated parameters. These
+    state owners are separate from source and result replay. Fixed-count and
+    known-bound fractional sampling without replacement remain resident under
+    credits. Oversized unsupported state fails explicitly.
+    Unsupported operator families reject before consumption. A factory is still
+    required for repeated executions.
+    Results remain provisional until every producer ends and final validation
+    succeeds.
+    """
     resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=False)
     from ._batches import BatchInput
     from ._input_schema import normalize_schema, schema_hints, wire_schema
@@ -55,7 +332,8 @@ def from_pandas(
     engine_mode: str = "auto",
     check: bool = False,
     **client_config: object,
-) -> q.LazyFrame | q.UnsupportedWorkflowOperationReport:
+) -> LazyFrame | UnsupportedWorkflowOperationReport:
+    """Create a scoped generated-row source from a pandas DataFrame-like object."""
     resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
     workflow = q._materialized_boundary_workflow(
         "pandas",
@@ -103,7 +381,14 @@ def from_vortex_ipc(
     client: ShardLoomClient | None = None,
     engine_mode: str = "auto",
     **client_config: object,
-) -> q.LazyFrame:
+) -> LazyFrame:
+    """Import one IPC record for the pinned Vortex provider using native transport.
+
+    Pass complete framed array and dtype messages as immutable bytes. Their
+    combined size must not exceed 64 MiB. Intake validates the supported schema
+    and encoding tree, discards wire statistics and copies into the receiving
+    allocation. The resulting source can serve multiple native queries.
+    """
     resolved_client, resources, resource_limits = q._source_configuration(client, client_config, required=True)
     if resolved_client.transport != "native":
         raise ValueError("from_vortex_ipc requires transport='native'; use read_vortex for a native file")
@@ -149,7 +434,13 @@ def from_result(
     client: ShardLoomClient | None = None,
     engine_mode: str = "auto",
     **client_config: object,
-) -> q.LazyFrame:
+) -> LazyFrame:
+    """Admit completed ShardLoom data without an Arrow or row round trip in process.
+
+    Native owners and credits are preserved by the existing native admission
+    boundary. Moving a process result uses an explicit typed Python payload
+    conversion; no cross-process zero-copy claim is made.
+    """
     from ._batches import ResultBatch
     from ._native_backend import NativeResultBatch
     from .session import SessionSqlResult

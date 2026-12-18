@@ -390,6 +390,164 @@ assert ref() is None
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_expression_families_load_independently_and_keep_public_owners(self) -> None:
+        script = r'''
+import inspect
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom as sl
+from shardloom import functions as f, query
+from shardloom._exports import DeferredMethod
+
+families = {"shardloom._text_expressions", "shardloom._temporal_expressions",
+            "shardloom._subquery_predicates"}
+column = sl.col("value")
+client = sl.ShardLoomClient(transport="native")
+frame = sl.read_parquet("absent.parquet", client=client)
+frame.filter(column > f.lit(0)).select((column + 2).alias("adjusted"))
+assert "outer" in dir(f) and "concat" in dir(query) and "date_year" in dir(column)
+assert not families.intersection(sys.modules), families.intersection(sys.modules)
+column.lower()
+assert families.intersection(sys.modules) == {"shardloom._text_expressions"}
+assert sl.concat is query.concat is pickle.loads(b"cshardloom.query\nconcat\n.")
+sl.col("when").date_year()
+assert "shardloom._temporal_expressions" in sys.modules
+assert "shardloom._subquery_predicates" not in sys.modules
+assert f.outer is query.outer is sl.outer
+assert pickle.loads(b"cshardloom.query\nouter\n.") is f.outer
+assert pickle.loads(b"\x80\x04cshardloom.query\nColumnExpression.lower\n.") is sl.ColumnExpression.lower
+for name, entry in vars(sl.ColumnExpression.__base__).items():
+    if not isinstance(entry, DeferredMethod):
+        continue
+    method = getattr(sl.ColumnExpression, name)
+    bound = getattr(column, name)
+    assert bound.__func__ is method and bound.__self__ is column
+    assert inspect.isfunction(method) and method.__name__ == name
+    assert list(inspect.signature(bound).parameters) == list(inspect.signature(method).parameters)[1:]
+    assert pickle.loads(pickle.dumps(method)) is method
+    assert "def " + name + "(" in inspect.getsource(method)
+    get_type_hints(method)
+assert client._native_backend is None and "shardloom._native" not in sys.modules
+client.close()
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_context_and_functions_defer_memory_and_specialized_declarations(self) -> None:
+        script = r'''
+import importlib
+import inspect
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom as sl
+from shardloom import functions as f, query
+
+context = importlib.import_module("shardloom.context")
+client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parallelism=2)
+ctx = sl.context(client=client)
+ctx.read_parquet("absent.parquet").filter(sl.col("v") > f.lit(0)).select("v")
+assert "from_batches" in dir(query) and "generated_range" in dir(context)
+assert {"st_point", "vector_dimension", "variant_get"} <= set(dir(f))
+assert "shardloom._memory_sources" not in sys.modules
+assert "shardloom._specialized_functions" not in sys.modules
+for name, args in (("st_point", (1, 2)), ("vector_dimension", ("v",)), ("variant_get", ("v", "path"))):
+    function = getattr(f, name)
+    assert function is pickle.loads(f"cshardloom.functions\n{name}\n.".encode())
+    assert inspect.isfunction(function) and function(*args).sql.startswith(name.upper() + "(")
+    assert get_type_hints(function)["return"] is sl.ColumnExpression
+assert "shardloom._specialized_functions" in sys.modules
+assert "shardloom._memory_sources" not in sys.modules
+for name in (
+    "from_rows", "from_batches", "from_result", "from_arrow_table", "from_arrow_ipc",
+    "from_pandas", "from_vortex_ipc", "literal_table", "range", "sequence", "calendar",
+    "dataframe_source_free_projection", "dataframe_generated_with_column",
+):
+    owner = name if name.startswith("from_") else "generated_" + name
+    constructor = getattr(query, name)
+    assert constructor is getattr(context, owner) is getattr(sl, name)
+    assert name in query.__all__ and owner in context.__all__
+    assert constructor is pickle.loads(f"cshardloom.query\n{name}\n.".encode())
+    assert constructor.__doc__ and "return" in get_type_hints(constructor)
+assert "shardloom._memory_sources" in sys.modules
+assert ctx.range(2, 4).client is client
+assert ctx.sequence(2, 4).client is client
+assert client._native_backend is None and "shardloom._native" not in sys.modules
+client.close()
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
+    def test_plain_context_defers_report_families_and_preserves_public_references(self) -> None:
+        script = r'''
+import importlib
+import inspect
+import pickle
+import sys
+from typing import get_type_hints
+
+import shardloom as sl
+
+context = importlib.import_module("shardloom.context")
+client = sl.ShardLoomClient(transport="native", memory_bytes=1 << 27, max_parallelism=2)
+ctx = sl.context(client=client)
+frame = ctx.read_parquet("absent.parquet").select("value")
+assert frame.client is client and callable(sl.context)
+families = {"shardloom._context_" + name for name in (
+    "capabilities", "outputs", "routes", "compatibility", "evidence",
+)}
+assert {"FrontDoorParityMatrix", "CapabilityView", "V1_SOURCE_PREPARED_ROUTE_IDS"} <= set(dir(context))
+assert "WrapperConnectorRegistry" in context.__all__
+assert not families.intersection(sys.modules)
+assert "shardloom._workflow_catalog" not in sys.modules
+
+matrix = ctx.front_door_parity_matrix()
+assert matrix.rows is context.FRONT_DOOR_PARITY_ROWS
+assert matrix.all_no_fallback_no_external_engine
+assert type(matrix) is get_type_hints(ctx.front_door_parity_matrix)["return"]
+assert "shardloom._context_routes" in sys.modules
+assert not families.intersection(sys.modules) - {
+    "shardloom._context_routes", "shardloom._context_capabilities",
+}
+assert "shardloom._dataframe_catalog" not in sys.modules
+assert context.V1_SOURCE_PREPARED_ROUTE_IDS == ("native_vortex_query",)
+assert pickle.loads(pickle.dumps(matrix)) == matrix
+assert get_type_hints(ctx.capabilities)["return"] is sl.diagnostics.ContextCapabilities
+
+from shardloom import _context_reports
+for name in _context_reports.__all__:
+    value = getattr(context, name)
+    assert value is getattr(_context_reports, name)
+    assert name in context.__all__ and name in dir(context)
+    if name in sl._exports.EXPORTS:
+        assert value is getattr(sl, name)
+    if inspect.isclass(value):
+        assert pickle.loads(f"cshardloom.context\n{name}\n.".encode()) is value
+        assert pickle.loads(pickle.dumps(value)) is value
+        get_type_hints(value)
+assert families <= set(sys.modules)
+assert not hasattr(context, "UnknownReport")
+assert client._native_backend is None and "shardloom._native" not in sys.modules
+client.close()
+'''
+        environment = dict(os.environ, PYTHONPATH=str(PACKAGE.parent))
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=ROOT, env=environment,
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_workflows_only_import_the_report_family_requested(self) -> None:
         script = r'''
 import pickle

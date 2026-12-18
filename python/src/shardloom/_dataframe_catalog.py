@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from .context import (
+from ._context_capabilities import (
     DataFrameFutureContractClassification,
     DataFrameFutureContractClassificationMatrix,
     DataFrameMethodCapability,

@@ -242,19 +242,27 @@ measured on the same implementation.
 ### Python setup on the frozen request series
 
 On December 18, 2026 the maintainer retained the [first declaration change](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
-as a one-time exception. For subsequent Python-only setup changes on
-the 489-request series, compare the candidate with its immediate
-retained parent. Require the same executable and extension hashes,
-clean source imports, the same inputs and the usual correctness,
-ownership, resource and no-fallback checks.
+as a one-time exception. The [following change](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
+met the subsequent rule for Python setup. It reduced setup, engine
+and complete workflow time in each of the 318 matched and 159 prepared
+cohorts. The twelve interface controls were separate.
 
-Require a clear reduction in setup and lower engine and complete
-workflow totals in **each** cohort of 318 matched and 159 prepared
-Vortex requests. Keep all 12 interface controls outside both decisions.
-Record the paired setup distribution and all six clocks. A retained
-setup change advances the source parent. It leaves both native engine
-references unchanged, even when the engine observations improve.
-Keep native changes under the complete-cohort engine rule above.
+Starting with [typed set declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#typed-set-declarations-and-optional-reports),
+the maintainer selected total workflow time for this frozen series.
+Compare every request against its counterpart on the immediate
+retained parent. Sum setup and declaration, public collection and
+result delivery once each across **all 489**. Include the twelve
+interface controls once. Engine time is already inside collection.
+Retain a lower total and drop a tie or increase. Keep earlier decisions
+under their original rules. This change applies only to this series.
+
+Keep the same frozen inputs and all correctness, resource, ownership
+and no-fallback checks. Require identical executable and extension
+hashes for Python-only changes and check source import state. Record
+the paired setup distribution, all six clocks and each engine cohort.
+Advance the retained source parent on a workflow gain and preserve
+the independent native references. A lower workflow total alone does
+not establish an engine improvement.
 
 ## Local end-to-end observations
 

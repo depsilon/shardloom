@@ -27,6 +27,9 @@ COLUMNS = {
     "polars-arrow-ipc": "Polars IPC",
     "vortex": "ShardLoom prepared Vortex",
 }
+# Preserve both Polars partner sets in evidence checks. Only Parquet
+# appears in the public comparison.
+DISPLAY_COLUMNS = ("polars-parquet", "parquet", "arrow-ipc", "vortex")
 
 
 def phases(row, recorded, *, polars=False):
@@ -170,10 +173,11 @@ def paired_changes(before, before_clocks, after, after_clocks):
 
 def table(totals, precision=3):
     """Render comparable 159-request columns, omitting the twelve interface controls."""
-    lines = ["| Clock | " + " | ".join(COLUMNS.values()) + " |", "| --- |" + " ---: |" * len(COLUMNS)]
+    header = " | ".join(COLUMNS[name] for name in DISPLAY_COLUMNS)
+    lines = [f"| Clock | {header} |", "| --- |" + " ---: |" * len(DISPLAY_COLUMNS)]
     for i, label in enumerate(CLOCKS):
         cells = [label]
-        for name in COLUMNS:
+        for name in DISPLAY_COLUMNS:
             value = totals[name][i]
             cells.append("Unavailable" if value is None else format(value, f".{precision}f"))
         if i in (3, 5):

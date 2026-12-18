@@ -3391,15 +3391,23 @@ fn foundry_integration_pack_and_proof_docs_are_present() {
     }
 
     let python_context = read_repo_file("python/src/shardloom/context.py");
-    assert!(python_context.contains("GeneratedSourceCertificateContract"));
-    assert!(python_context.contains("GeneratedSourceApiAdmissionMatrix"));
-    assert!(python_context.contains("GeneratedSourceEvidenceAlignmentReport"));
-    assert!(python_context.contains("OpenLineageFacetMappingReport"));
-    assert!(python_context.contains("OpenTelemetryTraceExportContractReport"));
-    assert!(python_context.contains("GeneratedSourceCaseCapability"));
     assert!(python_context.contains("def from_rows("));
     assert!(python_context.contains("def range("));
-    assert!(python_context.contains("all_no_fallback_no_external_engine"));
+    let evidence = read_repo_file("python/src/shardloom/_context_evidence.py");
+    for required in [
+        "class GeneratedSourceCertificateContract:",
+        "class GeneratedSourceApiAdmissionMatrix:",
+        "class GeneratedSourceEvidenceAlignmentReport:",
+        "class OpenLineageFacetMappingReport:",
+        "class OpenTelemetryTraceExportContractReport:",
+        "class GeneratedSourceCaseCapability:",
+        "def all_no_fallback_no_external_engine(",
+    ] {
+        assert!(
+            evidence.contains(required),
+            "missing Python evidence {required}"
+        );
+    }
 
     let generated_architecture = read_repo_file(
         "docs/architecture/evidence-native-generated-execution-observability-confidence.md",
@@ -4710,17 +4718,18 @@ fn gar_0033_a_etl_workflow_capability_matrix_remains_claim_safe() {
     }
 
     let python_context = read_repo_file("python/src/shardloom/context.py");
+    assert!(python_context.contains("def etl_workflow_matrix("));
+    let routes = read_repo_file("python/src/shardloom/_context_routes.py");
     for required in [
-        "ETLWorkflowCapabilityRow",
-        "ETLWorkflowCapabilityMatrix",
+        "class ETLWorkflowCapabilityRow:",
+        "class ETLWorkflowCapabilityMatrix:",
         "ETL_WORKFLOW_CAPABILITY_ROWS",
-        "def etl_workflow_matrix",
         "production_etl_claim_allowed",
         "object_store_or_table_runtime_supported",
         "all_no_fallback_no_external_engine",
     ] {
         assert!(
-            python_context.contains(required),
+            routes.contains(required),
             "missing Python ETL workflow matrix field {required}"
         );
     }
@@ -5085,10 +5094,11 @@ fn gar_0037_a_wrapper_connector_registry_remains_claim_safe() {
     }
 
     let python_context = read_repo_file("python/src/shardloom/context.py");
+    assert!(python_context.contains("def wrapper_connector_registry("));
+    let reports = read_repo_file("python/src/shardloom/_context_compatibility.py");
     for required in [
-        "WrapperConnectorRegistryRow",
-        "WrapperConnectorRegistry",
-        "def wrapper_connector_registry",
+        "class WrapperConnectorRegistryRow:",
+        "class WrapperConnectorRegistry:",
         "ready_local_count",
         "blocked_count",
         "diagnostic_codes",
@@ -5097,7 +5107,7 @@ fn gar_0037_a_wrapper_connector_registry_remains_claim_safe() {
         "no_dependency_network_or_fallback",
     ] {
         assert!(
-            python_context.contains(required),
+            reports.contains(required),
             "missing Python wrapper registry accessor {required}"
         );
     }

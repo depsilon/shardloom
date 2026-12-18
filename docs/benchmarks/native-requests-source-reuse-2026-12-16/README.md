@@ -1,24 +1,25 @@
 # Source reuse and shared operators · December 16–18, 2026 UTC
 
-The retained build is `795b6234e`. Its 318 matched requests took
-**7.857546 s** of engine time. Its 159 prepared Vortex requests took
-**5.627257 s**. The [previous series](../native-requests-operator-trials-2026-12-16/README.md)
+The retained build is `d076cefa1`. Its 318 matched requests took
+**7.872397 s** of engine time. Its 159 prepared Vortex requests took
+**5.635695 s**. The [previous series](../native-requests-operator-trials-2026-12-16/README.md)
 ends at `b19a0d5f1`, the starting point for these comparisons.
 
 ## Complete engine totals
 
-Each row compares one release build with its retained parent. Keep a
-performance change only when both full totals decrease and correctness,
-resource, ownership and no-fallback checks pass. A tie or increase in
-either group drops a native change. All times below are seconds.
+Each row compares one release build with its retained parent. The
+original native rule required lower engine totals in both cohorts.
+The maintainer retained [the first declaration change](#shared-frame-declarations)
+for setup. The [client change](#optional-client-and-frame-methods) met
+the subsequent setup, engine and workflow rule for both cohorts.
 
-On December 18 the maintainer retained the Python-only [first-use change](#shared-frame-declarations)
-for its setup and workflow improvement despite higher engine totals.
-For [subsequent Python setup changes](#optional-client-and-frame-methods), compare each
-cohort to its retained parent. Require a clear setup improvement, lower
-engine and full workflow totals in both cohorts, identical native binaries
-and clean imports. The native references stay at `4e6986705` with
-7.669422 s matched and 5.424282 s prepared.
+From [typed set declarations](#typed-set-declarations-and-optional-reports)
+onward, keep a lower complete workflow total across all 489 compared
+with the retained parent. Count setup, public collection and delivery
+once each. A tie or increase drops the candidate. Keep the correctness,
+resource, ownership, input and no-fallback checks. Preserve both native
+references at `4e6986705` with 7.669422 s matched and 5.424282 s
+prepared. Engine observations remain visible below in seconds.
 
 | Trial | Revision | Parent | Matched 318 | Prepared 159 | Decision |
 | --- | --- | --- | ---: | ---: | --- |
@@ -96,6 +97,7 @@ and clean imports. The native references stay at `4e6986705` with
 | [Shared frame declarations](shared-frame-declarations/observations.csv) | `c80b6e2dd` | `4e6986705` | 8.045668 | 5.881832 | Keep for setup |
 | [Incremental ordered retention](incremental-order-retention/observations.csv) | `6321b06ba` | `c80b6e2dd` | 8.234791 | 5.910874 | Drop |
 | [Optional client and frame methods](deferred-client-methods/observations.csv) | `795b6234e` | `c80b6e2dd` | 7.857546 | 5.627257 | Keep for setup |
+| [Typed set declarations and optional reports](typed-declaration-owners/observations.csv) | `d076cefa1` | `795b6234e` | 7.872397 | 5.635695 | Keep for workflow |
 
 ## What the trials tested
 
@@ -1198,6 +1200,26 @@ The change qualifies for first use under the December 18 decision.
 Keep the native references. This comparison does not establish that
 deferring Python methods accelerated native execution.
 
+### Typed set declarations and optional reports
+
+All 489 requests passed. Setup fell on 458 of 459 DataFrame requests.
+The 47 declaration controls kept the same normalized operations. The
+set declarations opened no native sessions during construction, down
+from four. Loading context reports on demand also reduced the source
+compiled for a simple context and scan from 878,185 to 701,051 bytes.
+
+The [six clocks](typed-declaration-owners/public-clocks.csv) show
+2.281447 s less setup and 2.095168 s less complete workflow time.
+Matched workflows fell by 1.374922 s and prepared workflows by
+0.705511 s. Matched engine time rose by 0.014851 s and prepared
+engine time rose by 0.008439 s. The [client identity](typed-declaration-owners/python-identity.json)
+shows unchanged native binaries. The original engine decision was Drop.
+On December 18 the maintainer selected total workflow time across
+all 489 requests. Keep this change under that rule. It improved 466
+workflows, including 453 of 459 DataFrame calls. The engine references
+stay unchanged. One observation cannot isolate the cause of the
+engine differences.
+
 ## Regressions by request
 
 An increase compares a request with the same request on its parent.
@@ -1279,6 +1301,7 @@ These counts include increases outside the intended optimization.
 | Shared frame declarations | 294 | 742 parquet `high_cardinality_group` +0.031152 s | 155 | 792 vortex `top_k` +0.055575 s |
 | Incremental ordered retention | 198 | 759 parquet `join` +0.015437 s | 89 | 709 vortex `full_outer_group` +0.049593 s |
 | Optional client and frame methods | 74 | 561 arrow-ipc `subquery_null_aware_anti` +0.002659 s | 27 | 453 vortex `group_having` +0.004786 s |
+| Typed set declarations and optional reports | 189 | 541 parquet `product_inner_group` +0.005215 s | 93 | 705 vortex `entity_left_group` +0.009769 s |
 
 ## Public collection
 
@@ -1365,12 +1388,14 @@ requests have no Polars partner.
 | Shared frame declarations | 9.943169 | 2.275× | 20 | 6.784133 |
 | Incremental ordered retention | 10.146300 | 2.321× | 20 | 6.823830 |
 | Optional client and frame methods | 9.701471 | 2.220× | 23 | 6.506981 |
+| Typed set declarations and optional reports | 9.829794 | 2.249× | 22 | 6.565584 |
 
 ## Validation and reproduction
 
 Each isolated pass used two threads, a 2 GiB grant and the same guarded
 489 requests in frozen order. Of these, twelve are interface controls
-outside both decision groups. The 159 answer groups and all 10,311 rows
+outside both engine cohorts but included in the overall workflow. The
+159 answer groups and all 10,311 rows
 passed the frozen checks. Five public interfaces agreed on the small
 Parquet controls. The receipts record no spill, denied reservation or
 external execution. The original failures at 789 and 792 remain in the
@@ -1452,6 +1477,7 @@ earlier record. The table counts passed tests. Each revision also has
 | [Shared frame declarations](shared-frame-declarations/receipt-audit.json) | 3,427 | 5,190 | 1,692 | 558 | 620 | 153 | [Source](shared-frame-declarations/work.csv) · [Operators](shared-frame-declarations/operator-work.csv) · [Answers](shared-frame-declarations/surface-audit.json) · [Comparison](shared-frame-declarations/comparison.json) |
 | [Incremental ordered retention](incremental-order-retention/receipt-audit.json) | 3,427 | 5,193 | 1,692 | 558 | 620 | 153 | [Source](incremental-order-retention/work.csv) · [Operators](incremental-order-retention/operator-work.csv) · [Answers](incremental-order-retention/surface-audit.json) · [Comparison](incremental-order-retention/comparison.json) |
 | [Optional client and frame methods](deferred-client-methods/receipt-audit.json) | 3,427 | 5,190 | 1,692 | 561 | 620 | 153 | [Source](deferred-client-methods/work.csv) · [Operators](deferred-client-methods/operator-work.csv) · [Answers](deferred-client-methods/surface-audit.json) · [Comparison](deferred-client-methods/comparison.json) |
+| [Typed set declarations and optional reports](typed-declaration-owners/receipt-audit.json) | 3,427 | 5,190 | 1,692 | 566 | 621 | 153 | [Source](typed-declaration-owners/work.csv) · [Operators](typed-declaration-owners/operator-work.csv) · [Answers](typed-declaration-owners/surface-audit.json) · [Comparison](typed-declaration-owners/comparison.json) |
 
 Run the [offline verifier](verify.py) from the repository root. It checks
 the retained chain, per-request identities, saved comparison values,

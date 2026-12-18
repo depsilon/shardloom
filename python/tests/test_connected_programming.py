@@ -174,6 +174,49 @@ class ConnectedProgrammingTests(unittest.TestCase):
         self.assertEqual(frame.collect().to_rows(), ({"id": 7},))
         self.assertEqual(opened, [True])
 
+    def test_dataframe_sets_use_typed_owners_and_only_explicit_sql_binds_text(self):
+        from dataclasses import replace
+
+        client = self.sl.ShardLoomClient(transport="native", memory_bytes=32 << 20, max_parallelism=1)
+        self.addCleanup(client.close)
+        left = self.sl.range(1, 4, column="id", client=client)
+        right = self.sl.range(3, 6, column="renamed", client=client)
+        cases = [
+            (left.union_all(right), "UNION ALL", [1, 2, 3, 3, 4, 5]),
+            (left.union(right), "UNION", [1, 2, 3, 4, 5]),
+            (left.intersect(right), "INTERSECT", [3]),
+            (left.except_(right), "EXCEPT", [1, 2]),
+        ]
+        self.assertIsNone(client._native_backend)
+        backend = client._native_backend_for()
+        with patch.object(backend, "session", wraps=backend.session) as session:
+            for frame, operator, ids in cases:
+                with self.subTest(operator=operator):
+                    self.assertEqual(frame.statement, f"SELECT * FROM __sl_left {operator} SELECT * FROM __sl_right")
+                    report = frame.explain(check=True)
+                    self.assertEqual(report.field("data_read"), "false")
+                    self.assertEqual(report.field("bound_relation_count"), "2")
+                    self.assertIsNone(frame._native_plan.plan)
+                    self.assertEqual(frame.sort("id").collect().to_rows(), tuple({"id": v} for v in ids))
+                    plan = backend.declaration(frame)
+                    self.assertIs(plan, backend.declaration(frame))
+                    self.assertEqual(plan.bound_input_indices, [0, 1])
+                    session.sql.assert_not_called()
+
+            # Identical public SQL stays on the SQL binder. Replacing the
+            # description must never execute stale typed inputs.
+            union = cases[0][0]
+            source = union.source
+            sql = self.sl.LazyFrame.from_sql(
+                union.statement, client, relations=dict(source.relation.relations),
+            )
+            session.sql.assert_called_once()
+            self.assertEqual(sql.collect().to_rows(), union.collect().to_rows())
+            edited = replace(source.relation, statement="SELECT * FROM __sl_right")
+            changed = replace(union, source=replace(source, relation=edited))
+            self.assertEqual(changed.collect().to_rows(), tuple({"renamed": n} for n in (3, 4, 5)))
+            self.assertEqual(session.sql.call_count, 2)
+
     def test_typed_literal_snapshots_preserve_public_text_and_raw_sql_scope(self):
         from dataclasses import replace
         from shardloom import functions as f
