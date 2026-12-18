@@ -358,3 +358,77 @@ fn group_order_keeps_unbounded_and_other_finalizers_on_the_original_output() {
         );
     }
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn count_owners_rank_only_after_every_scan_range_contributes() {
+    let rows = 0..65_536_i64;
+    let fixture = Fixture::new(
+        StructArray::from_fields(&[
+            (
+                "g",
+                PrimitiveArray::from_iter(rows.clone().map(|r| (r * 47) % 4096)).into_array(),
+            ),
+            (
+                "v",
+                PrimitiveArray::from_option_iter(rows.map(|r| {
+                    let key = (r * 47) % 4096;
+                    ((key % 9) > r / 8192).then_some(r)
+                }))
+                .into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        8192,
+    );
+    let plan = ranked(
+        aggregate(
+            fixture.scan(),
+            &["g"],
+            vec![measure("count", Some("v"), "n")],
+        ),
+        vec![key("n", true, None), key("g", false, None)],
+        6,
+        31,
+    );
+    let expected = (0..4096)
+        .filter(|g| g % 9 == 8)
+        .skip(6)
+        .take(31)
+        .map(|g| serde_json::json!({"g":g,"n":16}))
+        .collect::<Vec<_>>();
+    for (form, lanes) in [
+        (plan.clone(), 1),
+        (plan.clone(), 4),
+        (plan.compact_streaming(), 4),
+    ] {
+        let grant = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+        let mut prepared = prepare_relational(&form, grant).unwrap();
+        if prepared.root_has_file_kernel() {
+            prepared.remove_file_kernels_for_reference().unwrap();
+        }
+        let initial = prepared.snapshot().reserved_without_source_segment_cache();
+        let observe = crate::local_primitives::native_relational_observation::Session::start();
+        let result = prepared
+            .collect_jsonl(&CancellationToken::default())
+            .unwrap();
+        let work = observe.finish();
+        assert_eq!(json_rows(&result), expected);
+        assert!(result.execution.native_io_certificate.is_certified());
+        assert!(!result.execution.native_io_certificate.fallback_attempted);
+        let active = u64::from(lanes > 1);
+        assert_eq!(
+            work.aggregate_completed_count_keys,
+            active * 4096,
+            "lanes={lanes}"
+        );
+        assert_eq!(work.aggregate_completed_count_overlaps, active * 4096);
+        assert_eq!(work.aggregate_completed_count_winners, active * 37);
+        drop(result);
+        assert_eq!(
+            prepared.snapshot().reserved_without_source_segment_cache(),
+            initial
+        );
+    }
+}

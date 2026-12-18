@@ -328,6 +328,7 @@ impl Admitted<'_> {
         metrics: &Metrics<'_>,
         batch_rows: usize,
         spec: &AggregateProgram,
+        terminal: bool,
         reduce: impl Fn(
             &mut Aggregate<'static>,
             ArrayRef,
@@ -339,6 +340,7 @@ impl Admitted<'_> {
         + 'static,
     ) -> Result<Aggregate<'static>> {
         let mut merged: Option<Aggregate<'static>> = None;
+        let mut remaining = self.ranges.task_count();
         self.execute(
             chain,
             prepared,
@@ -353,6 +355,20 @@ impl Admitted<'_> {
             |partial, totals| {
                 #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
                 let emitted = partial.partial_group_count();
+                remaining -= 1;
+                if remaining == 0
+                    && terminal
+                    && let Some(existing) = &merged
+                    && let Some((winners, groups)) =
+                        spec.merge_completed_counts(existing, &partial, context, batch_rows)?
+                {
+                    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+                    totals.input.record_groups(emitted, emitted, groups)?;
+                    #[cfg(not(all(feature = "vortex-write", feature = "universal-format-io")))]
+                    let _ = groups;
+                    merged = Some(winners);
+                    return Ok(());
+                }
                 let count = if let Some(existing) = &mut merged {
                     existing.merge_from(partial, context, batch_rows)?
                 } else {
@@ -587,6 +603,7 @@ pub(super) fn run_parallel_aggregate(
                 metrics,
                 batch_rows,
                 spec,
+                true,
                 move |state, array, context, batch_rows| {
                     state.consume_range_batch(
                         &array,

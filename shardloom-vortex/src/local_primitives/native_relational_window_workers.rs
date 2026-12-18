@@ -26,6 +26,15 @@ pub(super) struct Work {
     admission: ranges::Admission,
 }
 
+pub(super) fn workspace(limit: usize, keys: usize) -> u64 {
+    // Allow for value and validity growth, heap, both output maps,
+    // bound keys, frame state, one page of history and task credit.
+    (size_of::<frame::State>() as u64)
+        .saturating_add(64 * 1024)
+        .saturating_add((limit as u64).saturating_mul(128))
+        .saturating_add((keys as u64).saturating_mul(32))
+}
+
 impl Grant<'_> {
     pub(super) fn admit(
         &self,
@@ -66,12 +75,7 @@ impl Grant<'_> {
         let Some(prefix) = self.spec.prefix.as_ref() else {
             return Ok(None);
         };
-        // Allow for value and validity growth, heap, both output maps,
-        // bound keys, frame state, one page of history and task credit.
-        let workspace = (size_of::<frame::State>() as u64)
-            .saturating_add(64 * 1024)
-            .saturating_add((limit as u64).saturating_mul(128))
-            .saturating_add((prefix.order.values.len() as u64).saturating_mul(32));
+        let workspace = workspace(limit, prefix.order.values.len());
         let lanes = context.cpu_lanes().min(rows.len());
         if lanes < 2 || !has_headroom(context.memory(), workspace.saturating_mul(lanes as u64)) {
             return Ok(None);

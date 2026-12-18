@@ -64,6 +64,110 @@ fn bounded(fixture: &Fixture, average: bool, secondary: bool) -> VortexRelationa
     }))
 }
 
+fn rolling_source_data(keys64: bool, inversion: bool, spread: i64) -> Fixture {
+    let rows = 17_023_i64;
+    let groups = (0..rows).map(|row| (row % 7 - 3) * spread);
+    let keys = if keys64 {
+        PrimitiveArray::from_iter(groups).into_array()
+    } else {
+        PrimitiveArray::from_iter(groups.map(|key| i32::try_from(key).unwrap())).into_array()
+    };
+    let ids = (0..rows).map(|row| {
+        if inversion && row == rows - 1 {
+            -1
+        } else {
+            row
+        }
+    });
+    let values = (0..rows).map(|row| match row % 19 {
+        _ if row % 7 == 0 => None,
+        0 | 2 => Some(i64::MAX),
+        4 => Some(i64::MIN),
+        8 | 12 => None,
+        _ => Some((row * 17) % 211 - 101),
+    });
+    Fixture::new(
+        StructArray::from_fields(&[
+            ("id", PrimitiveArray::from_iter(ids).into_array()),
+            ("key", keys),
+            (
+                "value",
+                PrimitiveArray::from_option_iter(values).into_array(),
+            ),
+        ])
+        .unwrap()
+        .into_array(),
+        1009,
+    )
+}
+
+#[test]
+fn rolling_source_ranges_keep_first_positions_and_exact_totals_across_batches() {
+    let token = CancellationToken::default();
+    for (average, inversion, spread) in [
+        (false, false, 1),
+        (true, false, 1),
+        (false, true, 1),
+        (false, false, 40),
+    ] {
+        // Widening the partition type preserves every partition and the
+        // public result schema, while the narrow key uses ordinary scatter.
+        let narrow = rolling_source_data(false, inversion, spread);
+        let reference = prepare_relational(&bounded(&narrow, average, true), policy())
+            .unwrap()
+            .collect_jsonl(&token)
+            .unwrap();
+        let fixture = rolling_source_data(true, inversion, spread);
+        for lanes in [1, 2] {
+            let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(lanes, 1).unwrap();
+            let prepared = prepare_relational(
+                &bounded(&fixture, average, true).compact_streaming(),
+                policy,
+            )
+            .unwrap();
+            let before = prepared.snapshot().reserved_without_source_segment_cache();
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert!(prepared.collect_jsonl(&cancelled).is_err());
+            #[cfg(debug_assertions)]
+            let observed = crate::local_primitives::native_relational_observation::Session::start();
+            let actual = prepared.collect_jsonl(&token).unwrap();
+            #[cfg(debug_assertions)]
+            {
+                let work = observed.finish();
+                let admitted = !inversion && spread == 1;
+                assert_eq!(
+                    work.window_rolling_source_rows,
+                    if admitted { 17_023 } else { 0 }
+                );
+                assert_eq!(
+                    work.window_rolling_history_slots,
+                    if admitted { 28 } else { 0 }
+                );
+                if admitted {
+                    assert_eq!(work.window_boundary_comparisons, 0);
+                }
+            }
+            assert_eq!(json_rows(&actual), json_rows(&reference));
+            assert_eq!(
+                actual.result_schema_json.value(),
+                reference.result_schema_json.value()
+            );
+            assert!(actual.execution.native_io_certificate.is_certified());
+            assert!(!actual.execution.native_io_certificate.fallback_attempted);
+            drop(actual);
+            prepared
+                .session
+                .shared_memory_pool()
+                .reclaim_optional_memory();
+            assert_eq!(
+                prepared.snapshot().reserved_without_source_segment_cache(),
+                before
+            );
+        }
+    }
+}
+
 #[test]
 fn partition_worker_reuses_the_same_frame_and_breaks_ties_by_original_row() {
     let fixture = data(32_791, 13);
