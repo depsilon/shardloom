@@ -668,6 +668,22 @@ headroom keeps the original traversal. No scheduler runs in the file
 adapter. The caller counts toward the same grant and all work drains
 before the owning window publishes a batch.
 
+For a single bounded integer SUM or AVG in a fixed preceding ROWS frame,
+a [source-order proof](../../shardloom-vortex/src/local_primitives/native_relational_window_rolling.rs)
+can avoid the full permutation and partition-boundary search. Prove every
+ordering page and seam first. Require a small complete signed key range,
+a direct signed measure and enough credit for the ring at every key.
+Store NULLs as positions. Add and remove with the original exact total,
+then offer each completed value to the same writer at its source ordinal.
+No other input can observe partial work if a later page fails validation.
+
+The existing range controller owns disjoint key intervals. Each worker
+inspects partition keys and consumes only its own values. One worker
+traverses the source once and two workers inspect at most two copies of
+each key. Larger grants keep the ordinary scatter. Compare both worker
+counts with a narrow-key control, check extreme values and NULL frames
+across pages, and require the original traversal for a final inversion.
+
 ### Sharing bounded output with completed windows
 
 In the December 15 large rolling sum, the outer ordering received all
@@ -3076,6 +3092,25 @@ checks the opposite case. Each compacted text value incurs one sizing
 visit. The count must agree with the copied integer, text, offsets and
 validity buffers. The readback checks all 8,193 rows under the original
 grant. Forwarding an existing array adds no copy or scalar charge.
+
+### Completing overlapping count groups by exact integer key
+
+A source split does not prove that each group belongs to one worker.
+At the last scan merge, two completed single-key directories can instead
+supply [the exact count for each integer](../../shardloom-vortex/src/local_primitives/native_relational_aggregate_count_owners.rs).
+A populated left slot owns its overlapping right count. Right-only slots
+supply the remaining groups. The stored ordinal distinguishes an absent
+entry from a group with no valid measures. Each checked addition happens
+before that key can lose the requested order. Left positions followed by
+new right positions preserve encounter order for ties.
+
+This applies to a bounded sort over one non-nullable integer key and
+one COUNT. The original sort retains offset and output order. Both
+directories have to exist already. Very sparse axes, incomplete order
+proofs and grants without room for the bounded selection use the usual
+merge. The scan reports all final groups, including the discarded ones.
+Joins can still add unmatched positions after a range merge, so they
+cannot claim this terminal condition.
 
 ## What an ordinary request can use
 

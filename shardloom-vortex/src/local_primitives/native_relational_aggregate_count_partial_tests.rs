@@ -11,6 +11,9 @@ use vortex::array::{
 #[path = "native_relational_aggregate_count_weights_tests.rs"]
 mod weights;
 
+#[path = "native_relational_aggregate_count_owners_tests.rs"]
+mod owners;
+
 fn binding(dtype: &DType, argument: bool) -> Spec {
     let groups = vec![("g".into(), dtype.clone())];
     Spec {

@@ -324,6 +324,7 @@ impl<'a> Plan<'a> {
                 metrics,
                 batch_rows,
                 spec,
+                false, // The join may still supply unmatched rows after the scan.
                 move |state, array, ctx, rows| worker.consume(state, array, ctx, rows),
             )?;
             shared.finish(&mut aggregate, context, batch_rows)?;

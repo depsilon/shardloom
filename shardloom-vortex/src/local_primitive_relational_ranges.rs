@@ -164,7 +164,6 @@ impl<B, T> Pending<B, T> {
 }
 
 impl Admission {
-    #[cfg(any(test, all(feature = "vortex-write", feature = "universal-format-io")))]
     pub(super) fn task_count(&self) -> usize {
         self.ranges.len()
     }

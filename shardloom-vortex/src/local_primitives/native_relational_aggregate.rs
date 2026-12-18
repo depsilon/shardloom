@@ -27,6 +27,9 @@ mod output;
 #[path = "native_relational_aggregate_compact.rs"]
 mod compact;
 
+#[path = "native_relational_aggregate_count_owners.rs"]
+mod count_owners;
+
 #[path = "native_relational_aggregate_count_weights.rs"]
 mod count_weights;
 

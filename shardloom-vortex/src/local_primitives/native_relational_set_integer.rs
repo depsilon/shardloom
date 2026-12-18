@@ -347,6 +347,21 @@ impl Index {
         }
     }
 
+    pub(super) fn complete_integer_slots(&self, rows: usize) -> Option<(i128, &[u32])> {
+        let Self::Direct(directory) = self else {
+            return None;
+        };
+        let (null, values) = directory.slots.values.split_first()?;
+        if *null != 0
+            || directory.rows != rows
+            || directory.second.is_some()
+            || values.len() + 1 != directory.first.slots
+        {
+            return None;
+        }
+        Some((directory.first.minimum, values))
+    }
+
     pub(super) fn unique_rows(&self) -> usize {
         match self {
             Self::Hash { index, .. } => index.unique_rows(),

@@ -34,6 +34,8 @@ use output::Writer;
 mod partition_order;
 #[path = "native_relational_window_peers.rs"]
 mod peers;
+#[path = "native_relational_window_rolling.rs"]
+mod rolling;
 #[path = "native_relational_window_shared.rs"]
 mod shared;
 #[path = "native_relational_window_workers.rs"]
@@ -236,6 +238,9 @@ impl<'a> Window<'a> {
         comparison_domains_prevalidated: bool,
         context: &NativeExecutionContext<'_>,
     ) -> Result<()> {
+        if comparison_domains_prevalidated && rolling::try_evaluate(self, group, values, context)? {
+            return Ok(());
+        }
         let order = partition_order::order(self, group, comparison_domains_prevalidated, context)?;
         let domain = if comparison_domains_prevalidated {
             peers::Domain::ValidatedResident

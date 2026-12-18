@@ -333,6 +333,15 @@ impl<'a> RowSet<'a> {
         self.table.rows()
     }
 
+    /// An exact one-axis directory indexes every retained group once.
+    /// The only nullable slot precedes the integer interval.
+    pub(super) fn complete_integer_slots(&self) -> Option<(i128, &[u32])> {
+        if !self.nulls_equal || self.fields.len() != 1 {
+            return None;
+        }
+        self.index.complete_integer_slots(self.table.rows())
+    }
+
     pub(super) fn seal_join(
         &mut self,
         order: Option<Ordinals>,
