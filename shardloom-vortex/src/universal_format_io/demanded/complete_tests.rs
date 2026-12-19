@@ -16,6 +16,8 @@ use std::{
 
 #[path = "admission_tests.rs"]
 mod admission_tests;
+#[path = "avro_block_tests.rs"]
+mod avro_block_tests;
 
 struct Fixture(PathBuf);
 

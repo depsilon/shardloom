@@ -540,7 +540,7 @@ impl Reader {
                     source.files[self.next_file - 1].identity.validate()?;
                     cancellation.check()?;
                     if let Some(selected) = selected.filter(|_| actual_rows > 0) {
-                        self.sizing.complete(selected, &batch);
+                        active.complete_batch(&mut self.sizing, selected, &batch);
                         record(selected);
                     }
                     if batch.num_rows() == 0 {

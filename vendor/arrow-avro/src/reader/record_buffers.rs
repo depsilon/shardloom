@@ -16,6 +16,7 @@ pub(crate) struct Values<T> {
     // Free the allocation before refunding its independent credit.
     credit: Option<Box<dyn DecoderMemoryReservation>>,
     memory: Memory,
+    first_capacity: usize,
 }
 
 impl<T> Default for Values<T> {
@@ -24,6 +25,7 @@ impl<T> Default for Values<T> {
             values: Vec::new(),
             credit: None,
             memory: None,
+            first_capacity: 0,
         }
     }
 }
@@ -47,6 +49,14 @@ impl<T: Copy> Values<T> {
         self.memory.clone()
     }
 
+    /// Only a fixed-width output with one value per selected row can use this
+    /// hint. Defer admission until the first value has passed its wire checks.
+    pub(crate) fn hint_rows(&mut self, rows: usize) {
+        if self.values.capacity() == 0 {
+            self.first_capacity = rows;
+        }
+    }
+
     fn reserve(&mut self, additional: usize) -> Result<(), AvroError> {
         let required = self
             .values
@@ -55,6 +65,14 @@ impl<T: Copy> Values<T> {
             .ok_or_else(|| invalid("Avro decoder length overflow"))?;
         if required <= self.values.capacity() {
             return Ok(());
+        }
+        let hint = std::mem::take(&mut self.first_capacity);
+        if hint > required {
+            if let (Some(memory), Some(bytes)) = (&self.memory, hint.checked_mul(size_of::<T>())) {
+                if let Some(credit) = memory.try_reserve_output(bytes)? {
+                    return self.replace(hint, Some(credit));
+                }
+            }
         }
         let capacity = required.max(
             self.values
@@ -71,6 +89,14 @@ impl<T: Copy> Values<T> {
             .as_ref()
             .map(|memory| memory.reserve(bytes))
             .transpose()?;
+        self.replace(capacity, credit)
+    }
+
+    fn replace(
+        &mut self,
+        capacity: usize,
+        credit: Option<Box<dyn DecoderMemoryReservation>>,
+    ) -> Result<(), AvroError> {
         let mut replacement = Vec::new();
         replacement
             .try_reserve_exact(capacity)
@@ -244,6 +270,11 @@ impl Offsets {
     pub(crate) fn set_memory(&mut self, memory: &Memory) -> Result<(), AvroError> {
         self.values.set_memory(memory)
     }
+    pub(crate) fn hint_rows(&mut self, rows: usize) {
+        if let Some(entries) = rows.checked_add(1) {
+            self.values.hint_rows(entries);
+        }
+    }
     pub(crate) fn push_length(&mut self, length: usize) -> Result<(), AvroError> {
         let next = self
             .current
@@ -279,6 +310,9 @@ impl<T: ArrowPrimitiveType> PrimitiveBuilder<T> {
     }
     pub(crate) fn set_memory(&mut self, memory: &Memory) -> Result<(), AvroError> {
         self.values.set_memory(memory)
+    }
+    pub(crate) fn hint_rows(&mut self, rows: usize) {
+        self.values.hint_rows(rows);
     }
     pub(crate) fn append_value(&mut self, value: T::Native) -> Result<(), AvroError> {
         self.values.push(value)

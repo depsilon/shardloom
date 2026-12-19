@@ -137,6 +137,16 @@ Write the same four big-endian bytes. An independent bitwise test checks
 short and long blocks, tail lengths, empty input and corrupt checksums.
 The original registry manifest and its digest remain in the upstream record.
 
+The synchronous OCF decoder can pass a complete, selected row count to
+fixed-width values and row-aligned offsets before the first append. The
+hint is bounded by the remaining payload length and the configured batch
+size. It does not set the size of strings, list children or union branches.
+An optional reservation happens on the first checked append, preserving
+field error order. Refusal leaves the ordinary growth rule in place.
+Cancellation or a failed allocation remains terminal. The credit belongs
+to the resulting buffer through slices and reader destruction. Single-object
+streams and callers without optional reservations keep incremental growth.
+
 All local changes are original integration/correctness work. They add no execution
 engine or fallback. Physical geometry and shared source
 integration are exercised through the workspace's pinned provider graph.
