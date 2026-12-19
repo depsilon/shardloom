@@ -21,6 +21,45 @@ fn short_fragments_do_not_reduce_the_following_full_extent() {
     assert_eq!(sizing.report().headroom_limited_windows, 0);
 }
 
+#[test]
+fn independent_extents_recheck_width_and_keep_pressure_feedback() {
+    let pool = LiveMemoryPool::new(10_000).unwrap();
+    let mut sizing = AdaptiveWorkSizer::default();
+    let cost = WorkCost {
+        fixed_bytes: 0,
+        bytes_per_unit: 1,
+    };
+    let select = |s: &AdaptiveWorkSizer, max| {
+        s.select("blocks", pool.snapshot(), cost, limits(max, 1))
+            .unwrap()
+    };
+    for extent in [5, 700, 1, 800] {
+        let shape = select(&sizing, extent);
+        assert_eq!(shape.units(), extent);
+        sizing.complete_extent(shape, Some(10));
+    }
+    assert_eq!(sizing.report().headroom_limited_windows, 0);
+    assert_eq!(sizing.report().shrunk_windows, 0);
+    let held = pool.reserve(9000).unwrap();
+    let short = select(&sizing, 700);
+    assert_eq!(short.units(), 100);
+    sizing.complete_extent(short, None);
+    drop(held);
+    // A short physical tail cannot clear an existing memory constraint.
+    for (extent, expected) in [(5, 5), (700, 100), (700, 100), (700, 200)] {
+        let shape = select(&sizing, extent);
+        assert_eq!(shape.units(), expected);
+        sizing.complete_extent(shape, None);
+    }
+    let report = sizing.report();
+    assert_eq!(report.completed_windows, 9);
+    assert_eq!(report.minimum_units, 1);
+    assert_eq!(report.maximum_units, 800);
+    assert_eq!(report.headroom_limited_windows, 1);
+    assert_eq!(report.shrunk_windows, 1);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
 fn limits(max_units: u64, max_in_flight: usize) -> WorkLimits {
     WorkLimits {
         min_units: 1,

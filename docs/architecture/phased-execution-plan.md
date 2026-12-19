@@ -458,9 +458,14 @@ records completed decisions. Preserve the per-request regressions.
       workers. The [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
       checks 159 answers and both sets of reader counters. Keep the
       bounded pages. Defer more discovery work pending separate evidence.
-    - [ ] **Check the remaining input costs.** Separate Avro framing from
-      decompression, projection and batch handoff before changing the
-      directory. Inspect nested value bytes and owner lifetimes on
+    - [x] **Size Avro batches from admitted blocks.** Preserve the shared
+      [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
+      ordered errors and incremental growth under pressure. The
+      [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
+      verifies 159 answers on identical files and fewer handoffs on 156.
+    - [ ] **Check the remaining input costs.** Separate Avro framing,
+      decompression and projection before changing the block directory.
+      Inspect nested value bytes and owner lifetimes on
       equivalent Vortex layouts. Keep the same verified typed results
       and ordered error coverage.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,

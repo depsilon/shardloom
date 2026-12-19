@@ -909,6 +909,13 @@ impl Decoder {
         if to_decode == 0 {
             return Ok((0, 0));
         }
+        // A complete, bounded OCF selection gives one entry per scalar
+        // output. Do not size a buffer from an unbacked wire count, a
+        // partially filled batch, or a single-object stream.
+        if self.batch_is_empty() && to_decode == self.remaining_capacity && to_decode <= data.len()
+        {
+            self.active_decoder.hint_rows(to_decode);
+        }
         let consumed = self.active_decoder.decode(data, to_decode)?;
         self.remaining_capacity -= to_decode;
         Ok((consumed, to_decode))

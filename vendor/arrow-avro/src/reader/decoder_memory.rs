@@ -24,6 +24,16 @@ pub trait DecoderMemoryReservation: Debug + Send + Sync {}
 pub trait DecoderMemory: Debug + Send + Sync {
     /// Admit an independent allocation of `bytes`, or fail before allocating.
     fn reserve(&self, bytes: usize) -> Result<Box<dyn DecoderMemoryReservation>, ArrowError>;
+
+    /// Optionally admit a larger first output buffer before any allocation.
+    /// Callers that decline keep incremental growth. Cancellation and errors
+    /// are terminal, as with an ordinary reservation.
+    fn try_reserve_output(
+        &self,
+        _bytes: usize,
+    ) -> Result<Option<Box<dyn DecoderMemoryReservation>>, ArrowError> {
+        Ok(None)
+    }
 }
 
 pub(crate) type Memory = Option<Arc<dyn DecoderMemory>>;

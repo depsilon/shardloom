@@ -22,6 +22,31 @@ def validate_pair(pair, run, parent, kind):
             raise ValueError("changed declarations or answers")
 
 
+def check_files(kind, files, sources):
+    for row in files:
+        parent = sources[kind, row["profile"], row["table"]]
+        if row["format"] != kind or any(
+                row[k] != parent[k] for k in ("sha256", "bytes", "original_ipc_sha256", "rows")):
+            raise ValueError("different input generation")
+
+
+def check_trace(kind, trace, observations, workers):
+    if kind not in ("csv", "avro") or len(trace) != 159:
+        raise ValueError("missing reader record or unexpected format")
+    for row, result, lane in zip(trace, observations, workers, strict=True):
+        discovery = int(row["schema_discovery_read_bytes"])
+        if (row["format"] != kind or result["format"] != kind or row["seq"] != result["seq"]
+                or any(row[k] != result[k] for k in formats.COUNTERS)
+                or any(row[k] != lane[k] for k in ("format", "seq", "source_workers"))
+                or not 0 < int(row["projected_columns"]) <= int(row["available_columns"])
+                or not 0 < int(row["input_batches"]) <= int(row["rows_decoded"])
+                or not 0 <= int(row["row_groups_read"]) <= int(row["row_groups_total"])
+                or (discovery <= 0 if kind == "csv" else discovery != 0)
+                or int(row["data_read_requests"]) < 0
+                or (row["data_read_requests"] == "0") != (row["data_read_bytes"] == "0")):
+            raise ValueError("reader counters differ from the recorded request")
+
+
 class Comparison:
     def __init__(self, directory, kind, commitment):
         self.kind = kind
@@ -59,6 +84,15 @@ class Comparison:
         self.saved = saved
         self.main, self.extra, self.recipe = main, extra, recipe
         self.pair, self.totals, self.old = pair, totals, old
+
+    def reader_traces(self, directory):
+        check_files(self.kind, self.new_files, self.sources)
+        lanes = [row for row in self.saved("source-workers.csv") if row["format"] == self.kind]
+        before = formats.rows(directory / "prior-reader.csv", self.pair["prior_trace"])
+        after = formats.rows(directory / "reader.csv", self.pair["trace"])
+        check_trace(self.kind, before, self.previous, lanes)
+        check_trace(self.kind, after, self.observations, lanes)
+        return before, after
 
     def increases(self):
         for row in self.observations:
