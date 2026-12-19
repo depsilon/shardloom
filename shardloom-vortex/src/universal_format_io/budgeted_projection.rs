@@ -70,6 +70,50 @@ fn reader_error(path: &Path, format: &str, error: impl std::fmt::Display) -> Sha
     ))
 }
 
+pub(super) struct ProjectedAvro<R: std::io::BufRead> {
+    pub(super) reader: arrow_avro::reader::Reader<R>,
+    pub(super) schema: arrow_schema::SchemaRef,
+    pub(super) header: Vec<String>,
+    pub(super) materialized_columns: Vec<String>,
+    pub(super) reader_projection_columns: Vec<String>,
+}
+
+/// Borrow the cursor during discovery. The projected decoder takes it over
+/// at the first block, including any read-ahead buffered with the header.
+pub(super) fn projected_avro<R: std::io::BufRead>(
+    mut input: R,
+    path: &Path,
+    required_columns: &[String],
+    rows: impl FnOnce(usize) -> usize,
+    error: impl Fn(&str, ArrowError) -> ShardLoomError,
+) -> Result<ProjectedAvro<R>> {
+    let discovery = arrow_avro::reader::ReaderBuilder::new()
+        .build(&mut input)
+        .map_err(|err| error("", err))?;
+    let schema = discovery.schema();
+    let info = discovery.header_info();
+    drop(discovery);
+    let header = source_schema_header(path, "Avro", &schema)?;
+    let mut projection = projection_indices_for_header(&header, required_columns);
+    let materialized_columns = projection_header(&header, &projection);
+    if projection.is_empty() {
+        projection.push(0);
+    }
+    let reader_projection_columns = projection_header(&header, &projection);
+    let reader = arrow_avro::reader::ReaderBuilder::new()
+        .with_batch_size(rows(projection.len()))
+        .with_projection(projection)
+        .build_with_header(input, &info)
+        .map_err(|err| error("projected ", err))?;
+    Ok(ProjectedAvro {
+        reader,
+        schema,
+        header,
+        materialized_columns,
+        reader_projection_columns,
+    })
+}
+
 /// Visit projected Avro batches from an encoded buffer owned by the caller's pool.
 ///
 /// `path` is diagnostic context only; this function never opens it. The visitor
@@ -87,34 +131,23 @@ pub fn visit_budgeted_avro_source_with_projection(
     visitor: impl FnMut(Budgeted<RecordBatch>) -> Result<()>,
 ) -> Result<ColumnarSourceVisit> {
     let (bytes, pool) = source_bytes(source)?;
-    let full_reader = arrow_avro::reader::ReaderBuilder::new()
-        .build(Cursor::new(bytes.clone()))
-        .map_err(|error| reader_error(path, "Avro", error))?;
-    let header = source_schema_header(path, "Avro", full_reader.schema().as_ref())?;
-    let projection = projection_indices_for_header(&header, required_columns);
-    let materialized_columns = projection_header(&header, &projection);
-    let projection = if projection.is_empty() {
-        vec![0]
-    } else {
-        projection
-    };
-    let reader_projection_columns = projection_header(&header, &projection);
-    drop(full_reader);
-    let reader = arrow_avro::reader::ReaderBuilder::new()
-        .with_batch_size(batch_rows(&pool, projection.len(), max_rows))
-        .with_projection(projection)
-        .build(Cursor::new(bytes))
-        .map_err(|error| reader_error(path, "Avro", error))?;
+    let source = projected_avro(
+        Cursor::new(bytes),
+        path,
+        required_columns,
+        |columns| batch_rows(&pool, columns, max_rows),
+        |_, error| reader_error(path, "Avro", error),
+    )?;
     visit_batches(
-        reader,
+        source.reader,
         &pool,
         path,
         "Avro",
         max_rows,
         ColumnarSourceVisit {
-            header,
-            materialized_columns,
-            reader_projection_columns,
+            header: source.header,
+            materialized_columns: source.materialized_columns,
+            reader_projection_columns: source.reader_projection_columns,
             row_count: 0,
             record_batch_count: 0,
         },
@@ -295,6 +328,52 @@ mod tests {
         let under_reserved = Budgeted::new(vec![1, 2, 3], pool.reserve(2).unwrap());
         assert!(source_bytes(under_reserved).is_err());
         assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn avro_projection_keeps_the_same_cursor_and_buffered_first_block() {
+        use std::io::BufReader;
+
+        let bytes = fixture(Format::Avro, 9);
+        let path = Path::new("/nonexistent/avro");
+        for capacity in [1, 7, bytes.len()] {
+            for names in [vec!["label".into()], vec!["absent".into()]] {
+                let mut input = bytes.as_slice();
+                let mut projected = projected_avro(
+                    BufReader::with_capacity(capacity, &mut input),
+                    path,
+                    &names,
+                    |width| {
+                        assert_eq!(width, 1);
+                        2
+                    },
+                    |_, err| reader_error(path, "Avro", err),
+                )
+                .unwrap();
+                let empty = names[0] == "absent";
+                assert_eq!(projected.header, ["id", "label"]);
+                assert_eq!(projected.materialized_columns.is_empty(), empty);
+                assert_eq!(
+                    projected.reader_projection_columns,
+                    [if empty { "id" } else { "label" }]
+                );
+                let batches = projected
+                    .reader
+                    .by_ref()
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .unwrap();
+                assert_eq!(
+                    batches
+                        .iter()
+                        .map(RecordBatch::num_rows)
+                        .collect::<Vec<_>>(),
+                    [2, 2, 2, 2, 1]
+                );
+                assert!(batches.iter().all(|batch| batch.num_columns() == 1));
+                drop(projected);
+                assert_eq!(input, b"");
+            }
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ impl LocalColumnarSource {
 
     /// Admit binary files/collections for complete native preparation. This
     /// deliberately reads every source row; it does not select query regions.
-    /// Text callers use `admit_text_with` with their explicit scalar codec.
+    /// Text codecs bind to the held inventory with `Self::admit_text_discovery`.
     /// # Errors
     /// Rejects malformed input, unsupported formats, changes and denied credit.
     pub fn admit_complete(

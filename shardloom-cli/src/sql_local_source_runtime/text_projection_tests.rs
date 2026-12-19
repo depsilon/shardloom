@@ -382,6 +382,39 @@ fn demanded_text_delimited_opens_only_requested_fields_after_width_and_quote_che
 }
 
 #[test]
+fn delimited_span_storage_preserves_order_and_errors_across_projection_widths() {
+    let names = (0..33).map(|i| format!("c{i}")).collect::<Vec<_>>();
+    let header = names.iter().map(String::as_str).collect::<Vec<_>>();
+    for delimiter in [',', '\t'] {
+        let (decoder, schema) = adapter(Some(delimiter), &header);
+        let raw = names
+            .iter()
+            .map(|x| format!("\"{x}{delimiter}é\""))
+            .collect::<Vec<_>>()
+            .join(&delimiter.to_string());
+        for count in [0, 1, 15, 16, 17, 32, 33, 65] {
+            let indices = (0..count).map(|i| 32 - i % 33).collect::<Vec<_>>();
+            let wanted = indices
+                .iter()
+                .map(|&i| value(header[i], &format!("{}{delimiter}é", header[i])))
+                .collect::<Vec<_>>();
+            let (got, payloads) = counted(|| decoder.decode(&raw, Some((&schema, &indices))));
+            assert_eq!(got, wanted);
+            assert_eq!(payloads, count);
+            for malformed in [format!("{raw}{delimiter}x"), format!("{raw}{delimiter}\"")] {
+                TEXT_PAYLOADS.set(0);
+                assert!(
+                    decoder
+                        .decode(&malformed, Some((&schema, &indices)))
+                        .is_err()
+                );
+                assert_eq!(TEXT_PAYLOADS.get(), 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn demanded_text_typed_cells_survive_discovery_projection_and_held_batches() {
     use crate::test_dir::TestDir;
     use arrow_array::{Array, Decimal128Array, Int64Array, ListArray, StringArray};

@@ -248,7 +248,8 @@ pub struct ExecutedVortexBatchInput {
     pub columnar_prefix_sources: u64,
     pub columnar_requested_prefix_rows: u64,
     pub columnar_metadata_read_bytes: u64,
-    /// Initial full-byte identity reads and sorted per-file FNV-64 digests.
+    /// Additional full-byte identity reads and sorted per-file FNV-64 digests.
+    /// Text discovery can certify the same bytes without a separate read.
     /// Repeated executions report the retained admission fact, not new reads.
     pub columnar_fingerprint_read_bytes: u64,
     pub columnar_content_fingerprints: Vec<String>,

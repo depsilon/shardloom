@@ -2503,9 +2503,10 @@ impl SkipKind {
     #[inline]
     fn skip(self, count: usize, buf: &mut AvroCursor<'_>) -> Result<(), AvroError> {
         match self {
-            Self::Long(order) => {
+            Self::Long(None) => buf.skip_longs(count)?,
+            Self::Long(Some(order)) => {
                 for _ in 0..count {
-                    if present(buf, order)? {
+                    if read_non_null(buf, order)? {
                         buf.skip_long()?;
                     }
                 }
@@ -2957,17 +2958,6 @@ mod tests {
 
     fn make_avro_dt(codec: Codec, nullability: Option<Nullability>) -> AvroDataType {
         AvroDataType::new(codec, HashMap::new(), nullability)
-    }
-
-    #[cfg(feature = "avro_custom_types")]
-    fn encode_vlq_u64(mut x: u64) -> Vec<u8> {
-        let mut out = Vec::with_capacity(10);
-        while x >= 0x80 {
-            out.push((x as u8) | 0x80);
-            x >>= 7;
-        }
-        out.push(x as u8);
-        out
     }
 
     #[test]
@@ -5400,13 +5390,13 @@ mod tests {
             other => panic!("expected Nullable(NullFirst, Int64), got {:?}", other),
         }
         {
-            let buf = encode_vlq_u64(0);
+            let buf = encode_avro_long(0);
             let mut cursor = AvroCursor::new(&buf);
             s.skip(&mut cursor)?;
             assert_eq!(cursor.position(), 1, "expected to consume only tag=0");
         }
         {
-            let mut buf = encode_vlq_u64(1);
+            let mut buf = encode_avro_long(1);
             buf.extend(encode_avro_long(0));
             let mut cursor = AvroCursor::new(&buf);
             s.skip(&mut cursor)?;
@@ -5429,13 +5419,13 @@ mod tests {
             other => panic!("expected Nullable(NullSecond, Int64), got {:?}", other),
         }
         {
-            let buf = encode_vlq_u64(1);
+            let buf = encode_avro_long(1);
             let mut cursor = AvroCursor::new(&buf);
             s.skip(&mut cursor)?;
             assert_eq!(cursor.position(), 1, "expected to consume only tag=1");
         }
         {
-            let mut buf = encode_vlq_u64(0);
+            let mut buf = encode_avro_long(0);
             buf.extend(encode_avro_long(-1));
             let mut cursor = AvroCursor::new(&buf);
             s.skip(&mut cursor)?;
@@ -5524,9 +5514,9 @@ mod tests {
         for item in seq {
             let mut bytes = Vec::new();
             match item {
-                None => bytes.extend_from_slice(&encode_vlq_u64(1)),
+                None => bytes.extend_from_slice(&encode_avro_long(1)),
                 Some(v) => {
-                    bytes.extend_from_slice(&encode_vlq_u64(0));
+                    bytes.extend_from_slice(&encode_avro_long(0));
                     bytes.extend_from_slice(&encode_avro_int(v));
                 }
             }

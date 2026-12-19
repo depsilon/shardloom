@@ -364,6 +364,55 @@ fn inferred_text_numeric_promotion_never_rounds_large_integer_values() {
 }
 
 #[test]
+fn public_content_digest_charges_each_physical_read_to_one_stage() {
+    let fixture = Fixture::new();
+    for format in FORMATS {
+        let source = fixture.0.join(format!("digest.{format}"));
+        let raw = Fixture::bytes(format);
+        fs::write(&source, &raw).unwrap();
+        let mut request = Fixture::request(
+            &source,
+            format,
+            format!("SELECT value FROM '{}' WHERE id=2", source.display()),
+        );
+        request.source_fingerprint_policy = Some("content_digest".into());
+        let operation = Fixture::prepare(&request).unwrap();
+        let expected = raw.iter().fold(0xcbf2_9ce4_8422_2325_u64, |v, &b| {
+            (v ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        let text = matches!(format, "csv" | "tsv" | "json" | "jsonl" | "ndjson");
+        for _ in 0..2 {
+            let result = operation
+                .collect_jsonl(&CancellationToken::default())
+                .unwrap();
+            assert_eq!(
+                result.result_jsonl.value().trim(),
+                r#"{"value":102}"#,
+                "{format}"
+            );
+            let input = result.execution.input.as_ref().unwrap();
+            assert_eq!(
+                input.columnar_content_fingerprints,
+                [format!("fnv64:{expected:016x}")],
+                "{format}"
+            );
+            let size = raw.len() as u64;
+            assert_eq!(
+                input.columnar_fingerprint_read_bytes,
+                if text { 0 } else { size },
+                "{format}"
+            );
+            assert_eq!(
+                input.columnar_schema_discovery_read_bytes,
+                if text { size } else { 0 },
+                "{format}"
+            );
+            assert!(!Fixture::target(&source, format).exists(), "{format}");
+        }
+    }
+}
+
+#[test]
 fn public_compatibility_formats_demand_project_reexecute_and_do_not_persist() {
     let fixture = Fixture::new();
     for format in FORMATS {

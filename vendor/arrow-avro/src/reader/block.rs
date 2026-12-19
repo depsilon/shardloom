@@ -163,7 +163,7 @@ impl BlockDecoder {
                             &mut self.in_progress.data,
                             required.max(growth.min(total)),
                             0,
-                            owner.as_ref(),
+                            Some(owner.as_ref()),
                         )?;
                     }
                     self.in_progress.data.extend_from_slice(&buf[..to_read]);

@@ -88,6 +88,21 @@ The November 8 migration rebases these local corrections onto 59.3.2. Its
 standalone deflate/snappy library and strict lint checks pass; earlier optional
 type-feature counts above remain historical observations.
 
+A complete raw Deflate stream needs no checksum. For compatibility with
+[fastavro 1.13.1](https://github.com/fastavro/fastavro/blob/1.13.1/fastavro/_write_py.py#L343-L350),
+the reader also recognizes exactly three suffix bytes when they
+match the high 24 bits of the decoded block's Adler-32. This exception
+does not change the writer. The reader checks the existing output only for
+that length and never inflates another stream. Literal block fixtures cover
+a mixed file, truncation, wrong lengths and one-bit damage at each position.
+
+Deflate and Snappy now have one decoder per codec. Supplying a block owner
+adds credit checks before allocation or growth. Readers without an owner
+apply the same framing and payload checks. The Snappy tests check the
+four-byte CRC with both ownership modes. Three optional duration and
+run-end tests now encode union tags with the existing signed Avro long
+helper. An unsigned byte of 1 represents branch -1 and remains invalid.
+
 The December 19 change groups neighboring omitted fields with the same long
 or length-prefixed representation and nullable branch order. Requested fields,
 different null orders and other wire types end each group. Selected and omitted
@@ -100,6 +115,14 @@ The existing single-pass decoder and its schema and payload owners still apply.
 Literal OCF controls in ShardLoom check projection order, signed extremes,
 multibyte tags, malformed values and error termination. Provider controls in
 `record_semantics_tests.rs` check grouping boundaries and truncated runs.
+
+Projected and selected 32-bit integers now apply the same width and range
+checks. An integer that still has a continuation bit on byte five is invalid,
+even when the remaining payload bits are zero. For runs of omitted,
+non-nullable longs the cursor may skip several complete values within an
+eight-byte word. It stops on a value boundary. Longer encodings, possible
+overflow and short buffers use the scalar check. Tests compare both the first
+error and cursor position with scalar skipping across every termination mask.
 
 All local changes are original integration/correctness work. They add no execution
 engine or fallback. Physical geometry and shared source

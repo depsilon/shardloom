@@ -15,9 +15,11 @@ use shardloom_exec::{
 };
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use shardloom_vortex::universal_format_io::demanded::LocalColumnarSource;
+#[cfg(any(test, not(all(feature = "vortex-local-primitives", unix))))]
+use shardloom_vortex::universal_format_io::text_stream::TextFraming;
 use shardloom_vortex::universal_format_io::text_stream::{
-    TextDiscovery, TextFieldCoercion, TextFraming, TextObservation, TextRecordAdapter, TextRecords,
-    TextSource, TextTypePolicy,
+    TextDiscovery, TextFieldCoercion, TextObservation, TextRecordAdapter, TextRecords, TextSource,
+    TextTypePolicy,
 };
 use std::{collections::HashMap, path::Path, sync::Arc};
 
@@ -102,13 +104,13 @@ pub(crate) fn admit(
         .transpose()?
         .unwrap_or_default();
     let hints = Hints::bind(values, metadata)?;
-    LocalColumnarSource::admit_text_with(
+    LocalColumnarSource::admit_text_discovery(
         path,
         format,
         fingerprint,
         memory,
         cancellation,
-        &|file, memory, cancellation| prepare(file, format, &hints, None, memory, cancellation),
+        |input| bind_discovery(input, format, &hints, None, memory, cancellation),
     )
 }
 
@@ -137,16 +139,17 @@ pub(super) fn admit_parsed(
     cancellation: &CancellationToken,
 ) -> Result<Arc<LocalColumnarSource>> {
     let hints = Hints::parsed(hints, memory)?;
-    LocalColumnarSource::admit_text_with(
+    LocalColumnarSource::admit_text_discovery(
         path,
         format,
         fingerprint,
         memory,
         cancellation,
-        &|file, memory, cancellation| prepare(file, format, &hints, max_rows, memory, cancellation),
+        |input| bind_discovery(input, format, &hints, max_rows, memory, cancellation),
     )
 }
 
+#[cfg(any(test, not(all(feature = "vortex-local-primitives", unix))))]
 fn prepare(
     path: &Path,
     format: &str,
@@ -155,18 +158,23 @@ fn prepare(
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<Arc<TextSource>> {
-    let (framing, delimiter) = match format {
-        "csv" => (TextFraming::Csv, Some(',')),
-        "tsv" => (TextFraming::Csv, Some('\t')),
-        "json" => (TextFraming::JsonDocument, None),
-        "jsonl" | "ndjson" => (TextFraming::JsonLines, None),
-        _ => {
-            return Err(unsupported_sql_error(
-                "text source format has no incremental adapter",
-            ));
-        }
+    let input = TextDiscovery::open(path, TextFraming::for_format(format)?, memory, cancellation)?;
+    bind_discovery(input, format, hints, max_rows, memory, cancellation)
+}
+
+fn bind_discovery(
+    mut input: TextDiscovery,
+    format: &str,
+    hints: &Arc<Hints>,
+    max_rows: Option<usize>,
+    memory: &LiveMemoryPool,
+    cancellation: &CancellationToken,
+) -> Result<Arc<TextSource>> {
+    let delimiter = match format {
+        "csv" => Some(','),
+        "tsv" => Some('\t'),
+        _ => None,
     };
-    let mut input = TextDiscovery::open(path, framing, memory, cancellation)?;
     let mut header = if let Some(delimiter) = delimiter {
         let record = input.header()?;
         let _parse = memory.reserve(record.value().len() as u64 * 32 + 4096)?;

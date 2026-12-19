@@ -150,7 +150,16 @@ pub(super) fn decode<T>(
     };
     let source = |slot: usize| projection.map_or(slot, |p| p.indices[slot]);
     let order = projection.and_then(|p| p.order);
-    let mut fields = vec![""; count];
+    // Hold only selected slices until the grammar and row width are known.
+    // A narrow projection needs no separate heap allocation for these spans.
+    let mut inline = [""; 16];
+    let mut wide;
+    let fields = if count <= inline.len() {
+        &mut inline[..count]
+    } else {
+        wide = vec![""; count];
+        wide.as_mut_slice()
+    };
     let mut next = 0;
     let observed = visit(raw, delimiter, Some(cancellation), |index, span| {
         while next < count {
@@ -166,7 +175,8 @@ pub(super) fn decode<T>(
         return Err(unsupported_sql_error("CSV row width must match its header"));
     }
     fields
-        .into_iter()
+        .iter()
+        .copied()
         .enumerate()
         .map(|(slot, span)| {
             if slot.is_multiple_of(4096) {

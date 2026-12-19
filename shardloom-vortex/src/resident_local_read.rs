@@ -11,23 +11,11 @@ use shardloom_exec::{
     compute_pool::CancellationToken,
     live_memory::{Budgeted, LiveMemoryPool, MemoryLease},
 };
-use std::{
-    os::unix::fs::FileExt as _,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
-#[derive(Default)]
-pub(crate) struct LocalReadMetrics {
-    pub(crate) requests: AtomicU64,
-    pub(crate) bytes: AtomicU64,
-    #[cfg(test)]
-    pub(crate) readers: AtomicU64,
-    #[cfg(test)]
-    pub(crate) completed_ranges: std::sync::OnceLock<std::sync::Mutex<Vec<(u64, u64)>>>,
-}
+pub(crate) use crate::source_identity::LocalReadMetrics;
 
 #[derive(Clone)]
 pub(crate) struct OwnedLocalRead(Arc<Reader>);
@@ -106,12 +94,54 @@ impl OwnedLocalRead {
         self.0.identity.generation.len
     }
 
-    #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
-    pub(crate) fn read_buffer_hint(&self) -> u64 {
+    fn read_limit(&self) -> u64 {
         self.0
             .scope
             .as_ref()
             .map_or(u64::MAX, |scope| scope.bytes_per_request())
+    }
+
+    /// Reserve one reusable sequential buffer. Capacity respects the held
+    /// range and serving envelope. The per-read guard remains authoritative.
+    pub(crate) fn read_buffer_credit(&self, start: u64, target: u64) -> Result<MemoryLease> {
+        self.0.cancellation.check()?;
+        let remaining = self
+            .len()
+            .checked_sub(start)
+            .ok_or_else(|| resident_error("source cursor exceeds its held length"))?;
+        let cap = remaining.min(target).min(self.read_limit()).max(1);
+        let minimum = cap.min(8192);
+        let pool = &self.0.memory;
+        let live = pool.snapshot();
+        let available = live.limit_bytes.saturating_sub(live.reserved_bytes);
+        let capacity = cap.min(available);
+        if capacity > minimum
+            && let Some(lease) = pool.try_reserve(capacity)?
+        {
+            return Ok(lease);
+        }
+        pool.reserve(minimum)
+    }
+
+    /// Visit the complete physical file in order with a single credited
+    /// allocation, including when the file is larger than the grant.
+    pub(crate) fn visit_bytes(&self, mut visit: impl FnMut(&[u8])) -> Result<()> {
+        self.0.cancellation.check()?;
+        if self.len() == 0 {
+            return self.identity().validate();
+        }
+        let credit = self.read_buffer_credit(0, 1 << 20)?;
+        let mut buffer = read_buffer(&credit)?;
+        let mut position = 0;
+        while position < self.len() {
+            let n = usize::try_from((self.len() - position).min(credit.bytes()))
+                .map_err(|error| resident_error(&error.to_string()))?;
+            self.read_exact_at(&mut buffer[..n], position)?;
+            visit(&buffer[..n]);
+            position += n as u64;
+        }
+        self.0.cancellation.check()?;
+        self.identity().validate()
     }
 
     pub(crate) fn metrics(&self) -> &Arc<LocalReadMetrics> {
@@ -119,38 +149,24 @@ impl OwnedLocalRead {
     }
 
     pub(crate) fn read_at(&self, buffer: &mut [u8], start: u64) -> Result<usize> {
-        self.0.cancellation.check()?;
-        self.0.identity.validate()?;
-        if start > self.len() {
-            return Err(resident_error("source read begins beyond its held length"));
-        }
-        let length = buffer
+        // A decoder can ask Read for more than the scope admits in a single
+        // transfer. Return a short read. Fixed ranges use read_exact_at.
+        let count = buffer
             .len()
-            .min(usize::try_from(self.len() - start).unwrap_or(usize::MAX));
-        let _job = self
-            .0
-            .scope
-            .as_ref()
-            .map(|scope| scope.admit(length))
-            .transpose()?;
-        let count = self
-            .0
-            .identity
-            .file
-            .read_at(&mut buffer[..length], start)
-            .map_err(|error| resident_error(&error.to_string()))?;
-        self.0.metrics.requests.fetch_add(1, Ordering::Relaxed);
-        #[cfg(test)]
-        if let Some(ranges) = self.0.metrics.completed_ranges.get() {
-            ranges.lock().unwrap().push((start, count as u64));
-        }
-        self.0
-            .metrics
-            .bytes
-            .fetch_add(count as u64, Ordering::Relaxed);
-        self.0.cancellation.check()?;
-        self.0.identity.validate()?;
-        Ok(count)
+            .min(usize::try_from(self.read_limit()).unwrap_or(usize::MAX));
+        self.0.identity.read_at(
+            &mut buffer[..count],
+            start,
+            &self.0.cancellation,
+            &self.0.metrics,
+            |length| {
+                self.0
+                    .scope
+                    .as_ref()
+                    .map(|scope| scope.admit(length))
+                    .transpose()
+            },
+        )
     }
 
     /// Positional reads for fixed framing and already admitted payload buffers.
@@ -183,17 +199,24 @@ impl OwnedLocalRead {
         }
         self.0.cancellation.check()?;
         let credit = self.0.memory.reserve(length as u64)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(length)
-            .map_err(|error| resident_error(&error.to_string()))?;
-        if bytes.capacity() > length {
-            return Err(resident_error("source range allocation exceeds admission"));
-        }
-        bytes.resize(length, 0);
+        let mut bytes = read_buffer(&credit)?;
         self.read_exact_at(&mut bytes, start)?;
         Ok(Budgeted::new(bytes, credit))
     }
+}
+
+fn read_buffer(credit: &MemoryLease) -> Result<Vec<u8>> {
+    let length =
+        usize::try_from(credit.bytes()).map_err(|error| resident_error(&error.to_string()))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|error| resident_error(&error.to_string()))?;
+    if bytes.capacity() > length {
+        return Err(resident_error("source range allocation exceeds admission"));
+    }
+    bytes.resize(length, 0);
+    Ok(bytes)
 }
 
 struct OwnedBytes(Budgeted<Vec<u8>>);

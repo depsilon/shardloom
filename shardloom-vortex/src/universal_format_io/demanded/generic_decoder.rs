@@ -116,12 +116,7 @@ pub(super) fn avro_schema(
             memory: memory.clone(),
             cancellation: cancellation.clone(),
         }))
-        .build(AvroInput::new(
-            super::cursor(input),
-            memory,
-            cancellation,
-            8192,
-        )?)
+        .build(AvroInput::new(super::cursor(input), cancellation, 8192)?)
         .map_err(source_error)?;
     let metadata = AvroMetadata {
         header: reader.header_info(),
@@ -166,7 +161,7 @@ pub(super) fn avro(
     // Keep tiny grants on the original buffer. Larger sequential scans can
     // amortize file identity checks without prefetching an entire OCF block.
     let target = (headroom / 256).clamp(8192, 128 * 1024);
-    let input = AvroInput::new(cursor, memory, cancellation, target)?;
+    let input = AvroInput::new(cursor, cancellation, target)?;
     let reader = match metadata {
         Some(metadata) => builder.build_with_header(input, &metadata.header),
         None => builder.build(input),
@@ -184,28 +179,11 @@ pub(super) struct AvroInput {
 impl AvroInput {
     fn new(
         cursor: super::ColumnarCursor,
-        memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
         target: u64,
     ) -> Result<Self> {
         cancellation.check()?;
-        let remaining = cursor
-            .input
-            .len()
-            .checked_sub(cursor.position)
-            .ok_or_else(|| failed("Avro header exceeds its held file"))?;
-        let capacity = remaining
-            .min(target)
-            .min(cursor.input.read_buffer_hint())
-            .max(1);
-        let credit = if capacity > 8192 {
-            match memory.try_reserve(capacity)? {
-                Some(lease) => lease,
-                None => memory.reserve(8192)?,
-            }
-        } else {
-            memory.reserve(capacity)?
-        };
+        let credit = cursor.input.read_buffer_credit(cursor.position, target)?;
         let inner =
             BufReader::with_capacity(usize::try_from(credit.bytes()).map_err(failed)?, cursor);
         Ok(Self {

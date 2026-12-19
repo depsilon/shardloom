@@ -178,6 +178,106 @@ fn compressed_text_cancellation_and_changed_generation_poison_replay() {
         assert_eq!(memory.snapshot().reserved_bytes, 0);
     }
 }
+#[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+#[test]
+fn text_inventory_accounts_compressed_members_before_decoding() {
+    use crate::universal_format_io::demanded::LocalColumnarSource;
+    use std::cell::OnceCell;
+
+    let raw = br#"[{"id":1},{"id":2}]"#;
+    for codec in ["gz", "zst"] {
+        let mut bytes = compressed(codec, &raw[..5]);
+        bytes.extend(compressed(codec, &raw[5..]));
+        let fixture = Fixture::bytes(&format!("json.{codec}"), &bytes);
+        let memory = LiveMemoryPool::new(32 << 20).unwrap();
+        let token = CancellationToken::default();
+        let measured = OnceCell::new();
+        let source = LocalColumnarSource::admit_text_discovery(
+            &fixture.0,
+            "json",
+            true,
+            &memory,
+            &token,
+            |discovery| {
+                let io = Arc::clone(&discovery.metrics);
+                assert_eq!(io.readers.load(Ordering::Relaxed), 1);
+                let adapter = TextRecordAdapter {
+                    discover: decoder(),
+                    replay: None,
+                    coerce_field: None,
+                };
+                let text = discovery.admit(adapter.into(), None, None, &[], None)?;
+                assert_eq!(text.discovery_bytes(), bytes.len() as u64);
+                assert_eq!(io.bytes.load(Ordering::Relaxed), bytes.len() as u64);
+                assert!(measured.set(io).is_ok());
+                Ok(text)
+            },
+        )
+        .unwrap();
+        let io = measured.into_inner().unwrap();
+        assert_eq!(io.bytes.load(Ordering::Relaxed), bytes.len() as u64);
+        let expected = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |v, &b| {
+            (v ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        assert_eq!(
+            source.content_fingerprints(),
+            [format!("fnv64:{expected:016x}")]
+        );
+        let mut complete = source.complete_stream(None, &memory, &token).unwrap();
+        let ids = complete
+            .reader
+            .by_ref()
+            .flat_map(|batch| {
+                let batch = batch.unwrap();
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .values()
+                    .to_vec()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [1, 2]);
+        drop((complete, source));
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn standalone_cursors_share_the_held_file_without_sharing_offsets() {
+    let fixture = Fixture::new(r#"[{"id":1},{"id":2},{"id":3}]"#);
+    let memory = LiveMemoryPool::new(8 << 20).unwrap();
+    let token = CancellationToken::default();
+    let source = fixture.source(&memory, &token).unwrap();
+    let metrics = Arc::new(TextReadMetrics::default());
+    let mut a = source.open(&[0], 1, &token, Arc::clone(&metrics)).unwrap();
+    let mut b = source.open(&[0], 1, &token, Arc::clone(&metrics)).unwrap();
+    for expected in 1..=3 {
+        for reader in [&mut a, &mut b] {
+            let batch = reader.next().unwrap().unwrap();
+            let ids = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            assert_eq!(ids.values(), &[expected]);
+        }
+    }
+    assert!(a.next().is_none());
+    assert!(b.next().is_none());
+    assert_eq!(
+        metrics.bytes.load(Ordering::Relaxed),
+        2 * source.discovery_bytes()
+    );
+    drop((a, b));
+    fs::write(&fixture.0, b"[]").unwrap();
+    let error = source.open(&[0], 1, &token, metrics).err().unwrap();
+    assert!(error.to_string().contains("changed"), "{error}");
+    drop(source);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_file(&self.0).unwrap();
@@ -448,8 +548,11 @@ fn wide_readers_share_the_source_index_and_own_independent_record_slots() {
         let mut right = reader(&[0, 128]);
         assert!(Arc::ptr_eq(&left.source, &right.source));
         assert_eq!(source.ordinals.get("key256"), Some(&256));
-        assert_eq!(left.positions.len(), 257);
-        assert_ne!(left.positions.as_ptr(), right.positions.as_ptr());
+        assert_eq!(left.binding.positions.len(), 257);
+        assert_ne!(
+            left.binding.positions.as_ptr(),
+            right.binding.positions.as_ptr()
+        );
         for _ in 0..2 {
             for (reader, expected) in [(&mut left, [256, -1]), (&mut right, [-1, 128])] {
                 let batch = reader.next().unwrap().unwrap();
@@ -1109,10 +1212,10 @@ fn header_and_discovery_share_read_ahead_for_plain_and_compressed_inputs() {
 }
 
 #[test]
-fn adjacent_records_reuse_credited_storage_and_release_spikes() {
+fn complete_lines_borrow_input_and_spanning_records_release_spikes() {
     let token = CancellationToken::default();
     let pool = LiveMemoryPool::new(1 << 20).unwrap();
-    let bytes = format!("a\n\nb\n{}\nlast", "c".repeat(12_000));
+    let bytes = format!("a\n\nb\n{}\nlast", "c".repeat(70_000));
     let file = Fixture::bytes("csv", bytes.as_bytes());
     {
         let mut frames = Frames::new(
@@ -1126,23 +1229,165 @@ fn adjacent_records_reuse_credited_storage_and_release_spikes() {
         .unwrap();
         let baseline = pool.snapshot().reserved_bytes;
         let mut record = frames.new_record().unwrap();
+        for expected in [b"a", b"b"] {
+            assert!(frames.next_into(&mut record).unwrap());
+            let bytes = frames.bytes(&record);
+            assert_eq!(bytes, expected);
+            assert_eq!(bytes.as_ptr(), frames.reader.buffer().as_ptr());
+            assert_eq!(record.credit.bytes(), 0);
+            assert_eq!(pool.snapshot().reserved_bytes, baseline);
+        }
         assert!(frames.next_into(&mut record).unwrap());
-        assert_eq!(record.value(), b"a");
-        let initial = record.bytes.as_ptr();
-        let first = record.credit.bytes();
+        assert_eq!(frames.bytes(&record).len(), 70_000);
+        assert!(record.credit.bytes() >= 70_000);
         assert!(frames.next_into(&mut record).unwrap());
-        assert_eq!(record.value(), b"b");
-        assert_eq!(record.bytes.as_ptr(), initial);
-        assert_eq!(pool.snapshot().reserved_bytes, baseline + first);
-        assert!(frames.next_into(&mut record).unwrap());
-        assert_eq!(record.value().len(), 12_000);
-        assert!(record.credit.bytes() >= 12_000);
-        assert!(frames.next_into(&mut record).unwrap());
-        assert_eq!(record.value(), b"last");
-        assert_eq!(pool.snapshot().reserved_bytes, baseline + first);
+        assert_eq!(frames.bytes(&record), b"last");
+        assert_eq!(pool.snapshot().reserved_bytes, baseline + 4096);
         assert!(!frames.next_into(&mut record).unwrap());
     }
     assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn complete_lines_can_replay_with_only_the_reader_reservation() {
+    let token = CancellationToken::default();
+    let pool = LiveMemoryPool::new(65_536).unwrap();
+    for (framing, data, wanted) in [
+        (
+            TextFraming::Csv,
+            "\r\nheader\n\nx,y\r\n  \n\r\n\"\",z\n\n",
+            ["x,y\r", "  ", "\"\",z"],
+        ),
+        (
+            TextFraming::JsonLines,
+            "\nheader\r\n  \n1\n  \r\n2\n3\n",
+            ["1", "2", "3"],
+        ),
+    ] {
+        let mut frames = Frames::from_reader(
+            Path::new("input"),
+            Box::new(std::io::Cursor::new(data.as_bytes())),
+            framing,
+            true,
+            &pool,
+            &token,
+        )
+        .unwrap();
+        let mut record = frames.new_record().unwrap();
+        for expected in wanted {
+            assert!(frames.next_into(&mut record).unwrap());
+            assert_eq!(frames.bytes(&record), expected.as_bytes());
+            assert_eq!(record.bytes.capacity(), 0);
+        }
+        assert!(!frames.next_into(&mut record).unwrap());
+        assert!(!frames.next_into(&mut record).unwrap());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn multiline_records_borrow_the_whole_buffer_across_scan_boundaries() {
+    let token = CancellationToken::default();
+    let pool = LiveMemoryPool::new(65_536).unwrap();
+    for length in [4093, 4094, 4095, 4096, 32_766, 65_515] {
+        let wanted = format!("\"{}\"\"\n雪\r\nx\",y\r", "x".repeat(length));
+        let input = format!("{wanted}\nlast\n");
+        assert!(input.len() <= 65_536);
+        let mut frames = Frames::from_reader(
+            Path::new("input"),
+            Box::new(std::io::Cursor::new(input)),
+            TextFraming::Csv,
+            false,
+            &pool,
+            &token,
+        )
+        .unwrap();
+        let mut record = frames.new_record().unwrap();
+        for value in [wanted.as_str(), "last"] {
+            assert!(frames.next_into(&mut record).unwrap());
+            assert_eq!(frames.bytes(&record), value.as_bytes());
+            assert_eq!(record.bytes.capacity(), 0);
+        }
+        assert!(!frames.next_into(&mut record).unwrap());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn every_read_split_yields_the_same_quoted_records_and_owned_header() {
+    let token = CancellationToken::default();
+    let pool = LiveMemoryPool::new(1 << 20).unwrap();
+    let rows = [
+        "\"x\nx\",k\r",
+        "  ",
+        "\"é\"\"\n雪\r\nx\",y\r",
+        ",\r",
+        "\"\",",
+        "end",
+    ];
+    let input = format!("hdr,name\r\n\n{}\nlast", rows.join("\n\r\n"));
+    for split in 0..=input.len() {
+        let (left, right) = input.as_bytes().split_at(split);
+        let reader =
+            std::io::Cursor::new(left.to_vec()).chain(std::io::Cursor::new(right.to_vec()));
+        let mut frames = Frames::from_reader(
+            Path::new("input"),
+            Box::new(reader),
+            TextFraming::Csv,
+            false,
+            &pool,
+            &token,
+        )
+        .unwrap();
+        let header = frames.next_record().unwrap().unwrap();
+        assert!(header.credit.bytes() >= header.bytes.capacity() as u64);
+        let mut record = frames.new_record().unwrap();
+        for expected in rows.into_iter().chain(["last"]) {
+            assert!(frames.next_into(&mut record).unwrap());
+            assert_eq!(frames.bytes(&record), expected.as_bytes(), "split {split}");
+        }
+        assert!(!frames.next_into(&mut record).unwrap());
+        assert_eq!(header.value(), b"hdr,name\r");
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn a_borrowed_row_does_not_hide_split_record_pressure_or_cancellation() {
+    for cancel in [false, true] {
+        let token = CancellationToken::default();
+        let pool = LiveMemoryPool::new(65_536).unwrap();
+        {
+            let mut frames = Frames::from_reader(
+                Path::new("input"),
+                Box::new(std::io::Cursor::new(format!(
+                    "first\n\"across\n{}\"\n",
+                    "a".repeat(65_536)
+                ))),
+                TextFraming::Csv,
+                false,
+                &pool,
+                &token,
+            )
+            .unwrap();
+            let mut record = frames.new_record().unwrap();
+            assert!(frames.next_into(&mut record).unwrap());
+            assert_eq!(frames.bytes(&record), b"first");
+            if cancel {
+                token.cancel();
+            }
+            let error = frames.next_into(&mut record).unwrap_err().to_string();
+            assert!(
+                error.contains(if cancel {
+                    "cancel"
+                } else {
+                    "reservation denied"
+                }),
+                "{error}"
+            );
+        }
+        assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
 }
 
 #[test]

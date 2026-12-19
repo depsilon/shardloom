@@ -1,6 +1,320 @@
 //! One physical inventory across inspection, query and full-source preparation.
 
 use super::*;
+use crate::universal_format_io::text_stream::{
+    TextDiscovery, TextFraming, TextRecords, TextSource,
+};
+
+fn csv_ids(mut discovery: TextDiscovery) -> Result<Arc<TextSource>> {
+    assert_eq!(discovery.header()?.value(), b"id");
+    let records = TextRecords::Positional(Arc::new(|raw, _, _| {
+        Ok(vec![ScalarValue::Int64(raw.parse().unwrap())])
+    }));
+    discovery.admit(records, None, None, &["id".to_string()], None)
+}
+
+#[test]
+fn text_inventory_accounts_each_stage_and_replays_on_the_same_generation() {
+    let fixture = Fixture::new();
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let memory = session.memory();
+    let idle = memory.snapshot().reserved_bytes;
+    let token = CancellationToken::default();
+    let first = b"id\n1\n2\n";
+    let second = b"id\n3\n";
+    fs::write(fixture.0.join("a.csv"), first).unwrap();
+    fs::write(fixture.0.join("b.csv"), second).unwrap();
+    let bytes = (first.len() + second.len()) as u64;
+    for fingerprint in [false, true] {
+        {
+            let source = LocalColumnarSource::admit_text_discovery(
+                &fixture.0,
+                "csv",
+                fingerprint,
+                memory,
+                &token,
+                csv_ids,
+            )
+            .unwrap();
+            assert_eq!(source.inventory().count(), 2);
+            assert_eq!(source.schema_discovery_read_bytes, bytes);
+            assert_eq!(source.metadata_read_bytes, 0);
+            assert_eq!(source.fingerprint_read_bytes, 0);
+            assert_eq!(
+                source.content_fingerprints().len(),
+                if fingerprint { 2 } else { 0 }
+            );
+            let complete = read_all(&source, memory);
+            let mut ids = Vec::new();
+            for batch in &complete {
+                ids.extend_from_slice(
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values(),
+                );
+            }
+            assert_eq!(ids, [1, 2, 3]);
+            let prepared = source
+                .prepare(&SourceDemand::default(), &session, &token)
+                .unwrap();
+            let metrics = Arc::new(LocalReadMetrics::default());
+            session
+                .with_native_execution_context(&token, |context| {
+                    let mut reader = generic::Reader::new();
+                    let mut seen = 0;
+                    while let Some((batch, start)) = reader.next(&prepared, &metrics, context)? {
+                        assert_eq!(start, seen);
+                        seen += batch.num_rows() as u64;
+                    }
+                    assert_eq!(seen, 3);
+                    let report = reader.report(&prepared, &metrics)?;
+                    assert_eq!(report.data_read_bytes, bytes);
+                    assert_eq!(report.metadata_read_bytes, 0);
+                    assert_eq!(report.schema_discovery_read_bytes, bytes);
+                    assert_eq!(report.fingerprint_read_bytes, source.fingerprint_read_bytes);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, idle);
+    }
+}
+
+#[test]
+fn text_replay_splits_reads_at_the_shared_serving_limit() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("values.csv");
+    let raw = format!("id\n{}", "987654321\n".repeat(12_000));
+    fs::write(&path, &raw).unwrap();
+    let session = ResidentVortexSession::with_serving_policy(
+        32 << 20,
+        1,
+        crate::resident_session::ResidentServingPolicy {
+            max_io_bytes: 8192,
+            max_io_requests: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let pool = session.shared_memory_pool();
+    let idle = pool.snapshot().reserved_bytes;
+    let token = CancellationToken::default();
+    let source =
+        LocalColumnarSource::admit_text_discovery(&path, "csv", false, &pool, &token, csv_ids)
+            .unwrap();
+    let prepared = source
+        .prepare(&SourceDemand::default(), &session, &token)
+        .unwrap();
+    let metrics = Arc::new(LocalReadMetrics::default());
+    let ranges = metrics.completed_ranges.get_or_init(Default::default);
+    session
+        .with_native_execution_context(&token, |context| {
+            let mut reader = generic::Reader::new();
+            let mut rows = 0;
+            while let Some((batch, start)) = reader.next(&prepared, &metrics, context)? {
+                assert_eq!(start, rows);
+                let values = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert!(values.values().iter().all(|&id| id == 987_654_321));
+                rows += batch.num_rows() as u64;
+            }
+            assert_eq!(rows, 12_000);
+            assert_eq!(
+                reader.report(&prepared, &metrics)?.data_read_bytes,
+                raw.len() as u64
+            );
+            Ok(())
+        })
+        .unwrap();
+    // A provider asking for one exact region gets the whole region, even
+    // though its physical reads must honor the same smaller envelope.
+    let fixed = Arc::new(LocalReadMetrics::default());
+    session
+        .with_native_execution_context(&token, |context| {
+            let identity = Arc::clone(source.inventory().next().unwrap().1);
+            let input = context.local_source_reader(identity, Arc::clone(&fixed))?;
+            let bytes = input.bytes(3, 9000)?;
+            assert_eq!(bytes.as_ref(), &raw.as_bytes()[3..9003]);
+            assert_eq!(fixed.requests.load(Ordering::Relaxed), 3);
+            assert_eq!(fixed.bytes.load(Ordering::Relaxed), 9000);
+            assert!(input.bytes(raw.len() as u64 - 1, 2).is_err());
+            assert_eq!(fixed.requests.load(Ordering::Relaxed), 3);
+            Ok(())
+        })
+        .unwrap();
+    let io = session.io_snapshot().unwrap();
+    assert_eq!(io.peak_bytes, 4096);
+    assert_eq!(
+        (io.rejected_requests, io.active_bytes, io.active_requests),
+        (0, 0, 0)
+    );
+    let mut next = 0;
+    for &(start, len) in ranges.lock().unwrap().iter() {
+        assert_eq!(start, next);
+        assert!(len <= 4096);
+        next += len;
+    }
+    assert_eq!(next, raw.len() as u64);
+    drop((prepared, source));
+    assert_eq!(pool.snapshot().reserved_bytes, idle);
+}
+
+#[test]
+fn digest_scan_returns_credits_on_cancellation_and_on_late_replacement() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("raw");
+    let bytes = vec![0x3a; 150_000];
+    let memory = LiveMemoryPool::new(64 << 10).unwrap();
+    for cancel in [false, true] {
+        fs::write(&path, &bytes).unwrap();
+        let token = CancellationToken::default();
+        let identity = Arc::new(crate::source_identity::SourceIdentity::capture(&path).unwrap());
+        let reader = OwnedLocalRead::metadata(identity, &memory, &token).unwrap();
+        let idle = memory.snapshot().reserved_bytes;
+        let mut seen = 0;
+        let error = reader
+            .visit_bytes(|chunk| {
+                assert!((1..=bytes.len() - seen).contains(&chunk.len()));
+                assert_eq!(chunk, &bytes[seen..seen + chunk.len()]);
+                seen += chunk.len();
+                if cancel {
+                    token.cancel();
+                } else if seen == bytes.len() {
+                    fs::write(&path, b"changed").unwrap();
+                }
+            })
+            .unwrap_err();
+        if cancel {
+            assert_eq!(error, token.check().unwrap_err());
+            assert!(seen < bytes.len());
+        } else {
+            assert!(error.to_string().contains("changed"), "{error}");
+            assert_eq!(seen, bytes.len());
+        }
+        assert_eq!(memory.snapshot().reserved_bytes, idle);
+        drop(reader);
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+    }
+}
+
+#[test]
+fn text_inventory_fingerprints_large_sources_under_the_discovery_grant() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("values.csv");
+    let raw = format!("id\n{}", "987654321\n".repeat(80_000));
+    fs::write(&path, &raw).unwrap();
+    // The file is larger than the complete grant. A second full-file
+    // fingerprint allocation would be denied even after dropping discovery.
+    let memory = LiveMemoryPool::new(512 << 10).unwrap();
+    let token = CancellationToken::default();
+    let source =
+        LocalColumnarSource::admit_text_discovery(&path, "csv", true, &memory, &token, csv_ids)
+            .unwrap();
+    let digest = raw.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    assert_eq!(
+        source.content_fingerprints(),
+        [format!("fnv64:{digest:016x}")]
+    );
+    assert_eq!(source.schema_discovery_read_bytes, raw.len() as u64);
+    assert_eq!(source.fingerprint_read_bytes, 0);
+    drop(source);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+
+    let held = memory.reserve((512 - 64) << 10).unwrap();
+    let error =
+        LocalColumnarSource::admit_text_discovery(&path, "csv", true, &memory, &token, |_| {
+            unreachable!("no grant for the reader")
+        })
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("reservation denied"), "{error}");
+    drop(held);
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    let error = LocalColumnarSource::admit_text_discovery(
+        &path,
+        "csv",
+        true,
+        &memory,
+        &token,
+        |discovery| {
+            token.cancel();
+            csv_ids(discovery)
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.to_string().to_lowercase().contains("cancel"),
+        "{error}"
+    );
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn text_inventory_refuses_replaced_readers_paths_and_grants() {
+    let fixture = Fixture::new();
+    let memory = LiveMemoryPool::new(64 << 20).unwrap();
+    let foreign = LiveMemoryPool::new(64 << 20).unwrap();
+    let token = CancellationToken::default();
+    let first = fixture.0.join("a.csv");
+    let other = fixture.0.join("b.csv");
+    fs::write(&first, b"id\n1\n").unwrap();
+    fs::write(&other, b"id\n2\n").unwrap();
+    for (path, pool, message) in [
+        (&first, &foreign, "different memory owner"),
+        (&other, &memory, "different source generation"),
+    ] {
+        let error = LocalColumnarSource::admit_text_with(
+            &first,
+            "csv",
+            false,
+            &memory,
+            &token,
+            &|_, _, token| csv_ids(TextDiscovery::open(path, TextFraming::Csv, pool, token)?),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(memory.snapshot().reserved_bytes, 0);
+        assert_eq!(foreign.snapshot().reserved_bytes, 0);
+    }
+    // Even the same pathname with a separate descriptor cannot stand in for
+    // a supplied discovery cursor or replace the grant that owns its reads.
+    let error =
+        LocalColumnarSource::admit_text_discovery(&first, "csv", false, &memory, &token, |_| {
+            csv_ids(TextDiscovery::open(
+                &first,
+                TextFraming::Csv,
+                &memory,
+                &token,
+            )?)
+        })
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("replaced its admitted reader"),
+        "{error}"
+    );
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    let error =
+        LocalColumnarSource::admit_text_discovery(&first, "csv", true, &memory, &token, |input| {
+            let source = csv_ids(input)?;
+            fs::rename(&other, &first).unwrap();
+            Ok(source)
+        })
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("changed"), "{error}");
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
 
 #[test]
 fn query_and_complete_admission_count_each_footer_byte_once() {

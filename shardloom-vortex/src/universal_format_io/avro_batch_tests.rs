@@ -315,6 +315,66 @@ fn avro_projection_checks_nullable_tags_and_boolean_bytes_in_source_order() {
 }
 
 #[test]
+fn avro_int_checks_the_same_range_in_hidden_and_selected_fields() {
+    let schema = r#"{"type":"record","name":"r","fields":[{"name":"x","type":"int"},{"name":"id","type":"long"}]}"#;
+    for (encoded, expected) in [
+        (&[0x80, 0][..], Some(0)),
+        (&[0x80, 0x80, 0x80, 0x80, 0], Some(0)),
+        (&[0xff, 0xff, 0xff, 0xff, 0x0f], Some(i32::MIN)),
+        (&[0xfe, 0xff, 0xff, 0xff, 0x0f], Some(i32::MAX)),
+        (&[0x80, 0x80, 0x80, 0x80, 0x10], None),
+        (&[0x80, 0x80, 0x80, 0x80, 0x80, 0], None),
+        (
+            &[0xff, 0xff, 0xff, 0xff, 0x8f, 0x80, 0x80, 0x80, 0x80, 0],
+            None,
+        ),
+        (&[0x80; 10], None),
+    ] {
+        let mut payload = encoded.to_vec();
+        long(93, &mut payload);
+        let mut input = header(schema);
+        block(1, &payload, &mut input);
+        let read = |columns| {
+            let mut reader = ReaderBuilder::new()
+                .with_projection(columns)
+                .build(Cursor::new(&input))
+                .unwrap();
+            let result = reader.next().unwrap();
+            assert!(reader.next().is_none());
+            result
+        };
+        let all = read(vec![0, 1]);
+        let only_id = read(vec![1]);
+        if let Some(expected) = expected {
+            let all = all.unwrap();
+            let projected = only_id.unwrap();
+            assert_eq!(
+                all.column(0)
+                    .as_any()
+                    .downcast_ref::<arrow_array::Int32Array>()
+                    .unwrap()
+                    .value(0),
+                expected
+            );
+            assert_eq!(all.project(&[1]).unwrap(), projected);
+            assert_eq!(
+                projected
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0),
+                93
+            );
+        } else {
+            let full = all.unwrap_err().to_string();
+            assert!(full.contains("varint"), "{full}");
+            assert_eq!(full, only_id.unwrap_err().to_string());
+        }
+    }
+}
+
+#[test]
 fn avro_hidden_runs_keep_nullable_order_and_record_boundaries() {
     const SCHEMA: &str = r#"{"type":"record","name":"r","fields":[
         {"name":"a","type":"long"},{"name":"b","type":"long"},
@@ -358,6 +418,60 @@ fn avro_hidden_runs_keep_nullable_order_and_record_boundaries() {
         assert_eq!(view.len(), full.len());
         for (selected, all) in view.iter().zip(&full) {
             assert_eq!(*selected, all.project(&columns).unwrap());
+        }
+    }
+}
+
+#[test]
+fn avro_long_runs_stop_at_projection_boundaries_and_reject_the_first_bad_value() {
+    let fields = (0..20)
+        .map(|i| format!(r#"{{"name":"v{i}","type":"long"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let schema = format!(r#"{{"type":"record","name":"r","fields":[{fields}]}}"#);
+    let mut input = header(&schema);
+    for group in 0..3 {
+        let mut payload = Vec::new();
+        for row in 0..7 {
+            for field in 0..20 {
+                let value = match (field + row + group) % 18 {
+                    4 => i64::MIN,
+                    8 => i64::MAX,
+                    13 => -600_000,
+                    _ => row * 256 + field,
+                };
+                long(value, &mut payload);
+            }
+        }
+        block(7, &payload, &mut input);
+    }
+    let read = |input: &[u8], columns| {
+        ReaderBuilder::new()
+            .with_batch_size(5)
+            .with_projection(columns)
+            .build(Cursor::new(input))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let all = read(&input, (0..20).collect()).unwrap();
+    assert_eq!(all.iter().map(RecordBatch::num_rows).sum::<usize>(), 21);
+    for columns in [vec![19, 0], vec![5, 14], vec![0], vec![19]] {
+        let selected = read(&input, columns.clone()).unwrap();
+        assert_eq!(selected.len(), all.len());
+        for (part, full) in selected.iter().zip(&all) {
+            assert_eq!(*part, full.project(&columns).unwrap());
+        }
+    }
+    for bad in [0, 4, 7, 8, 9, 15, 18, 19] {
+        let mut broken = header(&schema);
+        let mut payload = vec![0; bad];
+        payload.extend_from_slice(&[0xff; 9]);
+        payload.push(2);
+        payload.resize(29, 0); // Nineteen one-byte values and the malformed ten-byte value.
+        block(1, &payload, &mut broken);
+        for indices in [vec![0], vec![19], (0..20).collect()] {
+            let error = read(&broken, indices).unwrap_err();
+            assert!(error.to_string().contains("bad varint"), "{bad} {error}");
         }
     }
 }
@@ -462,6 +576,107 @@ fn avro_block_storage_is_owned_across_small_batches_and_released_at_end() {
             assert_eq!(values.value(0), "large 東京 value".repeat(3000));
         }
         assert_eq!(pool.snapshot().reserved_bytes, 0);
+    }
+}
+
+fn compressed_longs(codec: &[u8]) -> Vec<u8> {
+    let mut input = b"Obj\x01".to_vec();
+    long(2, &mut input);
+    bytes(b"avro.schema", &mut input);
+    bytes(LONG.as_bytes(), &mut input);
+    bytes(b"avro.codec", &mut input);
+    bytes(codec, &mut input);
+    long(0, &mut input);
+    input.extend_from_slice(&SYNC);
+    input
+}
+
+#[test]
+fn avro_snappy_requires_a_complete_matching_crc_with_or_without_credits() {
+    // fastavro 1.13.1 encoded [-1, 0, 1]. The final four bytes are CRC-32.
+    let valid = [3, 8, 1, 0, 2, 0x10, 0x8d, 0xd2, 9];
+    let mut damaged = valid;
+    damaged[5] ^= 1;
+    for reserve in [true, false] {
+        for payload in [&valid[..], &damaged[..], &valid[..3], &valid[..0]] {
+            let mut input = compressed_longs(b"snappy");
+            block(3, payload, &mut input);
+            let pool = LiveMemoryPool::new(1 << 16).unwrap();
+            let mut builder = ReaderBuilder::new();
+            if reserve {
+                let credit = Credit(Mutex::new(pool.reserve(0).unwrap()));
+                builder = builder.with_block_memory_reservation(Arc::new(credit));
+            }
+            let mut reader = builder.build(Cursor::new(input)).unwrap();
+            let result = reader.next().unwrap();
+            if payload == valid {
+                let batch = result.unwrap();
+                let values = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert_eq!(values.values().as_ref(), [-1, 0, 1]);
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("Snappy"), "{error}");
+            }
+            assert!(reader.next().is_none());
+            drop(reader);
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn avro_deflate_checks_standard_and_fastavro_blocks_with_or_without_credits() {
+    // Independently encoded blocks for the same schema, including the
+    // fastavro 1.13.1 three-byte checksum prefix on the middle block.
+    let input = compressed_longs(b"deflate");
+    let limits = [
+        0xfb, 0xff, 0x1f, 0x0a, 0x18, 0xff, 0xc1, 0x59, 0x00, 0xc5, 0x50, 0x11,
+    ];
+    for reserve in [true, false] {
+        for corrupt in [false, true] {
+            let mut data = input.clone();
+            let mut payload = limits;
+            if corrupt {
+                *payload.last_mut().unwrap() ^= 1;
+            }
+            block(1, &[0x63, 0, 0], &mut data);
+            block(2, &payload, &mut data);
+            block(1, &[0x63, 0, 0], &mut data);
+            let pool = LiveMemoryPool::new(1 << 16).unwrap();
+            let credit = Arc::new(Credit(Mutex::new(pool.reserve(0).unwrap())));
+            let mut builder = ReaderBuilder::new().with_batch_size(1);
+            if reserve {
+                builder = builder.with_block_memory_reservation(credit.clone());
+            }
+            let mut reader = builder
+                .build(BufReader::with_capacity(3, Cursor::new(data)))
+                .unwrap();
+            let read = |batch: RecordBatch| {
+                assert_eq!(batch.num_rows(), 1);
+                batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0)
+            };
+            assert_eq!(read(reader.next().unwrap().unwrap()), 0);
+            if corrupt {
+                let error = reader.next().unwrap().unwrap_err();
+                assert!(error.to_string().contains("Deflate block"), "{error}");
+            } else {
+                for value in [i64::MIN, i64::MAX, 0] {
+                    assert_eq!(read(reader.next().unwrap().unwrap()), value);
+                }
+            }
+            assert!(reader.next().is_none());
+            drop((reader, credit));
+            assert_eq!(pool.snapshot().reserved_bytes, 0);
+        }
     }
 }
 
