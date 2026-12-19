@@ -1467,9 +1467,9 @@
     "schema_version": "shardloom.application_reference.v1",
     "availability": "source_reference",
     "generator": "scripts/write_public_api_reference.py",
-    "source_identity": "8b13e558f0d9f48153a99e4f4b99a0455bc674b302dc5005fdd55c9a8d54f476",
+    "source_identity": "3676a21e627e1ff1e17fe66dd74bc49631b530e75cb7e7e23e30c7959a778705",
     "source_inputs": {
-      "Cargo.lock": "f74e6f1d844f1b17d200a4cc60b093f374a6ddb3218823e9332c29364c7ff63a",
+      "Cargo.lock": "7f36fd9f5ca336e4ae1881ca5e5b380c214b455d7943c25ba637487d7989052c",
       "Cargo.toml": "f3f78b64da69f729223844a61880363cb35e4b01cee6eb0d6c2cbc650dd57bcb",
       "docs/release/channel-proofs/pypi-v1.3.0-provenance.json": "a980a271792c8498900c75adfd4e7b1c315718e4fc36536db01fd63a09aaa9b7",
       "docs/release/package-channel-readiness-matrix.json": "c919d4d89c21d41d2754ff820bbfacee74dddf65341c2452048efad3fc98ea36",
