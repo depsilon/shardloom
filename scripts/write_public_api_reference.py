@@ -146,7 +146,10 @@ def python_reference(root: Path) -> tuple[list[dict], dict[str, str]]:
         "_runtime_activation", "_runtime_validation", "_workflow_reports",
         "_client_commands", "_workflow_arguments", "_native_backend",
         "_frame_outputs", "_frame_inspection", "_frame_transforms",
-        "_dataframe_catalog", "_workflow_catalog",
+        "_text_expressions", "_temporal_expressions", "_subquery_predicates", "_specialized_functions",
+        "_dataframe_catalog", "_workflow_catalog", "_memory_sources",
+        "_context_reports", "_context_capabilities", "_context_routes",
+        "_context_evidence", "_context_compatibility", "_context_outputs",
     ):
         authority = f"python/src/shardloom/{owner}.py"
         sources[authority] = digest(root / authority)

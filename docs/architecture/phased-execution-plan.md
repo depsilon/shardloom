@@ -406,10 +406,14 @@ records completed decisions. Preserve the per-request regressions.
       now load at the operation that needs them. Both changes reduced
       setup for all 459 fresh DataFrame requests. The native executable
       and extension stayed byte-identical across these comparisons.
-    - [ ] **Reduce remaining first-use work.** Check expression construction,
-      context discovery and set declarations against the retained parent.
-      Preserve public names, typed plans, first errors and installed wheels.
-      Use the [setup rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
+    - [x] **Defer optional expression and context work.** [Typed set declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#typed-set-declarations-and-optional-reports)
+      now bind without starting a native session. All 47 controls produced
+      the same normalized operations. The full workflow improved for 466 of
+      489 requests, with identical native binaries.
+    - [ ] **Reduce remaining first-use work.** Check declaration metadata,
+      resource resolution and reusable transformations against the retained
+      parent. Preserve public names, typed plans, first errors and installed
+      wheels. Apply the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
       and keep the native references separate.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
@@ -426,9 +430,10 @@ records completed decisions. Preserve the per-request regressions.
       work counters, six public families and individual regressions.
   - Next outcome and verification: count work at its owner and compare
     ordinary DataFrame, Python SQL and typed calls. Run the [focused checks](request-costs-2026-12-17.md#verification)
-    and workspace gates. For authorized performance trials retain only
-    when both complete engine totals fall after correctness and resource
-    checks. Keep ingest separate. Trace durations cannot establish a gain.
+    and workspace gates. For the frozen 489, compare complete workflow
+    totals with the retained parent after correctness and resource checks.
+    Preserve both engine cohorts and keep ingest separate. Trace durations
+    cannot establish a gain.
   - Boundaries: all surfaces use the same admitted plan, Vortex-native
     operators and sink. Require `fallback_attempted=false` and
     `external_engine_invoked=false`. Do not change benchmark declarations,

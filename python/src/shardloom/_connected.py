@@ -290,6 +290,12 @@ def _source_plan(backend, source, binding_for, spill):
         scan = backend.module.Relation.scan(source.uri)
         return backend.session.plan(scan, **arguments, spill=spill)
     relations = [(name, binding_for(value).plan) for name, value in root.relations]
+    if root._declaration is not None:
+        # Preserve both owners even for a repeated or one-shot input. Schema
+        # alignment, coercion and membership stay in the native set binder.
+        left, right = (plan for _, plan in relations)
+        relation = left.as_relation().set_operation(right.as_relation(), kind=root._declaration)
+        return backend.session.plan(relation, inputs=[left, right], spill=spill)
     parameters = [(name, native_parameter(backend.module, value)) for name, value in root.parameters]
     return backend.session.sql(
         root.statement, **_input_arguments(root.source_bindings, binding_for, relations=relations),

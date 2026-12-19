@@ -39,11 +39,38 @@ class PublicClockTests(unittest.TestCase):
                 self.assertEqual(engine + other, collect)
         lines = REPORT["table"](totals).splitlines()
         self.assertEqual(len(lines), 8)
-        self.assertTrue(all(line.count("|") == 7 for line in lines))
-        self.assertEqual(sum(line.count("Unavailable") for line in lines), 4)
-        self.assertEqual(lines[3], "| Engine execution | 3.976 | Unavailable | 3.694 | Unavailable | 5.424 |")
-        self.assertEqual(lines[-1], "| **Complete workflow** | **15.172** | **9.126** | **14.689** | "
-                         "**9.553** | **16.452** |")
+        self.assertTrue(all(line.count("|") == 6 for line in lines))
+        self.assertEqual(sum(line.count("Unavailable") for line in lines), 2)
+        self.assertEqual(lines[0], "| Clock | Polars Parquet | ShardLoom Parquet | ShardLoom IPC | "
+                         "ShardLoom prepared Vortex |")
+        self.assertEqual(lines[3], "| Engine execution | Unavailable | 3.976 | 3.694 | 5.424 |")
+        self.assertEqual(lines[-1], "| **Complete workflow** | **9.126** | **15.172** | "
+                         "**14.689** | **16.452** |")
+        self.assertEqual(round(totals["polars-arrow-ipc"][5], 3), Decimal("9.553"))
+
+    def test_workflow_rule_counts_every_request_once_and_drops_ties(self):
+        before = RETAINED.parent / "deferred-client-methods"
+        after = RETAINED.parent / "typed-declaration-owners"
+        changes = REPORT["paired_changes"](
+            records(before / "observations.csv"), records(before / "public-clocks.csv"),
+            records(after / "observations.csv"), records(after / "public-clocks.csv"),
+        )
+        qualifies = runpy.run_path(str(ROOT / "verify_native_requests.py"))["workflow_improved"]
+        self.assertTrue(qualifies(changes))
+        total = changes["all"]
+        self.assertGreater(total.delta[1], 0)
+        self.assertEqual(round(total.delta[5], 6), Decimal("-2.095168"))
+        self.assertEqual(total.faster[5], 466)
+        with self.assertRaises(AssertionError):
+            qualifies(dict(changes, all=total._replace(count=488)))
+        control = changes["interface"]
+        for delta in (Decimal(0), Decimal("0.000001")):
+            candidate = dict(changes, all=total._replace(delta=(*total.delta[:5], delta)))
+            with self.assertRaises(AssertionError):
+                qualifies(candidate)
+            adjusted = control.delta[5] + delta - total.delta[5]
+            candidate["interface"] = control._replace(delta=(*control.delta[:5], adjusted))
+            self.assertFalse(qualifies(candidate))
 
     def test_retained_parent_changes_include_controls_once(self):
         path = RETAINED.parent / "shared-frame-declarations"

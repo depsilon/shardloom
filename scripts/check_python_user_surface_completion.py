@@ -346,10 +346,11 @@ REQUIRED_SOURCE_MARKERS = {
         "class SessionSqlResult",
         "def sql(",
     ],
+    "python/src/shardloom/_memory_sources.py": ["def from_rows(", "def from_batches("],
     "python/src/shardloom/query.py": [
         "class UnsupportedWorkflowOperationReport",
         "def to_pandas(",
-        "def from_rows(",
+        "from_rows as from_rows",
         "def sql(",
         "external_engine_invoked",
     ],

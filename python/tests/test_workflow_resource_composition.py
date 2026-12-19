@@ -68,6 +68,26 @@ class WorkflowResourceCompositionTests(unittest.TestCase):
                             self.assert_policy(getattr(left, method)(right).filter("id > 0"),
                                                configured=configured)
 
+    def test_native_set_declarations_need_no_session_and_keep_both_ceilings(self):
+        client = sl.ShardLoomClient(transport="native")
+        self.addCleanup(client.close)
+        left = sl.read_parquet("absent.parquet", client=client, resource_limits=self.left_limits)
+        right = sl.read_vortex("absent.vortex", client=client, resource_limits=self.right_limits)
+        for method in ("union", "union_all", "intersect", "except_", "except_rows", "subtract"):
+            with self.subTest(method=method):
+                query = getattr(left, method)(right).limit(3)
+                self.assertEqual(query.resource_limits, self.combined_limits)
+                self.assertIsNone(query.resources)
+                with self.assertRaises(sl.ShardLoomResourceConfigurationError):
+                    query.collect(memory_bytes=80 << 20, max_parallelism=1)
+                self.assertIsNone(client._native_backend)
+        with self.assertRaisesRegex(ValueError, "another context"):
+            left.union(self.workflow("frame", "right"))
+        self.assertIsNone(client._native_backend)
+        client.close()
+        with self.assertRaises(sl.ShardLoomClosedError):
+            left.union_all(right)
+
     def test_join_merge_and_concat_keep_the_right_context_ceiling(self):
         for left_kind in ("frame", "sql"):
             for right_kind in ("frame", "sql"):

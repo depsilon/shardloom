@@ -67,6 +67,12 @@ _INTERVAL_SECOND_MULTIPLIERS = {
     "SECOND": 1,
 }
 _SORT_NULLS_TOKEN_PREFIX = "__sort_nulls__:"
+_SET_OPERATORS = {
+    "union-all": ("UNION ALL", "union_all"),
+    "union": ("UNION", "union_distinct"),
+    "intersect": ("INTERSECT", "intersect"),
+    "except": ("EXCEPT", "except"),
+}
 _RAW_SQL_FRAGMENT_BREAKOUT_KEYWORDS = (
     "select",
     "from",
@@ -94,6 +100,9 @@ class SqlRelation:
     parameters: tuple[tuple[str, object], ...] = ()
     input_uri: str | None = None
     input_format: str | None = None
+    # Only DataFrame set constructors attach a typed operation. Replacing
+    # SQL text or operands discards it just like a replaced typed expression.
+    _declaration: str | None = field(default=None, init=False, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,8 +332,85 @@ class ComplexProjectionExpression:
         return self.sql
 
 
+if _TYPE_CHECKING:
+    from ._text_expressions import TextExpressions as _TextExpressions
+    from ._temporal_expressions import TemporalExpressions as _TemporalExpressions
+    from ._subquery_predicates import RelationPredicates as _RelationPredicates
+
+    class _ColumnMethods(_TextExpressions, _TemporalExpressions, _RelationPredicates):
+        pass
+else:
+    class _ColumnMethods:
+        """Bind optional expression methods on first use without opening a session."""
+
+        __slots__ = ()
+
+        like = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_like = _DeferredMethod("_text_expressions", "TextExpressions")
+        rlike = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_rlike = _DeferredMethod("_text_expressions", "TextExpressions")
+        regex = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_regex = _DeferredMethod("_text_expressions", "TextExpressions")
+        matches = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_matches = _DeferredMethod("_text_expressions", "TextExpressions")
+        contains = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_contains = _DeferredMethod("_text_expressions", "TextExpressions")
+        startswith = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_startswith = _DeferredMethod("_text_expressions", "TextExpressions")
+        endswith = _DeferredMethod("_text_expressions", "TextExpressions")
+        not_endswith = _DeferredMethod("_text_expressions", "TextExpressions")
+        lower = _DeferredMethod("_text_expressions", "TextExpressions")
+        upper = _DeferredMethod("_text_expressions", "TextExpressions")
+        trim = _DeferredMethod("_text_expressions", "TextExpressions")
+        url_domain = _DeferredMethod("_text_expressions", "TextExpressions")
+        regex_domain = _DeferredMethod("_text_expressions", "TextExpressions")
+        length = _DeferredMethod("_text_expressions", "TextExpressions")
+        concat = _DeferredMethod("_text_expressions", "TextExpressions")
+        substr = _DeferredMethod("_text_expressions", "TextExpressions")
+        substring = _DeferredMethod("_text_expressions", "TextExpressions")
+        left = _DeferredMethod("_text_expressions", "TextExpressions")
+        right = _DeferredMethod("_text_expressions", "TextExpressions")
+        replace = _DeferredMethod("_text_expressions", "TextExpressions")
+        unhex = _DeferredMethod("_text_expressions", "TextExpressions")
+        from_base64 = _DeferredMethod("_text_expressions", "TextExpressions")
+        byte_length = _DeferredMethod("_text_expressions", "TextExpressions")
+        date_add_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        date_sub_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_add_seconds = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_sub_seconds = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        date_diff_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_diff_seconds = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        date_year = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        date_month = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        date_day = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_year = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_month = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_day = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_hour = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_minute = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        extract_minute = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        date_trunc_minute = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_second = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        temporal_extract = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        temporal_trunc = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        temporal_bucket = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        calendar_add_days = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        calendar_add_months = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        temporal_add_duration = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        temporal_sub_duration = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_difference = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_assign_timezone = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_convert_timezone = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        timestamp_remove_timezone = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        _temporal_call = _DeferredMethod("_temporal_expressions", "TemporalExpressions")
+        isin_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
+        any_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
+        all_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
+        not_in_source = _DeferredMethod("_subquery_predicates", "RelationPredicates")
+
+
 @dataclass(frozen=True, slots=True)
-class ColumnExpression:
+class ColumnExpression(_ColumnMethods):
     """A scoped column expression for Python query-builder predicates."""
 
     sql: str
@@ -611,195 +697,6 @@ class ColumnExpression:
 
         return PredicateExpression(f"{self.sql} IS NOT FALSE", self.source_bindings, resource_limits=self.resource_limits)
 
-    def like(self, pattern: object, *, escape: object | None = None) -> PredicateExpression:
-        """Return a scoped SQL LIKE predicate.
-
-        The runtime admits scoped UTF-8 SQL LIKE patterns with `%` and `_`
-        wildcards and optional single-character ESCAPE clauses. Locale-aware
-        collation and case-folding semantics remain outside this helper's claim
-        boundary.
-        """
-
-        return PredicateExpression(
-            f"{self.sql} LIKE {_sql_string_literal(pattern)}{_like_escape_clause(escape)}",
-            self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
-
-    def not_like(self, pattern: object, *, escape: object | None = None) -> PredicateExpression:
-        """Return a scoped SQL NOT LIKE predicate."""
-
-        return PredicateExpression(
-            f"{self.sql} NOT LIKE {_sql_string_literal(pattern)}{_like_escape_clause(escape)}",
-            self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
-
-    def rlike(self, pattern: object) -> PredicateExpression:
-        """Return a scoped UTF-8 regex predicate lowered to SQL `RLIKE`."""
-
-        return PredicateExpression(f"{self.sql} RLIKE {_sql_string_literal(pattern)}", self.source_bindings, resource_limits=self.resource_limits)
-
-    def not_rlike(self, pattern: object) -> PredicateExpression:
-        """Return a scoped UTF-8 regex negation lowered to SQL `NOT RLIKE`."""
-
-        return PredicateExpression(f"{self.sql} NOT RLIKE {_sql_string_literal(pattern)}", self.source_bindings, resource_limits=self.resource_limits)
-
-    def regex(self, pattern: object) -> PredicateExpression:
-        """Return a scoped UTF-8 regex predicate."""
-
-        return self.rlike(pattern)
-
-    def not_regex(self, pattern: object) -> PredicateExpression:
-        """Return a scoped UTF-8 regex negation."""
-
-        return self.not_rlike(pattern)
-
-    def matches(self, pattern: object) -> PredicateExpression:
-        """Return a scoped UTF-8 regex predicate."""
-
-        return self.rlike(pattern)
-
-    def not_matches(self, pattern: object) -> PredicateExpression:
-        """Return a scoped UTF-8 regex negation."""
-
-        return self.not_rlike(pattern)
-
-    def contains(self, needle: object) -> PredicateExpression:
-        """Return a scoped substring predicate lowered to `LIKE '%needle%'`."""
-
-        value = _like_needle("contains needle", needle)
-        return self.like(f"%{value}%")
-
-    def not_contains(self, needle: object) -> PredicateExpression:
-        """Return a scoped substring negation lowered to `NOT LIKE '%needle%'`."""
-
-        value = _like_needle("not_contains needle", needle)
-        return self.not_like(f"%{value}%")
-
-    def startswith(self, prefix: object) -> PredicateExpression:
-        """Return a scoped prefix predicate lowered to `LIKE 'prefix%'`."""
-
-        value = _like_needle("startswith prefix", prefix)
-        return self.like(f"{value}%")
-
-    def not_startswith(self, prefix: object) -> PredicateExpression:
-        """Return a scoped prefix negation lowered to `NOT LIKE 'prefix%'`."""
-
-        value = _like_needle("not_startswith prefix", prefix)
-        return self.not_like(f"{value}%")
-
-    def endswith(self, suffix: object) -> PredicateExpression:
-        """Return a scoped suffix predicate lowered to `LIKE '%suffix'`."""
-
-        value = _like_needle("endswith suffix", suffix)
-        return self.like(f"%{value}")
-
-    def not_endswith(self, suffix: object) -> PredicateExpression:
-        """Return a scoped suffix negation lowered to `NOT LIKE '%suffix'`."""
-
-        value = _like_needle("not_endswith suffix", suffix)
-        return self.not_like(f"%{value}")
-
-    def lower(self) -> "ColumnExpression":
-        """Return a scoped `LOWER(column)` UTF-8 transform expression."""
-
-        return self._unary_call("LOWER", ColumnExpression)
-
-    def upper(self) -> "ColumnExpression":
-        """Return a scoped `UPPER(column)` UTF-8 transform expression."""
-
-        return self._unary_call("UPPER", ColumnExpression)
-
-    def trim(self) -> "ColumnExpression":
-        """Return a scoped `TRIM(column)` UTF-8 transform expression."""
-
-        return self._unary_call("TRIM", ColumnExpression)
-
-    def url_domain(self) -> "ColumnExpression":
-        """Return the native URL-domain extraction expression for this column."""
-
-        return self._unary_call("URL_DOMAIN", ColumnExpression)
-
-    def regex_domain(self) -> "ColumnExpression":
-        """Apply the fixed HTTP(S) domain-replacement contract, not arbitrary regex."""
-
-        return self._unary_call("REGEX_DOMAIN", ColumnExpression)
-
-    def length(self) -> "ColumnExpression":
-        """Return a scoped `LENGTH(column)` UTF-8 length expression."""
-
-        return self._unary_call("LENGTH", ColumnExpression)
-
-    def concat(self, *parts: object) -> "ColumnExpression":
-        """Return a scoped `CONCAT(column-or-string-literal, ...)` expression."""
-
-        return concat(self, *parts)
-
-    def substr(self, start: object, length: object) -> "ColumnExpression":
-        """Return a scoped 1-based `SUBSTR(column, start, length)` expression."""
-
-        column = self.sql
-        normalized_start = _normalize_substring_bound("substring start", start, minimum=1)
-        normalized_length = _normalize_substring_bound(
-            "substring length", length, minimum=0
-        )
-        return ColumnExpression(
-            f"SUBSTR({column}, {normalized_start}, {normalized_length})",
-            self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
-
-    def substring(self, start: object, length: object) -> "ColumnExpression":
-        """Alias for `substr(...)`."""
-
-        return self.substr(start, length)
-
-    def left(self, count: object) -> "ColumnExpression":
-        """Return a scoped `LEFT(column, count)` UTF-8 expression."""
-
-        column = self.sql
-        normalized_count = _normalize_substring_bound("left count", count, minimum=0)
-        return ColumnExpression(f"LEFT({column}, {normalized_count})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def right(self, count: object) -> "ColumnExpression":
-        """Return a scoped `RIGHT(column, count)` UTF-8 expression."""
-
-        column = self.sql
-        normalized_count = _normalize_substring_bound("right count", count, minimum=0)
-        return ColumnExpression(f"RIGHT({column}, {normalized_count})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def replace(self, needle: object, replacement: object) -> "ColumnExpression":
-        """Return a scoped `REPLACE(column, needle, replacement)` expression."""
-
-        column = self.sql
-        needle_literal = _sql_string_function_literal(
-            "replace search literal", needle, allow_empty=False
-        )
-        replacement_literal = _sql_string_function_literal(
-            "replace replacement literal", replacement, allow_empty=True
-        )
-        return ColumnExpression(
-            f"REPLACE({column}, {needle_literal}, {replacement_literal})",
-            self.source_bindings,
-            resource_limits=self.resource_limits,
-        )
-
-    def unhex(self) -> "ColumnExpression":
-        """Return a scoped `UNHEX(<utf8-expression>)` binary helper expression."""
-
-        return self._unary_call("UNHEX", ColumnExpression)
-
-    def from_base64(self) -> "ColumnExpression":
-        """Return a scoped `FROM_BASE64(<utf8-expression>)` binary helper expression."""
-
-        return self._unary_call("FROM_BASE64", ColumnExpression)
-
-    def byte_length(self) -> "ColumnExpression":
-        """Return a scoped `BYTE_LENGTH(<binary-expression>)` byte-count expression."""
-
-        return self._unary_call("BYTE_LENGTH", ColumnExpression)
-
     def fill_null(self, value: object) -> "ColumnExpression":
         """Return a `COALESCE` expression with a scalar value or expression."""
 
@@ -831,140 +728,10 @@ class ColumnExpression:
             f"{self.sql} {operator} ({joined})", self.source_bindings, resource_limits=self.resource_limits,
         )
 
-    def isin_source(
-        self,
-        source: object,
-        column: object,
-        *,
-        source_alias: object | None = None,
-        where: object | None = None,
-        group_by: object | None = None,
-        having: object | None = None,
-        order_by: object | None = None,
-        descending: bool = False,
-        limit: int | None = None,
-    ) -> PredicateExpression:
-        """Return a scoped bounded local-source IN-subquery predicate."""
-
-        from ._subquery_predicates import _sql_in_subquery_source, _sql_in_subquery_tail
-        source_column = _normalize_expression_column(column)
-        source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
-        tail = _sql_in_subquery_tail(
-            where=where,
-            group_by=group_by,
-            having=having,
-            order_by=order_by,
-            descending=descending,
-            limit=limit,
-        )
-        return PredicateExpression(
-            f"{self.sql} IN (SELECT {source_column} FROM {source_ref}{tail})",
-            _predicate_sources(self, source, where, having),
-            resource_limits=_predicate_limits(self, source, where, having),
-        )
-
-    def any_source(
-        self,
-        comparison: object,
-        source: object,
-        column: object,
-        *,
-        source_alias: object | None = None,
-        where: object | None = None,
-        group_by: object | None = None,
-        having: object | None = None,
-        order_by: object | None = None,
-        descending: bool = False,
-        limit: int | None = None,
-    ) -> PredicateExpression:
-        """Return a scoped bounded local-source `ANY (SELECT ...)` predicate."""
-
-        from ._subquery_predicates import _quantified_source_predicate
-        predicate = _quantified_source_predicate(
-            self.sql,
-            comparison,
-            "ANY",
-            source,
-            column,
-            source_alias=source_alias,
-            where=where,
-            group_by=group_by,
-            having=having,
-            order_by=order_by,
-            descending=descending,
-            limit=limit,
-        )
-        return PredicateExpression(predicate.sql, _predicate_sources(self, predicate), resource_limits=_predicate_limits(self, predicate))
-
-    def all_source(
-        self,
-        comparison: object,
-        source: object,
-        column: object,
-        *,
-        source_alias: object | None = None,
-        where: object | None = None,
-        group_by: object | None = None,
-        having: object | None = None,
-        order_by: object | None = None,
-        descending: bool = False,
-        limit: int | None = None,
-    ) -> PredicateExpression:
-        """Return a scoped bounded local-source `ALL (SELECT ...)` predicate."""
-
-        from ._subquery_predicates import _quantified_source_predicate
-        predicate = _quantified_source_predicate(
-            self.sql,
-            comparison,
-            "ALL",
-            source,
-            column,
-            source_alias=source_alias,
-            where=where,
-            group_by=group_by,
-            having=having,
-            order_by=order_by,
-            descending=descending,
-            limit=limit,
-        )
-        return PredicateExpression(predicate.sql, _predicate_sources(self, predicate), resource_limits=_predicate_limits(self, predicate))
-
     def not_in(self, *values: object) -> PredicateExpression:
         """Return a scoped bounded `NOT IN (...)` predicate."""
 
         return self._membership("NOT IN", values)
-
-    def not_in_source(
-        self,
-        source: object,
-        column: object,
-        *,
-        source_alias: object | None = None,
-        where: object | None = None,
-        group_by: object | None = None,
-        having: object | None = None,
-        order_by: object | None = None,
-        descending: bool = False,
-        limit: int | None = None,
-    ) -> PredicateExpression:
-        """Return a scoped bounded local-source NOT IN-subquery predicate."""
-
-        from ._subquery_predicates import _sql_in_subquery_source, _sql_in_subquery_tail
-        source_column = _normalize_expression_column(column)
-        source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
-        tail = _sql_in_subquery_tail(
-            where=where,
-            group_by=group_by,
-            having=having,
-            order_by=order_by,
-            descending=descending,
-            limit=limit,
-        )
-        return PredicateExpression(
-            f"{self.sql} NOT IN (SELECT {source_column} FROM {source_ref}{tail})",
-            _predicate_sources(self, source, where, having),
-            resource_limits=_predicate_limits(self, source, where, having),
-        )
 
     def between(self, lower: object, upper: object) -> PredicateExpression:
         """Return a scoped inclusive range predicate.
@@ -1000,212 +767,6 @@ class ColumnExpression:
             result,
             _deferred.compose(_operator.methodcaller("cast", normalized_dtype, tolerant=tolerant), self._declaration),
         )
-
-    def date_add_days(self, days: object) -> "ColumnExpression":
-        """Return a scoped typed-date day-add expression; native admission checks its domain."""
-
-        normalized_days = _normalize_date_arithmetic_days(days)
-        return ColumnExpression(f"DATE_ADD_DAYS({self.sql}, {normalized_days})", _predicate_sources(self, days), resource_limits=_predicate_limits(self, days))
-
-    def date_sub_days(self, days: object) -> "ColumnExpression":
-        """Return a scoped typed-date day-subtract expression; native admission checks its domain."""
-
-        normalized_days = _normalize_date_arithmetic_days(days)
-        return ColumnExpression(f"DATE_SUB_DAYS({self.sql}, {normalized_days})", _predicate_sources(self, days), resource_limits=_predicate_limits(self, days))
-
-    def timestamp_add_seconds(self, seconds: object) -> "ColumnExpression":
-        """Return a scoped typed-timestamp second-add expression; native admission checks its domain."""
-
-        normalized_seconds = _normalize_timestamp_arithmetic_seconds(seconds)
-        return ColumnExpression(
-            f"TIMESTAMP_ADD_SECONDS({self.sql}, {normalized_seconds})", _predicate_sources(self, seconds),
-            resource_limits=_predicate_limits(self, seconds),
-        )
-
-    def timestamp_sub_seconds(self, seconds: object) -> "ColumnExpression":
-        """Return a scoped typed-timestamp second-subtract expression; native admission checks its domain."""
-
-        normalized_seconds = _normalize_timestamp_arithmetic_seconds(seconds)
-        return ColumnExpression(
-            f"TIMESTAMP_SUB_SECONDS({self.sql}, {normalized_seconds})", _predicate_sources(self, seconds),
-            resource_limits=_predicate_limits(self, seconds),
-        )
-
-    def date_diff_days(self, other: object) -> "ColumnExpression":
-        """Return a scoped typed-date day-difference expression."""
-
-        return ColumnExpression(
-            f"DATE_DIFF_DAYS({self.sql}, {_sql_temporal_difference_arg(other, 'date32')})",
-            _predicate_sources(self, other),
-            resource_limits=_predicate_limits(self, other),
-        )
-
-    def timestamp_diff_seconds(self, other: object) -> "ColumnExpression":
-        """Return a scoped typed-timestamp second-difference expression."""
-
-        return ColumnExpression(
-            f"TIMESTAMP_DIFF_SECONDS({self.sql}, {_sql_temporal_difference_arg(other, 'timestamp_micros')})",
-            _predicate_sources(self, other),
-            resource_limits=_predicate_limits(self, other),
-        )
-
-    def date_year(self) -> "ColumnExpression":
-        """Return a scoped typed-date year-extract expression for predicates."""
-
-        return ColumnExpression(f"DATE_YEAR({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def date_month(self) -> "ColumnExpression":
-        """Return a scoped typed-date month-extract expression for predicates."""
-
-        return ColumnExpression(f"DATE_MONTH({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def date_day(self) -> "ColumnExpression":
-        """Return a scoped typed-date day-of-month extract expression for predicates."""
-
-        return ColumnExpression(f"DATE_DAY({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def timestamp_year(self) -> "ColumnExpression":
-        """Return a scoped typed-timestamp year-extract expression for predicates."""
-
-        return ColumnExpression(f"TIMESTAMP_YEAR({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def timestamp_month(self) -> "ColumnExpression":
-        """Return a scoped typed-timestamp month-extract expression for predicates."""
-
-        return ColumnExpression(f"TIMESTAMP_MONTH({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def timestamp_day(self) -> "ColumnExpression":
-        """Return a scoped typed-timestamp day-of-month extract expression for predicates."""
-
-        return ColumnExpression(f"TIMESTAMP_DAY({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def timestamp_hour(self) -> "ColumnExpression":
-        """Return a scoped typed-timestamp hour extract expression for predicates."""
-
-        return ColumnExpression(f"TIMESTAMP_HOUR({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def timestamp_minute(self) -> "ColumnExpression":
-        """Return a scoped typed-timestamp minute extract expression for predicates."""
-
-        return ColumnExpression(f"TIMESTAMP_MINUTE({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def extract_minute(self) -> "ColumnExpression":
-        """Extract a minute from integer epoch seconds or timestamp text.
-
-        TimestampMicros values should use :meth:`timestamp_minute`.
-        """
-
-        return ColumnExpression(f"EXTRACT_MINUTE({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def date_trunc_minute(self) -> "ColumnExpression":
-        """Truncate integer epoch seconds or timestamp text to the minute."""
-
-        return ColumnExpression(f"DATE_TRUNC_MINUTE({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def timestamp_second(self) -> "ColumnExpression":
-        """Return a scoped typed-timestamp second extract expression for predicates."""
-
-        return ColumnExpression(f"TIMESTAMP_SECOND({self.sql})", self.source_bindings, resource_limits=self.resource_limits)
-
-    def temporal_extract(self, part: str) -> "ColumnExpression":
-        """Declare extraction of a literal calendar part; native admission validates support."""
-
-        return self._temporal_call("temporal_extract", _temporal_control_literal("part", part))
-
-    def temporal_trunc(self, part: str, *, ambiguity: str = "reject") -> "ColumnExpression":
-        """Declare truncation to a calendar part with an explicit ambiguity policy."""
-
-        return self._temporal_call(
-            "temporal_trunc", _temporal_control_literal("part", part),
-            _temporal_control_literal("ambiguity", ambiguity),
-        )
-
-    def temporal_bucket(
-        self, every: int, unit: str, *, origin: int | None = None,
-        month_end: str = "reject", ambiguity: str = "reject",
-    ) -> "ColumnExpression":
-        """Declare an anchored bucket; all calendar and tick arithmetic is native.
-
-        Units are s, ms, us, ns, calendar_days or calendar_months. Origin is
-        exact source-domain ticks; None uses epoch zero for elapsed grids or
-        local 1970-01-01 midnight for calendar grids. Calendar policies reject
-        ambiguous times and missing month-end dates unless explicitly changed.
-        """
-
-        if isinstance(every, bool) or not isinstance(every, int) or every <= 0:
-            raise ValueError("temporal bucket spacing requires a positive integer")
-        if origin is not None and (isinstance(origin, bool) or not isinstance(origin, int)):
-            raise TypeError("temporal bucket origin requires integer ticks or None")
-        return self._temporal_call(
-            "temporal_bucket", str(every), _temporal_control_literal("unit", unit),
-            "NULL" if origin is None else str(origin),
-            _temporal_control_literal("month_end", month_end),
-            _temporal_control_literal("ambiguity", ambiguity),
-        )
-
-    def calendar_add_days(self, days: object, *, ambiguity: str = "reject") -> "ColumnExpression":
-        """Declare local calendar-day arithmetic with explicit ambiguity policy."""
-
-        return self._temporal_call(
-            "calendar_add_days", _temporal_value_sql(days),
-            _temporal_control_literal("ambiguity", ambiguity), sources=(days,),
-        )
-
-    def calendar_add_months(
-        self, months: object, *, month_end: str = "reject", ambiguity: str = "reject"
-    ) -> "ColumnExpression":
-        """Declare calendar-month arithmetic with explicit month-end and ambiguity policies."""
-
-        return self._temporal_call(
-            "calendar_add_months", _temporal_value_sql(months),
-            _temporal_control_literal("month_end", month_end),
-            _temporal_control_literal("ambiguity", ambiguity), sources=(months,),
-        )
-
-    def temporal_add_duration(self, other: object) -> "ColumnExpression":
-        """Declare typed temporal addition by a fixed duration."""
-
-        return self._temporal_call("temporal_add_duration", _temporal_value_sql(other), sources=(other,))
-
-    def temporal_sub_duration(self, other: object) -> "ColumnExpression":
-        """Declare typed temporal subtraction by a fixed duration."""
-
-        return self._temporal_call("temporal_sub_duration", _temporal_value_sql(other), sources=(other,))
-
-    def timestamp_difference(self, other: object) -> "ColumnExpression":
-        """Declare a typed difference between timestamps."""
-
-        return self._temporal_call("timestamp_difference", _temporal_value_sql(other), sources=(other,))
-
-    def timestamp_assign_timezone(
-        self, timezone: str, *, ambiguity: str = "reject"
-    ) -> "ColumnExpression":
-        """Declare timezone assignment with explicit ambiguity policy."""
-
-        return self._temporal_call(
-            "timestamp_assign_timezone", _temporal_control_literal("timezone", timezone),
-            _temporal_control_literal("ambiguity", ambiguity),
-        )
-
-    def timestamp_convert_timezone(self, timezone: str) -> "ColumnExpression":
-        """Change a zoned instant's presentation zone while preserving its ticks."""
-
-        return self._temporal_call(
-            "timestamp_convert_timezone", _temporal_control_literal("timezone", timezone)
-        )
-
-    def timestamp_remove_timezone(self) -> "ColumnExpression":
-        """Remove a timestamp's zone while preserving its local civil fields."""
-
-        return self._temporal_call("timestamp_remove_timezone")
-
-    def _temporal_call(
-        self, name: str, *arguments: str, sources: tuple[object, ...] = ()
-    ) -> "ColumnExpression":
-        sql = f"{name.upper()}({', '.join((self.sql, *arguments))})"
-        values = (self, *sources)
-        return ColumnExpression(sql, _predicate_sources(*values), resource_limits=_predicate_limits(*values))
-
 
 @dataclass(frozen=True, slots=True)
 class WorkflowCertificationReport:
@@ -2438,7 +1999,6 @@ class LazyFrame(_FrameMethods):
         return self._set_operation(
             other,
             operation="intersect",
-            keyword="INTERSECT",
             check=check,
         )
 
@@ -2463,7 +2023,6 @@ class LazyFrame(_FrameMethods):
         return self._set_operation(
             other,
             operation="except",
-            keyword="EXCEPT",
             check=check,
         )
 
@@ -3005,28 +2564,33 @@ class LazyFrame(_FrameMethods):
         check: bool,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         operation = "union-all" if union_all else "union"
-        keyword = "UNION ALL" if union_all else "UNION"
-        return self._set_operation(other, operation=operation, keyword=keyword, check=check)
+        return self._set_operation(other, operation=operation, check=check)
 
     def _set_operation(
         self,
         other: "LazyFrame",
         *,
         operation: str,
-        keyword: str,
         check: bool,
     ) -> "LazyFrame | UnsupportedWorkflowOperationReport":
         if isinstance(other, LazyFrame):
+            keyword, kind = _SET_OPERATORS[operation]
             if getattr(self.client, "transport", "subprocess") == "native":
-                frame = LazyFrame.from_sql(
+                if other.client is not self.client:
+                    raise ValueError("relation belongs to another context; use the same execution owner")
+                self.client._ensure_open()
+                # Both operands participate, so their ceilings are already
+                # known. Only user SQL needs lexical binding to identify them.
+                relation = SqlRelation(
                     f"SELECT * FROM __sl_left {keyword} SELECT * FROM __sl_right",
-                    self.client, relations={"__sl_left": self, "__sl_right": other},
-                    resources=self.resources, resource_limits=_predicate_limits(self, other),
+                    relations=(("__sl_left", self), ("__sl_right", other)),
                 )
-                if self.source._session is not None:
-                    from .session import _session_frame
-                    frame = _session_frame(self.source._session, frame)
-                return frame
+                source = WorkflowSource(
+                    "sql", "", relation=_deferred.attach(relation, kind), _session=self.source._session,
+                )
+                return LazyFrame(
+                    source, self.client, resources=self.resources, resource_limits=_predicate_limits(self, other),
+                )
             from ._relational_sql import render_frame
 
             left = render_frame(self, set_side="left")
@@ -3324,29 +2888,6 @@ def col(name: object) -> ColumnExpression:
     return _deferred.attach(ColumnExpression(name), _deferred.column(name))
 
 
-def outer(column: object) -> ColumnExpression:
-    """Return the reserved outer-row column expression for correlated source predicates."""
-
-    return ColumnExpression(f"outer.{_normalize_output_column_name(column)}")
-
-
-def scalar_subquery(source: LazyFrame) -> ColumnExpression:
-    """Declare a scalar query expression without executing its source.
-
-    A scalar subquery with zero rows yields NULL, one row yields its value, and
-    multiple rows produce the native engine's cardinality error. Source binding
-    and type admission are validated by the native engine.
-    """
-
-    if not isinstance(source, LazyFrame):
-        raise TypeError("scalar_subquery requires a LazyFrame")
-    statement = (f"SELECT * FROM {source._bound_relation_source().uri}"
-                 if source.client.transport == "native" else source._relation_statement())
-    if statement is None or not statement.strip():
-        raise ValueError("scalar_subquery source has no native relational declaration")
-    return ColumnExpression(f"({statement})", _predicate_sources(source), resource_limits=_predicate_limits(source))
-
-
 def interval_days(value: object) -> IntervalLiteral:
     """Return a scoped `INTERVAL '<n>' DAY` literal."""
 
@@ -3369,206 +2910,6 @@ def interval_seconds(value: object) -> IntervalLiteral:
     """Return a scoped `INTERVAL '<n>' SECOND` literal."""
 
     return _interval_literal(value, "SECOND")
-
-
-def row_in(columns: object, rows: object) -> PredicateExpression:
-    """Return a scoped bounded row-value `IN ((...),...)` predicate."""
-
-    from ._subquery_predicates import _row_value_in_predicate
-    return _row_value_in_predicate(columns, rows, negated=False)
-
-
-def row_not_in(columns: object, rows: object) -> PredicateExpression:
-    """Return a scoped bounded row-value `NOT IN ((...),...)` predicate."""
-
-    from ._subquery_predicates import _row_value_in_predicate
-    return _row_value_in_predicate(columns, rows, negated=True)
-
-
-def row_in_source(
-    columns: object,
-    source: object,
-    source_columns: object,
-    *,
-    source_alias: object | None = None,
-    where: object | None = None,
-    group_by: object | None = None,
-    having: object | None = None,
-    order_by: object | None = None,
-    descending: bool = False,
-    limit: int | None = None,
-) -> PredicateExpression:
-    """Return a scoped bounded row-value local-source `IN (SELECT ...)` predicate."""
-
-    from ._subquery_predicates import _row_value_in_source_predicate
-    return _row_value_in_source_predicate(
-        columns,
-        source,
-        source_columns,
-        source_alias=source_alias,
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        negated=False,
-    )
-
-
-def row_not_in_source(
-    columns: object,
-    source: object,
-    source_columns: object,
-    *,
-    source_alias: object | None = None,
-    where: object | None = None,
-    group_by: object | None = None,
-    having: object | None = None,
-    order_by: object | None = None,
-    descending: bool = False,
-    limit: int | None = None,
-) -> PredicateExpression:
-    """Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate."""
-
-    from ._subquery_predicates import _row_value_in_source_predicate
-    return _row_value_in_source_predicate(
-        columns,
-        source,
-        source_columns,
-        source_alias=source_alias,
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        negated=True,
-    )
-
-
-def any_source(
-    column: object,
-    comparison: object,
-    source: object,
-    source_column: object,
-    *,
-    source_alias: object | None = None,
-    where: object | None = None,
-    group_by: object | None = None,
-    having: object | None = None,
-    order_by: object | None = None,
-    descending: bool = False,
-    limit: int | None = None,
-) -> PredicateExpression:
-    """Return a scoped bounded local-source `ANY (SELECT ...)` predicate."""
-
-    from ._subquery_predicates import _quantified_source_predicate
-    return _quantified_source_predicate(
-        _normalize_expression_column(column),
-        comparison,
-        "ANY",
-        source,
-        source_column,
-        source_alias=source_alias,
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-    )
-
-
-def all_source(
-    column: object,
-    comparison: object,
-    source: object,
-    source_column: object,
-    *,
-    source_alias: object | None = None,
-    where: object | None = None,
-    group_by: object | None = None,
-    having: object | None = None,
-    order_by: object | None = None,
-    descending: bool = False,
-    limit: int | None = None,
-) -> PredicateExpression:
-    """Return a scoped bounded local-source `ALL (SELECT ...)` predicate."""
-
-    from ._subquery_predicates import _quantified_source_predicate
-    return _quantified_source_predicate(
-        _normalize_expression_column(column),
-        comparison,
-        "ALL",
-        source,
-        source_column,
-        source_alias=source_alias,
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-    )
-
-
-def exists_source(
-    source: object,
-    *,
-    source_alias: object | None = None,
-    select: object = "*",
-    where: object | None = None,
-    group_by: object | None = None,
-    having: object | None = None,
-    order_by: object | None = None,
-    descending: bool = False,
-    limit: int | None = None,
-) -> PredicateExpression:
-    """Return a scoped local-source `EXISTS (SELECT ... FROM ...)` predicate."""
-
-    from ._subquery_predicates import _exists_source_predicate
-    return _exists_source_predicate(
-        source,
-        source_alias=source_alias,
-        select=select,
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        negated=False,
-    )
-
-
-def not_exists_source(
-    source: object,
-    *,
-    source_alias: object | None = None,
-    select: object = "*",
-    where: object | None = None,
-    group_by: object | None = None,
-    having: object | None = None,
-    order_by: object | None = None,
-    descending: bool = False,
-    limit: int | None = None,
-) -> PredicateExpression:
-    """Return a scoped local-source `NOT EXISTS (SELECT ... FROM ...)` predicate."""
-
-    from ._subquery_predicates import _exists_source_predicate
-    return _exists_source_predicate(
-        source,
-        source_alias=source_alias,
-        select=select,
-        where=where,
-        group_by=group_by,
-        having=having,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-        negated=True,
-    )
 
 
 def row_number(
@@ -3689,94 +3030,6 @@ def try_cast(column_expression: object, dtype: object) -> ColumnExpression:
     if not isinstance(column_expression, ColumnExpression):
         raise TypeError("try_cast requires a shardloom column expression")
     return column_expression.try_cast(dtype)
-
-
-def length(column_expression: object) -> ColumnExpression:
-    """Return a scoped `LENGTH(column)` UTF-8 length expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("length requires a shardloom column expression")
-    return column_expression.length()
-
-
-def concat(*parts: object) -> ColumnExpression:
-    """Return a scoped `CONCAT(column-or-string-literal, ...)` expression."""
-
-    if len(parts) < 2:
-        raise ValueError("concat requires at least two arguments")
-    sql_parts: list[str] = []
-    has_source_column = False
-    for index, part in enumerate(parts):
-        sql, is_source_column = _sql_string_function_text_arg(
-            part, f"concat argument {index + 1}"
-        )
-        sql_parts.append(sql)
-        has_source_column = has_source_column or is_source_column
-    if not has_source_column:
-        raise ValueError("concat requires at least one shardloom column expression")
-    return ColumnExpression(f"CONCAT({', '.join(sql_parts)})", _predicate_sources(parts), resource_limits=_predicate_limits(parts))
-
-
-def substr(column_expression: object, start: object, length: object) -> ColumnExpression:
-    """Return a scoped 1-based `SUBSTR(column, start, length)` expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("substr requires a shardloom column expression")
-    return column_expression.substr(start, length)
-
-
-def substring(column_expression: object, start: object, length: object) -> ColumnExpression:
-    """Alias for `substr(...)`."""
-
-    return substr(column_expression, start, length)
-
-
-def left(column_expression: object, count: object) -> ColumnExpression:
-    """Return a scoped `LEFT(column, count)` UTF-8 expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("left requires a shardloom column expression")
-    return column_expression.left(count)
-
-
-def right(column_expression: object, count: object) -> ColumnExpression:
-    """Return a scoped `RIGHT(column, count)` UTF-8 expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("right requires a shardloom column expression")
-    return column_expression.right(count)
-
-
-def replace(column_expression: object, needle: object, replacement: object) -> ColumnExpression:
-    """Return a scoped `REPLACE(column, needle, replacement)` expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("replace requires a shardloom column expression")
-    return column_expression.replace(needle, replacement)
-
-
-def unhex(column_expression: object) -> ColumnExpression:
-    """Return a scoped `UNHEX(column)` binary helper projection expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("unhex requires a shardloom column expression")
-    return column_expression.unhex()
-
-
-def from_base64(column_expression: object) -> ColumnExpression:
-    """Return a scoped `FROM_BASE64(column)` binary helper projection expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("from_base64 requires a shardloom column expression")
-    return column_expression.from_base64()
-
-
-def byte_length(column_expression: object) -> ColumnExpression:
-    """Return a scoped `BYTE_LENGTH(<binary-expression>)` byte-count expression."""
-
-    if not isinstance(column_expression, ColumnExpression):
-        raise TypeError("byte_length requires a shardloom column expression")
-    return column_expression.byte_length()
 
 
 def array(*values: object) -> ComplexProjectionExpression:
@@ -4079,184 +3332,6 @@ def read_orc(
     )
 
 
-def from_batches(
-    batches: object, *, schema: Mapping[str, object],
-    streaming: bool = False, client: ShardLoomClient | None = None, **client_config: object,
-) -> LazyFrame:
-    """Declare native input in batches of up to 2,048 rows.
-
-    Each batch is a sequence of row mappings. Schema is explicit and supports
-    exact numeric widths, decimal, binary, temporal and nested native types.
-    Input is pulled at execution;
-    pass a factory for repeated calls, or an iterable for one execution. Total
-    input has no fixed batch-count or field-count ceiling. Schema metadata and
-    native payloads share the query memory grant; each transport frame remains
-    bounded. The default resident mode retains all native input under that grant.
-    ``streaming=True`` admits distinct finite batch sources through
-    filters/projections, sorting, aggregation, joins, analytic windows, set
-    operations, dynamic pivot and limits, alongside ordinary file or resident
-    sources. Existing unary stages also compose:
-    distinct, deduplication, duplicate masks, tail, sampling, scalar rewrites,
-    melt, explode and rolling.
-    Incremental results, bounded small collection and all eight existing local
-    writers (Vortex, Parquet, Arrow IPC, Avro, ORC, JSON, JSONL and CSV) are
-    admitted under each writer's existing type, fidelity and feature limits. A
-    single output streams directly. Multiple outputs consume each producer once
-    and execute the plan once, then use credited native result replay under the
-    same memory grant and explicit spill policy. This is distinct from
-    repeated-source replay. All producers must end, and all writers and owned
-    spill cleanup must succeed before publication. Local multi-file publication
-    is not group-atomic and retains existing partial-publication diagnostics.
-    Limits drain and validate every source. Stateful work shares the query grant;
-    ordering, aggregation, joins, windows, pivot, distinct set membership and
-    relational distinct/deduplication/duplicate-mask state can use explicit
-    native spill. Future-dependent duplicate masks can spill row identities.
-    Unknown-bound fractional sampling without replacement and fixed/fractional
-    sampling with replacement can spill their weighted or unweighted populations.
-    Relational IN, EXISTS and quantified ANY/ALL subquery membership/index state
-    can also use explicit native spill, including correlated parameters. These
-    state owners are separate from source and result replay. Fixed-count and
-    known-bound fractional sampling without replacement remain resident under
-    credits. Oversized unsupported state fails explicitly.
-    Unsupported operator families reject before consumption. A factory is still
-    required for repeated executions.
-    Results remain provisional until every producer ends and final validation
-    succeeds.
-    """
-    from . import _memory_sources
-    return _memory_sources.from_batches(
-        batches, schema=schema, streaming=streaming, client=client, **client_config,
-    )
-
-
-def from_rows(
-    rows: Sequence[Mapping[str, object]],
-    *,
-    client: ShardLoomClient | None = None,
-    schema: Mapping[str, object] | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Declare native rows; use an explicit schema for rich types or empty columns."""
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-
-    from ._memory_sources import _memory_rows_source
-    return _memory_rows_source(
-        rows,
-        client=resolved_client,
-        schema=schema,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def literal_table(
-    rows: Sequence[Mapping[str, object]],
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a literal table for the shared native engine."""
-
-    return from_rows(
-        rows,
-        schema=schema,
-        client=client,
-        **client_config,
-    )
-
-
-def dataframe_source_free_projection(
-    *expressions: object,
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Create a scoped one-row DataFrame-style literal projection.
-
-    Literal values become typed native input. Later expressions and output
-    use the same native engine as file-backed DataFrame workflows.
-    """
-    from ._memory_sources import _dataframe_source_free_projection_row, _memory_rows_source
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-
-    return _memory_rows_source(
-        [_dataframe_source_free_projection_row(expressions)],
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def dataframe_generated_with_column(
-    name: object,
-    expression: object,
-    *,
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Create a scoped one-row generated DataFrame with one literal column.
-
-    This admits the narrow source-free `with_column` helper advertised by the
-    generated-output capability matrix. It is not broad DataFrame expression
-    execution; source-backed native rows and range expressions still use
-    `from_rows(...).with_column(...)` and `range(...).with_column(...)`.
-    """
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-
-    column = _require_non_empty("generated DataFrame column name", name)
-    literal = _generated_literal_expression(expression)
-    from ._memory_sources import _memory_rows_source
-    return _memory_rows_source(
-        [{column: literal}],
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def range(
-    start: int,
-    end: int,
-    *,
-    step: int = 1,
-    column: str = "value",
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Declare a native integer input with an exclusive end for the shared engine."""
-    from ._memory_sources import _native_memory_frame
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=False)
-
-    normalized_start = _require_range_int("start", start)
-    normalized_end = _require_range_int("end", end)
-    normalized_step = _require_range_int("step", step)
-    if normalized_step == 0:
-        raise ValueError("range step must not be zero")
-    normalized_column = _require_non_empty("range column", column)
-    return _native_memory_frame(
-        {"kind": "range", "start": normalized_start, "end": normalized_end,
-         "step": normalized_step, "column": normalized_column, "inclusive": False},
-        schema=((normalized_column, "int64"),),
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def sequence(
-    start: int,
-    end: int,
-    *,
-    step: int = 1,
-    column: str = "value",
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Alias for the native integer range, including its exclusive end."""
-
-    return range(start, end, step=step, column=column, client=client, **client_config)
-
-
 def sql_values(
     values_clause: object,
     *,
@@ -4348,151 +3423,6 @@ def _normalize_sql_workflow_input(
     return input_uri, normalized
 
 
-def calendar(
-    start: str | date,
-    end: str | date,
-    *,
-    column: str = "date",
-    include_parts: bool = True,
-    client: ShardLoomClient | None = None,
-    **client_config: object,
-) -> LazyFrame:
-    """Create a scoped source-free calendar/date dimension for local output.
-
-    Dates are generated in Python with an inclusive `start` and exclusive `end`,
-    mirroring `range(start, end)`. ShardLoom writes the generated data to the
-    selected local output. No input dataset is read, so the execution details
-    contain no source-read validation report.
-    """
-
-    resolved_client, resources, resource_limits = _source_configuration(client, client_config, required=True)
-    start_date = _normalize_date("calendar start", start)
-    end_date = _normalize_date("calendar end", end)
-    if start_date >= end_date:
-        raise ValueError("calendar start must be before end")
-    column_name = _require_non_empty("calendar column", column)
-    rows = []
-    current = start_date
-    while current < end_date:
-        row: dict[str, object] = {column_name: current.isoformat()}
-        if include_parts:
-            row.update(
-                {
-                    "year": current.year,
-                    "month": current.month,
-                    "day": current.day,
-                    "day_of_week": current.isoweekday(),
-                }
-            )
-        rows.append(row)
-        current += timedelta(days=1)
-    return from_rows(
-        rows,
-        client=resolved_client,
-        resources=resources,
-        resource_limits=resource_limits,
-    )
-
-
-def from_pandas(
-    dataframe: object,
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    check: bool = False,
-    **client_config: object,
-) -> LazyFrame | UnsupportedWorkflowOperationReport:
-    """Create a scoped generated-row source from a pandas DataFrame-like object."""
-    from . import _memory_sources
-    return _memory_sources.from_pandas(
-        dataframe, schema=schema, client=client, engine_mode=engine_mode, check=check, **client_config,
-    )
-
-
-def from_vortex_ipc(
-    array_message: bytes,
-    *,
-    dtype_message: bytes,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Import one IPC record for the pinned Vortex provider using native transport.
-
-    Pass complete framed array and dtype messages as immutable bytes. Their
-    combined size must not exceed 64 MiB. Intake validates the supported schema
-    and encoding tree, discards wire statistics and copies into the receiving
-    allocation. The resulting source can serve multiple native queries.
-    """
-    from . import _memory_sources
-    return _memory_sources.from_vortex_ipc(
-        array_message, dtype_message=dtype_message, client=client, engine_mode=engine_mode, **client_config,
-    )
-
-
-def from_result(
-    result: object,
-    *,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    **client_config: object,
-) -> LazyFrame:
-    """Admit completed ShardLoom data without an Arrow or row round trip in process.
-
-    Native owners and credits are preserved by the existing native admission
-    boundary. Moving a process result uses an explicit typed Python payload
-    conversion; no cross-process zero-copy claim is made.
-    """
-    from . import _memory_sources
-    return _memory_sources.from_result(result, client=client, engine_mode=engine_mode, **client_config)
-
-
-def from_arrow_table(
-    table: object,
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    check: bool = False,
-    **client_config: object,
-) -> LazyFrame | UnsupportedWorkflowOperationReport:
-    """Create a source from an Arrow-compatible input or retained native result.
-
-    Native transport preserves columnar ownership through the shared input
-    adapter; subprocess transport uses the explicit bounded row conversion.
-    """
-
-    from ._memory_sources import _arrow_input_source
-    return _arrow_input_source(
-        table, ipc=False, schema=schema, client=client, engine_mode=engine_mode,
-        check=check, client_config=client_config,
-    )
-
-
-def from_arrow_ipc(
-    source: object,
-    *,
-    schema: Mapping[str, object] | None = None,
-    client: ShardLoomClient | None = None,
-    engine_mode: str = "auto",
-    check: bool = False,
-    **client_config: object,
-) -> LazyFrame | UnsupportedWorkflowOperationReport:
-    """Import an Arrow IPC file or stream into a reusable memory source.
-
-    Native transport copies decoded Arrow batches into the receiving allocation.
-    A declared type change requests checked input conversion. Process transport
-    uses the bounded row declaration. Use read_arrow_ipc for a lazy file scan.
-    """
-
-    from ._memory_sources import _arrow_input_source
-    return _arrow_input_source(
-        source, ipc=True, schema=schema, client=client, engine_mode=engine_mode,
-        check=check, client_config=client_config,
-    )
-
-
 def _memory_value_type(value: object) -> str:
     if value is None or isinstance(value, bool):
         return "bool"
@@ -4539,28 +3469,6 @@ def _generated_literal_expression(expression: object) -> object:
         return parsed
     _memory_value_type(expression)
     return expression
-
-
-def _normalize_date(name: str, value: str | date) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if not isinstance(value, str):
-        raise TypeError(f"{name} must be a date or ISO date string")
-    text = value.strip()
-    if not text:
-        raise ValueError(f"{name} must not be empty")
-    try:
-        return date.fromisoformat(text)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an ISO date string like YYYY-MM-DD") from exc
-
-
-def _require_range_int(name: str, value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"range {name} must be an integer")
-    return value
 
 
 def _normalize_non_negative_int(name: str, value: object) -> int:
@@ -5180,90 +4088,6 @@ def _normalize_interval_integer(value: object) -> int:
     return int(text)
 
 
-def _normalize_date_arithmetic_days(value: object) -> str:
-    if isinstance(value, ColumnExpression):
-        return _sql_computed_projection_expression(value)
-    interval = _coerce_interval_literal(value)
-    if interval is not None:
-        if interval.unit != "DAY":
-            raise ValueError("date arithmetic interval literals admit DAY units only")
-        if builtins.abs(interval.value) > MAX_DATE_ARITHMETIC_DAYS:
-            raise ValueError("date arithmetic days admits absolute values <= 366000")
-        return interval.sql
-    if isinstance(value, bool):
-        raise ValueError("date arithmetic days must be a signed integer literal")
-    if isinstance(value, int):
-        days = value
-    else:
-        text = _require_non_empty("date arithmetic days", value)
-        if text in {"+", "-"} or not all(
-            ch.isdigit() or (index == 0 and ch in {"+", "-"})
-            for index, ch in enumerate(text)
-        ):
-            raise ValueError("date arithmetic days must be a signed integer literal")
-        days = int(text)
-    if not -(1 << 63) <= days < (1 << 64):
-        raise ValueError("date arithmetic days must fit int64 or uint64")
-    return str(days)
-
-
-def _normalize_timestamp_arithmetic_seconds(value: object) -> str:
-    if isinstance(value, ColumnExpression):
-        return _sql_computed_projection_expression(value)
-    interval = _coerce_interval_literal(value)
-    if interval is not None:
-        seconds = interval.value * _INTERVAL_SECOND_MULTIPLIERS[interval.unit]
-        if builtins.abs(seconds) > MAX_TIMESTAMP_ARITHMETIC_SECONDS:
-            raise ValueError(
-                "timestamp arithmetic seconds admits absolute values <= 31622400000"
-            )
-        return interval.sql
-    if isinstance(value, bool):
-        raise ValueError("timestamp arithmetic seconds must be a signed integer literal")
-    if isinstance(value, int):
-        seconds = value
-    else:
-        text = _require_non_empty("timestamp arithmetic seconds", value)
-        if text in {"+", "-"} or not all(
-            ch.isdigit() or (index == 0 and ch in {"+", "-"})
-            for index, ch in enumerate(text)
-        ):
-            raise ValueError(
-                "timestamp arithmetic seconds must be a signed integer literal"
-            )
-        seconds = int(text)
-    if not -(1 << 63) <= seconds < (1 << 64):
-        raise ValueError("timestamp arithmetic seconds must fit int64 or uint64")
-    return str(seconds)
-
-
-def _coerce_interval_literal(value: object) -> IntervalLiteral | None:
-    if isinstance(value, IntervalLiteral):
-        return value
-    if isinstance(value, str):
-        return _parse_interval_literal_sql(value)
-    return None
-
-
-def _parse_interval_literal_sql(value: str) -> IntervalLiteral | None:
-    text = value.strip()
-    lowered = text.lower()
-    if not lowered.startswith("interval"):
-        return None
-    if len(text) > len("interval") and not text[len("interval")].isspace():
-        return None
-    parts = text.split(maxsplit=2)
-    if len(parts) != 3 or parts[0].lower() != "interval":
-        raise ValueError(
-            "interval SQL literals must use INTERVAL '<signed integer>' DAY|HOUR|MINUTE|SECOND"
-        )
-    literal = parts[1]
-    if len(literal) < 3 or not literal.startswith("'") or not literal.endswith("'"):
-        raise ValueError("interval SQL literal value must be single quoted")
-    unit = _normalize_interval_unit(parts[2])
-    return _interval_literal(literal[1:-1], unit)
-
-
 def _normalize_interval_unit(value: object) -> str:
     unit = _require_non_empty("interval unit", value).upper()
     aliases = {
@@ -5282,22 +4106,6 @@ def _normalize_interval_unit(value: object) -> str:
         raise ValueError(
             "interval unit must be one of DAY, HOUR, MINUTE, or SECOND"
         ) from exc
-
-
-def _sql_temporal_difference_arg(value: object, dtype: str) -> str:
-    if isinstance(value, ColumnExpression):
-        return value.sql
-    if dtype == "date32":
-        if isinstance(value, datetime):
-            raise TypeError("date_diff_days arguments must be date values or columns")
-        if isinstance(value, date):
-            return f"DATE '{value.isoformat()}'"
-    elif dtype == "timestamp_micros":
-        if isinstance(value, datetime):
-            return f"TIMESTAMP '{_normalize_timestamp_literal(value)}'"
-    else:
-        raise ValueError("temporal difference dtype must be date32 or timestamp_micros")
-    raise TypeError("temporal difference arguments must be shardloom columns or typed literals")
 
 
 def _sql_string_literal(value: object) -> str:
@@ -5353,20 +4161,6 @@ def _sql_literal(value: object) -> str:
     raise TypeError(
         "SQL predicate literals must be bool, int, float, Decimal, str, bytes, date, datetime, or None"
     )
-
-
-def _temporal_control_literal(name: str, value: object) -> str:
-    if not isinstance(value, str):
-        raise TypeError(f"temporal {name} must be a string literal")
-    return _sql_literal(value)
-
-
-def _temporal_value_sql(value: object) -> str:
-    if isinstance(value, ColumnExpression):
-        if not value.sql.strip():
-            raise ValueError("temporal expression must not be empty")
-        return value.sql
-    return _sql_literal(value)
 
 
 def _sql_decimal_literal(value: Decimal) -> str:
@@ -5499,24 +4293,6 @@ def _sql_string_function_text_arg(value: object, name: str) -> tuple[str, bool]:
     if isinstance(value, ColumnExpression):
         return _require_non_empty(name, value.sql), True
     return _sql_string_function_literal(name, value, allow_empty=True), False
-
-
-def _normalize_substring_bound(name: str, value: object, *, minimum: int) -> int:
-    if isinstance(value, bool):
-        raise ValueError(f"{name} must be an integer literal")
-    if isinstance(value, int):
-        parsed = value
-    else:
-        text = _require_non_empty(name, value)
-        if text in {"+", "-"} or not all(
-            ch.isdigit() or (index == 0 and ch in {"+", "-"})
-            for index, ch in enumerate(text)
-        ):
-            raise ValueError(f"{name} must be an integer literal")
-        parsed = int(text)
-    if parsed < minimum:
-        raise ValueError(f"{name} must be >= {minimum}")
-    return parsed
 
 
 def _sql_in_literal(value: object) -> str:
@@ -5673,24 +4449,6 @@ def _contains_sql_token_outside_quotes(statement: str, token: str) -> bool:
             return True
         index += 1
     return False
-
-
-def _like_needle(name: str, value: object) -> str:
-    text = str(value)
-    if not text:
-        raise ValueError(f"{name} must not be empty")
-    if "%" in text or "_" in text:
-        raise ValueError(f"{name} must not contain SQL LIKE wildcard characters")
-    return text
-
-
-def _like_escape_clause(escape: object | None) -> str:
-    if escape is None:
-        return ""
-    text = str(escape)
-    if len(text) != 1:
-        raise ValueError("LIKE escape character must be exactly one character")
-    return f" ESCAPE {_sql_string_literal(text)}"
 
 
 def _normalize_in_values(values: tuple[object, ...]) -> tuple[object, ...]:
@@ -6082,6 +4840,25 @@ def _optional_timeout(value: object) -> float | None:
 
 # Keep existing module imports available without loading reports on every request.
 if _TYPE_CHECKING:
+    from ._memory_sources import (
+        from_batches as from_batches, from_rows as from_rows, literal_table as literal_table,
+        dataframe_source_free_projection as dataframe_source_free_projection,
+        dataframe_generated_with_column as dataframe_generated_with_column, range as range,
+        sequence as sequence, calendar as calendar, from_pandas as from_pandas,
+        from_vortex_ipc as from_vortex_ipc, from_result as from_result,
+        from_arrow_table as from_arrow_table, from_arrow_ipc as from_arrow_ipc,
+    )
+    from ._text_expressions import (
+        length as length, concat as concat, substr as substr, substring as substring, left as left,
+        right as right, replace as replace, unhex as unhex, from_base64 as from_base64,
+        byte_length as byte_length,
+    )
+    from ._subquery_predicates import (
+        outer as outer, scalar_subquery as scalar_subquery, row_in as row_in,
+        row_not_in as row_not_in, row_in_source as row_in_source,
+        row_not_in_source as row_not_in_source, any_source as any_source, all_source as all_source,
+        exists_source as exists_source, not_exists_source as not_exists_source,
+    )
     from ._query_reports import (
         WorkflowDataQualityCheckResult as WorkflowDataQualityCheckResult,
         WorkflowDataQualityReport as WorkflowDataQualityReport,
@@ -6104,6 +4881,26 @@ __getattr__, __dir__, __all__ = _deferred_exports(
     globals(),
     {
         **_reports._REPORTS,
+        **dict.fromkeys((
+            "from_batches", "from_rows", "literal_table", "dataframe_source_free_projection",
+            "dataframe_generated_with_column", "range", "sequence", "calendar", "from_pandas",
+            "from_vortex_ipc", "from_result", "from_arrow_table", "from_arrow_ipc",
+            "_normalize_date", "_require_range_int",
+        ), "_memory_sources"),
+        **dict.fromkeys((
+            "length", "concat", "substr", "substring", "left", "right", "replace", "unhex",
+            "from_base64", "byte_length", "_normalize_substring_bound", "_like_needle",
+            "_like_escape_clause",
+        ), "_text_expressions"),
+        **dict.fromkeys((
+            "_normalize_date_arithmetic_days", "_normalize_timestamp_arithmetic_seconds",
+            "_coerce_interval_literal", "_parse_interval_literal_sql",
+            "_sql_temporal_difference_arg", "_temporal_control_literal", "_temporal_value_sql",
+        ), "_temporal_expressions"),
+        **dict.fromkeys((
+            "outer", "scalar_subquery", "row_in", "row_not_in", "row_in_source",
+            "row_not_in_source", "any_source", "all_source", "exists_source", "not_exists_source",
+        ), "_subquery_predicates"),
         "EngineSelectionPlan": "client",
         "VortexIngestSmokeReport": "client",
     },

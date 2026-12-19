@@ -331,7 +331,7 @@ class DeferredMethod:
 
 
 def deferred_exports(
-    namespace: dict[str, object], owners: Mapping[str, str],
+    namespace: dict[str, object], owners: Mapping[str, str | tuple[str, str]],
     *, modules: Mapping[str, str] | None = None,
 ) -> tuple[Callable[[str], object], Callable[[], list[str]], tuple[str, ...]]:
     """Keep direct, star and legacy module imports lazy until first use."""
@@ -341,10 +341,11 @@ def deferred_exports(
             value = import_module(modules[name])
             namespace[name] = value
             return value
-        module = owners.get(name)
-        if module is None:
+        owner = owners.get(name)
+        if owner is None:
             raise AttributeError(f"module {namespace['__name__']!r} has no attribute {name!r}")
-        value = getattr(import_module(f".{module}", __package__), name)
+        module, member = (owner, name) if isinstance(owner, str) else owner
+        value = getattr(import_module(f".{module}", __package__), member)
         namespace[name] = value
         return value
 

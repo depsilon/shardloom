@@ -1,0 +1,62 @@
+{
+  "changed": [
+    "python/src/shardloom/_connected.py",
+    "python/src/shardloom/_context_capabilities.py",
+    "python/src/shardloom/_context_compatibility.py",
+    "python/src/shardloom/_context_evidence.py",
+    "python/src/shardloom/_context_outputs.py",
+    "python/src/shardloom/_context_reports.py",
+    "python/src/shardloom/_context_routes.py",
+    "python/src/shardloom/_dataframe_catalog.py",
+    "python/src/shardloom/_exports.py",
+    "python/src/shardloom/_memory_sources.py",
+    "python/src/shardloom/_specialized_functions.py",
+    "python/src/shardloom/_subquery_predicates.py",
+    "python/src/shardloom/_temporal_expressions.py",
+    "python/src/shardloom/_text_expressions.py",
+    "python/src/shardloom/_workflow_catalog.py",
+    "python/src/shardloom/context.py",
+    "python/src/shardloom/functions.py",
+    "python/src/shardloom/query.py"
+  ],
+  "current_digest": "871aea6563341a913f251d70fb640a5d73ac694b9b71a8857b42b02255d4e84d",
+  "current_files": 83,
+  "current_observations_sha256": "3479e305f2de275b3344f6989b3899a43bc55f255005928bbe5cf42773f41480",
+  "current_preflight": {
+    "freeze": "ece27d20d4ee056ca2c4c5913f49da6b1ade31793175d3302b6285f22e6c3577",
+    "modules": 83,
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "revision": "d076cefa1ee3cede8565508efa1da4964d6edefb",
+    "verified_no_source_package_bytecode": true
+  },
+  "current_seal": {
+    "freeze_sha256": "ece27d20d4ee056ca2c4c5913f49da6b1ade31793175d3302b6285f22e6c3577",
+    "original_seal": {
+      "design_sha256": "207448e0c5e885710b8efddb0e520092d04d19e8ffad0f45b00f2d5beeafb6a4",
+      "freeze_sha256": "276b801555ea3e0ee170026ec3d002947f1c76a35106a1a7d2cd7d8c46c99e20"
+    },
+    "plan_sha256": "0e130c76125b7d4308d8e9288638f812b2a80135bd4f093ebcd8f1dbee9f6980"
+  },
+  "native_sha256": {
+    "binary": "19e6b520a91cb4891942e91acb125fe40ca7c93ea71527f848ea18fba5a56188",
+    "library": "3a326aba3ccc9425c3503ecfa401fc21241a5a9b9d64ba69033efca5b459046e"
+  },
+  "prior_digest": "967bde066b6a23ee6d88aa55fef8f1843cb7d3996f866be6a3359483b5d9a34f",
+  "prior_files": 74,
+  "prior_observations_sha256": "9b54c7f684033cdbecc9c81d611664302a0bd492bf24823fbec42f12360fb1a2",
+  "prior_preflight": {
+    "freeze": "043233cbf9dd697276cbbed5d42808b6914328dd1149c2b496b30eaeb6a81040",
+    "modules": 74,
+    "python": "3.13.13 (main, Apr  7 2026, 18:19:01) [Clang 21.0.0 (clang-2100.0.123.102)]",
+    "revision": "795b6234e066ffe10ab87f00d45e14127743a52f",
+    "verified_no_source_package_bytecode": true
+  },
+  "prior_seal": {
+    "freeze_sha256": "043233cbf9dd697276cbbed5d42808b6914328dd1149c2b496b30eaeb6a81040",
+    "original_seal": {
+      "design_sha256": "207448e0c5e885710b8efddb0e520092d04d19e8ffad0f45b00f2d5beeafb6a4",
+      "freeze_sha256": "276b801555ea3e0ee170026ec3d002947f1c76a35106a1a7d2cd7d8c46c99e20"
+    },
+    "plan_sha256": "af4caea479ed900890629230890d9b6704bad0b32220bfc1e7e3a64c5e214d60"
+  }
+}

@@ -17,6 +17,13 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Declaration and report loading, December 18 UTC** — [Typed sets and optional reports](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#typed-set-declarations-and-optional-reports)
+  reduced total workflow time by 2.095168 s across the 489 frozen requests.
+  Both engine observations rose. The maintainer retained the change for its
+  complete workflow result and kept the earlier native references. The
+  [decision rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
+  applies from this comparison onward. Earlier decisions stand.
+
 - [x] **First-use work, December 18 UTC** — Retain [workflow declarations](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#shared-frame-declarations)
   and [client and frame methods](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#optional-client-and-frame-methods)
   for faster setup. The first was a one-time exception. The second

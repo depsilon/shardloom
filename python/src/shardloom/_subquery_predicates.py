@@ -4,6 +4,355 @@
 from __future__ import annotations
 
 from . import query as q
+from .query import (
+    ColumnExpression, LazyFrame, PredicateExpression, _normalize_expression_column,
+    _normalize_output_column_name, _predicate_limits, _predicate_sources,
+)
+
+
+class RelationPredicates:
+    """Build scoped predicates while retaining their source and resource owners."""
+
+    def isin_source(
+        self,
+        source: object,
+        column: object,
+        *,
+        source_alias: object | None = None,
+        where: object | None = None,
+        group_by: object | None = None,
+        having: object | None = None,
+        order_by: object | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> PredicateExpression:
+        """Return a scoped bounded local-source IN-subquery predicate."""
+
+        source_column = _normalize_expression_column(column)
+        source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
+        tail = _sql_in_subquery_tail(
+            where=where,
+            group_by=group_by,
+            having=having,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+        )
+        return PredicateExpression(
+            f"{self.sql} IN (SELECT {source_column} FROM {source_ref}{tail})",
+            _predicate_sources(self, source, where, having),
+            resource_limits=_predicate_limits(self, source, where, having),
+        )
+
+    def any_source(
+        self,
+        comparison: object,
+        source: object,
+        column: object,
+        *,
+        source_alias: object | None = None,
+        where: object | None = None,
+        group_by: object | None = None,
+        having: object | None = None,
+        order_by: object | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> PredicateExpression:
+        """Return a scoped bounded local-source `ANY (SELECT ...)` predicate."""
+
+        predicate = _quantified_source_predicate(
+            self.sql,
+            comparison,
+            "ANY",
+            source,
+            column,
+            source_alias=source_alias,
+            where=where,
+            group_by=group_by,
+            having=having,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+        )
+        return PredicateExpression(predicate.sql, _predicate_sources(self, predicate), resource_limits=_predicate_limits(self, predicate))
+
+    def all_source(
+        self,
+        comparison: object,
+        source: object,
+        column: object,
+        *,
+        source_alias: object | None = None,
+        where: object | None = None,
+        group_by: object | None = None,
+        having: object | None = None,
+        order_by: object | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> PredicateExpression:
+        """Return a scoped bounded local-source `ALL (SELECT ...)` predicate."""
+
+        predicate = _quantified_source_predicate(
+            self.sql,
+            comparison,
+            "ALL",
+            source,
+            column,
+            source_alias=source_alias,
+            where=where,
+            group_by=group_by,
+            having=having,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+        )
+        return PredicateExpression(predicate.sql, _predicate_sources(self, predicate), resource_limits=_predicate_limits(self, predicate))
+
+    def not_in_source(
+        self,
+        source: object,
+        column: object,
+        *,
+        source_alias: object | None = None,
+        where: object | None = None,
+        group_by: object | None = None,
+        having: object | None = None,
+        order_by: object | None = None,
+        descending: bool = False,
+        limit: int | None = None,
+    ) -> PredicateExpression:
+        """Return a scoped bounded local-source NOT IN-subquery predicate."""
+
+        source_column = _normalize_expression_column(column)
+        source_ref = _sql_in_subquery_source(source, source_alias=source_alias)
+        tail = _sql_in_subquery_tail(
+            where=where,
+            group_by=group_by,
+            having=having,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+        )
+        return PredicateExpression(
+            f"{self.sql} NOT IN (SELECT {source_column} FROM {source_ref}{tail})",
+            _predicate_sources(self, source, where, having),
+            resource_limits=_predicate_limits(self, source, where, having),
+        )
+
+
+def outer(column: object) -> ColumnExpression:
+    """Return the reserved outer-row column expression for correlated source predicates."""
+
+    return ColumnExpression(f"outer.{_normalize_output_column_name(column)}")
+
+
+def scalar_subquery(source: LazyFrame) -> ColumnExpression:
+    """Declare a scalar query expression without executing its source.
+
+    A scalar subquery with zero rows yields NULL, one row yields its value, and
+    multiple rows produce the native engine's cardinality error. Source binding
+    and type admission are validated by the native engine.
+    """
+
+    if not isinstance(source, LazyFrame):
+        raise TypeError("scalar_subquery requires a LazyFrame")
+    statement = (f"SELECT * FROM {source._bound_relation_source().uri}"
+                 if source.client.transport == "native" else source._relation_statement())
+    if statement is None or not statement.strip():
+        raise ValueError("scalar_subquery source has no native relational declaration")
+    return ColumnExpression(f"({statement})", _predicate_sources(source), resource_limits=_predicate_limits(source))
+
+
+def row_in(columns: object, rows: object) -> PredicateExpression:
+    """Return a scoped bounded row-value `IN ((...),...)` predicate."""
+
+    return _row_value_in_predicate(columns, rows, negated=False)
+
+
+def row_not_in(columns: object, rows: object) -> PredicateExpression:
+    """Return a scoped bounded row-value `NOT IN ((...),...)` predicate."""
+
+    return _row_value_in_predicate(columns, rows, negated=True)
+
+
+def row_in_source(
+    columns: object,
+    source: object,
+    source_columns: object,
+    *,
+    source_alias: object | None = None,
+    where: object | None = None,
+    group_by: object | None = None,
+    having: object | None = None,
+    order_by: object | None = None,
+    descending: bool = False,
+    limit: int | None = None,
+) -> PredicateExpression:
+    """Return a scoped bounded row-value local-source `IN (SELECT ...)` predicate."""
+
+    return _row_value_in_source_predicate(
+        columns,
+        source,
+        source_columns,
+        source_alias=source_alias,
+        where=where,
+        group_by=group_by,
+        having=having,
+        order_by=order_by,
+        descending=descending,
+        limit=limit,
+        negated=False,
+    )
+
+
+def row_not_in_source(
+    columns: object,
+    source: object,
+    source_columns: object,
+    *,
+    source_alias: object | None = None,
+    where: object | None = None,
+    group_by: object | None = None,
+    having: object | None = None,
+    order_by: object | None = None,
+    descending: bool = False,
+    limit: int | None = None,
+) -> PredicateExpression:
+    """Return a scoped bounded row-value local-source `NOT IN (SELECT ...)` predicate."""
+
+    return _row_value_in_source_predicate(
+        columns,
+        source,
+        source_columns,
+        source_alias=source_alias,
+        where=where,
+        group_by=group_by,
+        having=having,
+        order_by=order_by,
+        descending=descending,
+        limit=limit,
+        negated=True,
+    )
+
+
+def any_source(
+    column: object,
+    comparison: object,
+    source: object,
+    source_column: object,
+    *,
+    source_alias: object | None = None,
+    where: object | None = None,
+    group_by: object | None = None,
+    having: object | None = None,
+    order_by: object | None = None,
+    descending: bool = False,
+    limit: int | None = None,
+) -> PredicateExpression:
+    """Return a scoped bounded local-source `ANY (SELECT ...)` predicate."""
+
+    return _quantified_source_predicate(
+        _normalize_expression_column(column),
+        comparison,
+        "ANY",
+        source,
+        source_column,
+        source_alias=source_alias,
+        where=where,
+        group_by=group_by,
+        having=having,
+        order_by=order_by,
+        descending=descending,
+        limit=limit,
+    )
+
+
+def all_source(
+    column: object,
+    comparison: object,
+    source: object,
+    source_column: object,
+    *,
+    source_alias: object | None = None,
+    where: object | None = None,
+    group_by: object | None = None,
+    having: object | None = None,
+    order_by: object | None = None,
+    descending: bool = False,
+    limit: int | None = None,
+) -> PredicateExpression:
+    """Return a scoped bounded local-source `ALL (SELECT ...)` predicate."""
+
+    return _quantified_source_predicate(
+        _normalize_expression_column(column),
+        comparison,
+        "ALL",
+        source,
+        source_column,
+        source_alias=source_alias,
+        where=where,
+        group_by=group_by,
+        having=having,
+        order_by=order_by,
+        descending=descending,
+        limit=limit,
+    )
+
+
+def exists_source(
+    source: object,
+    *,
+    source_alias: object | None = None,
+    select: object = "*",
+    where: object | None = None,
+    group_by: object | None = None,
+    having: object | None = None,
+    order_by: object | None = None,
+    descending: bool = False,
+    limit: int | None = None,
+) -> PredicateExpression:
+    """Return a scoped local-source `EXISTS (SELECT ... FROM ...)` predicate."""
+
+    return _exists_source_predicate(
+        source,
+        source_alias=source_alias,
+        select=select,
+        where=where,
+        group_by=group_by,
+        having=having,
+        order_by=order_by,
+        descending=descending,
+        limit=limit,
+        negated=False,
+    )
+
+
+def not_exists_source(
+    source: object,
+    *,
+    source_alias: object | None = None,
+    select: object = "*",
+    where: object | None = None,
+    group_by: object | None = None,
+    having: object | None = None,
+    order_by: object | None = None,
+    descending: bool = False,
+    limit: int | None = None,
+) -> PredicateExpression:
+    """Return a scoped local-source `NOT EXISTS (SELECT ... FROM ...)` predicate."""
+
+    return _exists_source_predicate(
+        source,
+        source_alias=source_alias,
+        select=select,
+        where=where,
+        group_by=group_by,
+        having=having,
+        order_by=order_by,
+        descending=descending,
+        limit=limit,
+        negated=True,
+    )
 
 
 def _row_value_in_predicate(

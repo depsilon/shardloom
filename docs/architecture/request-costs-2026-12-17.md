@@ -265,7 +265,14 @@ and [optional methods](../benchmarks/native-requests-source-reuse-2026-12-16/REA
 reduced setup on all 459 fresh DataFrame calls in each comparison.
 The latter also lowered both engine and complete workflow totals in
 each cohort against its direct parent. Both changes leave the earlier
-native references intact. See the [first-use rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series).
+native references intact.
+
+[Typed set declarations and optional reports](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#typed-set-declarations-and-optional-reports)
+then removed four native session starts during declaration. Setup fell
+on 458 of 459 DataFrame requests. Complete workflow time fell by 2.095168 s
+across the 489 requests. Both engine observations increased with
+byte-identical binaries. Retain the change under the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
+and keep the native references unchanged.
 
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)

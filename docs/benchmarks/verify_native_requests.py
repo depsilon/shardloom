@@ -1262,23 +1262,43 @@ SERIES = (
         disposition="first-use",
         public_tests=561,
     ),
+    Snapshot(
+        "native-requests-source-reuse-2026-12-16/typed-declaration-owners",
+        "252b4592ac7984a507e0189bca80ddff2dd03f1e92e0c529e4749ddc41007583",
+        "d076cefa1ee3cede8565508efa1da4964d6edefb",
+        "2e2b15233effb21f4de93e6b160b62ca69c89992",
+        "518-measured-typed-declaration-owners", 2, 5232,
+        "bbf9a681258df88e185b9a647415e569a700ab6b6c4312dd3276ffcc3e3f6211",
+        installed_tests=621,
+        ranked_formats=("arrow-ipc", "parquet"),
+        operator_work="30db799adac4b8536fc50819899de3d019de90eb91258e78a1f5f0cc448a6528",
+        public_clocks="89a62a0586bbf3de3432fe1d2f2a871a0fae239e1659d5589ddd1561463ed376",
+        disposition="workflow",
+        public_tests=566,
+    ),
 )
 PRIOR_VERIFIER = "29c8d95ea8ac9cc1450c4e36b150e74649db00a757425c7a6141feec7dd1f06b"
 
 
 # Revision -> paired lifecycle identity, module counts and faster setup count.
 FIRST_USE = "c80b6e2dd826fb18ec1ea13c6bee094b3277c315"
-# Keep native references independent of repeatable first-use decisions.
+# The complete-workflow decision starts here. Earlier rules remain reproducible.
+WORKFLOW_START = "d076cefa1ee3cede8565508efa1da4964d6edefb"
 SETUP_WINS = {
     "795b6234e066ffe10ab87f00d45e14127743a52f",
 }
 # Measured pair counts for clean source imports. The two earlier client
 # experiments use their original lifecycle receipts below.
 FRESH_SETUP = {
+    "d076cefa1ee3cede8565508efa1da4964d6edefb": (453, 466),
     "795b6234e066ffe10ab87f00d45e14127743a52f": (458, 483),
     FIRST_USE: (447, 450),
 }
 DECLARATION_TRIALS = {
+    "d076cefa1ee3cede8565508efa1da4964d6edefb": (
+        "c14c060215b5ee44a54de30c4d6fb1fc753c3b03ad483f7f7097538c1428e34b",
+        74, 83, 18, 458,
+    ),
     "795b6234e066ffe10ab87f00d45e14127743a52f": (
         "7c8f4bd7b88b7a0506bb8fc58bf7e942d9bd156397e7ad4842dbb3e3cc425689",
         66, 74, 14, 459,
@@ -1340,7 +1360,7 @@ def observations(read, snapshot, baseline, baseline_digest, old):
     ))
     assert (snapshot.disposition is not None) == is_trial
     if is_trial:
-        assert snapshot.disposition in {"repair", "ship", "drop", "first-use"}
+        assert snapshot.disposition in {"repair", "ship", "drop", "first-use", "workflow"}
         assert (snapshot.disposition == "first-use") == (snapshot.revision == FIRST_USE or snapshot.revision in SETUP_WINS)
         assert snapshot.operator_work and snapshot.surfaces
         if snapshot.revision in FRESH_SETUP:
@@ -1373,8 +1393,16 @@ def observations(read, snapshot, baseline, baseline_digest, old):
     return current, rows, read(folder, "work.csv", current["work_sha256"])
 
 
+def workflow_improved(changes):
+    """Use the complete workflow once per request, including the twelve controls."""
+    total = changes["all"]
+    assert total.count == 489
+    assert total.delta[5] == sum(changes[role].delta[5] for role in ("matched", "prepared", "interface"))
+    return total.delta[5] < 0
+
+
 def setup_improved(changes):
-    """Compare a clean Python-only candidate to its retained parent in both cohorts."""
+    """Replay the earlier decision for the deferred client methods."""
     return all(changes[role].delta[index] < 0
                for role in ("matched", "prepared")
                for index in (0, 1, 5))  # Setup, engine, complete workflow.
@@ -1421,8 +1449,8 @@ def check_declarations(read, folder, baseline, current, old, rows, retained_reco
             assert faster == 459
             assert changes["all"].delta[5] < 0
             assert all(changes[role].delta[5] < 0 for role in ("matched", "prepared"))
-        else:
-            assert setup_improved(changes) == (revision in SETUP_WINS)
+        elif revision in SETUP_WINS:
+            assert setup_improved(changes)
         medians = [median(Decimal(r["setup_s"]) for row, r in zip(rows, data, strict=True)
                           if row["role"] != "interface" and row["surface"] == "dataframe")
                    for data in (retained_records, records)]
@@ -2029,7 +2057,7 @@ def source_work(rows, work):
                 print(" ", key, changes[0], changes[1])
 
 
-def engine_decisions(history):
+def engine_decisions(history, workflow_trials):
     """Use accepted timings, keeping the two complete populations independent."""
     assert len({s.revision for s in SERIES}) == len(SERIES)
     assert len({revision for revision, _ in history}) == len(history)
@@ -2050,10 +2078,12 @@ def engine_decisions(history):
                 action = "advance" if total < before else "retain"
                 if disposition == "drop":
                     action = "discard candidate"
+                elif disposition == "workflow":
+                    action = "retain for complete workflow, keep prior engine reference"
                 elif disposition == "first-use":
                     action = "retain for setup, keep prior engine reference"
                 print(role, revision[:9], "engine seconds", total, "reference", prior[:9], before, action)
-            if disposition not in ("drop", "first-use") and (reference is None or total < reference[1]):
+            if disposition not in ("drop", "first-use", "workflow") and (reference is None or total < reference[1]):
                 reference = revision, total
     for revision, _ in history:
         disposition = trials.get(revision)
@@ -2070,7 +2100,7 @@ def engine_decisions(history):
                 assert gains[revision] == 0
             else:
                 assert revision in SETUP_WINS
-        elif disposition != "repair":
+        elif disposition != "repair" and revision not in workflow_trials:
             assert (disposition == "ship") == (gains[revision] == 2), revision
         print(revision[:9], disposition, "lower complete totals", gains[revision])
 
@@ -2283,7 +2313,13 @@ def verify(directory):
     saved = None
     retained = None
     retained_records = None
+    workflow_trials = set()
     for snapshot in SERIES:
+        if snapshot.revision == WORKFLOW_START or workflow_trials:
+            workflow_trials.add(snapshot.revision)
+            assert snapshot.public_clocks and snapshot.disposition in {"workflow", "drop"}
+        else:
+            assert snapshot.disposition != "workflow"
         records = changes = None
         current, rows, work = observations(prior["read"], snapshot, baseline, digest, old)
         if snapshot.public_clocks:
@@ -2293,6 +2329,10 @@ def verify(directory):
             totals = clocks["compare"](rows, records, saved)
             if retained_records is not None:
                 changes = clocks["paired_changes"](old, retained_records, rows, records)
+            if snapshot.revision in workflow_trials:
+                assert changes is not None
+                assert workflow_improved(changes) == (snapshot.disposition == "workflow")
+                print("Complete workflow", snapshot.revision[:9], "change across 489", changes["all"].delta[5])
             if snapshot.disposition != "drop":
                 retained = snapshot.revision, totals
         check_work(prior, rows, before, work)
@@ -2341,7 +2381,7 @@ def verify(directory):
             for value in sorted({r[field] for r in group}):
                 prior["report"](value, [r for r in group if r[field] == value])
         prior["report"]("all joins", [r for r in group if r["family"] in ("joins", "multiway_joins")])
-    engine_decisions(history)
+    engine_decisions(history, workflow_trials)
     if snapshot.public_clocks:
         print("Measured build", snapshot.revision[:9], "seconds per 159 requests in each column")
         print(clocks["table"](totals))
