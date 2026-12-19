@@ -17,8 +17,10 @@ from query_surface.datasets import DatasetSpec, write_dataset
 from query_surface.expanded_freeze import ORACLE_COLUMNS
 from query_surface.expanded_reference_input import build_database
 from query_surface.expanded_run import verify
-from query_surface.format_inputs import FORMATS, check_source, csv_declaration, suffix, write_input
-from query_surface.format_plan import MEMORY_GB, THREADS, TIMEOUT, slots
+from query_surface.format_inputs import check_source, csv_declaration, suffix, write_input
+from query_surface.format_plan import (
+    MEMORY_GB, THREADS, TIMEOUT, add_format_argument, selected_formats, slots,
+)
 from query_surface.format_prepare import runtime
 from query_surface.run import write_json
 from query_surface.semantics import compare
@@ -26,7 +28,7 @@ from query_surface.specification import SURFACES
 from query_surface.worker import load_native, readback
 
 
-def controls(root, packages):
+def controls(root, packages, *, only_format=None):
     # Use independent small data even for the scale-only anchors. Keep these
     # calls out of the measured request ledger and discard all timing fields.
     engine = runtime(root)
@@ -45,7 +47,7 @@ def controls(root, packages):
         with closing(oracle.open_database(db_path)) as db:
             wanted = {label: oracle.expected(db, case) for label, case in cases.items()}
         evidence = []
-        for kind in FORMATS:
+        for kind in selected_formats(only_format):
             bindings = {}
             for name, desc in manifest["tables"].items():
                 guard.check()
@@ -91,8 +93,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--writer-packages", type=Path, required=True)
+    add_format_argument(parser)
     args = parser.parse_args()
-    controls(args.root, args.writer_packages)
+    controls(args.root, args.writer_packages, only_format=args.only_format)
 
 
 if __name__ == "__main__":

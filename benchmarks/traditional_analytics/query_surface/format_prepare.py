@@ -18,9 +18,10 @@ from query_surface.datasets import DatasetSpec, SCHEMAS, file_hash
 from query_surface.evidence import identity, no_fallback, worker_outcome
 from query_surface.expanded_freeze import read
 from query_surface.expanded_run import verify
-from query_surface.format_inputs import FORMATS, check_source
+from query_surface.format_inputs import check_source
 from query_surface.format_plan import (
-    MEMORY_GB, PROFILES, THREADS, expectations, input_path, original_inputs, slots,
+    MEMORY_GB, PROFILES, THREADS, add_format_argument, expectations, input_path, original_inputs,
+    selected_formats, slots,
 )
 from query_surface.run import worker, write_json
 
@@ -119,8 +120,10 @@ def prepare_one(root, source, packages, engine, profile, table, kind, count, gua
     return identity(receipt)
 
 
-def validate_inputs(root, spec, sources, engine, receipts, packages):
+def validate_inputs(root, spec, sources, engine, receipts, packages, *, only_format=None):
     """Require exactly one original file and one full readback per table and format."""
+    formats = selected_formats(only_format)
+    required = len(PROFILES) * len(SCHEMAS) * len(formats)
     inputs, workers = [], []
     verify(receipts)
     expected = {record["path"] for record in receipts}
@@ -128,7 +131,7 @@ def validate_inputs(root, spec, sources, engine, receipts, packages):
         counts = DatasetSpec(**spec["profiles"][profile]["spec"]).counts()
         for name in SCHEMAS:
             source = sources[profile, name]
-            for kind in FORMATS:
+            for kind in formats:
                 path = root / "logs" / f"{profile}-{name}-{kind}.input.json"
                 expected.remove(str(path))
                 record = read(path)
@@ -143,13 +146,13 @@ def validate_inputs(root, spec, sources, engine, receipts, packages):
                     no_fallback(record["write_report"])
                 workers.extend(verify_readback(path, record, packages))
                 inputs.append(record["input"])
-    if expected or len(receipts) != 80 or len({i["path"] for i in inputs}) != 80:
+    if expected or len(receipts) != required or len({i["path"] for i in inputs}) != required:
         raise ValueError("incomplete or unexpected input receipt set")
     verify(inputs)
     return inputs, workers
 
 
-def prepare(root, originals, packages):
+def prepare(root, originals, packages, *, only_format=None):
     paths(root, originals)
     if (root / "packets").exists() or (root / "inputs.json").exists():
         raise ValueError("input generation is already sealed or attempted")
@@ -161,7 +164,8 @@ def prepare(root, originals, packages):
         sources = original_inputs(originals, recipe)
         writers = writer_versions(packages)
         header = dict(originals=list(sources.values()), expectations=answers, writers=writers,
-                      writer_packages=str(packages), runtime=engine)
+                      writer_packages=str(packages), runtime=engine,
+                      formats=list(selected_formats(only_format)))
         source_file = root / "originals.json"
         if source_file.exists():
             if read(source_file) != header:
@@ -171,11 +175,12 @@ def prepare(root, originals, packages):
         receipts = []
         for profile in PROFILES:
             counts = DatasetSpec(**recipe["profiles"][profile]["spec"]).counts()
-            for kind in FORMATS:
+            for kind in header["formats"]:
                 for name in SCHEMAS:
                     receipts.append(prepare_one(root, sources[profile, name], packages, engine,
                                                 profile, name, kind, counts[name], guard))
-        inputs, workers = validate_inputs(root, recipe, sources, engine, receipts, packages)
+        inputs, workers = validate_inputs(root, recipe, sources, engine, receipts, packages,
+                                          only_format=only_format)
         verify([*sources.values(), *answers, *engine.values()])
         guard.check()
         write_json(root / "inputs.json", dict(**header, inputs=inputs, readbacks=receipts, workers=workers,
@@ -187,8 +192,9 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--originals", type=Path, required=True)
     parser.add_argument("--writer-packages", type=Path, required=True)
+    add_format_argument(parser)
     args = parser.parse_args()
-    prepare(args.root, args.originals, args.writer_packages)
+    prepare(args.root, args.originals, args.writer_packages, only_format=args.only_format)
 
 
 if __name__ == "__main__":

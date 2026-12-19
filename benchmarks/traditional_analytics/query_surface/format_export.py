@@ -10,6 +10,7 @@ import sys
 # Run from the original clean checkout. The receipts bind absolute worker paths.
 sys.path[:0] = [str(Path.cwd() / path) for path in
                 ("scripts", "python/src", "benchmarks/traditional_analytics")]
+from query_surface.format_plan import add_format_argument
 from query_surface.format_run import (
     ENV, BenchmarkGuard, MEMORY_GB, admission, digest, file_hash, paths, read, replay,
     validate_outcome,
@@ -58,16 +59,17 @@ def write(path, records):
     return file_hash(path)
 
 
-def export(root, originals, directory):
+def export(root, originals, directory, *, only_format=None):
     paths(root, originals)
     os.environ.update(ENV)
     with BenchmarkGuard(root, binary=root / "runtime/shardloom", memory_gb=MEMORY_GB):
-        seal, planned, _, cases = admission(root, originals)
+        seal, planned, _, cases = admission(root, originals, only_format=only_format)
         finished = read(root / "finished.json")
         rows = [compact(finished, stem, entry, job, out) for stem, entry, job, out, _ in
                 replay(root, seal, planned, cases, validate_outcome)]
         directory.mkdir()
         summary = dict(revision=seal["build"]["revision"], tree=seal["build"]["tree"],
+                       formats=seal["formats"],
                        runtime={k: v["sha256"] for k, v in seal["runtime"].items()},
                        source_writers=read(root / "inputs.json")["writers"],
                        controls=len(read(root / "controls.json")["checks"]),
@@ -85,4 +87,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("root", "originals", "directory"):
         parser.add_argument("--" + name, type=Path, required=True)
+    add_format_argument(parser)
     export(**vars(parser.parse_args()))
