@@ -488,6 +488,11 @@ cross-operation retention under RFC 0045. Count actual reads at discovery
 and replay separately. Test pressure, cancellation, hidden malformed
 values, generation changes and repeated execution before measuring.
 
+The [paired reader results](../benchmarks/native-requests-formats-2026-12-19/shared-inputs/README.md)
+include validation, retained row, segment and reader byte counts. Each
+profile uses the ordinary execution path. The work on CSV and Avro also
+applies to callers that use the same Rust reader through SQL or the CLI.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and
@@ -507,6 +512,10 @@ matching Python build. Use the native test environment with PyArrow, setting
 the matching extension and CLI binary.
 
 ```sh
+cargo test -p shardloom-vortex --lib --features release-user-surfaces direct_vortex_top_k_
+cargo test -p shardloom-vortex --lib --features release-user-surfaces delimited_ranges_
+cargo test -p shardloom-vortex --lib --features release-user-surfaces avro_ranges_
+cargo test -p shardloom-vortex --lib --features release-user-surfaces avro_directory_
 cargo test -p shardloom-vortex --lib --features release-user-surfaces direct_vortex_import_
 PYTHONPATH=python/src:python/tests SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python3 -B -m unittest \
   test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_direct_vortex_imports_leave_columns_readable_separately_on_all_five_surfaces
