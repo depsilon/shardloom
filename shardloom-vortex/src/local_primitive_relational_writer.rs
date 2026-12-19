@@ -270,7 +270,21 @@ impl PreparedVortexRelational {
             self.sources.clone(),
         )?;
         #[cfg(feature = "vortex-write")]
-        let plan = plan.with_file_projection(root.is_file_projection());
+        let plan = {
+            use super::super::native_sink::ProducerShape;
+
+            let shape = match root {
+                node if node.is_file_projection() => ProducerShape::FileProjection,
+                #[cfg(feature = "universal-format-io")]
+                node if super::source_path::projected_batch(node)
+                    .is_some_and(|index| self.batch_sources[index].local.is_some()) =>
+                {
+                    ProducerShape::LocalScan
+                }
+                _ => ProducerShape::Fragments,
+            };
+            plan.with_producer_shape(shape)
+        };
         #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
         let plan = plan
             .with_preparation_sources(self.preparation_sources.clone())

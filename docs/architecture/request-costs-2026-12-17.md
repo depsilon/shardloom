@@ -318,6 +318,40 @@ These are correctness and work-count checks. They leave the
 [original 636 observations](../benchmarks/native-requests-formats-2026-12-19/README.md)
 unchanged.
 
+## Direct Vortex imports
+
+A direct file import now uses the native table writer for held local scans and
+column-only projections. The [source walk](../../shardloom-vortex/src/local_primitive_relational_source_path.rs)
+recognizes aliases, duplicates, reordered fields and compacted stages. The
+[sink](../../shardloom-vortex/src/local_primitive_native_sink.rs) uses the
+[bounded ingest layout](../../shardloom-vortex/src/ingest_bounded_layout.rs)
+to finish one columnar subtree at a time. It reserves metadata as nonempty
+batches arrive, checks the footer and reopens the staged file before publishing.
+There is no second input pass to count batches.
+
+Filtered or computed results and caller-supplied batches retain the existing
+fragment writer. The existing flat layout also applies below 32 MiB, above
+1,024 top-level fields, for empty schemas and for managed binary objects.
+These conditions govern the output layout. They do not change which inputs
+the query engine accepts. Existing flat files remain readable and gain the new
+layout only on rewrite.
+
+The [import test](../../shardloom-vortex/src/local_primitive_relational_source_demand_import_tests.rs)
+writes 8,193 IPC rows with three columns. Fresh sessions read one field and
+then all fields. The flat control requested 200,532 bytes in five segments
+for either read. On the columnar file the one-field read requested 604 bytes
+in five segments and the full read requested 21,860 bytes in 15 segments.
+These are completed reader bytes for this fixture. The test asserts identical
+values and fewer bytes and segments for a narrow read, allowing encoding sizes
+to evolve.
+
+The [public checks](../../python/tests/native_adaptive_resource_cases.py)
+write IPC, Parquet, CSV, Avro and ORC through DataFrame, typed relation,
+Python SQL, embedded workflow and CLI SQL declarations. They verify field
+order, values and narrower reads after reopening. The original direct Vortex
+window failure and its [separate repair check](../benchmarks/native-requests-formats-2026-12-19/README.md#direct-vortex-window)
+still refer to the original flat file.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and
@@ -337,6 +371,9 @@ matching Python build. Use the native test environment with PyArrow, setting
 the matching extension and CLI binary.
 
 ```sh
+cargo test -p shardloom-vortex --lib --features release-user-surfaces direct_vortex_import_
+PYTHONPATH=python/src:python/tests SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python3 -B -m unittest \
+  test_native_shared_provider_binding.NativeSharedProviderBindingTests.test_direct_vortex_imports_leave_columns_readable_separately_on_all_five_surfaces
 cargo test -p shardloom-vortex --lib --profile ci-native --features release-user-surfaces native_relational_matches::coverage_tests
 cargo test -p shardloom-vortex --lib --profile ci-native --features release-user-surfaces native_payload::validation_tests
 PYTHONPATH=python/src:python/tests SHARDLOOM_REQUIRE_NATIVE_PYTHON=1 python3 -B -m unittest \
