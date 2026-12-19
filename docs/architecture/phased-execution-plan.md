@@ -419,11 +419,14 @@ records completed decisions. Preserve the per-request regressions.
       The public input tests cover CSV, Avro, ORC and both forms of Vortex,
       including recovery after a rejected override. Managed allocations,
       explicit environment loading and benchmark settings remain strict.
-    - [ ] **Reduce repeated reader work.** Preserve typed errors and
-      observed nullability while removing redundant CSV conversions. Check
-      Avro skipped fields, ORC stripe pruning and native Vortex projection
-      ownership on the same public source contract. Keep reader-specific
-      parsing at the boundary and use the shared operators after admission.
+    - [x] **Reduce repeated reader work.** Reuse CSV field bindings, Avro
+      headers and the ORC reader across selected stripes. The
+      [reader checks](request-costs-2026-12-17.md#reader-work-at-the-format-boundary)
+      cover hidden fields, nullability, serving limits and source order.
+    - [ ] **Check direct Vortex projection ownership.** Trace an ordinary
+      file import through the native writer and verify which fields a
+      subsequent projected query actually reads. Keep the shared operators
+      and preserve the original window failure and separate verification.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

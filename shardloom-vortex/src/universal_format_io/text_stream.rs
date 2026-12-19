@@ -29,6 +29,7 @@ use std::{
 
 mod discovery;
 mod record;
+pub use discovery::TextObservation;
 pub use record::resolve_record_fields;
 
 /// Framing only; record syntax is validated by the supplied text adapter.
@@ -100,6 +101,10 @@ pub type TextPositionalDecoder = Arc<
         + Sync,
 >;
 
+/// Verify the unsampled rows without materializing a vector of field values.
+pub type TextPositionalObserver =
+    Arc<dyn Fn(&str, &mut TextObservation<'_>, &CancellationToken) -> Result<()> + Send + Sync>;
+
 /// How the input syntax identifies fields. The stream owns discovery,
 /// projection, cancellation and batch construction for both forms.
 pub enum TextRecords {
@@ -141,25 +146,201 @@ pub fn read_header(
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
 ) -> Result<(Budgeted<Vec<u8>>, u64)> {
-    cancellation.check()?;
-    let identity = Arc::new(SourceIdentity::capture(path)?);
-    let metrics = Arc::new(TextReadMetrics::default());
-    let mut reader = Frames::new(
-        Arc::clone(&identity),
-        framing,
-        false,
-        memory,
-        cancellation,
-        Arc::clone(&metrics),
-    )?;
-    let record = reader
-        .next_record()?
-        .ok_or_else(|| failed("text source has no header"))?;
-    identity.validate()?;
-    Ok((
-        Budgeted::new(record.bytes, record.credit),
-        metrics.bytes.load(Ordering::Relaxed),
-    ))
+    let mut input = TextDiscovery::open(path, framing, memory, cancellation)?;
+    let header = input.header()?;
+    Ok((header, input.metrics.bytes.load(Ordering::Relaxed)))
+}
+
+/// A single admitted cursor for header parsing and complete discovery. In
+/// particular, compressed members and bytes buffered past a header are not
+/// read twice. Replay still opens a fresh cursor on this exact generation.
+pub struct TextDiscovery {
+    identity: Arc<SourceIdentity>,
+    metrics: Arc<TextReadMetrics>,
+    reader: Frames,
+    skip_first: bool,
+    observer: Option<TextPositionalObserver>,
+}
+
+impl TextDiscovery {
+    /// Open one generation for schema discovery under the caller's grant.
+    /// # Errors
+    /// Returns cancellation, memory, codec or file errors before admission.
+    pub fn open(
+        path: &Path,
+        framing: TextFraming,
+        memory: &LiveMemoryPool,
+        cancellation: &CancellationToken,
+    ) -> Result<Self> {
+        cancellation.check()?;
+        let identity = Arc::new(SourceIdentity::capture(path)?);
+        let metrics = Arc::new(TextReadMetrics::default());
+        let reader = Frames::new(
+            Arc::clone(&identity),
+            framing,
+            false,
+            memory,
+            cancellation,
+            Arc::clone(&metrics),
+        )?;
+        Ok(Self {
+            identity,
+            metrics,
+            reader,
+            skip_first: false,
+            observer: None,
+        })
+    }
+
+    /// Bind a field observation callback for positional rows after
+    /// the profile sample. Without one, the decoder supplies every field.
+    #[must_use]
+    pub fn with_positional_observer(mut self, observer: TextPositionalObserver) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Consume the header once, retaining read-ahead and codec state.
+    /// # Errors
+    /// Rejects repeated or absent headers, malformed records, or a changed source.
+    pub fn header(&mut self) -> Result<Budgeted<Vec<u8>>> {
+        if self.skip_first {
+            return Err(failed("text header already consumed"));
+        }
+        let record = self
+            .reader
+            .next_record()?
+            .ok_or_else(|| failed("text source has no header"))?;
+        self.identity.validate()?;
+        self.skip_first = true;
+        Ok(Budgeted::new(record.bytes, record.credit))
+    }
+
+    /// Finish discovery after the adapter binds names and its scalar codecs.
+    /// # Errors
+    /// Propagates syntax, schema, resource, cancellation and generation errors.
+    pub fn admit(
+        self,
+        adapter: TextRecords,
+        declared: Option<&Schema>,
+        max_rows: Option<usize>,
+        seed_columns: &[String],
+        type_policy: Option<TextTypePolicy>,
+    ) -> Result<Arc<TextSource>> {
+        if matches!(&adapter, TextRecords::Positional(_)) {
+            if seed_columns.is_empty() {
+                return Err(failed("positional text records require a header"));
+            }
+        } else if self.observer.is_some() {
+            return Err(failed(
+                "positional text observation requires a positional decoder",
+            ));
+        }
+        let Self {
+            identity,
+            metrics,
+            mut reader,
+            skip_first,
+            observer,
+        } = self;
+        let framing = reader.framing;
+        let token = reader.cancellation.clone();
+        let cancellation = &token;
+        let memory = reader.memory.clone();
+        cancellation.check()?;
+        identity.validate()?;
+        let metadata = memory.reserve(8192)?;
+        let record_expansion = record_expansion(declared);
+        let mut discovery = discovery::Discovery::new(declared, seed_columns, metadata)?;
+        let mut rows = 0_usize;
+        let mut largest_record_bytes = 0;
+        let mut profile_builder =
+            super::first_batch_profile::DynamicFirstBatchProfileBuilder::new();
+        let mut record = reader.new_record()?;
+        while reader.next_into(&mut record)? {
+            cancellation.check()?;
+            largest_record_bytes = largest_record_bytes.max(record.value().len());
+            let _scratch =
+                memory.reserve(record_charge(record.value().len(), record_expansion)?)?;
+            let raw = std::str::from_utf8(record.value()).map_err(failed)?;
+            let next = rows
+                .checked_add(1)
+                .ok_or_else(|| failed("text row count overflow"))?;
+            match &adapter {
+                TextRecords::Named(adapter) => {
+                    let decoded = discovery.resolve(
+                        (adapter.discover)(raw)?,
+                        adapter.coerce_field.as_ref(),
+                        rows,
+                    )?;
+                    profile_builder.observe_named_row(&decoded);
+                    enforce_rows(next, max_rows)?;
+                    discovery.observe(&decoded, type_policy)?;
+                }
+                TextRecords::Positional(decode) => {
+                    if rows >= super::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS
+                        && let Some(observe) = &observer
+                    {
+                        let mut row = discovery.positions(type_policy);
+                        observe(raw, &mut row, cancellation)?;
+                        enforce_rows(next, max_rows)?;
+                        row.finish()?;
+                    } else {
+                        let values = decode(raw, None, cancellation)?;
+                        profile_builder.observe_fields(seed_columns.iter().zip(&values));
+                        enforce_rows(next, max_rows)?;
+                        discovery.observe_positions(&values, type_policy)?;
+                    }
+                }
+            }
+            rows = next;
+        }
+        drop(record);
+        let (decoder, coerce_field) = adapter.into_replay();
+        let discovery::Discovered {
+            schema,
+            ordinals,
+            metadata,
+        } = discovery.finish(rows)?;
+        let first_batch_profile = (rows > 0).then(|| profile_builder.finish(schema.as_ref()));
+        identity.validate()?;
+        cancellation.check()?;
+        Ok(Arc::new(TextSource {
+            identity,
+            schema,
+            ordinals,
+            decoder,
+            coerce_field,
+            framing,
+            skip_first,
+            max_rows,
+            rows,
+            largest_record_bytes,
+            record_expansion,
+            discovery_bytes: metrics.bytes.load(Ordering::Relaxed),
+            type_policy,
+            metadata,
+            first_batch_profile,
+        }))
+    }
+}
+
+impl TextRecords {
+    fn into_replay(self) -> (ReplayDecoder, Option<TextFieldCoercion>) {
+        match self {
+            TextRecords::Named(TextRecordAdapter {
+                discover,
+                replay,
+                coerce_field,
+            }) => (
+                ReplayDecoder::Named(
+                    replay.unwrap_or_else(|| Arc::new(move |raw, _| discover(raw))),
+                ),
+                coerce_field,
+            ),
+            TextRecords::Positional(decode) => (ReplayDecoder::Positional(decode), None),
+        }
+    }
 }
 
 /// A held text generation with a stable schema and an explicit discovery pass.
@@ -263,106 +444,16 @@ impl TextSource {
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
     ) -> Result<Arc<Self>> {
-        let adapter = adapter.into();
-        if matches!(&adapter, TextRecords::Positional(_)) && seed_columns.is_empty() {
-            return Err(failed("positional text records require a header"));
-        }
-        cancellation.check()?;
-        let metadata = memory.reserve(8192)?;
-        let identity = Arc::new(SourceIdentity::capture(path)?);
-        let metrics = Arc::new(TextReadMetrics::default());
-        let mut reader = Frames::new(
-            Arc::clone(&identity),
-            framing,
-            skip_first,
-            memory,
-            cancellation,
-            Arc::clone(&metrics),
-        )?;
-        // In addition to the framed record and builders, a declared list can
-        // hold up to one scalar per pair of input bytes during conversion.
-        let record_expansion = if declared.as_ref().is_some_and(|schema| {
-            schema
-                .fields()
-                .iter()
-                .any(|f| matches!(f.data_type(), DataType::List(_)))
-        }) {
-            32 + std::mem::size_of::<ScalarValue>() as u64
-        } else {
-            32
-        };
-        let mut discovery = discovery::Discovery::new(declared.as_deref(), seed_columns, metadata)?;
-        let mut rows = 0_usize;
-        let mut largest_record_bytes = 0;
-        let mut profile_builder =
-            super::first_batch_profile::DynamicFirstBatchProfileBuilder::new();
-        while let Some(record) = reader.next_record()? {
-            cancellation.check()?;
-            largest_record_bytes = largest_record_bytes.max(record.value().len());
-            let _scratch =
-                memory.reserve(record_charge(record.value().len(), record_expansion)?)?;
-            let raw = std::str::from_utf8(record.value()).map_err(failed)?;
-            let next = rows
-                .checked_add(1)
-                .ok_or_else(|| failed("text row count overflow"))?;
-            match &adapter {
-                TextRecords::Named(adapter) => {
-                    let decoded = discovery.resolve(
-                        (adapter.discover)(raw)?,
-                        adapter.coerce_field.as_ref(),
-                        rows,
-                    )?;
-                    profile_builder.observe_named_row(&decoded);
-                    enforce_rows(next, max_rows)?;
-                    discovery.observe(&decoded, type_policy)?;
-                }
-                TextRecords::Positional(decode) => {
-                    let values = decode(raw, None, cancellation)?;
-                    profile_builder.observe_fields(seed_columns.iter().zip(&values));
-                    enforce_rows(next, max_rows)?;
-                    discovery.observe_positions(&values, type_policy)?;
-                }
-            }
-            rows = next;
-        }
-        let (decoder, coerce_field) = match adapter {
-            TextRecords::Named(TextRecordAdapter {
-                discover,
-                replay,
-                coerce_field,
-            }) => (
-                ReplayDecoder::Named(
-                    replay.unwrap_or_else(|| Arc::new(move |raw, _| discover(raw))),
-                ),
-                coerce_field,
-            ),
-            TextRecords::Positional(decode) => (ReplayDecoder::Positional(decode), None),
-        };
-        let discovery::Discovered {
-            schema,
-            ordinals,
-            metadata,
-        } = discovery.finish(rows)?;
-        let first_batch_profile = (rows > 0).then(|| profile_builder.finish(schema.as_ref()));
-        identity.validate()?;
-        cancellation.check()?;
-        Ok(Arc::new(Self {
-            identity,
-            schema,
-            ordinals,
-            decoder,
-            coerce_field,
-            framing,
-            skip_first,
+        let mut input = TextDiscovery::open(path, framing, memory, cancellation)?;
+        input.skip_first = skip_first;
+        input.reader.skip_first = skip_first;
+        input.admit(
+            adapter.into(),
+            declared.as_deref(),
             max_rows,
-            rows,
-            largest_record_bytes,
-            record_expansion,
-            discovery_bytes: metrics.bytes.load(Ordering::Relaxed),
+            seed_columns,
             type_policy,
-            metadata,
-            first_batch_profile,
-        }))
+        )
     }
 
     #[must_use]
@@ -730,6 +821,7 @@ impl TextReader {
         )?;
         let mut count = 0;
         let mut raw_bytes = 0_usize;
+        let mut record = self.frames.new_record()?;
         while count < target_rows && (count == 0 || raw_bytes < 1 << 20) {
             // End at a record boundary while enough accounted headroom remains
             // for a complete next record. No decoder, callback or input read is
@@ -742,13 +834,13 @@ impl TextReader {
             {
                 break;
             }
-            let Some(record) = self.frames.next_record()? else {
+            if !self.frames.next_into(&mut record)? {
                 self.ended = true;
                 if self.rows != self.source.rows {
                     return Err(failed("text replay row count changed"));
                 }
                 break;
-            };
+            }
             self.rows = self
                 .rows
                 .checked_add(1)
@@ -774,6 +866,7 @@ impl TextReader {
                 .ok_or_else(|| failed("text record size overflow"))?;
             count += 1;
         }
+        drop(record);
         self.source.identity.validate()?;
         self.frames.cancellation.check()?;
         if count == 0 {
@@ -960,24 +1053,30 @@ impl Frames {
     }
 
     fn next_record(&mut self) -> Result<Option<Record>> {
+        let mut record = self.new_record()?;
+        Ok(self.next_into(&mut record)?.then_some(record))
+    }
+
+    fn next_into(&mut self, record: &mut Record) -> Result<bool> {
         loop {
             self.cancellation.check()?;
             if matches!(self.state, State::Done) {
-                return Ok(None);
+                return Ok(false);
             }
-            let record = match self.framing {
-                TextFraming::JsonDocument => self.json_record()?,
-                TextFraming::JsonLines | TextFraming::Csv => self.line_record()?,
+            record.reset()?;
+            let present = match self.framing {
+                TextFraming::JsonDocument => self.json_record(record)?,
+                TextFraming::JsonLines | TextFraming::Csv => self.line_record(record)?,
             };
             if self.skip_first {
                 self.skip_first = false;
                 continue;
             }
-            return Ok(record);
+            return Ok(present);
         }
     }
 
-    fn json_record(&mut self) -> Result<Option<Record>> {
+    fn json_record(&mut self, record: &mut Record) -> Result<bool> {
         let first = if matches!(self.state, State::Start) {
             let mut byte = self.nonspace()?;
             if byte == Some(0xef) {
@@ -1006,7 +1105,7 @@ impl Frames {
                 return Err(failed("JSON source has trailing content"));
             }
             self.state = State::Done;
-            return Ok(None);
+            return Ok(false);
         } else {
             let next = self.nonspace()?;
             if matches!(self.state, State::ArrayNext) {
@@ -1026,7 +1125,7 @@ impl Frames {
                 return Err(failed("JSON source has trailing content"));
             }
             self.state = State::Done;
-            return Ok(None);
+            return Ok(false);
         }
         if first != Some(b'{') {
             return Err(failed("JSON rows must be objects"));
@@ -1034,8 +1133,7 @@ impl Frames {
         if !matches!(self.state, State::SingleEnd) {
             self.state = State::ArrayNext;
         }
-        let mut record = self.new_record()?;
-        append(&mut record, b'{')?;
+        append(record, b'{')?;
         let mut depth = 1_usize;
         let mut quoted = false;
         let mut escaped = false;
@@ -1046,7 +1144,7 @@ impl Frames {
             let byte = self
                 .byte()?
                 .ok_or_else(|| failed("JSON object is not closed"))?;
-            append(&mut record, byte)?;
+            append(record, byte)?;
             if quoted {
                 if escaped {
                     escaped = false;
@@ -1068,12 +1166,11 @@ impl Frames {
                 }
             }
         }
-        Ok(Some(record))
+        Ok(true)
     }
 
-    fn line_record(&mut self) -> Result<Option<Record>> {
+    fn line_record(&mut self, record: &mut Record) -> Result<bool> {
         loop {
-            let mut record = self.new_record()?;
             let mut quoted = false;
             loop {
                 self.cancellation.check()?;
@@ -1113,10 +1210,11 @@ impl Frames {
                 }
             };
             if has_record {
-                return Ok(Some(record));
+                return Ok(true);
             }
+            record.reset()?;
             if matches!(self.state, State::Done) {
-                return Ok(None);
+                return Ok(false);
             }
         }
     }
@@ -1134,6 +1232,18 @@ struct Record {
     credit: MemoryLease,
 }
 impl Record {
+    // Keep only the initial allocation across adjacent rows. Never pin a
+    // spike, or keep a reservation alive across independently owned batches.
+    fn reset(&mut self) -> Result<()> {
+        if self.bytes.capacity() > 4096 {
+            self.bytes = Vec::new();
+            self.credit.resize(0)?;
+        } else {
+            self.bytes.clear();
+        }
+        Ok(())
+    }
+
     fn extend(&mut self, bytes: &[u8]) -> Result<()> {
         let required = self
             .bytes
@@ -1175,6 +1285,21 @@ fn append(record: &mut Record, byte: u8) -> Result<()> {
     }
     record.bytes.push(byte);
     Ok(())
+}
+
+fn record_expansion(declared: Option<&Schema>) -> u64 {
+    // In addition to the framed record and builders, a declared list can
+    // hold up to one scalar per pair of input bytes during conversion.
+    if declared.is_some_and(|schema| {
+        schema
+            .fields()
+            .iter()
+            .any(|f| matches!(f.data_type(), DataType::List(_)))
+    }) {
+        32 + std::mem::size_of::<ScalarValue>() as u64
+    } else {
+        32
+    }
 }
 
 fn record_charge(bytes: usize, multiplier: u64) -> Result<u64> {

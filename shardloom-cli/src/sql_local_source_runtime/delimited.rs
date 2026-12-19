@@ -12,40 +12,52 @@ fn visit<'a>(
     cancellation: Option<&CancellationToken>,
     mut field: impl FnMut(usize, &'a str),
 ) -> Result<usize> {
-    let mut chars = raw.char_indices().peekable();
+    // CSV and TSV use single-byte structural characters. Their offsets are
+    // always UTF-8 boundaries, even when a chunk ends in a multibyte value.
+    const CHUNK: usize = 4096;
+    let delimiter = match delimiter {
+        ',' => b',',
+        '\t' => b'\t',
+        _ => return Err(unsupported_sql_error("expected a CSV or TSV delimiter")),
+    };
+    let bytes = raw.as_bytes();
     let mut quoted = false;
+    let mut escaped = false;
     let mut start = 0;
     let mut index = 0;
-    while let Some((offset, ch)) = chars.next() {
-        if offset % 4096 < 4
-            && let Some(token) = cancellation
-        {
+    for (block, chunk) in bytes.chunks(CHUNK).enumerate() {
+        if let Some(token) = cancellation {
             token.check()?;
         }
-        match ch {
-            '"' if quoted && chars.peek().is_some_and(|(_, next)| *next == '"') => {
-                chars.next();
-            }
-            '"' if quoted => {
-                quoted = false;
-                if chars.peek().is_some_and(|(_, next)| *next != delimiter) {
-                    return Err(unsupported_sql_error(
-                        "delimited text closing quote must be followed by the delimiter or end of record",
-                    ));
+        for offset in memchr::memchr2_iter(b'"', delimiter, chunk) {
+            let offset = block * CHUNK + offset;
+            if escaped {
+                // The second quote can be the first byte of the next chunk.
+                escaped = false;
+            } else if bytes[offset] == delimiter {
+                if !quoted {
+                    field(index, &raw[start..offset]);
+                    start = offset + 1;
+                    index += 1;
                 }
-            }
-            '"' if offset == start => quoted = true,
-            '"' => {
+            } else if quoted {
+                match bytes.get(offset + 1) {
+                    Some(b'"') => escaped = true,
+                    None => quoted = false,
+                    Some(&next) if next == delimiter => quoted = false,
+                    _ => {
+                        return Err(unsupported_sql_error(
+                            "delimited text closing quote must be followed by the delimiter or end of record",
+                        ));
+                    }
+                }
+            } else if offset == start {
+                quoted = true;
+            } else {
                 return Err(unsupported_sql_error(
                     "delimited text quote may only open at the beginning of a field",
                 ));
             }
-            ch if ch == delimiter && !quoted => {
-                field(index, &raw[start..offset]);
-                start = offset + ch.len_utf8();
-                index += 1;
-            }
-            _ => {}
         }
     }
     if let Some(token) = cancellation {
@@ -58,14 +70,45 @@ fn visit<'a>(
     Ok(index + 1)
 }
 
+/// Validate in source order without collecting field spans. Keep the parser's
+/// first codec error pending so record syntax and width still take precedence.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) fn observe(
+    raw: &str,
+    delimiter: char,
+    width: usize,
+    cancellation: &CancellationToken,
+    mut check: impl FnMut(usize, &str) -> Result<()>,
+) -> Result<()> {
+    let mut result = Ok(());
+    let observed = visit(raw, delimiter, Some(cancellation), |index, span| {
+        if index < width && result.is_ok() {
+            result = check(index, span);
+        }
+    })?;
+    if observed != width {
+        return Err(unsupported_sql_error("CSV row width must match its header"));
+    }
+    result
+}
+
 // Only spans returned by the validator may reach this function.
 fn value(raw: &str) -> Cow<'_, str> {
     #[cfg(test)]
     super::TEXT_PAYLOADS.set(super::TEXT_PAYLOADS.get() + 1);
-    if !raw.starts_with('"') {
-        return Cow::Borrowed(raw);
+    unescape(raw)
+}
+
+pub(super) fn inner(raw: &str) -> &str {
+    if raw.starts_with('"') {
+        &raw[1..raw.len() - 1]
+    } else {
+        raw
     }
-    let inner = &raw[1..raw.len() - 1];
+}
+
+pub(super) fn unescape(raw: &str) -> Cow<'_, str> {
+    let inner = inner(raw);
     if inner.contains('"') {
         Cow::Owned(inner.replace("\"\"", "\""))
     } else {
@@ -138,4 +181,33 @@ pub(super) fn decode<T>(
             parse(index, &value(span), span.starts_with('"'))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_structural_bytes_across_quotes_and_utf8_boundaries() {
+        for delimiter in [',', '\t'] {
+            for boundary in [4096, 8192] {
+                for length in boundary - 12..=boundary + 1 {
+                    let prefix = "a".repeat(length);
+                    for tail in ["", "雪", "\"", "\"\"", "\r\n", "雪\",", "\t雪\"é\""] {
+                        let expected = [format!("{prefix}{tail}"), "b雪".into(), String::new()];
+                        let escaped = expected[0].replace('"', "\"\"");
+                        let raw = format!("\"{escaped}\"{delimiter}b雪{delimiter}");
+                        assert_eq!(split_delimited_record(&raw, delimiter).unwrap(), expected);
+                    }
+                    for invalid in [
+                        format!("\"{prefix}\"é{delimiter}"),
+                        format!("{prefix}\"\"{delimiter}"),
+                        format!("\"{prefix}\"\"{delimiter}"),
+                    ] {
+                        assert!(split_delimited_record(&invalid, delimiter).is_err());
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1358,11 +1358,7 @@ impl Decoder {
                         nullability,
                         resolution,
                     } => {
-                        let branch = buf.read_vlq()?;
-                        let is_not_null = match *nullability {
-                            Nullability::NullFirst => branch != 0,
-                            Nullability::NullSecond => branch == 0,
-                        };
+                        let is_not_null = read_non_null(buf, *nullability)?;
                         if is_not_null {
                             // It is important to decode before appending to null buffer in case of decode error
                             encoding.decode_with_resolution(buf, resolution)?;
@@ -2474,6 +2470,77 @@ struct Projector {
 enum FieldProjection {
     ToReader(usize),
     Skip(Skipper),
+    SkipRun(SkipKind, usize),
+}
+
+/// The schema fixes both wire width and null ordering. Group adjacent omitted
+/// fields only if exactly the same operation consumes each one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SkipKind {
+    Long(Option<Nullability>),
+    Bytes(Option<Nullability>),
+}
+
+impl SkipKind {
+    fn for_skipper(skipper: &Skipper) -> Option<Self> {
+        let (base, order) = match skipper {
+            Skipper::Nullable(n, inner) => (inner.as_ref(), Some(*n)),
+            other => (other, None),
+        };
+        match base {
+            Skipper::Int64
+            | Skipper::TimeMicros
+            | Skipper::TimestampMillis
+            | Skipper::TimestampMicros
+            | Skipper::TimestampNanos => Some(Self::Long(order)),
+            Skipper::Bytes | Skipper::String | Skipper::UuidString | Skipper::Decimal(None) => {
+                Some(Self::Bytes(order))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn skip(self, count: usize, buf: &mut AvroCursor<'_>) -> Result<(), AvroError> {
+        match self {
+            Self::Long(order) => {
+                for _ in 0..count {
+                    if present(buf, order)? {
+                        buf.skip_long()?;
+                    }
+                }
+            }
+            Self::Bytes(order) => {
+                for _ in 0..count {
+                    if present(buf, order)? {
+                        buf.get_bytes()?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+fn present(buf: &mut AvroCursor<'_>, order: Option<Nullability>) -> Result<bool, AvroError> {
+    match order {
+        None => Ok(true),
+        Some(n) => read_non_null(buf, n),
+    }
+}
+
+// A nullable field is a two-branch union. Selected, skipped and grouped
+// fields must all reject the same out-of-range tags before consuming a value.
+#[inline]
+fn read_non_null(buf: &mut AvroCursor<'_>, order: Nullability) -> Result<bool, AvroError> {
+    match buf.get_long()? {
+        0 => Ok(order == Nullability::NullSecond),
+        1 => Ok(order == Nullability::NullFirst),
+        index => Err(AvroError::ParseError(format!(
+            "Invalid nullable union branch index {index}"
+        ))),
+    }
 }
 
 #[derive(Debug)]
@@ -2503,18 +2570,30 @@ impl<'a> ProjectorBuilder<'a> {
                 .unwrap_or(AvroLiteral::Null);
             default_injections.push((idx, lit));
         }
-        let writer_projections = self
-            .rec
-            .writer_fields
-            .iter()
-            .map(|field| match field {
-                ResolvedField::ToReader(index, _) => Ok(FieldProjection::ToReader(*index)),
+        let mut writer_projections = Vec::with_capacity(self.rec.writer_fields.len());
+        for field in self.rec.writer_fields.iter() {
+            let action = match field {
+                ResolvedField::ToReader(index, _) => FieldProjection::ToReader(*index),
                 ResolvedField::Skip(datatype) => {
                     let skipper = Skipper::from_avro(datatype)?;
-                    Ok(FieldProjection::Skip(skipper))
+                    match SkipKind::for_skipper(&skipper) {
+                        Some(kind) => {
+                            if let Some(FieldProjection::SkipRun(last, count)) =
+                                writer_projections.last_mut()
+                            {
+                                if *last == kind {
+                                    *count += 1;
+                                    continue;
+                                }
+                            }
+                            FieldProjection::SkipRun(kind, 1)
+                        }
+                        None => FieldProjection::Skip(skipper),
+                    }
                 }
-            })
-            .collect::<Result<_, AvroError>>()?;
+            };
+            writer_projections.push(action);
+        }
         Ok(Projector {
             writer_projections,
             default_injections: default_injections.into(),
@@ -2533,6 +2612,7 @@ impl Projector {
             match field_proj {
                 FieldProjection::ToReader(index) => encodings[*index].decode(buf)?,
                 FieldProjection::Skip(skipper) => skipper.skip(buf)?,
+                FieldProjection::SkipRun(kind, count) => kind.skip(*count, buf)?,
             }
         }
         for (reader_index, lit) in self.default_injections.as_ref() {
@@ -2760,12 +2840,7 @@ impl Skipper {
                 encoding.skip(buf)
             }
             Self::Nullable(order, inner) => {
-                let branch = buf.read_vlq()?;
-                let is_not_null = match *order {
-                    Nullability::NullFirst => branch != 0,
-                    Nullability::NullSecond => branch == 0,
-                };
-                if is_not_null {
+                if read_non_null(buf, *order)? {
                     inner.skip(buf)?;
                 }
                 Ok(())

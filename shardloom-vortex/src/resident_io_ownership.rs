@@ -111,6 +111,17 @@ impl IoScope {
         })
     }
 
+    /// A buffer hint only. Each actual transfer still enters shared admission.
+    #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+    pub(super) fn bytes_per_request(&self) -> u64 {
+        // Ordinary operations own a drain boundary with no serving limits.
+        // Dividing the two sentinel maxima would force one-byte reads.
+        if self.budget.max_bytes == u64::MAX {
+            return u64::MAX;
+        }
+        (self.budget.max_bytes / self.budget.max_requests.max(1) as u64).max(1)
+    }
+
     pub(super) fn admit(self: &Arc<Self>, length: usize) -> Result<ReadJob> {
         self.cancellation.check()?;
         let bytes = u64::try_from(length).map_err(native_error)?;

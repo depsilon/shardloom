@@ -1366,11 +1366,37 @@ impl ReaderBuilder {
                 "Avro batch size must be positive".to_string(),
             ));
         }
-        let (header, _) = header::read_header_with_memory(&mut reader, &self.decoder_memory)?;
+        let (header, header_len) =
+            header::read_header_with_memory(&mut reader, &self.decoder_memory)?;
+        self.build_ocf(reader, header, header_len)
+    }
+
+    /// Open a reader with a previously admitted header. The caller must bind
+    /// the same file generation and position the input at the first block.
+    pub fn build_with_header<R: BufRead>(
+        self,
+        reader: R,
+        info: &HeaderInfo,
+    ) -> Result<Reader<R>, ArrowError> {
+        if self.batch_size == 0 {
+            return Err(ArrowError::InvalidArgumentError(
+                "Avro batch size must be positive".to_string(),
+            ));
+        }
+        self.build_ocf(reader, info.header().clone(), info.header_len())
+    }
+
+    fn build_ocf<R: BufRead>(
+        self,
+        reader: R,
+        header: Header,
+        header_len: u64,
+    ) -> Result<Reader<R>, ArrowError> {
         let decoder = self.make_decoder(Some(&header), self.reader_schema.as_ref())?;
         Ok(Reader {
             reader,
             header,
+            header_len,
             decoder,
             block_decoder: BlockDecoder::with_memory_reservation(self.block_memory),
             block_data: Vec::new(),
@@ -1414,6 +1440,7 @@ impl ReaderBuilder {
 pub struct Reader<R: BufRead> {
     reader: R,
     header: Header,
+    header_len: u64,
     decoder: Decoder,
     // Release the decoded allocation before the BlockDecoder's memory credit.
     block_data: Vec<u8>,
@@ -1442,6 +1469,11 @@ impl<R: BufRead> Reader<R> {
     /// Returns a reference to the parsed Avro container‑file header (magic, metadata, codec, sync).
     pub fn avro_header(&self) -> &Header {
         &self.header
+    }
+
+    /// Retain this header and its exact encoded length independent of read-ahead.
+    pub fn header_info(&self) -> HeaderInfo {
+        HeaderInfo::new(self.header.clone(), self.header_len)
     }
 
     /// Set the next batch's row limit, capped by the original configured maximum.

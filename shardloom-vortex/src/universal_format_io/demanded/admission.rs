@@ -283,7 +283,7 @@ fn discover(
     let mut ipc = None;
     let mut parquet = None;
     let mut orc = None;
-    let mut avro_schema_credit = None;
+    let mut avro = None;
     let schema = if let Admission::Text(factory) = admission {
         let adapter = factory(identity.path(), memory, cancellation)?;
         if !adapter.is_owned_by(memory) {
@@ -330,9 +330,9 @@ fn discover(
                 schema
             }
             "avro" => {
-                let discovered = decoder::avro_schema(input.clone(), memory, cancellation)?;
-                avro_schema_credit = Some(discovered.credit);
-                discovered.schema
+                let (schema, metadata) = decoder::avro_schema(input.clone(), memory, cancellation)?;
+                avro = Some(metadata);
+                schema
             }
             _ => return Err(failed("missing native source adapter")),
         }
@@ -345,7 +345,7 @@ fn discover(
         parquet,
         orc,
         encoded_parquet: None,
-        _avro_schema_credit: avro_schema_credit,
+        avro,
         table: None,
     })
 }

@@ -1,3 +1,4 @@
+// Modified by ShardLoom on 2026-12-19 for strict booleans and projected reads.
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -55,9 +56,16 @@ impl<'a> AvroCursor<'a> {
 
     #[inline]
     pub(crate) fn get_bool(&mut self) -> Result<bool, AvroError> {
-        Ok(self.get_u8()? != 0)
+        match self.get_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            value => Err(AvroError::ParseError(format!(
+                "Invalid boolean byte {value}"
+            ))),
+        }
     }
 
+    #[inline]
     pub(crate) fn read_vlq(&mut self) -> Result<u64, AvroError> {
         let (val, offset) = vlq::read_varint(self.buf)
             .ok_or_else(|| AvroError::ParseError("bad varint".to_string()))?;
@@ -138,6 +146,7 @@ impl<'a> AvroCursor<'a> {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn skip_long(&mut self) -> Result<(), AvroError> {
         let offset = vlq::skip_varint(self.buf)
             .ok_or_else(|| AvroError::ParseError("bad varint".to_string()))?;

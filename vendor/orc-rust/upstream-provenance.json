@@ -1,7 +1,7 @@
 {
   "added_files_sha256": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "README.shardloom.md": "c86b378ddd59496c66d568cdb947ebac4188707e1fda266bf39eb38a5d097f9d",
+    "README.shardloom.md": "6060eab2b1d43ae5399b64242c5b8142f7c99035c130b4ec7add8252afd8cb74",
     "src/array_decoder/decoder_memory.rs": "95602d817b0f36217b58a2027e74d5a614dc566658b6bb1420275842fa0ac416",
     "src/array_decoder/list_ownership_tests.rs": "3030bd5dc940ca13540bff0c2cc62e7675172d18ff7a29bf38bb77ce4404a8c5",
     "src/array_decoder/map_ownership_tests.rs": "174345840a65d5df50620a92e736b6cea55f93f9462946bf8dac9bae11ff8b40",
@@ -14,7 +14,7 @@
     "src/reader/memory.rs": "473c3fe3b858778b624c57737a5927ef2b98543ffa59c9c861005823133080b9",
     "src/reader/memory_tests.rs": "0645bdd1cebae0c8f72cb175808ce29a03b895e94d9ddb1aa0583b5dac33810c",
     "src/reader/metadata_memory.rs": "b428e2e436ebcba5433da905cbb22b60a85710a27dcc378fde9455512c195497",
-    "src/reader/metadata_tests.rs": "ca75f3d830c1a425da01adf4dbffbdf8295d84e62f2ba77038ddde8ffa60eabd",
+    "src/reader/metadata_tests.rs": "b8d9467e25b35fdc34ded84ed2d14a2c267767fd4a4bbfeaf422050d8d86d335",
     "src/reader/structure_memory.rs": "99e82996b17be05bb94edc1da21a7ffc39682b61400b32c4129e57156e4542b9",
     "src/reader/structure_memory_tests.rs": "b7401cc36010fde8f5276a875474545c18012860e33bcfda21dde7267b9fa70d",
     "src/stripe_footer.rs": "610832d5dbef42955e32cc61fe0b6187372a700ed7eac4621f0cd2d01beb4012",
@@ -28,7 +28,7 @@
   "license_url": "https://raw.githubusercontent.com/datafusion-contrib/orc-rust/d21a6e4d2f8b5f4465fa5c0cad046c7ec2284307/LICENSE",
   "local_changes_documentation": {
     "path": "README.shardloom.md",
-    "sha256": "c86b378ddd59496c66d568cdb947ebac4188707e1fda266bf39eb38a5d097f9d"
+    "sha256": "6060eab2b1d43ae5399b64242c5b8142f7c99035c130b4ec7add8252afd8cb74"
   },
   "migration_status": "reviewed_ownership_checkpoint; public_depth_guards_unchanged; full_deep_workflow_deferred",
   "modified_files_sha256": {
@@ -41,7 +41,7 @@
     "src/array_decoder/struct_decoder.rs": "e0b6b822d0eabad1ebc0c0af508e84318edb9e89c983dacc46ff082e0046f873",
     "src/array_decoder/timestamp.rs": "152761d3d4cafe438346b91027a060a93d4b84768e8d178233e795ae83677be4",
     "src/array_decoder/union.rs": "63db182a6c61edfb036b513d55e6cbf7ce85cb90d1fc1ca1aa8d15aaac0bf381",
-    "src/arrow_reader.rs": "151f2fec49d71c8844ac02488a91e324b595e44ea24acd109747a13dbb37b25f",
+    "src/arrow_reader.rs": "6e4793bdfafb311a38d87c6ce849e46a527508901cc65c9a195a57936d7e7de6",
     "src/arrow_writer.rs": "8b1528013ed6a29eee2d69e331525dbc597a199361af03f6701f513e9ff599b7",
     "src/async_arrow_reader.rs": "b6e2d8f05d3de8c5efffdd6b3dddbddd42ee5eb207fe12b52139fdeec6671586",
     "src/column.rs": "011e5856c64f1deaae9650f4b34d6f9bc8a874b60b05c68695f76a7bd83be303",

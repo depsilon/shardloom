@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn exact_decimal_text_preserves_scaling_and_lexical_errors() {
+    for scale in 0..=38_u8 {
+        let factor = 10_i128.pow(u32::from(scale));
+        if scale < 38 {
+            assert_eq!(parse_decimal128_text("  -1. ", 38, scale), Ok(-factor));
+        }
+        if scale > 0 {
+            assert_eq!(
+                parse_decimal128_text("+.7", 38, scale),
+                Ok(7 * (factor / 10))
+            );
+            assert_eq!(
+                parse_decimal128_text("7e-1", 38, scale),
+                Ok(7 * (factor / 10))
+            );
+            let smallest = format!(".{}1", "0".repeat(usize::from(scale - 1)));
+            assert_eq!(parse_decimal128_text(&smallest, 38, scale), Ok(1));
+        }
+        let excess = format!("0.{}0", "0".repeat(usize::from(scale)));
+        assert!(
+            parse_decimal128_text(&excess, 38, scale)
+                .unwrap_err()
+                .contains("fractional digits")
+        );
+    }
+    assert_eq!(
+        parse_decimal128_text(&format!(".{}", "9".repeat(38)), 38, 38),
+        Ok(10_i128.pow(38) - 1)
+    );
+    assert_eq!(parse_decimal128_text(".12E+2", 2, 0), Ok(12));
+    assert_eq!(parse_decimal128_text("0001.20e1", 3, 1), Ok(120));
+    for (text, reason) in [
+        ("1..2", "at most one decimal point"),
+        ("+.", "requires digits"),
+        ("1e77", "exponent exceeds"),
+        ("2e3e2", "digits and one decimal point"),
+        ("12e+", "digits and one decimal point"),
+        ("-.5x", "digits and one decimal point"),
+        ("1.00", "exceeds declared precision"),
+    ] {
+        assert!(
+            parse_decimal128_text(text, 2, 2)
+                .unwrap_err()
+                .contains(reason),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn typed_decimal_branch_domains_have_fixed_lossless_common_types() {
     for (left, right, expected) in [
         ((10, 2), (3, 2), (10, 2)),

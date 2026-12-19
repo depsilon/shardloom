@@ -66,6 +66,12 @@ This preserves the `orc-rust` 0.9.0 registry source with the following reviewed 
   selection progress. Tests vary limits, cross stripe boundaries, retain prior
   outputs and reject zero without consuming input. Held stripe streams and
   dictionaries remain indivisible; this API does not claim a memory bound.
+- The synchronous reader accepts a forward sequence of explicitly selected
+  stripes within one held file. It stops at each stripe boundary and retains
+  admitted schema, projection, file and codec owners. An unfinished selection
+  cannot be replaced. Earlier and out-of-range stripes are rejected. Row filters
+  and byte ranges cannot be combined with explicit stripe selection. Source
+  statistics, residual evaluation and row budgets remain with ShardLoom.
 - Controlled readers keep encoded stream owners and admit decompressed buffer
   capacity and replacement overlap before allocation. Physical headers, declared
   expansion limits, empty blocks and truncated framing are checked; decoder errors

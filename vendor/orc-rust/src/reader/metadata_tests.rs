@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Includes ShardLoom controls for one reader spanning selected stripes.
 
 use super::*;
 use crate::{ArrowReaderBuilder, ArrowWriterBuilder};
@@ -283,6 +284,78 @@ fn changing_batch_limits_preserves_selection_state_and_retained_values() {
         .build();
     empty.set_batch_size(1).unwrap();
     assert!(empty.next().is_none());
+}
+
+#[test]
+fn indexed_stripes_reuse_one_reader_without_touching_excluded_payloads() {
+    use arrow::record_batch::RecordBatchReader;
+    let observed = input();
+    let builder = ArrowReaderBuilder::try_new(observed.clone()).unwrap();
+    let metadata = builder.shared_file_metadata();
+    let mut reader = builder.with_batch_size(1).try_build().unwrap();
+    let schema = reader.schema();
+    observed.reads.lock().unwrap().clear();
+    assert!(reader.select_stripe(2).is_err());
+    reader.select_stripe(0).unwrap();
+    assert!(reader.select_stripe(1).is_err());
+    assert!(observed.reads.lock().unwrap().is_empty());
+    let held = reader.next().unwrap().unwrap();
+    assert!(reader.select_stripe(1).is_err());
+    let second = reader.next().unwrap().unwrap();
+    assert!(reader.next().is_none());
+    assert!(!reader.prepare_next_stripe().unwrap());
+    assert!(!observed.reads.lock().unwrap().is_empty());
+    let boundary = metadata.stripe_metadatas()[1].offset();
+    assert!(observed
+        .reads
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(pos, len)| pos + len <= boundary));
+    assert!(reader.select_stripe(0).is_err());
+    observed.reads.lock().unwrap().clear();
+    reader.select_stripe(1).unwrap();
+    reader.set_batch_size(2).unwrap();
+    assert!(Arc::ptr_eq(&schema, &reader.schema()));
+    let last = reader.next().unwrap().unwrap();
+    assert!(reader.next().is_none());
+    assert!(reader.select_stripe(1).is_err());
+    drop(reader);
+    assert!(observed
+        .reads
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(pos, _)| *pos >= boundary));
+    for (batch, expected) in [(held, &[1][..]), (second, &[2]), (last, &[3, 4])] {
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(ids.values().as_ref(), expected);
+    }
+
+    let mut ranged = ArrowReaderBuilder::new_with_metadata(observed.clone(), Arc::clone(&metadata))
+        .with_file_byte_range(0..1)
+        .build();
+    assert!(ranged.select_stripe(1).is_err());
+    let mut filtered =
+        ArrowReaderBuilder::new_with_metadata(observed.clone(), Arc::clone(&metadata))
+            .with_row_selection(crate::row_selection::RowSelection::select_all(4))
+            .build();
+    assert!(filtered.select_stripe(1).is_err());
+    let mut sparse = ArrowReaderBuilder::new_with_metadata(observed.clone(), metadata).build();
+    observed.reads.lock().unwrap().clear();
+    sparse.select_stripe(1).unwrap();
+    assert_eq!(sparse.next().unwrap().unwrap().num_rows(), 2);
+    assert!(sparse.next().is_none());
+    assert!(observed
+        .reads
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(pos, _)| *pos >= boundary));
 }
 
 #[test]

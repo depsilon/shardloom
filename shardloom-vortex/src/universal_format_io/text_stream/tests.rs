@@ -1049,6 +1049,125 @@ fn projected_decoder_skips_unprojected_fields_and_preserves_undiscovered_field_e
 }
 
 #[test]
+fn header_and_discovery_share_read_ahead_for_plain_and_compressed_inputs() {
+    let token = CancellationToken::default();
+    let memory = LiveMemoryPool::new(32 << 20).unwrap();
+    let raw = b"id\n1\n2\n3\n";
+    let decode: TextRecordDecoder = Arc::new(|raw| {
+        Ok(vec![(
+            "id".to_owned(),
+            ScalarValue::Int64(raw.parse().map_err(failed)?),
+        )])
+    });
+    for (ext, data) in [
+        ("csv", raw.to_vec()),
+        ("csv.gz", compressed("gz", raw)),
+        ("csv.zst", compressed("zst", raw)),
+    ] {
+        let fixture = Fixture::bytes(ext, &data);
+        let mut input = TextDiscovery::open(&fixture.0, TextFraming::Csv, &memory, &token).unwrap();
+        assert_eq!(input.header().unwrap().value(), b"id");
+        assert!(input.header().is_err());
+        let adapter = TextRecordAdapter {
+            discover: Arc::clone(&decode),
+            replay: None,
+            coerce_field: None,
+        };
+        let source = input
+            .admit(adapter.into(), None, None, &["id".to_owned()], None)
+            .unwrap();
+        assert_eq!(source.discovery_bytes(), data.len() as u64);
+        assert_eq!(source.rows(), 3);
+        let metrics = Arc::new(TextReadMetrics::default());
+        let mut reader = source.open(&[0], 4, &token, Arc::clone(&metrics)).unwrap();
+        let batch = reader.next().unwrap().unwrap();
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(ids.values().as_ref(), &[1, 2, 3]);
+        assert!(reader.next().is_none());
+        assert_eq!(metrics.bytes.load(Ordering::Relaxed), data.len() as u64);
+    }
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+    let fixture = Fixture::bytes("csv", raw);
+    let mut input = TextDiscovery::open(&fixture.0, TextFraming::Csv, &memory, &token).unwrap();
+    drop(input.header().unwrap());
+    fs::write(&fixture.0, b"id\n9999\n").unwrap();
+    let adapter = TextRecordAdapter {
+        discover: decode,
+        replay: None,
+        coerce_field: None,
+    };
+    let err = input
+        .admit(adapter.into(), None, None, &["id".to_owned()], None)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("changed"), "{err}");
+    assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn adjacent_records_reuse_credited_storage_and_release_spikes() {
+    let token = CancellationToken::default();
+    let pool = LiveMemoryPool::new(1 << 20).unwrap();
+    let bytes = format!("a\n\nb\n{}\nlast", "c".repeat(12_000));
+    let file = Fixture::bytes("csv", bytes.as_bytes());
+    {
+        let mut frames = Frames::new(
+            Arc::new(SourceIdentity::capture(&file.0).unwrap()),
+            TextFraming::Csv,
+            false,
+            &pool,
+            &token,
+            Arc::new(TextReadMetrics::default()),
+        )
+        .unwrap();
+        let baseline = pool.snapshot().reserved_bytes;
+        let mut record = frames.new_record().unwrap();
+        assert!(frames.next_into(&mut record).unwrap());
+        assert_eq!(record.value(), b"a");
+        let initial = record.bytes.as_ptr();
+        let first = record.credit.bytes();
+        assert!(frames.next_into(&mut record).unwrap());
+        assert_eq!(record.value(), b"b");
+        assert_eq!(record.bytes.as_ptr(), initial);
+        assert_eq!(pool.snapshot().reserved_bytes, baseline + first);
+        assert!(frames.next_into(&mut record).unwrap());
+        assert_eq!(record.value().len(), 12_000);
+        assert!(record.credit.bytes() >= 12_000);
+        assert!(frames.next_into(&mut record).unwrap());
+        assert_eq!(record.value(), b"last");
+        assert_eq!(pool.snapshot().reserved_bytes, baseline + first);
+        assert!(!frames.next_into(&mut record).unwrap());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn observations_must_cover_every_header_field_once() {
+    let pool = LiveMemoryPool::new(4 << 20).unwrap();
+    let header = ["id".to_owned(), "city".to_owned()];
+    let hints = Schema::new(vec![Field::new("id", DataType::Int64, true)]);
+    {
+        let mut columns =
+            discovery::Discovery::new(Some(&hints), &header, pool.reserve(0).unwrap()).unwrap();
+        let mut row = columns.positions(None);
+        row.declared(false).unwrap();
+        assert!(row.finish().is_err());
+        let mut row = columns.positions(None);
+        row.declared(true).unwrap();
+        assert!(row.declared(false).is_err());
+        let mut row = columns.positions(None);
+        row.declared(false).unwrap();
+        row.text().unwrap();
+        assert!(row.text().is_err());
+    }
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn delimited_framing_carries_quotes_across_refills_and_charges_growth() {
     let token = CancellationToken::default();
     // The two escaped quotes straddle the 64 KiB reader boundary. Include
@@ -1103,6 +1222,54 @@ fn delimited_framing_carries_quotes_across_refills_and_charges_growth() {
         );
     }
     assert_eq!(memory.snapshot().reserved_bytes, 0);
+}
+
+#[test]
+fn positional_decoder_without_observer_still_checks_every_record_after_sampling() {
+    let count = crate::universal_format_io::first_batch_profile::MAX_PROFILE_SAMPLE_ROWS;
+    let raw = format!("id\n{}bad\n", "42\n".repeat(count));
+    let input = Fixture::bytes("csv", raw.as_bytes());
+    let pool = LiveMemoryPool::new(1 << 20).unwrap();
+    let token = CancellationToken::default();
+    let result = TextSource::admit_records(
+        &input.0,
+        TextFraming::Csv,
+        true,
+        TextRecords::Positional(Arc::new(|raw, _, _| {
+            let value = raw
+                .parse::<i64>()
+                .map_err(|_| failed("invalid integer after sample"))?;
+            Ok(vec![ScalarValue::Int64(value)])
+        })),
+        None,
+        None,
+        &["id".to_owned()],
+        None,
+        &pool,
+        &token,
+    );
+    let error = result.err().unwrap();
+    assert!(
+        error.to_string().contains("invalid integer after sample"),
+        "{error}"
+    );
+    let cursor = TextDiscovery::open(&input.0, TextFraming::Csv, &pool, &token)
+        .unwrap()
+        .with_positional_observer(Arc::new(|_, _, _| unreachable!()));
+    let named = TextRecordAdapter {
+        discover: decoder(),
+        replay: None,
+        coerce_field: None,
+    };
+    let error = cursor
+        .admit(named.into(), None, None, &[], None)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("requires a positional decoder"),
+        "{error}"
+    );
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
 }
 
 #[test]

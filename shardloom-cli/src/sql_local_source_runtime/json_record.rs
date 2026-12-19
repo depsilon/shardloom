@@ -20,6 +20,23 @@ pub(super) fn integer_list(
     name: &str,
     cancellation: &CancellationToken,
 ) -> Result<ScalarValue> {
+    let mut values = Vec::new();
+    if check_integer_list(raw, name, cancellation, Some(&mut values))? {
+        Ok(ScalarValue::Null)
+    } else {
+        Ok(ScalarValue::List(values))
+    }
+}
+
+/// Return whether the list is null. Discovery uses this same validator
+/// without allocating child slots once the profile is complete.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) fn check_integer_list(
+    raw: &str,
+    name: &str,
+    cancellation: &CancellationToken,
+    mut output: Option<&mut Vec<ScalarValue>>,
+) -> Result<bool> {
     let invalid = || {
         unsupported_sql_error(&format!(
             "column '{name}' requires a JSON list of int64 or null elements"
@@ -27,13 +44,12 @@ pub(super) fn integer_list(
     };
     let raw = raw.trim();
     if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
-        return Ok(ScalarValue::Null);
+        return Ok(true);
     }
     let elements = raw
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .ok_or_else(invalid)?;
-    let mut values = Vec::new();
     if !elements.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
         cancellation.check()?;
         let count = elements.split(',').count();
@@ -42,7 +58,9 @@ pub(super) fn integer_list(
         if count > elements.len().div_ceil(2) {
             return Err(invalid());
         }
-        values.try_reserve_exact(count).map_err(|_| invalid())?;
+        if let Some(values) = &mut output {
+            values.try_reserve_exact(count).map_err(|_| invalid())?;
+        }
         for element in elements.split(',') {
             cancellation.check()?;
             let value = match element.trim_matches([' ', '\t', '\n', '\r']) {
@@ -52,10 +70,12 @@ pub(super) fn integer_list(
                     ScalarValue::Int64(serde_json::from_str::<i64>(token).map_err(|_| invalid())?)
                 }
             };
-            values.push(value);
+            if let Some(values) = &mut output {
+                values.push(value);
+            }
         }
     }
-    Ok(ScalarValue::List(values))
+    Ok(false)
 }
 
 pub(super) fn parse(

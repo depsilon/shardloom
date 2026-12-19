@@ -88,6 +88,19 @@ The November 8 migration rebases these local corrections onto 59.3.2. Its
 standalone deflate/snappy library and strict lint checks pass; earlier optional
 type-feature counts above remain historical observations.
 
+The December 19 change groups neighboring omitted fields with the same long
+or length-prefixed representation and nullable branch order. Requested fields,
+different null orders and other wire types end each group. Selected and omitted
+fields reject invalid boolean bytes and out-of-range two-branch union tags.
+The reader exposes its admitted `HeaderInfo` with the exact consumed length.
+A source holding that file generation may start a new projection at the first
+block with the same header. Read-ahead does not change that offset. The source
+remains responsible for generation checks, input positioning and accounting.
+The existing single-pass decoder and its schema and payload owners still apply.
+Literal OCF controls in ShardLoom check projection order, signed extremes,
+multibyte tags, malformed values and error termination. Provider controls in
+`record_semantics_tests.rs` check grouping boundaries and truncated runs.
+
 All local changes are original integration/correctness work. They add no execution
 engine or fallback. Physical geometry and shared source
 integration are exercised through the workspace's pinned provider graph.

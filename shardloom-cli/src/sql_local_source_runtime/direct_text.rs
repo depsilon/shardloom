@@ -3,10 +3,9 @@
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use super::parse_vortex_ingest_schema_hints;
 use super::{
-    BoundTextTemporalColumn, coerce_schema_declared_json_scalar, delimited, json_record,
-    parse_csv_scalar, parse_schema_declared_text_scalar, schema_declared_text_arrow_dtype,
-    split_delimited_record, strip_utf8_bom_from_first_header_cell, unsupported_sql_error,
-    validate_sql_identifier,
+    BoundTextColumn, coerce_schema_declared_json_scalar, delimited, json_record, parse_csv_scalar,
+    parse_schema_declared_text_scalar, schema_declared_text_arrow_dtype, split_delimited_record,
+    strip_utf8_bom_from_first_header_cell, unsupported_sql_error, validate_sql_identifier,
 };
 use arrow_schema::{DataType, Field, Schema};
 use shardloom_core::{LogicalDType, Result, ScalarValue};
@@ -17,8 +16,8 @@ use shardloom_exec::{
 #[cfg(all(feature = "vortex-local-primitives", unix))]
 use shardloom_vortex::universal_format_io::demanded::LocalColumnarSource;
 use shardloom_vortex::universal_format_io::text_stream::{
-    TextFieldCoercion, TextFraming, TextRecordAdapter, TextRecords, TextSource, TextTypePolicy,
-    read_header,
+    TextDiscovery, TextFieldCoercion, TextFraming, TextObservation, TextRecordAdapter, TextRecords,
+    TextSource, TextTypePolicy,
 };
 use std::{collections::HashMap, path::Path, sync::Arc};
 
@@ -30,7 +29,7 @@ const CONTEXT: &str = "native demanded text source";
 
 struct Hints {
     values: Vec<(String, LogicalDType)>,
-    temporal: Vec<Option<BoundTextTemporalColumn>>,
+    codecs: Vec<BoundTextColumn>,
     positions: HashMap<String, usize>,
     _metadata: MemoryLease,
 }
@@ -57,14 +56,14 @@ impl Hints {
         positions
             .try_reserve(values.len())
             .map_err(|_| unsupported_sql_error("text hint capacity overflow"))?;
-        let mut temporal = Vec::with_capacity(values.len());
+        let mut codecs = Vec::with_capacity(values.len());
         for (index, (name, dtype)) in values.iter().enumerate() {
             positions.entry(name.clone()).or_insert(index);
-            temporal.push(BoundTextTemporalColumn::bind(dtype, metadata.pool())?);
+            codecs.push(BoundTextColumn::bind(dtype, metadata.pool())?);
         }
         Ok(Arc::new(Self {
             values,
-            temporal,
+            codecs,
             positions,
             _metadata: metadata,
         }))
@@ -82,7 +81,7 @@ impl Hints {
             &self.values[index].1,
             name,
             CONTEXT,
-            self.temporal[index].as_ref().map(|bound| &bound.codec),
+            self.codecs[index].temporal(),
         )
     }
 }
@@ -167,8 +166,9 @@ fn prepare(
             ));
         }
     };
-    let (mut header, header_bytes) = if let Some(delimiter) = delimiter {
-        let (record, bytes) = read_header(path, framing, memory, cancellation)?;
+    let mut input = TextDiscovery::open(path, framing, memory, cancellation)?;
+    let mut header = if let Some(delimiter) = delimiter {
+        let record = input.header()?;
         let _parse = memory.reserve(record.value().len() as u64 * 32 + 4096)?;
         let mut header = split_delimited_record(
             std::str::from_utf8(record.value())
@@ -181,9 +181,9 @@ fn prepare(
         for name in &header {
             validate_sql_identifier(name)?;
         }
-        (header, bytes)
+        header
     } else {
-        (Vec::new(), 0)
+        Vec::new()
     };
     if delimiter.is_none()
         && hints.values.iter().any(|(_, dtype)| {
@@ -222,21 +222,20 @@ fn prepare(
         Arc::clone(hints),
         memory,
     )?);
+    if let Some(delimiter) = decoder.delimiter {
+        let observer = Arc::clone(&decoder);
+        input = input.with_positional_observer(Arc::new(move |record, row, token| {
+            observer.observe_delimited(record, delimiter, row, token)
+        }));
+    }
     let adapter = decoder.adapter(cancellation);
-    let mut source = TextSource::admit_records(
-        path,
-        framing,
-        delimiter.is_some(),
+    input.admit(
         adapter,
-        declared,
+        declared.as_deref(),
         max_rows,
         &decoder.header,
         policy,
-        memory,
-        cancellation,
-    )?;
-    TextSource::add_header_read_bytes(&mut source, header_bytes)?;
-    Ok(source)
+    )
 }
 
 // Schema discovery and projected replay share the same framing, hints and
@@ -313,6 +312,70 @@ impl RecordDecoder {
         }
     }
 
+    fn hint(&self, source: usize) -> Option<usize> {
+        self.delimited_hints
+            .as_ref()
+            .and_then(|slots| slots.value()[source])
+    }
+
+    fn observe_delimited(
+        &self,
+        record: &str,
+        delimiter: char,
+        row: &mut TextObservation<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        delimited::observe(
+            record.trim_end_matches(['\r', '\n']),
+            delimiter,
+            self.header.len(),
+            cancellation,
+            |source, span| {
+                let Some(index) = self.hint(source) else {
+                    // Escaped quotes cannot form a numeric, boolean or null
+                    // token. All other cells use the normal inference grammar.
+                    let value = delimited::inner(span);
+                    if value.contains('"') {
+                        return row.text();
+                    }
+                    return match super::csv_non_text_scalar(value) {
+                        None => row.text(),
+                        Some(value) => row.inferred(&value),
+                    };
+                };
+                let name = &self.header[source];
+                let declared = &self.hints.values[index].1;
+                let null = match declared {
+                    LogicalDType::Utf8 => {
+                        !span.starts_with('"') && super::csv_null_token(span.trim())
+                    }
+                    LogicalDType::Binary => super::csv_null_token(delimited::inner(span).trim()),
+                    LogicalDType::List => json_record::check_integer_list(
+                        &delimited::unescape(span),
+                        name,
+                        cancellation,
+                        None,
+                    )?,
+                    _ => matches!(
+                        self.declared_scalar(index, name, &delimited::unescape(span))?,
+                        ScalarValue::Null
+                    ),
+                };
+                row.declared(null)
+            },
+        )
+    }
+
+    fn declared_scalar(&self, index: usize, name: &str, raw: &str) -> Result<ScalarValue> {
+        parse_schema_declared_text_scalar(
+            raw,
+            &self.hints.values[index].1,
+            name,
+            CONTEXT,
+            &self.hints.codecs[index],
+        )
+    }
+
     fn decode_delimited(
         &self,
         record: &str,
@@ -359,11 +422,7 @@ impl RecordDecoder {
         cancellation: &CancellationToken,
     ) -> Result<ScalarValue> {
         let name = &self.header[source];
-        if let Some(index) = self
-            .delimited_hints
-            .as_ref()
-            .and_then(|slots| slots.value()[source])
-        {
+        if let Some(index) = self.hint(source) {
             let declared = &self.hints.values[index].1;
             // Only a declared text column distinguishes quoted data from the
             // adapter's existing inferred empty and NULL tokens.
@@ -373,19 +432,17 @@ impl RecordDecoder {
             if *declared == LogicalDType::List {
                 return json_record::integer_list(raw, name, cancellation);
             }
-            parse_schema_declared_text_scalar(
-                raw,
-                declared,
-                name,
-                CONTEXT,
-                self.hints.temporal[index]
-                    .as_ref()
-                    .map(|bound| &bound.codec),
-            )
+            self.declared_scalar(index, name, raw)
         } else if matches!(dtype, Some(DataType::Utf8)) {
             // A mixed column resolved to text. Re-parsing individual tokens as
             // numbers would round decimals and erase leading zeros in keys.
-            parse_schema_declared_text_scalar(raw, &LogicalDType::Utf8, name, CONTEXT, None)
+            parse_schema_declared_text_scalar(
+                raw,
+                &LogicalDType::Utf8,
+                name,
+                CONTEXT,
+                &BoundTextColumn::Plain,
+            )
         } else {
             Ok(parse_csv_scalar(raw))
         }

@@ -2,7 +2,8 @@
 //! decode formats only; predicates and every relational operator stay native.
 //!
 //! Projection is applied by IPC/ORC/Avro providers and by text construction.
-//! Parquet consumes shared mapped row-group exclusions; other formats do not.
+//! The reader advances over admitted regions, including selected ORC stripes.
+//! Parquet applies row-group exclusions in its own decoder.
 //! Provider workspaces and retained batches have independent lifetimes.
 
 use super::{
@@ -89,7 +90,7 @@ pub(super) struct File {
     pub(super) encoded_parquet: Option<super::ArrowReaderMetadata>,
     pub(super) orc: Option<Arc<orc_rust::reader::metadata::FileMetadata>>,
     // Drop the physical schema before its retained provider structure credit.
-    _avro_schema_credit: Option<Arc<dyn arrow_avro::reader::DecoderMemoryReservation>>,
+    avro: Option<decoder::AvroMetadata>,
     table: Option<table::FileMapping>,
 }
 
@@ -515,14 +516,16 @@ impl Reader {
                 }
                 // One file reader owns the decoder and its credits across
                 // adjacent or discontiguous selected batches of that file.
-                if let Decoder::Ipc(reader) = active
-                    && let Some(previous) = self.active_region
+                if let Some(previous) = self.active_region
                     && let Some(&next) = prepared.row_groups.get(self.next_group)
                     && self.next_group < self.group_end
                     && next.file == previous.file
+                    && active.select_region(next.index)?
                 {
-                    reader.select_batch(next.index)?;
-                    self.row_groups_read += 1;
+                    self.row_groups_read = self
+                        .row_groups_read
+                        .checked_add(1)
+                        .ok_or_else(|| failed("read group count overflow"))?;
                     self.next_group += 1;
                     self.active_region = Some(next);
                     self.region_rows = 0;
@@ -587,7 +590,7 @@ impl Reader {
             } else {
                 None
             };
-            self.active = Some(match source.format {
+            let mut decoder = match source.format {
                 "parquet" => {
                     let metadata = file
                         .parquet
@@ -617,7 +620,7 @@ impl Reader {
                     Decoder::Parquet(reader)
                 }
                 "arrow-ipc" => {
-                    let mut reader = super::ipc::Reader::new(
+                    let reader = super::ipc::Reader::new(
                         input,
                         Arc::clone(file.ipc_metadata()?),
                         &projection,
@@ -625,10 +628,6 @@ impl Reader {
                         cancellation,
                         native_query && source.table.is_none(),
                     )?;
-                    if let Some(region) = self.active_region {
-                        reader.select_batch(region.index)?;
-                        self.row_groups_read += 1;
-                    }
                     Decoder::Ipc(reader)
                 }
                 "avro" => {
@@ -638,57 +637,38 @@ impl Reader {
                     let projection =
                         (!projection.iter().copied().eq(0..file.schema.fields().len()))
                             .then_some(projection);
-                    decoder::avro(input, projection, memory, cancellation)?
+                    let metadata = file
+                        .avro
+                        .as_ref()
+                        .ok_or_else(|| failed("Avro header owner missing"))?;
+                    decoder::avro(input, Some(metadata), projection, memory, cancellation)?
                 }
                 "orc" => {
                     let metadata = file
                         .orc
                         .as_ref()
                         .ok_or_else(|| failed("ORC metadata owner missing"))?;
-                    let region = self
-                        .active_region
-                        .as_mut()
-                        .ok_or_else(|| failed("ORC stripe owner missing"))?;
-                    let stripe = &metadata.stripe_metadatas()[region.index];
-                    let start = usize::try_from(stripe.offset()).map_err(failed)?;
-                    let end = start
-                        .checked_add(1)
-                        .ok_or_else(|| failed("ORC stripe offset overflow"))?;
                     let mut builder = orc_rust::ArrowReaderBuilder::new_with_metadata(
                         input,
                         Arc::clone(metadata),
                     )
-                    .with_decoder_memory(decoder::orc_memory(memory, cancellation))
-                    .with_file_byte_range(start..end);
-                    self.row_groups_read = self
-                        .row_groups_read
-                        .checked_add(1)
-                        .ok_or_else(|| failed("read stripe count overflow"))?;
-                    if let Some(limit) = prepared.max_rows {
-                        region.rows = region.rows.min(limit.saturating_sub(self.rows));
-                        let selected = usize::try_from(region.rows).map_err(failed)?;
-                        let skipped = usize::try_from(stripe.number_of_rows() - region.rows)
-                            .map_err(failed)?;
-                        builder = builder.with_row_selection(
-                            vec![
-                                orc_rust::row_selection::RowSelector::select(selected),
-                                orc_rust::row_selection::RowSelector::skip(skipped),
-                            ]
-                            .into(),
+                    .with_decoder_memory(decoder::orc_memory(memory, cancellation));
+                    // A complete projection uses the provider's identity mask.
+                    // Otherwise bind names once, including nested root columns.
+                    if projection.len() != file.schema.fields().len() {
+                        let names = projection
+                            .iter()
+                            .map(|&i| file.schema.field(i).name().as_str())
+                            .collect::<Vec<_>>();
+                        let mask = orc_rust::projection::ProjectionMask::named_roots(
+                            metadata.root_data_type(),
+                            &names,
                         );
+                        builder = builder.with_projection(mask);
                     }
-                    let names = projection
-                        .iter()
-                        .map(|&i| file.schema.field(i).name().clone())
-                        .collect::<Vec<_>>();
-                    let mask = orc_rust::projection::ProjectionMask::named_roots(
-                        builder.file_metadata().root_data_type(),
-                        &names,
-                    );
                     Decoder::Orc(
                         builder
                             .with_batch_size(super::batch_work::MAX_ROWS)
-                            .with_projection(mask)
                             .try_build()
                             .map_err(|error| decoder::source_error(error.into()))?,
                     )
@@ -704,7 +684,18 @@ impl Reader {
                         )?),
                 ),
                 _ => return Err(failed("generic source adapter missing")),
-            });
+            };
+            // A prefix is already bounded by the shared remaining-row sizing
+            // and completion checks. Never start another stripe after its end.
+            if let Some(region) = self.active_region
+                && decoder.select_region(region.index)?
+            {
+                self.row_groups_read = self
+                    .row_groups_read
+                    .checked_add(1)
+                    .ok_or_else(|| failed("read group count overflow"))?;
+            }
+            self.active = Some(decoder);
         }
     }
 

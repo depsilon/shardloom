@@ -2554,20 +2554,17 @@ fn temporal_text_schema_admission_and_csv_json_semantics_agree() {
     assert!(parse_vortex_ingest_schema_hints("a:timestamp(ns,UTC").is_err());
     let memory = LiveMemoryPool::new(1 << 20).unwrap();
     let dtype = &declarations[0].1;
-    assert!(BoundTextTemporalColumn::bind(dtype, &LiveMemoryPool::new(1).unwrap()).is_err());
-    let column = BoundTextTemporalColumn::bind(dtype, &memory)
-        .unwrap()
-        .unwrap();
+    assert!(BoundTextColumn::bind(dtype, &LiveMemoryPool::new(1).unwrap()).is_err());
+    let column = BoundTextColumn::bind(dtype, &memory).unwrap();
     assert!(memory.snapshot().reserved_bytes > 0);
     let raw = "1970-01-01T00:00:00";
-    let csv = parse_schema_declared_text_scalar(raw, dtype, "instant", "test", Some(&column.codec))
-        .unwrap();
+    let csv = parse_schema_declared_text_scalar(raw, dtype, "instant", "test", &column).unwrap();
     let json = coerce_schema_declared_json_scalar(
         ScalarValue::Utf8(raw.into()),
         dtype,
         "instant",
         "test",
-        Some(&column.codec),
+        column.temporal(),
     )
     .unwrap();
     assert_eq!(csv, json);
@@ -2581,15 +2578,12 @@ fn temporal_text_schema_admission_and_csv_json_semantics_agree() {
         .into_scalar()
     );
     for raw in ["2024-03-10T02:30:00", "2024-11-03T01:30:00"] {
-        assert!(
-            parse_schema_declared_text_scalar(raw, dtype, "instant", "test", Some(&column.codec))
-                .is_err()
-        );
+        assert!(parse_schema_declared_text_scalar(raw, dtype, "instant", "test", &column).is_err());
     }
     drop(column);
     assert_eq!(memory.snapshot().reserved_bytes, 0);
     assert!(
-        BoundTextTemporalColumn::bind(
+        BoundTextColumn::bind(
             &TemporalDType::parse("timestamp(ns,No/Such_Zone)")
                 .unwrap()
                 .logical(),
