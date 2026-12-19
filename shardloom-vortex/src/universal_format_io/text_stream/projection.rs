@@ -1,4 +1,4 @@
-//! Transfer fixed-width pages from complete discovery to the same held
+//! Transfer bounded column pages from complete discovery to the same held
 //! source's ordinary text reader. No independent file owner or lookup key.
 
 use super::{
@@ -9,6 +9,8 @@ use super::{
 use crate::{
     resident_session::ResidentVortexSession, universal_format_io::demanded::ColumnarCursor,
 };
+use arrow_array::builder::{StringBuilder, make_builder};
+use arrow_schema::TimeUnit;
 use shardloom_exec::live_memory::OptionalMemoryReclaimer;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,6 +25,10 @@ const MAX_FIELDS: usize = 8;
 const MAX_BYTES: u64 = 128 << 20;
 const MAX_NAME: usize = 256;
 const METADATA: u64 = 32 << 10;
+// A short text field can use up to this many bytes across a whole page.
+// Reserve its payload and offsets before constructing a builder. A single
+// long value is fine when the total fits. No growable, uncredited tail.
+const TEXT_BYTES: usize = ROWS * 12;
 
 struct Page {
     batch: Arc<OwnedBatch>,
@@ -57,7 +63,7 @@ pub(super) struct Hint {
 }
 
 impl TextDiscovery {
-    /// Suggest fixed-width columns for a single consumer of this held source.
+    /// Suggest bounded columns for a single consumer of this held source.
     /// Only fully checked pages matching the actual projection can be consumed.
     #[must_use]
     pub fn with_projection_hint(
@@ -97,35 +103,10 @@ fn available(pool: &LiveMemoryPool) -> u64 {
         .min(MAX_BYTES)
 }
 
-pub(super) struct Cells {
+pub(super) struct Capture {
     // Remaining input width at each selected source position, in file order.
     remaining: Vec<usize>,
-    values: Vec<ScalarValue>,
-}
-
-impl Cells {
-    pub(super) fn requested(&self, remaining: usize) -> bool {
-        self.remaining.get(self.values.len()) == Some(&remaining)
-    }
-
-    pub(super) fn observe(&mut self, remaining: usize, value: &ScalarValue) {
-        if self.requested(remaining)
-            && matches!(
-                value,
-                ScalarValue::Null
-                    | ScalarValue::Int64(_)
-                    | ScalarValue::UInt64(_)
-                    | ScalarValue::Float64(_)
-                    | ScalarValue::Boolean(_)
-            )
-        {
-            self.values.push(value.clone());
-        }
-    }
-}
-
-pub(super) struct Capture {
-    pub(super) cells: Cells,
+    next: usize,
     schema: SchemaRef,
     names: Vec<String>,
     coverage: Coverage,
@@ -140,17 +121,25 @@ impl Capture {
             return None;
         }
         let mut fields = Vec::with_capacity(hint.names.len());
+        let mut page_bytes = 4096;
         let mut ordinals = Vec::with_capacity(hint.names.len());
         let mut names = Vec::with_capacity(hint.names.len());
         for (index, name) in header.iter().enumerate() {
             let field = declared.field_with_name(name).ok()?;
             if hint.names.contains(name) {
-                if !matches!(
-                    field.data_type(),
-                    DataType::Int64 | DataType::UInt64 | DataType::Float64 | DataType::Boolean
-                ) {
-                    return None;
-                }
+                let data_bytes = match field.data_type() {
+                    DataType::Int64
+                    | DataType::UInt64
+                    | DataType::Float64
+                    | DataType::Timestamp(TimeUnit::Microsecond, None) => ROWS * 8,
+                    DataType::Date32 => ROWS * 4,
+                    DataType::Boolean => ROWS / 8,
+                    DataType::Decimal128(_, _) => ROWS * 16,
+                    DataType::Utf8 => (ROWS + 1) * 4 + TEXT_BYTES,
+                    _ => return None,
+                };
+                // Include validity plus the builder, finished array and owner.
+                page_bytes += (data_bytes + ROWS / 8 + 2048) as u64;
                 fields.push(field.clone().with_nullable(true));
                 ordinals.push(index);
                 names.push(name.clone());
@@ -161,10 +150,8 @@ impl Capture {
             return None;
         }
         let mut capture = Self {
-            cells: Cells {
-                remaining: ordinals.iter().map(|index| header.len() - index).collect(),
-                values: Vec::with_capacity(width),
-            },
+            remaining: ordinals.iter().map(|index| header.len() - index).collect(),
+            next: 0,
             schema: Arc::new(Schema::new(fields)),
             names,
             coverage: Coverage {
@@ -173,8 +160,7 @@ impl Capture {
                 credit: hint.credit,
             },
             building: None,
-            // Full data + validity, padded array structures, page and tree entry.
-            page_bytes: (ROWS as u64 * 8 + ROWS as u64 / 8 + 2048) * width as u64 + 4096,
+            page_bytes,
             used: METADATA,
         };
         capture.begin_page()?;
@@ -192,11 +178,15 @@ impl Capture {
             return None;
         }
         let lease = pool.try_reserve(self.page_bytes).ok()??;
-        let builder = TextRecordBatchBuilder::new(
+        let builder = TextRecordBatchBuilder::with_builders(
             Arc::clone(&self.schema),
             &self.names,
             ROWS,
             "text discovery",
+            |dtype, rows| match dtype {
+                DataType::Utf8 => Box::new(StringBuilder::with_capacity(rows, TEXT_BYTES)),
+                _ => make_builder(dtype, rows),
+            },
         )
         .ok()?;
         self.building = Some((builder, lease));
@@ -204,10 +194,70 @@ impl Capture {
         Some(())
     }
 
+    pub(super) fn requested(&self, remaining: usize) -> bool {
+        self.remaining.get(self.next) == Some(&remaining)
+    }
+
+    // Builders only borrow a field until append returns. A missing slot,
+    // unsupported value or unavailable page leaves the row incomplete.
+    // complete_row then releases the unfinished page.
+    fn target(&mut self, remaining: usize) -> Option<&mut TextRecordBatchBuilder> {
+        if !self.requested(remaining) {
+            return None;
+        }
+        if self.building.is_none() {
+            self.begin_page()?;
+        }
+        self.building.as_mut().map(|(batch, _)| batch)
+    }
+
+    pub(super) fn observe_text(&mut self, remaining: usize, value: Option<&str>) {
+        let slot = self.next;
+        let Some(batch) = self.target(remaining) else {
+            return;
+        };
+        let Some(strings) = batch.builders[slot]
+            .as_any_mut()
+            .downcast_mut::<StringBuilder>()
+        else {
+            return;
+        };
+        if value.is_some_and(|s| s.len() > TEXT_BYTES.saturating_sub(strings.values_slice().len()))
+        {
+            return;
+        }
+        strings.append_option(value);
+        self.next += 1;
+    }
+
+    pub(super) fn observe(&mut self, remaining: usize, value: &ScalarValue) {
+        if let ScalarValue::Utf8(text) = value {
+            self.observe_text(remaining, Some(text));
+            return;
+        }
+        let slot = self.next;
+        let Some(batch) = self.target(remaining) else {
+            return;
+        };
+        let field = batch.schema.field(slot);
+        if super::super::append_scalar_to_arrow_builder(
+            batch.builders[slot].as_mut(),
+            field.data_type(),
+            value,
+            field.name(),
+            &batch.context,
+        )
+        .is_ok()
+        {
+            self.next += 1;
+        }
+    }
+
     pub(super) fn sample(&mut self, values: &[ScalarValue]) {
-        for &index in &self.coverage.ordinals {
+        for i in 0..self.coverage.ordinals.len() {
+            let index = self.coverage.ordinals[i];
             if let Some(value) = values.get(index) {
-                self.cells.observe(values.len() - index, value);
+                self.observe(values.len() - index, value);
             }
         }
     }
@@ -218,15 +268,10 @@ impl Capture {
         reader: &mut Frames,
         metrics: &TextReadMetrics,
     ) -> Option<()> {
-        if self.building.is_none() {
-            self.begin_page()?;
+        if self.next != self.remaining.len() {
+            return None;
         }
-        self.building
-            .as_mut()?
-            .0
-            .append_row(&self.cells.values)
-            .ok()?;
-        self.cells.values.clear();
+        self.next = 0;
         if rows.is_multiple_of(ROWS) {
             self.store(rows, reader.completed_offset(metrics).ok()?)?;
         }
@@ -254,11 +299,18 @@ impl Capture {
     }
 
     pub(super) fn finish(mut self, rows: usize, len: u64) -> Option<Coverage> {
-        if rows == 0 || self.coverage.pages.abandoned.load(Ordering::Acquire) {
-            return None;
-        }
         if !rows.is_multiple_of(ROWS) {
-            self.store(rows, len)?;
+            // A rejected final allocation does not invalidate earlier pages.
+            let _ = self.store(rows, len);
+        }
+        self.completed()
+    }
+
+    pub(super) fn completed(self) -> Option<Coverage> {
+        if self.coverage.pages.abandoned.load(Ordering::Acquire)
+            || self.coverage.pages.pages.lock().ok()?.is_empty()
+        {
+            return None;
         }
         Some(self.coverage)
     }

@@ -2,7 +2,6 @@
 
 use super::{OwnedLocalRead, Result, failed};
 use crate::universal_format_io::owned_batch::{BatchResult, OwnedBatch};
-#[cfg(test)]
 use arrow_array::RecordBatch;
 use arrow_schema::ArrowError;
 use shardloom_core::ShardLoomError;
@@ -64,6 +63,21 @@ impl Decoder {
 
     pub(super) fn can_resize(&self) -> bool {
         !matches!(self, Self::Ipc(_))
+    }
+
+    pub(super) fn complete_batch(
+        &self,
+        sizing: &mut super::super::batch_work::Sizing,
+        selected: shardloom_exec::adaptive_work::WorkShape,
+        batch: &RecordBatch,
+    ) {
+        // Only Avro supplies an exact positive row count for the already
+        // admitted block. An ORC stripe can report EOF, not a block ceiling.
+        if matches!(self, Self::Avro(_)) {
+            sizing.complete_extent(selected, batch);
+        } else {
+            sizing.complete(selected, batch);
+        }
     }
 
     pub(super) fn prepare_rows(&mut self) -> Result<Option<u64>> {
@@ -255,6 +269,29 @@ impl arrow_avro::reader::DecoderMemory for AvroDecoderMemory {
             .reserve(bytes)
             .map_err(|error| ArrowError::ExternalError(Box::new(error)))?;
         Ok(Box::new(AvroRecordCredit { _credit: credit }))
+    }
+
+    fn try_reserve_output(
+        &self,
+        bytes: usize,
+    ) -> std::result::Result<
+        Option<Box<dyn arrow_avro::reader::DecoderMemoryReservation>>,
+        ArrowError,
+    > {
+        self.cancellation
+            .check()
+            .map_err(|error| ArrowError::ExternalError(Box::new(error)))?;
+        let bytes =
+            u64::try_from(bytes).map_err(|error| ArrowError::ExternalError(Box::new(error)))?;
+        self.memory
+            .try_reserve(bytes)
+            .map(|credit| {
+                credit.map(|credit| {
+                    Box::new(AvroRecordCredit { _credit: credit })
+                        as Box<dyn arrow_avro::reader::DecoderMemoryReservation>
+                })
+            })
+            .map_err(|error| ArrowError::ExternalError(Box::new(error)))
     }
 }
 

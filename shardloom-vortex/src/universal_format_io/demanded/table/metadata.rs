@@ -247,7 +247,7 @@ impl Metadata {
                 rows.push(value);
             }
             if let Some(selected) = selected {
-                sizing.complete(selected, &batch);
+                reader.complete_batch(&mut sizing, selected, &batch);
             }
             credit.resize(retained)?;
         }

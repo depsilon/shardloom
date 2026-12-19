@@ -367,14 +367,18 @@ impl RecordDecoder {
                     };
                 };
                 let name = &self.header[source];
+                let declared = &self.hints.values[index].1;
                 if row.requests_value() {
-                    let value = self.declared_scalar(index, name, &delimited::unescape(span))?;
+                    let raw = delimited::unescape(span);
+                    if *declared == LogicalDType::Utf8 {
+                        return row.declared_text(declared_text(&raw, span.starts_with('"')));
+                    }
+                    let value = self.declared_scalar(index, name, &raw)?;
                     return row.inferred(&value);
                 }
-                let declared = &self.hints.values[index].1;
                 let raw = delimited::inner(span);
                 let null = match declared {
-                    LogicalDType::Utf8 if span.starts_with('"') => false,
+                    LogicalDType::Utf8 => declared_text(raw, span.starts_with('"')).is_none(),
                     _ if raw.is_empty() => true,
                     LogicalDType::Int64
                         if short_digits(raw.strip_prefix('-').unwrap_or(raw), 18) =>
@@ -383,7 +387,7 @@ impl RecordDecoder {
                     }
                     LogicalDType::UInt64 if short_digits(raw, 19) => false,
                     LogicalDType::Boolean if matches!(raw, "true" | "false") => false,
-                    LogicalDType::Utf8 | LogicalDType::Binary => super::csv_null_token(raw.trim()),
+                    LogicalDType::Binary => super::csv_null_token(raw.trim()),
                     LogicalDType::List => json_record::check_integer_list(
                         &delimited::unescape(span),
                         name,
@@ -460,10 +464,11 @@ impl RecordDecoder {
         let name = &self.header[source];
         if let Some(index) = self.hint(source) {
             let declared = &self.hints.values[index].1;
-            // Only a declared text column distinguishes quoted data from the
-            // adapter's existing inferred empty and NULL tokens.
-            if quoted && *declared == LogicalDType::Utf8 {
-                return Ok(ScalarValue::Utf8(raw.to_owned()));
+            if *declared == LogicalDType::Utf8 {
+                #[cfg(test)]
+                SCALAR_OBSERVATIONS.set(SCALAR_OBSERVATIONS.get() + 1);
+                return Ok(declared_text(raw, quoted)
+                    .map_or(ScalarValue::Null, |s| ScalarValue::Utf8(s.to_owned())));
             }
             if *declared == LogicalDType::List {
                 return json_record::integer_list(raw, name, cancellation);
@@ -483,6 +488,12 @@ impl RecordDecoder {
             Ok(parse_csv_scalar(raw))
         }
     }
+}
+
+// The token stays borrowed unless its doubled quotes need unescaping.
+// Declared UTF-8 alone keeps quoted empty strings and quoted NULL as data.
+fn declared_text(raw: &str, quoted: bool) -> Option<&str> {
+    (quoted || !super::csv_null_token(raw.trim())).then_some(raw)
 }
 
 // All 18-digit magnitudes fit i64 and all 19-digit magnitudes fit u64.

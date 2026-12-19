@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 struct Pool {
     used: AtomicUsize,
     peak: AtomicUsize,
+    calls: AtomicUsize,
     limit: usize,
     cancelled: AtomicBool,
 }
@@ -19,6 +20,7 @@ impl Pool {
         Arc::new(Self {
             used: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
             limit,
             cancelled: AtomicBool::new(false),
         })
@@ -45,6 +47,16 @@ impl Drop for Credit {
     }
 }
 impl DecoderMemory for Factory {
+    fn try_reserve_output(
+        &self,
+        bytes: usize,
+    ) -> Result<Option<Box<dyn DecoderMemoryReservation>>, ArrowError> {
+        if bytes > self.0.limit.saturating_sub(self.0.used()) {
+            return Ok(None);
+        }
+        self.reserve(bytes).map(Some)
+    }
+
     fn reserve(&self, bytes: usize) -> Result<Box<dyn DecoderMemoryReservation>, ArrowError> {
         if self.0.cancelled.load(Ordering::SeqCst) {
             return Err(ArrowError::MemoryError(
@@ -57,6 +69,7 @@ impl DecoderMemory for Factory {
             .checked_add(bytes)
             .filter(|total| *total <= self.0.limit)
             .ok_or_else(|| ArrowError::MemoryError("record control limit".to_string()))?;
+        self.0.calls.fetch_add(1, Ordering::SeqCst);
         self.0.used.store(next, Ordering::SeqCst);
         self.0.peak.fetch_max(next, Ordering::SeqCst);
         Ok(Box::new(Credit {
@@ -64,6 +77,120 @@ impl DecoderMemory for Factory {
             bytes,
         }))
     }
+}
+
+#[test]
+fn avro_selected_block_reserves_one_fixed_buffer_per_primitive() {
+    use crate::reader::ReaderBuilder;
+    use crate::writer::AvroWriter;
+    use std::io::Cursor;
+
+    let count = 733;
+    let values = Int64Array::from_iter_values(0..count);
+    let batch = RecordBatch::try_from_iter([("id", Arc::new(values) as ArrayRef)]).unwrap();
+    let mut writer = AvroWriter::new(Vec::new(), batch.schema().as_ref().clone()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+    let data = writer.into_inner();
+    let pool = Pool::new(16 << 20);
+    let mut reader = ReaderBuilder::new()
+        .with_decoder_memory(Arc::new(Factory(pool.clone())))
+        .with_batch_size(2048)
+        .build(Cursor::new(data))
+        .unwrap();
+    assert_eq!(reader.prepare_next_block().unwrap(), 733);
+    reader.set_batch_size(721).unwrap();
+    let before = pool.calls.load(Ordering::SeqCst);
+    let first = reader.next().unwrap().unwrap();
+    assert_eq!(first, batch.slice(0, 721));
+    assert_eq!(pool.calls.load(Ordering::SeqCst) - before, 1);
+    assert_eq!(reader.prepare_next_block().unwrap(), 12);
+    reader.set_batch_size(12).unwrap();
+    let last = reader.next().unwrap().unwrap();
+    assert_eq!(last, batch.slice(721, 12));
+    assert_eq!(pool.calls.load(Ordering::SeqCst) - before, 2);
+    assert!(reader.next().is_none());
+    drop(reader);
+    assert_eq!(pool.used(), 733 * size_of::<i64>());
+    drop(first);
+    assert_eq!(pool.used(), 12 * size_of::<i64>());
+    drop(last);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn row_hints_defer_credit_preserve_first_errors_and_decline_under_pressure() {
+    let int = AvroDataType::new(Codec::Int64, Default::default(), None);
+    for limit in [0, 8, 1024] {
+        let pool = Pool::new(limit);
+        let mut decoder = Decoder::try_new(&int).unwrap();
+        decoder.set_memory(&pool.memory()).unwrap();
+        decoder.hint_rows(100);
+        assert_eq!(pool.used(), 0);
+        let error = decoder
+            .decode(&mut AvroCursor::new(&[0x80; 10]))
+            .unwrap_err();
+        assert!(error.to_string().contains("bad varint"));
+        assert_eq!(pool.calls.load(Ordering::SeqCst), 0);
+    }
+
+    let pool = Pool::new(23);
+    let mut decoder = Decoder::try_new(&int).unwrap();
+    decoder.set_memory(&pool.memory()).unwrap();
+    decoder.hint_rows(100);
+    decoder.decode(&mut AvroCursor::new(&[2])).unwrap();
+    assert_eq!(pool.used(), 8);
+    let error = decoder.decode(&mut AvroCursor::new(&[4])).unwrap_err();
+    assert!(error.to_string().contains("record control limit"));
+    assert_eq!(pool.used(), 8);
+    drop(decoder);
+    assert_eq!(pool.used(), 0);
+
+    let pool = Pool::new(1024);
+    let mut decoder = Decoder::try_new(&int).unwrap();
+    decoder.set_memory(&pool.memory()).unwrap();
+    decoder.hint_rows(100);
+    pool.cancelled.store(true, Ordering::SeqCst);
+    let error = decoder.decode(&mut AvroCursor::new(&[4])).unwrap_err();
+    assert!(error.to_string().contains("record control cancelled"));
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn selected_offsets_and_nullable_values_keep_independent_credits() {
+    let pool = Pool::new(16 << 10);
+    let text = AvroDataType::new(
+        Codec::Utf8,
+        Default::default(),
+        Some(Nullability::NullFirst),
+    );
+    let mut decoder = Decoder::try_new(&text).unwrap();
+    decoder.set_memory(&pool.memory()).unwrap();
+    decoder.hint_rows(3);
+    assert_eq!(pool.used(), 0);
+    // The initial null creates one bitmap byte and four offset slots.
+    decoder.decode(&mut AvroCursor::new(&[0])).unwrap();
+    assert_eq!(pool.used(), 1 + 4 * size_of::<i32>());
+    decoder.decode(&mut AvroCursor::new(&[2, 2, b'a'])).unwrap();
+    decoder.decode(&mut AvroCursor::new(&[2, 0])).unwrap();
+    let data = decoder.flush(None).unwrap();
+    assert_eq!(
+        data.to_data(),
+        StringArray::from(vec![None, Some("a"), Some("")]).to_data()
+    );
+    assert_eq!(pool.calls.load(Ordering::SeqCst), 3);
+    let held = data.slice(1, 1);
+    drop((data, decoder));
+    assert!(pool.used() > 4 * size_of::<i32>());
+    assert_eq!(
+        held.as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap()
+            .value(0),
+        "a"
+    );
+    drop(held);
+    assert_eq!(pool.used(), 0);
 }
 
 fn encoded_bytes(value: &[u8]) -> Vec<u8> {

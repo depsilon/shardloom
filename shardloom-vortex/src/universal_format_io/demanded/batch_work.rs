@@ -43,12 +43,19 @@ impl Sizing {
     }
 
     pub(super) fn complete(&mut self, selected: WorkShape, batch: &RecordBatch) {
+        self.0.complete(selected, Self::observed(batch));
+    }
+
+    pub(super) fn complete_extent(&mut self, selected: WorkShape, batch: &RecordBatch) {
+        self.0.complete_extent(selected, Self::observed(batch));
+    }
+
+    fn observed(batch: &RecordBatch) -> Option<u64> {
         // Value spans guide future row geometry; retained page/dictionary
         // allocations and fixed array headers must not poison a short tail's
         // per-row observation. This observes no decoded values or predicates.
-        let observed = super::super::work_sizing::observed_row_bytes(batch)
-            .map(|bytes| bytes.saturating_mul(4).saturating_add(16));
-        self.0.complete(selected, observed);
+        super::super::work_sizing::observed_row_bytes(batch)
+            .map(|bytes| bytes.saturating_mul(4).saturating_add(16))
     }
 
     pub(super) fn report(&self) -> AdaptiveWorkReport {

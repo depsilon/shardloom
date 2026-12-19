@@ -451,12 +451,23 @@ records completed decisions. Preserve the per-request regressions.
       scale join has 62 independently addressed value segments on both
       Vortex inputs. Preserve the bounded fragment controls and the
       existing refusal for unproved dictionaries.
-    - [ ] **Address the remaining input costs.** Inspect the remaining
-      nested value bytes and owner lifetimes on equivalent layouts.
-      Check the small CSV overhead and bound discovery work for the
-      remaining projected and variable-width columns. For Avro, measure
-      framing and decoding separately before changing the directory.
-      Keep the same verified typed results and ordered error coverage.
+    - [x] **Bound the handoff of declared CSV and TSV columns.** The
+      [reader checks](request-costs-2026-12-17.md#reusing-declared-csv-and-tsv-columns)
+      cover demand under grouping, ordered limits and windows, exact
+      values, partial page refusal, repeated execution and one or two
+      workers. The [CSV comparison](../benchmarks/native-requests-formats-2026-12-19/csv-handoff/README.md)
+      checks 159 answers and both sets of reader counters. Keep the
+      bounded pages. Defer more discovery work pending separate evidence.
+    - [x] **Size Avro batches from admitted blocks.** Preserve the shared
+      [decoder limits](request-costs-2026-12-17.md#sizing-avro-batches),
+      ordered errors and incremental growth under pressure. The
+      [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
+      verifies 159 answers on identical files and fewer handoffs on 156.
+    - [ ] **Check the remaining input costs.** Separate Avro framing,
+      decompression and projection before changing the block directory.
+      Inspect nested value bytes and owner lifetimes on
+      equivalent Vortex layouts. Keep the same verified typed results
+      and ordered error coverage.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

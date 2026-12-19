@@ -5,6 +5,12 @@
 use super::{AvroError, Decoder, Memory, RecordDecoder, UnionReadPlan};
 
 impl RecordDecoder {
+    pub(crate) fn hint_rows(&mut self, rows: usize) {
+        for field in &mut self.fields {
+            field.hint_rows(rows);
+        }
+    }
+
     pub(crate) fn set_memory(&mut self, memory: &Memory) -> Result<(), AvroError> {
         for field in &mut self.fields {
             field.set_memory(memory)?;
@@ -14,6 +20,37 @@ impl RecordDecoder {
 }
 
 impl Decoder {
+    // Only the row-aligned parent offsets have a known size. The child
+    // cardinality of a list or map and byte lengths are discovered in order.
+    pub(super) fn hint_rows(&mut self, rows: usize) {
+        match self {
+            Self::Int32(v) | Self::Date32(v) | Self::TimeMillis(v) => v.hint_rows(rows),
+            Self::Int64(v)
+            | Self::TimeMicros(v)
+            | Self::TimestampMillis(_, v)
+            | Self::TimestampMicros(_, v)
+            | Self::TimestampNanos(_, v)
+            | Self::Int32ToInt64(v) => v.hint_rows(rows),
+            Self::Float32(v) | Self::Int32ToFloat32(v) | Self::Int64ToFloat32(v) => {
+                v.hint_rows(rows)
+            }
+            Self::Float64(v)
+            | Self::Int32ToFloat64(v)
+            | Self::Int64ToFloat64(v)
+            | Self::Float32ToFloat64(v) => v.hint_rows(rows),
+            Self::Decimal128(_, _, _, v) => v.hint_rows(rows),
+            Self::Decimal256(_, _, _, v) => v.hint_rows(rows),
+            Self::BytesToString(o, _)
+            | Self::StringToBytes(o, _)
+            | Self::Binary(o, _)
+            | Self::String(o, _)
+            | Self::StringView(o, _)
+            | Self::Array(_, o, _) => o.hint_rows(rows),
+            Self::Nullable(_, _, inner) => inner.hint_rows(rows),
+            _ => {}
+        }
+    }
+
     pub(super) fn set_memory(&mut self, memory: &Memory) -> Result<(), AvroError> {
         match self {
             Self::Null(_) => Ok(()),

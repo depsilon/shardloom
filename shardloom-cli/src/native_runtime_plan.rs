@@ -74,16 +74,16 @@ impl NativeRelationDeclaration {
     /// declared columns. They never supply a schema or rewrite the plan.
     #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
     pub(crate) fn suggested_columns(&self) -> Option<std::collections::BTreeSet<String>> {
-        use crate::sql_local_source_runtime::native_relational::suggest_projection;
+        use crate::sql_local_source_runtime::native_relational::ProjectionHint;
         use shardloom_plan::ProjectionRequest;
-        let mut required = None;
+        let mut hint = ProjectionHint::default();
         let mut node = self;
         loop {
             node = match &node.body {
-                Body::Typed(plan) => match suggest_projection(plan, &mut required)? {
+                Body::Typed(plan) => match hint.suggest_projection(plan)? {
                     Plan::Scan(scan) => {
                         if let ProjectionRequest::Columns(columns) = &scan.projection {
-                            required.get_or_insert_with(|| {
+                            hint.columns.get_or_insert_with(|| {
                                 columns
                                     .iter()
                                     .map(|column| column.as_str().to_owned())
@@ -96,7 +96,7 @@ impl NativeRelationDeclaration {
                     _ => return None,
                 },
                 Body::Sql(sql) => {
-                    sql.suggest_projection(&mut required)?;
+                    sql.suggest_projection(&mut hint)?;
                     match node.inputs.len() {
                         0 => break,
                         1 => node.inputs.values().next()?,
@@ -105,7 +105,7 @@ impl NativeRelationDeclaration {
                 }
             };
         }
-        required.filter(|names| !names.is_empty())
+        hint.finish()
     }
 
     /// Evidence counts distinct source references, regardless of quoting.

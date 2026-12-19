@@ -22,6 +22,17 @@ def records(path):
         return list(csv.DictReader(stream))
 
 
+def scoped_verifier(path):
+    before = sys.path[:]
+    try:
+        with patch.dict(sys.modules):
+            for name in ("verify_csv", "verify_direct", "verify_scoped", "verify_inputs", "verify"):
+                sys.modules.pop(name, None)
+            return runpy.run_path(str(path))
+    finally:
+        sys.path[:] = before
+
+
 class FormatEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.base = records(VERIFY["BASE"] / "observations.csv")
@@ -30,14 +41,7 @@ class FormatEvidenceTests(unittest.TestCase):
 
     def test_scoped_direct_record_requires_paired_answers_and_the_entire_format(self):
         directory = ROOT / "direct-dictionary"
-        before = sys.path[:]
-        try:
-            with patch.dict(sys.modules):
-                for name in ("verify_inputs", "verify"):
-                    sys.modules.pop(name, None)
-                verifier = runpy.run_path(str(directory / "verify_direct.py"))
-        finally:
-            sys.path[:] = before
+        verifier = scoped_verifier(directory / "verify_direct.py")
         table = verifier["report"]()
         self.assertIn(table, (directory / "README.md").read_text(encoding="utf8"))
         self.assertEqual(table.count("Unavailable"), 2)
@@ -54,6 +58,60 @@ class FormatEvidenceTests(unittest.TestCase):
                        dict(declaration_sha256="1" * 64), dict(parent_manifest="9" * 64)):
             with self.assertRaises(ValueError):
                 verifier["validate_pair"]({**pair, **change}, run, parent)
+
+    def test_csv_handoff_preserves_sources_and_pairs_each_reader_with_its_answer(self):
+        directory = ROOT / "csv-handoff"
+        verifier = scoped_verifier(directory / "verify_csv.py")
+        table = verifier["report"]()
+        self.assertIn(table, (directory / "README.md").read_text(encoding="utf8"))
+        self.assertEqual(table.count("Unavailable"), 2)
+        saved = ROOT / "shared-inputs/candidate"
+        scoped = verifier["verify_scoped"]
+        files = records(directory / "sources.csv")
+        sources = {(r["format"], r["profile"], r["table"]): r for r in records(saved / "sources.csv")}
+        with self.assertRaisesRegex(ValueError, "generation"):
+            scoped.check_files("csv", [dict(files[0], sha256="0" * 64), *files[1:]], sources)
+        workers = [r for r in records(saved / "source-workers.csv") if r["format"] == "csv"]
+        old = [r for r in records(saved / "formats.csv") if r["format"] == "csv"]
+        new = records(directory / "observations.csv")
+        prior, current = (records(directory / name) for name in ("prior-reader.csv", "reader.csv"))
+        for change in (dict(seq=current[1]["seq"]), dict(source_workers="3"), dict(rows_decoded="1"),
+                       dict(input_batches="0"), dict(data_read_requests="1"), dict(projected_columns="0")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "counters"):
+                scoped.check_trace("csv", [dict(current[0], **change), *current[1:]], new, workers)
+        for bad in (current[:-1], current[::-1]):
+            with self.assertRaises(ValueError):
+                scoped.check_trace("csv", bad, new, workers)
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            verifier["check_reuse"](prior, prior, old, old)
+        with self.assertRaisesRegex(ValueError, "engine time"):
+            verifier["check_reuse"](prior, current, old, old)
+
+    def test_avro_batches_require_the_same_files_rows_and_reads(self):
+        directory = ROOT / "avro-blocks"
+        verifier = scoped_verifier(directory / "verify_avro.py")
+        table = verifier["report"]()
+        self.assertIn(table, (directory / "README.md").read_text(encoding="utf8"))
+        self.assertEqual(table.count("Unavailable"), 2)
+        saved = ROOT / "shared-inputs/candidate"
+        workers = [r for r in records(saved / "source-workers.csv") if r["format"] == "avro"]
+        results = records(directory / "observations.csv")
+        prior, current = (records(directory / name) for name in ("prior-reader.csv", "reader.csv"))
+        check = verifier["check_batches"]
+        for change in (dict(source_workers="2"), dict(projected_columns="2"),
+                       dict(data_read_requests="10"), dict(metadata_read_bytes="5"),
+                       dict(rows_decoded="1"), dict(row_groups_total="1")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "coverage"):
+                check(prior, [dict(current[0], **change), *current[1:]])
+        with self.assertRaisesRegex(ValueError, "batch count"):
+            check(prior, [dict(current[0], input_batches="9999"), *current[1:]])
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            check(prior, prior)
+        with self.assertRaisesRegex(ValueError, "counters"):
+            verifier["verify_scoped"].check_trace(
+                "avro", [dict(current[0], schema_discovery_read_bytes="1"), *current[1:]],
+                [dict(results[0], schema_discovery_read_bytes="1"), *results[1:]], workers,
+            )
 
     def test_exact_saved_table_and_separate_unscored_check(self):
         table = VERIFY["report"]()

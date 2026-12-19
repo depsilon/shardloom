@@ -444,6 +444,18 @@ impl AdaptiveWorkSizer {
         self.report.record(shape);
     }
 
+    /// Complete work bounded by an independently framed extent. Until
+    /// headroom has actually constrained this owner, a short extent is
+    /// evidence about its own length only. Preserve observed unit costs,
+    /// pressure feedback and the actual completed geometry.
+    pub fn complete_extent(&mut self, shape: WorkShape, observed_bytes_per_unit: Option<u64>) {
+        let unconstrained = self.target_units.is_none() && shape.units == shape.max_units;
+        self.complete(shape, observed_bytes_per_unit);
+        if unconstrained {
+            self.target_units = None;
+        }
+    }
+
     #[must_use]
     pub const fn report(&self) -> AdaptiveWorkReport {
         self.report
