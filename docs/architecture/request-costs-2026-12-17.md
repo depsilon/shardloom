@@ -449,6 +449,8 @@ an unbounded decoder estimate, a reused producer or a partial directory.
 Count directory reads even when range admission declines. Require serial
 answer and first-error agreement, cancellation and credit release.
 
+### Sizing Avro batches
+
 An admitted Avro block also bounds the next decode. A short block alone
 does not set the target for the next block. Keep the shared controller's
 observed widths, headroom checks and recovery after real pressure. The
@@ -464,7 +466,14 @@ child counts and validity still follow the data. The
 [provider tests](../../vendor/arrow-avro/src/reader/record_memory_tests.rs)
 check one reservation for 721 integers in place of eleven, malformed input
 before allocation, cancellation, tight grants and the lifetime of slices.
-These counts measure work on fixtures. They do not establish a timing gain.
+The [Avro comparison](../benchmarks/native-requests-formats-2026-12-19/avro-blocks/README.md)
+checked all 159 answers and retained the change. It saved 61,307 batch
+handoffs with identical physical reads and rows. Most of the engine gain
+came from the twelve largest requests. The small profile got slower.
+Measure framing, decompression and projection separately before changing
+the block directory.
+
+### Recording delimited file boundaries
 
 For uncompressed CSV and TSV only, the held discovery cursor can record
 the byte following a complete record every 8,192 rows. Compute the offset
