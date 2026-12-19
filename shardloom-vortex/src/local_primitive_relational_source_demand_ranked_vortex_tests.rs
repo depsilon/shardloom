@@ -33,7 +33,7 @@ fn native_rows(prepared: PreparedVortexRelational, batches: usize, rows: usize) 
     ] {
         assert!(
             proof.split([' ', ';']).any(|part| part == expected),
-            "{proof}"
+            "missing expected counter {expected}"
         );
     }
     let result = sink.finish().unwrap();
