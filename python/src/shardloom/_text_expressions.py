@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from .query import (
-    ColumnExpression, PredicateExpression, _predicate_limits, _predicate_sources,
+    ColumnExpression, PredicateExpression, _expression_inputs,
     _require_non_empty, _sql_string_function_literal, _sql_string_function_text_arg, _sql_string_literal,
 )
 
@@ -225,7 +225,7 @@ def concat(*parts: object) -> ColumnExpression:
         has_source_column = has_source_column or is_source_column
     if not has_source_column:
         raise ValueError("concat requires at least one shardloom column expression")
-    return ColumnExpression(f"CONCAT({', '.join(sql_parts)})", _predicate_sources(parts), resource_limits=_predicate_limits(parts))
+    return ColumnExpression(f"CONCAT({', '.join(sql_parts)})", *_expression_inputs(parts))
 
 
 def substr(column_expression: object, start: object, length: object) -> ColumnExpression:

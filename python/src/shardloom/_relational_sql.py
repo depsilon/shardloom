@@ -222,22 +222,20 @@ def _render_group(
     elif kind == "gap_fill":
         if len(values) != 9:
             return None
+        from . import _frame_transforms as transforms
+
         time, every, unit, by, start, end, origin, month_end, ambiguity = values
         try:
-            time = q._normalize_temporal_grid_column(time, "time")
+            time = transforms._normalize_temporal_grid_column(time, "time")
             spacing = int(every)
             if str(spacing) != every or not 0 < spacing <= (1 << 63) - 1:
                 return None
-            if q._normalize_temporal_grid_unit(unit) != unit:
+            if transforms._normalize_temporal_grid_unit(unit) != unit:
                 return None
             keys = tuple(by.split(",")) if by else ()
-            normalized_keys = tuple(
-                q._normalize_temporal_grid_column(key, "partition key") for key in keys
-            )
-            if (normalized_keys != keys or len(set(keys)) != len(keys)
-                    or time in keys):
+            if transforms._normalize_temporal_grid_keys(keys, time) != keys:
                 return None
-            if q._normalize_temporal_grid_policies(month_end, ambiguity) != (
+            if transforms._normalize_temporal_grid_policies(month_end, ambiguity) != (
                 month_end, ambiguity,
             ):
                 return None

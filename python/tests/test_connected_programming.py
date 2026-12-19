@@ -69,6 +69,27 @@ class ConnectedProgrammingTests(unittest.TestCase):
         query = context.sql("SELECT value FROM restricted", relations={"restricted": local})
         self.assertEqual(query.collect().to_rows(), ({"value": 11},))
 
+    def test_replacing_a_window_key_detaches_its_relation_and_grant(self):
+        context = self.context(128 << 20)
+        limited = context.session(
+            memory_bytes=16 << 20, max_parallelism=1,
+            resource_limits=self.sl.ExecutionResourceLimits(16 << 20, 1),
+        )
+        restricted = self.sl.scalar_subquery(limited.sql("SELECT 1 AS value"))
+        frame = context.from_rows([{"id": 2}, {"id": 1}])
+        for spec, edit in (
+            (self.sl.Window.partition_by(restricted).order_by("id"), "partition_by"),
+            (self.sl.Window.order_by(restricted).partition_by("id"), "order_by"),
+        ):
+            with self.subTest(edit=edit):
+                with self.assertRaises(self.sl.ShardLoomResourceConfigurationError):
+                    frame.window(self.sl.functions.rank().over(spec).alias("pos"))
+                changed = getattr(spec, edit)("id")
+                query = frame.window(self.sl.functions.rank().over(changed).alias("pos"))
+                self.assertEqual(query._declared_sources(), (frame.source,))
+                self.assertEqual(query.resources, context.resources)
+                self.assertEqual(query.collect(check=True).to_rows(), ({"id": 2, "pos": 1}, {"id": 1, "pos": 1}))
+
     def test_referenced_source_free_relation_keeps_resource_ceilings_before_execution(self):
         context = self.context(128 << 20)
         limited = context.session(

@@ -274,6 +274,16 @@ across the 489 requests. Both engine observations increased with
 byte-identical binaries. Retain the change under the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
 and keep the native references unchanged.
 
+The [declaration check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
+covers the next change. Carry source bindings and ceilings from the same
+rendered values. Preserve the immutable prefix's effective limit and
+admit only new operations against it and the current client policy.
+A replaced window key releases only its own inputs. Explicit constraints
+and live, source-free subqueries still apply. Optional transforms,
+inspection and summary models load when requested. The 343 ordinary
+declarations match the parent. No new workflow timing follows from that
+check.
+
 The [structural research](native-execution-structural-research-2026-12-12.md#decisions-in-order-of-value)
 records the underlying sources. The [component inventory](source-aware-execution-review-2026-12-13.md#what-an-ordinary-request-can-use)
 distinguishes applied behavior from advice. These are decisions about

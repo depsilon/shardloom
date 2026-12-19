@@ -468,11 +468,17 @@ records completed decisions. Preserve the per-request regressions.
       Inspect nested value bytes and owner lifetimes on
       equivalent Vortex layouts. Keep the same verified typed results
       and ordered error coverage.
-    - [ ] **Reduce remaining first-use work.** Check declaration metadata,
-      resource resolution and reusable transformations against the retained
-      parent. Preserve public names, typed plans, first errors and installed
-      wheels. Apply the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
-      and keep the native references separate.
+    - [x] **Check declaration inputs and resource inheritance.** The
+      [first-use check](../benchmarks/native-requests-formats-2026-12-19/first-use/README.md)
+      compares 343 declarations. A filter chain now checks the effective
+      ceiling of its prefix once per append. Keep sources in SQL order
+      through window edits, including source-free grants. Check public
+      exports, typed plans, errors and clean wheel installation.
+    - [ ] **Measure first use on the integrated reader build.** Compare
+      the retained Python source and the candidate on identical native
+      binaries. Apply the [complete workflow rule](../skills/benchmarking.md#python-setup-on-the-frozen-request-series)
+      and keep the native references separate. Include all seven inputs
+      in the public report. Only the original 489 decide retention.
     - [x] **Test shared operator work.** The [results](operator-experiments-2026-12-17.md#results-on-the-retained-build)
       map all thirty proposals to their trials or inspection evidence.
       Stable integer placement avoided comparisons across shuffled

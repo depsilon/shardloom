@@ -8,10 +8,11 @@ import weakref
 from dataclasses import dataclass, field
 
 from ._connected import identifier
-from ._input_schema import normalize_schema, _wire_type
 
 
 def _schema_fields(fields):
+    from ._input_schema import _wire_type
+
     if not fields:
         raise ValueError("batch functions require nonempty input and output schemas")
     result = [(name, json.dumps(_wire_type(dtype), ensure_ascii=False, separators=(",", ":")))
@@ -101,6 +102,7 @@ class BatchFunctionRegistry:
         max_batch_rows = _unsigned("max_batch_rows", max_batch_rows, positive=True)
         max_output_bytes = _unsigned("max_output_bytes", max_output_bytes, positive=True)
         workspace_bytes = _unsigned("workspace_bytes", workspace_bytes, positive=False)
+        from ._input_schema import normalize_schema
         input_fields, output_fields = normalize_schema(input_schema), normalize_schema(output_schema)
         input_declaration, output_declaration = _schema_fields(input_fields), _schema_fields(output_fields)
         with self._lock:
