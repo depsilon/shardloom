@@ -294,6 +294,30 @@ ShardLoom's own components. The external engines supply no execution.
 | Ingest and persistence | [Bounded ingest](../../shardloom-vortex/src/ingest_bounded_layout.rs) and [writer probes](../../shardloom-vortex/src/vortex_ingest_layout_probe.rs) own producer progress and layout choices. [PR 1807](https://github.com/depsilon/shardloom/pull/1807) addressed the stall and discarded dictionary work. | Prepared requests reuse files. Evaluate preparation independently with readback of real Vortex payloads. A placeholder cannot prove persistence. Order 6 requires repeated same-region misses before adaptive layout work. |
 | Historical drops | Keep [retired mechanisms](source-aware-execution-review-2026-12-13.md#further-decisions) out until a physical precondition changes. This includes speculative preparation, duplicate overlap queues and Resonance. | Record the original failure, changed proof, actual caller and a negative control. Separate a correctness repair from a speed decision. |
 
+## Reader work at the format boundary
+
+The shared engine still owns demand, filtering, execution and memory limits.
+Each reader translates that demand into work on its own physical input.
+
+| Input | Work removed | What still happens |
+| --- | --- | --- |
+| CSV and TSV | Keep discovery on one open source. Bind field types and decimal parameters once. After the profile sample, validate fields without retaining a row of scalar values. | Check every record, including hidden fields and observed nulls. Projected replay still reads the file. Quoted empty strings and unquoted nulls remain distinct. |
+| Avro | Reuse the admitted file header and skip compatible runs of omitted fields in source order. Size sequential reads against available credits and any explicit serving limits. | Read the blocks and traverse the record encoding. Check union tags and boolean bytes, including omitted fields, before returning a batch. |
+| ORC | Move the same projected reader forward to the next admitted stripe, including across a gap. Retain the file schema and reader workspace. | Open stripe streams separately. Reject an unfinished selection, a rewind or a filtered reader. The shared row limit still applies within a stripe. |
+
+The Avro checks exercise the [binary encoding](https://avro.apache.org/docs/1.12.0/specification/#binary-encoding)
+with malformed values in both selected and hidden positions. Two files with
+independent headers exercise ordinary reads and an explicit limit on in-flight
+bytes. An unconstrained request must not divide two unlimited values into a
+one-byte read. The tests also check that dropping each reader returns its
+credits. The ORC tests cover both contiguous and separated stripes. The text
+tests put malformed values beyond the sample and split escaped quotes at a
+buffer boundary.
+
+These are correctness and work-count checks. They leave the
+[original 636 observations](../benchmarks/native-requests-formats-2026-12-19/README.md)
+unchanged.
+
 ## Verification
 
 The diagnostic used the original frozen inputs, expected answers and

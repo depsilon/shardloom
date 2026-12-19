@@ -245,6 +245,197 @@ fn text(array: &dyn Array, row: usize) -> Option<String> {
 }
 
 #[test]
+fn orc_reuses_one_reader_per_file_across_adjacent_and_disjoint_stripes() {
+    let fixture = Fixture::new();
+    let token = CancellationToken::default();
+    for (start, name) in [(0_i64, "a.orc"), (16, "b.orc")] {
+        let batch = RecordBatch::try_from_iter(vec![
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(start..start + 16)) as arrow_array::ArrayRef,
+            ),
+            (
+                "label",
+                Arc::new(StringArray::from(vec!["hidden"; 16])) as arrow_array::ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let mut writer = orc_rust::ArrowWriterBuilder::new(
+            fs::File::create(fixture.0.join(name)).unwrap(),
+            batch.schema(),
+        )
+        .try_build()
+        .unwrap();
+        for offset in (0..16).step_by(4) {
+            writer.write(&batch.slice(offset, 4)).unwrap();
+            writer.flush_stripe().unwrap();
+        }
+        writer.close().unwrap();
+    }
+    let session = ResidentVortexSession::new(64 << 20, 1).unwrap();
+    let pool = session.shared_memory_pool();
+    let initial = pool.snapshot().reserved_bytes;
+    let source =
+        LocalColumnarSource::admit_complete(&fixture.0, "orc", false, &pool, &token).unwrap();
+    let demand = SourceDemand {
+        projection: ProjectionRequest::Columns(vec![shardloom_core::ColumnRef::new("id").unwrap()]),
+        ..Default::default()
+    };
+    let mut prepared = source.prepare(&demand, &session, &token).unwrap();
+    // Isolate handoff from pruning. Native predicate tests cover how the
+    // selection is derived. Physical offsets must include the omitted stripes.
+    assert_eq!(prepared.row_groups.len(), 8);
+    Arc::get_mut(&mut prepared)
+        .unwrap()
+        .row_groups
+        .retain(|region| region.index != 2);
+    let metrics = Arc::new(LocalReadMetrics::default());
+    session
+        .with_native_execution_context(&token, |context| {
+            let mut reader = generic::Reader::new();
+            let mut offsets = Vec::new();
+            while let Some((batch, first)) = reader.next(&prepared, &metrics, context)? {
+                assert_eq!(batch.num_columns(), 1);
+                let ids = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                for (index, &id) in ids.values().iter().enumerate() {
+                    assert_eq!(u64::try_from(id).unwrap(), first + index as u64);
+                    offsets.push(id);
+                }
+            }
+            assert_eq!(
+                offsets,
+                (0..32).filter(|i| (i % 16) / 4 != 2).collect::<Vec<_>>()
+            );
+            assert_eq!(metrics.readers.load(Ordering::Relaxed), 2);
+            Ok(())
+        })
+        .unwrap();
+    drop((prepared, source));
+    assert_eq!(pool.snapshot().reserved_bytes, initial);
+}
+
+#[test]
+fn avro_reuses_each_admitted_header_and_bounds_sequential_reads() {
+    let fixture = Fixture::new();
+    let token = CancellationToken::default();
+    let mut expected_ranges = Vec::new();
+    for (ordinal, name) in [(0, "a.avro"), (1, "b.avro")] {
+        let path = fixture.0.join(name);
+        let batch = RecordBatch::try_from_iter(vec![
+            (
+                "id",
+                Arc::new(Int64Array::from_iter_values(
+                    ordinal * 256..(ordinal + 1) * 256,
+                )) as arrow_array::ArrayRef,
+            ),
+            (
+                "text",
+                Arc::new(StringArray::from(vec!["a雪".repeat(512); 256])) as arrow_array::ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let mut writer = arrow_avro::writer::AvroWriter::new(
+            fs::File::create(&path).unwrap(),
+            batch.schema().as_ref().clone(),
+        )
+        .unwrap();
+        writer.write(&batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        let bytes = fs::read(&path).unwrap();
+        let info = arrow_avro::reader::read_header_info(std::io::Cursor::new(&bytes)).unwrap();
+        expected_ranges.push((info.header_len(), bytes.len() as u64));
+    }
+    for (limit, capacity, serving) in [
+        (64 << 20, 128 * 1024, false),
+        (2 << 20, 8192, false),
+        (64 << 20, 4096, true),
+    ] {
+        let session = if serving {
+            ResidentVortexSession::with_serving_policy(
+                limit,
+                1,
+                crate::resident_session::ResidentServingPolicy {
+                    max_io_bytes: 8192,
+                    max_io_requests: 2,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        } else {
+            ResidentVortexSession::new(limit, 1).unwrap()
+        };
+        let pool = session.shared_memory_pool();
+        let baseline = pool.snapshot().reserved_bytes;
+        let source =
+            LocalColumnarSource::admit_complete(&fixture.0, "avro", false, &pool, &token).unwrap();
+        let demand = SourceDemand {
+            projection: ProjectionRequest::Columns(vec![
+                shardloom_core::ColumnRef::new("id").unwrap(),
+            ]),
+            ..Default::default()
+        };
+        let prepared = source.prepare(&demand, &session, &token).unwrap();
+        let metrics = Arc::new(LocalReadMetrics::default());
+        let completed = metrics.completed_ranges.get_or_init(Default::default);
+        session
+            .with_native_execution_context(&token, |context| {
+                let mut reader = generic::Reader::new();
+                let mut rows = 0;
+                while let Some((batch, first)) = reader.next(&prepared, &metrics, context)? {
+                    assert_eq!(first, rows);
+                    assert_eq!(batch.num_columns(), 1);
+                    let ids = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap();
+                    for &id in ids.values() {
+                        assert_eq!(id, i64::try_from(rows).unwrap());
+                        rows += 1;
+                    }
+                }
+                assert_eq!(rows, 512);
+                let total =
+                    check_avro_ranges(&expected_ranges, &completed.lock().unwrap(), capacity);
+                let report = reader.report(&prepared, &metrics)?;
+                assert_eq!(report.data_read_bytes, total);
+                assert_eq!(report.metadata_read_bytes, 2 * 8192);
+                assert_eq!(report.schema_discovery_read_bytes, 0);
+                Ok(())
+            })
+            .unwrap();
+        drop((prepared, source));
+        assert_eq!(pool.snapshot().reserved_bytes, baseline);
+    }
+}
+
+fn check_avro_ranges(
+    expected_ranges: &[(u64, u64)],
+    observed: &[(u64, u64)],
+    capacity: u64,
+) -> u64 {
+    let mut ranges = observed.iter().copied().filter(|&(_, len)| len != 0);
+    let mut total = 0;
+    for &(header, size) in expected_ranges {
+        let mut position = header;
+        assert!(header < 8192 && size > 256 * 1024);
+        while position < size {
+            let len = capacity.min(size - position);
+            assert_eq!(ranges.next(), Some((position, len)));
+            position += len;
+            total += len;
+        }
+    }
+    assert_eq!(ranges.next(), None);
+    total
+}
+
+#[test]
 fn complete_reader_reads_every_field_and_row_for_each_binary_format() {
     let fixture = Fixture::new();
     let columns = vec!["id".to_string(), "value".to_string()];

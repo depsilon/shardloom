@@ -481,6 +481,106 @@ fn demanded_text_preserves_inferred_nulls_with_partial_hints() {
 }
 
 #[test]
+fn delimited_discovery_profiles_only_the_prefix_and_checks_every_late_cell() {
+    use crate::test_dir::TestDir;
+    use arrow_array::{Array, StringArray};
+    use shardloom_vortex::universal_format_io::{
+        first_batch_profile::MAX_PROFILE_SAMPLE_ROWS, text_stream::TextReadMetrics,
+    };
+
+    let root = TestDir::new("late-csv-discovery");
+    let pool = LiveMemoryPool::new(16 << 20).unwrap();
+    let token = CancellationToken::default();
+    let types = super::super::parse_vortex_ingest_schema_hints(
+        "items:list<int64>,label:utf8,amount:decimal128(6,2),id:int64",
+    )
+    .unwrap();
+    let hints = Hints::parsed(&types, &pool).unwrap();
+    let held = pool.snapshot().reserved_bytes;
+    let prefix = format!(
+        "id|label|items|amount|inferred\n{}",
+        "1|a|[1]|1.25|0007\n".repeat(MAX_PROFILE_SAMPLE_ROWS)
+    );
+    for (format, delimiter) in [("csv", ","), ("tsv", "\t")] {
+        let path = root.join(format!("late.{format}"));
+        let write = |tail: &str| {
+            std::fs::write(&path, format!("{prefix}{tail}").replace('|', delimiter)).unwrap();
+        };
+        // Nullability, escaped text and inference still depend on this suffix.
+        write(
+            "2|\"\"|\"[2,null,-3]\"|7.10|new\n3|\"NULL\"|[]||null\n4|\"a\"\"b\"||1.0|Ω\n5|NULL|[4]|.2|1",
+        );
+        TEXT_PAYLOADS.set(0);
+        {
+            let source = prepare(&path, format, &hints, None, &pool, &token).unwrap();
+            assert_eq!(source.rows(), MAX_PROFILE_SAMPLE_ROWS + 4);
+            assert_eq!(
+                source.discovery_bytes(),
+                std::fs::metadata(&path).unwrap().len()
+            );
+            let profile = source.first_batch_profile().unwrap();
+            assert_eq!(profile.sample_rows, MAX_PROFILE_SAMPLE_ROWS);
+            assert_eq!(profile.columns[1].null_count, 0);
+            assert_eq!(source.schema().field(4).data_type(), &DataType::Utf8);
+            assert!(!source.schema().field(0).is_nullable());
+            for index in 1..5 {
+                assert!(source.schema().field(index).is_nullable(), "{index}");
+            }
+            assert_eq!(TEXT_PAYLOADS.get(), MAX_PROFILE_SAMPLE_ROWS * 5 + 5);
+            let reader = source
+                .open(&[4, 1], 97, &token, Arc::new(TextReadMetrics::default()))
+                .unwrap();
+            let mut output = Vec::new();
+            for batch in reader {
+                let batch = batch.unwrap();
+                let string = |index| {
+                    batch
+                        .column(index)
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .unwrap()
+                };
+                output.extend(
+                    string(0)
+                        .iter()
+                        .zip(string(1).iter())
+                        .map(|(x, y)| (x.map(str::to_owned), y.map(str::to_owned))),
+                );
+            }
+            assert_eq!(output.len(), MAX_PROFILE_SAMPLE_ROWS + 4);
+            assert_eq!(output[0].0.as_deref(), Some("0007"));
+            assert_eq!(
+                &output[MAX_PROFILE_SAMPLE_ROWS..],
+                &[
+                    (Some("new".into()), Some(String::new())),
+                    (None, Some("NULL".into())),
+                    (Some("Ω".into()), Some("a\"b".into())),
+                    (Some("1".into()), None),
+                ]
+            );
+        }
+        assert_eq!(pool.snapshot().reserved_bytes, held);
+        for (tail, expected) in [
+            ("2|abc|[]|0.001|q", "decimal128"),
+            ("2|abc|[01]|1|q", "list of int64"),
+            ("bad|abc|[01]|1|q", "not int64"),
+            ("bad|abc|[01]|1", "width must match"),
+            ("bad|abc|[01]|1|a\"b\"", "quote may only open"),
+            ("bad|abc|[01]|1|a\"b", "quoted record is not closed"),
+        ] {
+            write(tail);
+            let err = prepare(&path, format, &hints, None, &pool, &token)
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains(expected), "{tail}: {err}");
+            assert_eq!(pool.snapshot().reserved_bytes, held);
+        }
+    }
+    drop(hints);
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+}
+
+#[test]
 fn demanded_text_exact_types_refuse_invalid_cells_and_restore_credit() {
     use crate::test_dir::TestDir;
     let root = TestDir::new("rejected-typed-cells");

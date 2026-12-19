@@ -173,6 +173,10 @@ pub fn read_header_info<R: BufRead>(reader: R) -> Result<HeaderInfo, AvroError> 
 }
 
 impl HeaderInfo {
+    pub(crate) fn header(&self) -> &Header {
+        &self.0.header
+    }
+
     pub(crate) fn new(header: Header, header_len: u64) -> Self {
         Self(Arc::new(HeaderInfoInner { header, header_len }))
     }

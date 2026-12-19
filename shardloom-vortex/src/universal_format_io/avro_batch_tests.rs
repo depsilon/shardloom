@@ -287,6 +287,82 @@ fn avro_record_payload_and_block_owners_remain_independent() {
 }
 
 #[test]
+fn avro_projection_checks_nullable_tags_and_boolean_bytes_in_source_order() {
+    for (dtype, body, diagnostic) in [
+        (r#"["null","long"]"#, &[4, 0][..], "union branch"),
+        (r#"["long","null"]"#, &[1][..], "union branch"),
+        (r#"["null","string"]"#, &[4, 0][..], "union branch"),
+        (r#""boolean""#, &[2][..], "boolean"),
+    ] {
+        let schema = format!(
+            r#"{{"type":"record","name":"r","fields":[{{"name":"x","type":{dtype}}},{{"name":"id","type":"long"}}]}}"#
+        );
+        let mut input = header(&schema);
+        let mut payload = body.to_vec();
+        long(123, &mut payload);
+        block(1, &payload, &mut input);
+        for projection in [None, Some(vec![0]), Some(vec![1])] {
+            let mut builder = ReaderBuilder::new();
+            if let Some(indices) = projection {
+                builder = builder.with_projection(indices);
+            }
+            let mut reader = builder.build(Cursor::new(&input)).unwrap();
+            let error = reader.next().unwrap().unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{dtype} {error}");
+            assert!(reader.next().is_none());
+        }
+    }
+}
+
+#[test]
+fn avro_hidden_runs_keep_nullable_order_and_record_boundaries() {
+    const SCHEMA: &str = r#"{"type":"record","name":"r","fields":[
+        {"name":"a","type":"long"},{"name":"b","type":"long"},
+        {"name":"c","type":["null","long"]},{"name":"d","type":["null","long"]},
+        {"name":"e","type":["long","null"]},{"name":"id","type":"long"},
+        {"name":"f","type":"string"},{"name":"g","type":"bytes"},
+        {"name":"tail","type":"long"}]}"#;
+    let mut input = header(SCHEMA);
+    for id in 0..12 {
+        let mut payload = Vec::new();
+        long(i64::MIN, &mut payload);
+        long(i64::MAX, &mut payload);
+        for (branch, null) in [(id % 2, 0), (1 - id % 2, 0), (id % 2, 1)] {
+            // A valid long form of a small tag must consume both bytes.
+            payload.extend_from_slice(&[if branch == 0 { 128 } else { 130 }, 0]);
+            if branch != null {
+                long(-id, &mut payload);
+            }
+        }
+        long(id, &mut payload);
+        bytes("μηδέν".as_bytes(), &mut payload);
+        bytes(&[0, 255], &mut payload);
+        long(id + 10, &mut payload);
+        block(1, &payload, &mut input);
+    }
+    let decode = |projection: Option<Vec<usize>>| {
+        let mut builder = ReaderBuilder::new().with_batch_size(3);
+        if let Some(indices) = projection {
+            builder = builder.with_projection(indices);
+        }
+        builder
+            .build(Cursor::new(&input))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let full = decode(None);
+    assert_eq!(full.iter().map(RecordBatch::num_rows).sum::<usize>(), 12);
+    for columns in [vec![8, 5], vec![4, 3, 0], vec![6], vec![2, 7]] {
+        let view = decode(Some(columns.clone()));
+        assert_eq!(view.len(), full.len());
+        for (selected, all) in view.iter().zip(&full) {
+            assert_eq!(*selected, all.project(&columns).unwrap());
+        }
+    }
+}
+
+#[test]
 fn avro_record_growth_denial_is_terminal_and_precedes_later_field_error() {
     let schema = r#"{"type":"record","name":"r","fields":[{"name":"id","type":"long"},{"name":"later","type":"string"}]}"#;
     let mut input = header(schema);

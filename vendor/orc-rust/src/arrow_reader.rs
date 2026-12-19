@@ -1,3 +1,4 @@
+// Modified by ShardLoom on 2026-12-19 for forward-only stripe selection.
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements.  See the NOTICE file
 // distributed with this work for additional information
@@ -284,6 +285,7 @@ impl<R: ChunkReader> ArrowReaderBuilder<R> {
             cursor,
             schema_ref,
             current_stripe: None,
+            selected_stripe: None,
             batch_size: self.batch_size,
             row_selection: self.row_selection,
             predicate: self.predicate,
@@ -298,6 +300,7 @@ pub struct ArrowReader<R> {
     cursor: Cursor<R>,
     schema_ref: SchemaRef,
     current_stripe: Option<Box<NaiveStripeDecoder>>,
+    selected_stripe: Option<usize>,
     batch_size: usize,
     row_selection: Option<RowSelection>,
     predicate: Option<Predicate>,
@@ -309,6 +312,31 @@ pub struct ArrowReader<R> {
 impl<R> ArrowReader<R> {
     pub fn total_row_count(&self) -> u64 {
         self.cursor.file_metadata.number_of_rows()
+    }
+
+    /// Select exactly one physical stripe on a forward-only, unfiltered reader.
+    /// The iterator stops at the stripe boundary until another stripe is
+    /// selected. The file metadata, projection and reader workspace survive
+    /// the handoff. Each stripe opens its own streams. Finish the previous
+    /// selection before advancing.
+    pub fn select_stripe(&mut self, index: usize) -> Result<(), ArrowError> {
+        if self.failed
+            || self.current_stripe.is_some()
+            || self.row_selection.is_some()
+            || self.predicate.is_some()
+            || self.cursor.file_byte_range.is_some()
+            || index >= self.cursor.file_metadata.stripe_metadatas().len()
+            || index < self.cursor.stripe_index
+            || self.selected_stripe == Some(self.cursor.stripe_index)
+        {
+            return Err(ArrowError::InvalidArgumentError(
+                "ORC stripe must be in range, unfiltered, forward and follow a completed selection"
+                    .into(),
+            ));
+        }
+        self.cursor.stripe_index = index;
+        self.selected_stripe = Some(index);
+        Ok(())
     }
 
     /// Set the positive row limit for subsequent output batches, including the
@@ -352,6 +380,12 @@ impl<R: ChunkReader> ArrowReader<R> {
     }
 
     fn load_next_stripe(&mut self) -> Result<bool, ArrowError> {
+        if self
+            .selected_stripe
+            .is_some_and(|index| index != self.cursor.stripe_index)
+        {
+            return Ok(false);
+        }
         let stripe = self.cursor.next().transpose()?;
         match stripe {
             Some(stripe) => {

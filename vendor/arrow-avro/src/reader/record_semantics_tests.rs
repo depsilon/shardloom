@@ -4,6 +4,55 @@
 use super::*;
 
 #[test]
+fn projected_runs_end_at_materialization_width_and_null_order_changes() {
+    let field = |codec, null| AvroDataType::new(codec, Default::default(), null);
+    let skip = |codec, null| ResolvedField::Skip(field(codec, null));
+    let first = Some(Nullability::NullFirst);
+    let second = Some(Nullability::NullSecond);
+    let rec = ResolvedRecord {
+        writer_fields: vec![
+            skip(Codec::Int64, None),
+            skip(Codec::TimeMicros, None),
+            ResolvedField::ToReader(0, field(Codec::Int64, None)),
+            skip(Codec::Int64, None),
+            skip(Codec::Int64, first),
+            skip(Codec::Int64, first),
+            skip(Codec::Int64, second),
+            skip(Codec::Int32, None),
+            skip(Codec::Utf8, None),
+            skip(Codec::Binary, None),
+        ]
+        .into(),
+        default_fields: Arc::from([]),
+    };
+    let plan = ProjectorBuilder::try_new(&rec, &[]).build().unwrap();
+    use FieldProjection::{Skip, SkipRun, ToReader};
+    use Nullability::{NullFirst, NullSecond};
+    use SkipKind::{Bytes, Long};
+    assert!(matches!(
+        plan.writer_projections.as_slice(),
+        [
+            SkipRun(Long(None), 2),
+            ToReader(0),
+            SkipRun(Long(None), 1),
+            SkipRun(Long(Some(NullFirst)), 2),
+            SkipRun(Long(Some(NullSecond)), 1),
+            Skip(Skipper::Int32),
+            SkipRun(Bytes(None), 2),
+        ]
+    ));
+    for invalid in [&[0x80; 10][..], &[0; 0], &[0, 0x80]] {
+        assert!(Long(None).skip(2, &mut AvroCursor::new(invalid)).is_err());
+    }
+    assert!(Bytes(None).skip(2, &mut AvroCursor::new(&[0, 2])).is_err());
+    assert!(
+        Long(first)
+            .skip(2, &mut AvroCursor::new(&[0, 4, 0]))
+            .is_err()
+    );
+}
+
+#[test]
 fn dense_union_offsets_restart_for_each_retained_batch() {
     let fields = UnionFields::try_new(
         [2, 7],

@@ -27,6 +27,7 @@ shardloom-plan = { workspace = true }
 shardloom-vortex = { workspace = true }
 arrow-array = { workspace = true, optional = true }
 arrow-schema = { workspace = true }
+memchr = { workspace = true }
 mimalloc = { workspace = true, optional = true }
 regex = { workspace = true }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }

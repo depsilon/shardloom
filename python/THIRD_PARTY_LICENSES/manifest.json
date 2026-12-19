@@ -9503,7 +9503,7 @@
         "added_files_sha256": {
           "LICENSE": "03548525ec3706de58e48ef6e3c455582557a0ad3b54a2da9a3819add35dfb72",
           "NOTICE": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
-          "README.shardloom.md": "946d122f836022ae7193a04f25a072a0fbb0dd0094302ad7b312cd5f58cab42d",
+          "README.shardloom.md": "6fbdc3d2c166c2b0039131c8813de17fe0cb0d043a9ea76934b1d524d4b67349",
           "src/compression_reserved.rs": "478354cd9c9eb6b7145a9818453f9eaf883ea282407dc534a7fca9fed64739f3",
           "src/compression_reserved_tests.rs": "349ba3463ec5f062dff65a28e637d54dedad01cc09aba357614743c3dea4e910",
           "src/reader/block_memory.rs": "fc5c5a5c390fea51b83dfa10db88cf74037bbede8a8522b913a27d4176412407",
@@ -9512,7 +9512,7 @@
           "src/reader/record_admission.rs": "3cc7308d80da285cf7e6c3494b0f94f8e841bcb01e197295d6424279f4760a56",
           "src/reader/record_buffers.rs": "0e357db7cfe21ce039bda47c11b5e8c3cb15d21ae889275f3d1e3012f75550cb",
           "src/reader/record_memory_tests.rs": "41cd5b0c9285417440c80daa8ab0fb3d4b5a2e860a8bb5026a0c747bbd10d2ef",
-          "src/reader/record_semantics_tests.rs": "92fa76328a3a18da6c44a1fa1f55495232263e05b3a8aeebda9ca142489411cd",
+          "src/reader/record_semantics_tests.rs": "a8c0d38146efe84dcadd0ca08cc117f46bb99336c53b5e39f365c4af69a8df93",
           "src/reader/schema_memory.rs": "ac5be8206ce9258d854f6538e5ea846515dd18f50e01a29abd1f82e00c821831",
           "src/reader/schema_memory_tests.rs": "da104acfa45bbbeb1eae90f2588bacc193a5fdcd4293a2393fca21a2499bca1a",
           "src/reader/structure_memory.rs": "81b06627c265ded97cc72319ec769720119e8281f7b5297a9b708fd59136a85d",
@@ -9566,17 +9566,18 @@
         "license_url": "https://static.crates.io/crates/arrow-avro/arrow-avro-59.3.2.crate#LICENSE.txt",
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "946d122f836022ae7193a04f25a072a0fbb0dd0094302ad7b312cd5f58cab42d"
+          "sha256": "6fbdc3d2c166c2b0039131c8813de17fe0cb0d043a9ea76934b1d524d4b67349"
         },
         "migration_status": "retained_local_contract_port",
         "modified_files_sha256": {
           "Cargo.toml": "44a8634cd7c5c7ae1ec0678e077c7941830d35d74d988eb0eb627055870c930d",
           "src/compression.rs": "16e9237ef979b3503765805d5265b4719ea2f80b171af35b40484eb12255ec3e",
           "src/reader/block.rs": "7c3d22e5e8237d08e7252a59b691c45e626d008f39bce3b9238bdcf49d3badd4",
-          "src/reader/header.rs": "483a93577dbb5d0778fa0af1d324655683c25714ba3525fad89921950aa78eda",
-          "src/reader/mod.rs": "d52610d29516140d320f456862a9a71957ed75aa4560c3831e8d455c0e2cf91e",
-          "src/reader/record.rs": "d0d6f43de5ecac8c88bbfe674f5e7ab029293b0f796ce2fa29bb4d1c6ed204b2",
-          "src/reader/vlq.rs": "a647ae4ee12139fc98109f68d627a02f9bb7aee7be04da44ac9ddf056843145f"
+          "src/reader/cursor.rs": "b805b3731aead393cc257630bce631ad0e647fd7bc526c8a4ad10ca52ad7acad",
+          "src/reader/header.rs": "baeeefe95b5d2448fb91efcd2008410c1fb04c9494fcbf47430a4e2991efa76e",
+          "src/reader/mod.rs": "0995593c7630c3bb7d961a8dc8a029736913300d52ca6c6e124a24e0e97b5990",
+          "src/reader/record.rs": "8ef78c54aa3d2664eabed4b1ca70e72166c4b216dcce1c7ac6c1051eb96202be",
+          "src/reader/vlq.rs": "86d1859b4f8129bdf3b515f20abb0ad20e84ffef974a65470b7f595b8eb54ce1"
         },
         "notice_sha256": "e5b198d7f809311723889814d99a92f808c69e89a847efa7a7b65270f5fdeae6",
         "notice_url": "https://static.crates.io/crates/arrow-avro/arrow-avro-59.3.2.crate#NOTICE.txt",
@@ -10800,7 +10801,7 @@
       "provenance": {
         "added_files_sha256": {
           "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-          "README.shardloom.md": "c86b378ddd59496c66d568cdb947ebac4188707e1fda266bf39eb38a5d097f9d",
+          "README.shardloom.md": "6060eab2b1d43ae5399b64242c5b8142f7c99035c130b4ec7add8252afd8cb74",
           "src/array_decoder/decoder_memory.rs": "95602d817b0f36217b58a2027e74d5a614dc566658b6bb1420275842fa0ac416",
           "src/array_decoder/list_ownership_tests.rs": "3030bd5dc940ca13540bff0c2cc62e7675172d18ff7a29bf38bb77ce4404a8c5",
           "src/array_decoder/map_ownership_tests.rs": "174345840a65d5df50620a92e736b6cea55f93f9462946bf8dac9bae11ff8b40",
@@ -10813,7 +10814,7 @@
           "src/reader/memory.rs": "473c3fe3b858778b624c57737a5927ef2b98543ffa59c9c861005823133080b9",
           "src/reader/memory_tests.rs": "0645bdd1cebae0c8f72cb175808ce29a03b895e94d9ddb1aa0583b5dac33810c",
           "src/reader/metadata_memory.rs": "b428e2e436ebcba5433da905cbb22b60a85710a27dcc378fde9455512c195497",
-          "src/reader/metadata_tests.rs": "ca75f3d830c1a425da01adf4dbffbdf8295d84e62f2ba77038ddde8ffa60eabd",
+          "src/reader/metadata_tests.rs": "b8d9467e25b35fdc34ded84ed2d14a2c267767fd4a4bbfeaf422050d8d86d335",
           "src/reader/structure_memory.rs": "99e82996b17be05bb94edc1da21a7ffc39682b61400b32c4129e57156e4542b9",
           "src/reader/structure_memory_tests.rs": "b7401cc36010fde8f5276a875474545c18012860e33bcfda21dde7267b9fa70d",
           "src/stripe_footer.rs": "610832d5dbef42955e32cc61fe0b6187372a700ed7eac4621f0cd2d01beb4012",
@@ -10827,7 +10828,7 @@
         "license_url": "https://raw.githubusercontent.com/datafusion-contrib/orc-rust/d21a6e4d2f8b5f4465fa5c0cad046c7ec2284307/LICENSE",
         "local_changes_documentation": {
           "path": "README.shardloom.md",
-          "sha256": "c86b378ddd59496c66d568cdb947ebac4188707e1fda266bf39eb38a5d097f9d"
+          "sha256": "6060eab2b1d43ae5399b64242c5b8142f7c99035c130b4ec7add8252afd8cb74"
         },
         "migration_status": "reviewed_ownership_checkpoint; public_depth_guards_unchanged; full_deep_workflow_deferred",
         "modified_files_sha256": {
@@ -10840,7 +10841,7 @@
           "src/array_decoder/struct_decoder.rs": "e0b6b822d0eabad1ebc0c0af508e84318edb9e89c983dacc46ff082e0046f873",
           "src/array_decoder/timestamp.rs": "152761d3d4cafe438346b91027a060a93d4b84768e8d178233e795ae83677be4",
           "src/array_decoder/union.rs": "63db182a6c61edfb036b513d55e6cbf7ce85cb90d1fc1ca1aa8d15aaac0bf381",
-          "src/arrow_reader.rs": "151f2fec49d71c8844ac02488a91e324b595e44ea24acd109747a13dbb37b25f",
+          "src/arrow_reader.rs": "6e4793bdfafb311a38d87c6ce849e46a527508901cc65c9a195a57936d7e7de6",
           "src/arrow_writer.rs": "8b1528013ed6a29eee2d69e331525dbc597a199361af03f6701f513e9ff599b7",
           "src/async_arrow_reader.rs": "b6e2d8f05d3de8c5efffdd6b3dddbddd42ee5eb207fe12b52139fdeec6671586",
           "src/column.rs": "011e5856c64f1deaae9650f4b34d6f9bc8a874b60b05c68695f76a7bd83be303",

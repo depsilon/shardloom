@@ -1253,7 +1253,7 @@ struct SchemaDeclaredTextRecordBatchReader {
     schema: SchemaRef,
     header: Vec<String>,
     column_dtypes: Vec<Option<LogicalDType>>,
-    temporal_columns: Vec<Option<BoundTextTemporalColumn>>,
+    codecs: Vec<BoundTextColumn>,
     source_format: LocalSourceFormat,
     reader: BufReader<fs::File>,
     read_plan: LocalSourceReadPlan,
@@ -1283,29 +1283,50 @@ struct TextRecordBatchReaderConfig {
     memory: shardloom_exec::live_memory::LiveMemoryPool,
 }
 
-/// The schema owns each parsed timezone and its admission for the reader's
-/// entire lifetime. No row may create an unaccounted calendar provider.
-struct BoundTextTemporalColumn {
-    codec: shardloom_core::temporal::text::TemporalTextCodec,
-    _memory: shardloom_exec::live_memory::MemoryLease,
+/// Bind declaration metadata once per column, shared by validation and replay.
+/// Calendar providers and their reservations stay alive together.
+enum BoundTextColumn {
+    Plain,
+    #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+    Decimal {
+        precision: u8,
+        scale: u8,
+    },
+    Temporal {
+        codec: shardloom_core::temporal::text::TemporalTextCodec,
+        _memory: shardloom_exec::live_memory::MemoryLease,
+    },
 }
 
-impl BoundTextTemporalColumn {
+impl BoundTextColumn {
     fn bind(
         dtype: &LogicalDType,
         memory: &shardloom_exec::live_memory::LiveMemoryPool,
-    ) -> Result<Option<Self>, ShardLoomError> {
+    ) -> Result<Self, ShardLoomError> {
         use shardloom_core::temporal::text::TemporalTextCodec;
+        #[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+        if let Some((precision, scale)) = shardloom_core::expression::decimal128_dtype_parts(dtype)
+        {
+            return Ok(Self::Decimal { precision, scale });
+        }
         let LogicalDType::Temporal(dtype) = dtype else {
-            return Ok(None);
+            return Ok(Self::Plain);
         };
         let bytes = u64::try_from(TemporalTextCodec::admission_bytes(dtype)?)
             .map_err(|_| unsupported_sql_error("temporal input admission overflow"))?;
         let lease = memory.reserve(bytes)?;
-        Ok(Some(Self {
+        Ok(Self::Temporal {
             codec: TemporalTextCodec::new(dtype.clone())?,
             _memory: lease,
-        }))
+        })
+    }
+
+    fn temporal(&self) -> Option<&shardloom_core::temporal::text::TemporalTextCodec> {
+        if let Self::Temporal { codec, .. } = self {
+            Some(codec)
+        } else {
+            None
+        }
     }
 }
 
@@ -1329,11 +1350,11 @@ impl SchemaDeclaredTextRecordBatchReader {
         config: TextRecordBatchReaderConfig,
         context: String,
     ) -> Result<Self, ShardLoomError> {
-        let temporal_columns = column_dtypes
+        let codecs = column_dtypes
             .iter()
             .map(|dtype| {
-                dtype.as_ref().map_or(Ok(None), |dtype| {
-                    BoundTextTemporalColumn::bind(dtype, &config.memory)
+                dtype.as_ref().map_or(Ok(BoundTextColumn::Plain), |dtype| {
+                    BoundTextColumn::bind(dtype, &config.memory)
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1348,7 +1369,7 @@ impl SchemaDeclaredTextRecordBatchReader {
             schema,
             header,
             column_dtypes,
-            temporal_columns,
+            codecs,
             source_format,
             reader,
             read_plan: LocalSourceReadPlan::required(
@@ -1444,8 +1465,8 @@ impl SchemaDeclaredTextRecordBatchReader {
             .iter()
             .zip(fields.iter())
             .zip(self.column_dtypes.iter())
-            .zip(&self.temporal_columns)
-            .map(|(((column, raw), dtype), temporal)| {
+            .zip(&self.codecs)
+            .map(|(((column, raw), dtype), codec)| {
                 let dtype = dtype.as_ref().ok_or_else(|| {
                     ShardLoomError::InvalidOperation(format!(
                         "{} missing declared dtype for CSV column '{column}'; no fallback execution was attempted",
@@ -1454,8 +1475,7 @@ impl SchemaDeclaredTextRecordBatchReader {
                 })?;
                 Ok((
                     column.clone(),
-                    parse_schema_declared_text_scalar(raw, dtype, column, &self.context,
-                        temporal.as_ref().map(|bound| &bound.codec))?,
+                    parse_schema_declared_text_scalar(raw, dtype, column, &self.context, codec)?,
                 ))
             })
             .collect()
@@ -1538,12 +1558,12 @@ impl SchemaDeclaredTextRecordBatchReader {
                 self.context, self.next_row_number
             ))
         })?;
-        for (((column, dtype), value), temporal) in self
+        for (((column, dtype), value), codec) in self
             .header
             .iter()
             .zip(&self.column_dtypes)
             .zip(values)
-            .zip(&self.temporal_columns)
+            .zip(&self.codecs)
         {
             let dtype = dtype.as_ref().ok_or_else(|| {
                     ShardLoomError::InvalidOperation(format!(
@@ -1556,7 +1576,7 @@ impl SchemaDeclaredTextRecordBatchReader {
                 dtype,
                 column,
                 &self.context,
-                temporal.as_ref().map(|bound| &bound.codec),
+                codec.temporal(),
             )?;
         }
         Ok(())
@@ -2183,13 +2203,13 @@ fn parse_schema_declared_text_scalar(
     dtype: &LogicalDType,
     column: &str,
     context: &str,
-    temporal: Option<&shardloom_core::temporal::text::TemporalTextCodec>,
+    codec: &BoundTextColumn,
 ) -> Result<ScalarValue, ShardLoomError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+    if csv_null_token(trimmed) {
         return Ok(ScalarValue::Null);
     }
-    if let Some((precision, scale)) = shardloom_core::expression::decimal128_dtype_parts(dtype) {
+    if let BoundTextColumn::Decimal { precision, scale } = *codec {
         let value = shardloom_core::expression::parse_decimal128_text(trimmed, precision, scale)
             .map_err(|error| unsupported_sql_error(&format!(
                 "{context} column '{column}' cannot be read as decimal128({precision},{scale}): {error}"
@@ -2235,7 +2255,7 @@ fn parse_schema_declared_text_scalar(
         LogicalDType::TimestampMicros => {
             parse_iso_timestamp_micros(trimmed).map(ScalarValue::TimestampMicros)
         }
-        LogicalDType::Temporal(dtype) => bound_temporal_text_scalar(trimmed, dtype, temporal),
+        LogicalDType::Temporal(dtype) => bound_temporal_text_scalar(trimmed, dtype, codec.temporal()),
         LogicalDType::Unknown | LogicalDType::List | LogicalDType::Struct | LogicalDType::Extension(_) => {
             Err(ShardLoomError::InvalidOperation(format!(
                 "{context} column '{column}' declares unsupported schema dtype {}; no fallback execution was attempted",
@@ -2569,7 +2589,7 @@ fn apply_vortex_ingest_schema_hints(
         )));
     }
     for (name, dtype) in hints {
-        let temporal = BoundTextTemporalColumn::bind(dtype, memory)?;
+        let codec = BoundTextColumn::bind(dtype, memory)?;
         let Some(index) = source.header.iter().position(|column| column == name) else {
             return Err(ShardLoomError::InvalidOperation(format!(
                 "vortex_ingest schema column {name:?} is not present in source header {}; no fallback execution was attempted",
@@ -2589,7 +2609,7 @@ fn apply_vortex_ingest_schema_hints(
                         dtype,
                         name,
                         "schema-declared JSON input",
-                        temporal.as_ref().map(|bound| &bound.codec),
+                        codec.temporal(),
                     )?;
                 }
             }
@@ -10939,18 +10959,28 @@ fn decimal_cast_target_parts(normalized: &str) -> Option<(&str, Option<&str>)> {
     Some((normalized, None))
 }
 
+fn csv_null_token(trimmed: &str) -> bool {
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null")
+}
+
 fn parse_csv_scalar(raw: &str) -> ScalarValue {
+    csv_non_text_scalar(raw).unwrap_or_else(|| ScalarValue::Utf8(raw.to_owned()))
+}
+
+// A text token retains its original spelling. Discovery can mark it as
+// text without materializing a string, while replay owns the exact bytes.
+fn csv_non_text_scalar(raw: &str) -> Option<ScalarValue> {
     let value = raw.trim();
-    if value.is_empty() || value.eq_ignore_ascii_case("null") {
-        ScalarValue::Null
+    if csv_null_token(value) {
+        Some(ScalarValue::Null)
     } else if value.eq_ignore_ascii_case("true") {
-        ScalarValue::Boolean(true)
+        Some(ScalarValue::Boolean(true))
     } else if value.eq_ignore_ascii_case("false") {
-        ScalarValue::Boolean(false)
+        Some(ScalarValue::Boolean(false))
     } else if let Ok(parsed) = value.parse::<i64>() {
-        ScalarValue::Int64(parsed)
+        Some(ScalarValue::Int64(parsed))
     } else if let Ok(parsed) = value.parse::<u64>() {
-        ScalarValue::UInt64(parsed)
+        Some(ScalarValue::UInt64(parsed))
     } else if value
         .trim_start_matches(['-', '+'])
         .bytes()
@@ -10958,17 +10988,12 @@ fn parse_csv_scalar(raw: &str) -> ScalarValue {
     {
         // Text outside the exact integer domain stays text; interpreting it
         // through float64 would silently change its value.
-        ScalarValue::Utf8(raw.to_string())
+        None
     } else if let Some(parsed) = csv_decimal_exponent_integer(value) {
-        ScalarValue::Int64(parsed)
-    } else if let Ok(parsed) = value.parse::<f64>() {
-        if parsed.is_finite() {
-            ScalarValue::Float64(parsed)
-        } else {
-            ScalarValue::Utf8(raw.to_string())
-        }
+        Some(ScalarValue::Int64(parsed))
     } else {
-        ScalarValue::Utf8(raw.to_string())
+        let parsed = value.parse::<f64>().ok()?;
+        parsed.is_finite().then_some(ScalarValue::Float64(parsed))
     }
 }
 

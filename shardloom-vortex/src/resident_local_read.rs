@@ -24,6 +24,8 @@ pub(crate) struct LocalReadMetrics {
     pub(crate) requests: AtomicU64,
     pub(crate) bytes: AtomicU64,
     #[cfg(test)]
+    pub(crate) readers: AtomicU64,
+    #[cfg(test)]
     pub(crate) completed_ranges: std::sync::OnceLock<std::sync::Mutex<Vec<(u64, u64)>>>,
 }
 
@@ -83,6 +85,8 @@ impl OwnedLocalRead {
             .as_ref()
             .map(|scope| scope.retain_reader(memory))
             .transpose()?;
+        #[cfg(test)]
+        metrics.readers.fetch_add(1, Ordering::Relaxed);
         Ok(Self(Arc::new(Reader {
             identity,
             memory: memory.clone(),
@@ -100,6 +104,14 @@ impl OwnedLocalRead {
 
     pub(crate) fn len(&self) -> u64 {
         self.0.identity.generation.len
+    }
+
+    #[cfg(all(feature = "universal-format-io", feature = "vortex-write"))]
+    pub(crate) fn read_buffer_hint(&self) -> u64 {
+        self.0
+            .scope
+            .as_ref()
+            .map_or(u64::MAX, |scope| scope.bytes_per_request())
     }
 
     pub(crate) fn metrics(&self) -> &Arc<LocalReadMetrics> {

@@ -51,6 +51,17 @@ impl Decoder {
         }
     }
 
+    /// These readers can advance between explicitly selected physical regions
+    /// of one file without rebinding the projection or reopening its input.
+    pub(super) fn select_region(&mut self, index: usize) -> Result<bool> {
+        match self {
+            Self::Ipc(reader) => reader.select_batch(index)?,
+            Self::Orc(reader) => reader.select_stripe(index).map_err(source_error)?,
+            Self::Parquet(_) | Self::Avro(_) | Self::Text(_) => return Ok(false),
+        }
+        Ok(true)
+    }
+
     pub(super) fn can_resize(&self) -> bool {
         !matches!(self, Self::Ipc(_))
     }
@@ -90,33 +101,40 @@ impl Iterator for Decoder {
     }
 }
 
-pub(super) struct AvroSchema {
-    pub(super) schema: arrow_schema::SchemaRef,
-    pub(super) credit: Arc<dyn arrow_avro::reader::DecoderMemoryReservation>,
+pub(super) struct AvroMetadata {
+    pub(super) header: arrow_avro::reader::HeaderInfo,
+    _credit: Arc<dyn arrow_avro::reader::DecoderMemoryReservation>,
 }
 
 pub(super) fn avro_schema(
     input: OwnedLocalRead,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
-) -> Result<AvroSchema> {
+) -> Result<(arrow_schema::SchemaRef, AvroMetadata)> {
     let reader = arrow_avro::reader::ReaderBuilder::new()
         .with_decoder_memory(Arc::new(AvroDecoderMemory {
             memory: memory.clone(),
             cancellation: cancellation.clone(),
         }))
-        .build(AvroInput::new(input, memory, cancellation)?)
+        .build(AvroInput::new(
+            super::cursor(input),
+            memory,
+            cancellation,
+            8192,
+        )?)
         .map_err(source_error)?;
-    Ok(AvroSchema {
-        schema: reader.schema(),
-        credit: reader
+    let metadata = AvroMetadata {
+        header: reader.header_info(),
+        _credit: reader
             .schema_memory_reservation()
             .ok_or_else(|| failed("Avro schema memory owner missing"))?,
-    })
+    };
+    Ok((reader.schema(), metadata))
 }
 
 pub(super) fn avro(
     input: OwnedLocalRead,
+    metadata: Option<&AvroMetadata>,
     projection: Option<Vec<usize>>,
     memory: &LiveMemoryPool,
     cancellation: &CancellationToken,
@@ -135,9 +153,25 @@ pub(super) fn avro(
     if let Some(projection) = projection {
         builder = builder.with_projection(projection);
     }
-    let reader = builder
-        .build(AvroInput::new(input, memory, cancellation)?)
-        .map_err(source_error)?;
+    // Use the checked generation's parsed header. For standalone table
+    // metadata there is no earlier discovery, so the builder reads it here.
+    let mut cursor = super::cursor(input);
+    if let Some(metadata) = metadata {
+        cursor.position = metadata.header.header_len();
+    }
+    let available = memory.snapshot();
+    let headroom = available
+        .limit_bytes
+        .saturating_sub(available.reserved_bytes);
+    // Keep tiny grants on the original buffer. Larger sequential scans can
+    // amortize file identity checks without prefetching an entire OCF block.
+    let target = (headroom / 256).clamp(8192, 128 * 1024);
+    let input = AvroInput::new(cursor, memory, cancellation, target)?;
+    let reader = match metadata {
+        Some(metadata) => builder.build_with_header(input, &metadata.header),
+        None => builder.build(input),
+    }
+    .map_err(source_error)?;
     Ok(Decoder::Avro(Box::new(reader)))
 }
 
@@ -149,17 +183,31 @@ pub(super) struct AvroInput {
 
 impl AvroInput {
     fn new(
-        input: OwnedLocalRead,
+        cursor: super::ColumnarCursor,
         memory: &LiveMemoryPool,
         cancellation: &CancellationToken,
+        target: u64,
     ) -> Result<Self> {
         cancellation.check()?;
-        let capacity = input.len().clamp(1, 8192);
-        let credit = memory.reserve(capacity)?;
-        let inner = BufReader::with_capacity(
-            usize::try_from(capacity).map_err(failed)?,
-            super::cursor(input),
-        );
+        let remaining = cursor
+            .input
+            .len()
+            .checked_sub(cursor.position)
+            .ok_or_else(|| failed("Avro header exceeds its held file"))?;
+        let capacity = remaining
+            .min(target)
+            .min(cursor.input.read_buffer_hint())
+            .max(1);
+        let credit = if capacity > 8192 {
+            match memory.try_reserve(capacity)? {
+                Some(lease) => lease,
+                None => memory.reserve(8192)?,
+            }
+        } else {
+            memory.reserve(capacity)?
+        };
+        let inner =
+            BufReader::with_capacity(usize::try_from(credit.bytes()).map_err(failed)?, cursor);
         Ok(Self {
             inner,
             _credit: credit,

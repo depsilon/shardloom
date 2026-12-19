@@ -3115,6 +3115,7 @@ dependencies = [
  "arrow-avro",
  "arrow-ipc",
  "arrow-schema",
+ "memchr",
  "mimalloc",
  "orc-rust",
  "parquet",

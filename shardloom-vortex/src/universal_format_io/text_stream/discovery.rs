@@ -23,21 +23,86 @@ impl ObservedField {
             self.null = true;
         } else if !self.declared {
             let dtype = primitive_arrow_dtype(&self.name, value, "text source")?;
-            self.dtype = Some(match self.dtype.as_ref() {
-                Some(previous) if previous != &dtype => {
-                    let policy = policy.ok_or_else(|| {
-                        failed(format!(
-                            "column '{}' changes type during schema discovery",
-                            self.name
-                        ))
-                    })?;
-                    (policy.merge)(previous, &dtype)?
-                }
-                _ => dtype,
-            });
+            self.merge_type(dtype, policy)?;
         }
         Ok(())
     }
+
+    fn merge_type(&mut self, dtype: DataType, policy: Option<TextTypePolicy>) -> Result<()> {
+        self.dtype = Some(match self.dtype.as_ref() {
+            Some(previous) if previous != &dtype => {
+                let policy = policy.ok_or_else(|| {
+                    failed(format!(
+                        "column '{}' changes type during schema discovery",
+                        self.name
+                    ))
+                })?;
+                (policy.merge)(previous, &dtype)?
+            }
+            _ => dtype,
+        });
+        Ok(())
+    }
+}
+
+/// The observations needed after the bounded source profile is full. A
+/// declared non-null cell needs no owned payload. Inferred types still merge
+/// over every row and each position must be reported exactly once in order.
+pub struct TextObservation<'a> {
+    fields: std::slice::IterMut<'a, ObservedField>,
+    policy: Option<TextTypePolicy>,
+}
+
+impl TextObservation<'_> {
+    fn next_field(&mut self) -> Result<&mut ObservedField> {
+        self.fields.next().ok_or_else(discovery_width_error)
+    }
+
+    /// Record a cell whose declared codec has already checked the payload.
+    /// # Errors
+    /// Rejects excess fields or an undeclared type.
+    pub fn declared(&mut self, null: bool) -> Result<()> {
+        let field = self.next_field()?;
+        if !field.declared {
+            return Err(failed("text field requires type inference"));
+        }
+        field.present += 1;
+        field.null |= null;
+        Ok(())
+    }
+
+    /// Record a checked inferred value, without retaining it.
+    /// # Errors
+    /// Rejects excess fields or a type the source cannot merge.
+    pub fn inferred(&mut self, value: &ScalarValue) -> Result<()> {
+        let policy = self.policy;
+        self.next_field()?.observe(value, policy)
+    }
+
+    /// Record an inferred, non-null text cell without copying its bytes.
+    /// # Errors
+    /// Rejects excess fields or a type the source cannot merge.
+    pub fn text(&mut self) -> Result<()> {
+        let policy = self.policy;
+        let field = self.next_field()?;
+        field.present += 1;
+        if !field.declared {
+            field.merge_type(DataType::Utf8, policy)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Result<()> {
+        if self.fields.len() == 0 {
+            Ok(())
+        } else {
+            Err(discovery_width_error())
+        }
+    }
+}
+
+fn discovery_width_error() -> shardloom_core::ShardLoomError {
+    failed("text discovery width differs from the bound header")
 }
 
 pub(super) struct Discovery<'a> {
@@ -144,13 +209,20 @@ impl<'a> Discovery<'a> {
         Ok(())
     }
 
+    pub(super) fn positions(&mut self, policy: Option<TextTypePolicy>) -> TextObservation<'_> {
+        TextObservation {
+            fields: self.fields.iter_mut(),
+            policy,
+        }
+    }
+
     pub(super) fn observe_positions(
         &mut self,
         values: &[ScalarValue],
         policy: Option<TextTypePolicy>,
     ) -> Result<()> {
         if values.len() != self.fields.len() {
-            return Err(failed("text discovery width differs from the bound header"));
+            return Err(discovery_width_error());
         }
         for (field, value) in self.fields.iter_mut().zip(values) {
             field.observe(value, policy)?;

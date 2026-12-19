@@ -3213,16 +3213,9 @@ pub fn parse_decimal128_text(
     } else {
         body
     };
-    let parts = body.split('.').collect::<Vec<_>>();
-    let (integer, fraction) = match parts.as_slice() {
-        [integer] => (*integer, ""),
-        [integer, fraction] => (*integer, *fraction),
-        _ => {
-            return Err(
-                "decimal128 cast source must contain at most one decimal point".to_string(),
-            );
-        }
-    };
+    let (integer, fraction) = decimal128_mantissa_parts(body).ok_or_else(|| {
+        "decimal128 cast source must contain at most one decimal point".to_string()
+    })?;
     if integer.is_empty() && fraction.is_empty() {
         return Err("decimal128 cast source requires digits".to_string());
     }
@@ -3245,16 +3238,16 @@ pub fn parse_decimal128_text(
             .parse::<i128>()
             .map_err(|_| "decimal128 integer component is out of range".to_string())?
     };
-    let mut fraction_text = fraction.to_string();
-    while fraction_text.len() < usize::from(scale) {
-        fraction_text.push('0');
-    }
-    let fraction_value = if fraction_text.is_empty() {
+    let fraction_value = if fraction.is_empty() {
         0_i128
     } else {
-        fraction_text
+        // Scale the parsed digits in place instead of allocating a padded
+        // string. The scale check above also bounds the product to 38 digits.
+        let digits = fraction
             .parse::<i128>()
-            .map_err(|_| "decimal128 fractional component is out of range".to_string())?
+            .map_err(|_| "decimal128 fractional component is out of range".to_string())?;
+        let padding = usize::from(scale) - fraction.len();
+        (0..padding).fold(digits, |value, _| value * 10)
     };
     let scaled = integer_value
         .checked_mul(scale_factor)
@@ -3275,9 +3268,13 @@ pub fn parse_decimal128_text(
     Ok(scaled)
 }
 
+fn decimal128_mantissa_parts(body: &str) -> Option<(&str, &str)> {
+    let (integer, fraction) = body.split_once('.').unwrap_or((body, ""));
+    (!fraction.contains('.')).then_some((integer, fraction))
+}
+
 fn decimal128_text_looks_like_exponent_notation(body: &str) -> bool {
-    let parts = body.split(['e', 'E']).collect::<Vec<_>>();
-    let [mantissa, exponent] = parts.as_slice() else {
+    let Some((mantissa, exponent)) = decimal128_exponent_parts(body) else {
         return false;
     };
     let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
@@ -3285,16 +3282,11 @@ fn decimal128_text_looks_like_exponent_notation(body: &str) -> bool {
     {
         return false;
     }
-    let parts = mantissa.split('.').collect::<Vec<_>>();
-    match parts.as_slice() {
-        [integer] => !integer.is_empty() && integer.chars().all(|ch| ch.is_ascii_digit()),
-        [integer, fraction] => {
-            (!integer.is_empty() || !fraction.is_empty())
-                && integer.chars().all(|ch| ch.is_ascii_digit())
-                && fraction.chars().all(|ch| ch.is_ascii_digit())
-        }
-        _ => false,
-    }
+    decimal128_mantissa_parts(mantissa).is_some_and(|(integer, fraction)| {
+        (!integer.is_empty() || !fraction.is_empty())
+            && integer.bytes().all(|ch| ch.is_ascii_digit())
+            && fraction.bytes().all(|ch| ch.is_ascii_digit())
+    })
 }
 
 fn normalize_decimal128_exponent_text(body: &str) -> std::result::Result<String, String> {
@@ -3315,16 +3307,9 @@ fn normalize_decimal128_exponent_text(body: &str) -> std::result::Result<String,
         return Err("decimal128 exponent exceeds scoped decimal128 bounds".to_string());
     }
 
-    let parts = mantissa.split('.').collect::<Vec<_>>();
-    let (integer, fraction) = match parts.as_slice() {
-        [integer] => (*integer, ""),
-        [integer, fraction] => (*integer, *fraction),
-        _ => {
-            return Err(
-                "decimal128 exponent mantissa must contain at most one decimal point".to_string(),
-            );
-        }
-    };
+    let (integer, fraction) = decimal128_mantissa_parts(mantissa).ok_or_else(|| {
+        "decimal128 exponent mantissa must contain at most one decimal point".to_string()
+    })?;
     if integer.is_empty() && fraction.is_empty() {
         return Err("decimal128 exponent mantissa requires digits".to_string());
     }
