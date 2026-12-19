@@ -157,7 +157,8 @@ def _paths(sources, name):
 def source_format(path):
     """Explicit fixture format, shared by real native and reference adapters."""
     value = {".vortex": "vortex", ".vtx": "vortex", ".parquet": "parquet",
-             ".arrow": "arrow-ipc", ".ipc": "arrow-ipc", ".feather": "arrow-ipc"}.get(Path(path).suffix.lower())
+             ".arrow": "arrow-ipc", ".ipc": "arrow-ipc", ".feather": "arrow-ipc",
+             ".csv": "csv", ".orc": "orc", ".avro": "avro"}.get(Path(path).suffix.lower())
     if value is None:
         raise AdapterGap(f"fixture format is not declared by its supported extension: {path}")
     return value
@@ -247,17 +248,26 @@ def relation_native(relation: Relation, sources, native):
     return declare(relation, "native_plan", inputs, native)
 
 
-def relation_dataframe(relation: Relation, sources, sl, client):
+def _declared_inputs(relation, sources, schemas):
+    for name in sorted(relation.sources()):
+        for path in _paths(sources, name):
+            kind = source_format(path)
+            schema = schemas.get(name) if schemas else None
+            if schema is not None and kind != "csv":
+                raise ValueError("only text input accepts a fixture schema")
+            yield str(path), kind, schema
+
+
+def relation_dataframe(relation: Relation, sources, sl, client, schemas=None):
     op, args = relation.op, relation.args
     if op == "scan":
-        readers = {"vortex": sl.read_vortex, "parquet": sl.read_parquet,
-                   "arrow-ipc": sl.read_arrow_ipc}
-        parts = [readers[source_format(path)](path, client=client) for path in _paths(sources, args[0])]
+        parts = [sl.read(path, input_format=kind, schema=schema, client=client)
+                 for path, kind, schema in _declared_inputs(relation, sources, schemas)]
         result = parts[0]
         for part in parts[1:]:
             result = result.union_all(part)
         return result
-    inputs = [relation_dataframe(child, sources, sl, client) for child in relation.inputs]
+    inputs = [relation_dataframe(child, sources, sl, client, schemas) for child in relation.inputs]
     source = inputs[0]
     if op == "project":
         return source.select(*(expression_dataframe(expr, sl).alias(name) for name, expr in args))
@@ -296,7 +306,7 @@ def relation_dataframe(relation: Relation, sources, sl, client):
 
 
 def execute(relation, sources, surface, *, native, binary, memory_bytes=1 << 30,
-            parallelism=1, timeout=60, time_public_request_only=False):
+            parallelism=1, timeout=60, time_public_request_only=False, source_schemas=None):
     """Consume one full result. Outer supervisor owns deadlines/process cleanup.
 
     Each call currently measures a fresh public session. Persistent/prepared
@@ -309,17 +319,28 @@ def execute(relation, sources, surface, *, native, binary, memory_bytes=1 << 30,
     started = time.perf_counter()
     submits_sql = surface in {"cli_sql", "embedded_workflow", "python_sql"}
     sql = relation_sql(relation, sources) if submits_sql or not time_public_request_only else None
-    files = []
-    if not time_public_request_only or surface in {"python_sql", "typed_relation"}:
-        files = [(str(path), source_format(path), None)
-                 for name in sorted(relation.sources()) for path in _paths(sources, name)]
+    files, bindings = [], {}
+    if surface in {"python_sql", "typed_relation"} or (source_schemas and surface != "dataframe"):
+        from shardloom.client import _schema_command_arg
+
+        for path, kind, schema in _declared_inputs(relation, sources, source_schemas):
+            files.append((path, kind, _schema_command_arg(schema)))
+            if source_schemas and surface in {"cli_sql", "embedded_workflow"}:
+                bindings[path] = {"input_format": kind, "source_schema": schema}
     with ExitStack() as stack:
         if surface in {"dataframe", "cli_sql"}:
             client = sl.ShardLoomClient(binary=str(binary), transport="subprocess" if surface == "cli_sql" else "native",
                                         use_persistent_worker=False, memory_bytes=memory_bytes,
                                         max_parallelism=parallelism, timeout=timeout)
             stack.callback(client.close)
-            plan = sl.sql(sql, client=client) if surface == "cli_sql" else relation_dataframe(relation, sources, sl, client)
+            if surface == "dataframe":
+                plan = relation_dataframe(relation, sources, sl, client, source_schemas)
+            elif bindings:
+                declared = tuple(sl.read(path, client=client, input_format=b["input_format"],
+                                         schema=b["source_schema"]).source for path, b in bindings.items())
+                plan = sl.LazyFrame.from_sql(sql, client, source_bindings=declared)
+            else:
+                plan = sl.sql(sql, client=client)
             constructed = time.perf_counter()
             result = plan.collect(check=True)
             collected = time.perf_counter()
@@ -338,8 +359,13 @@ def execute(relation, sources, surface, *, native, binary, memory_bytes=1 << 30,
             elif surface == "python_sql":
                 plan = session.sql(sql, files=files)
             else:
-                plan = session.workflow(["sql", "--sql", sql, "--request", "collect", "--bounded", "true",
-                                         "--memory-bytes", str(memory_bytes), "--max-parallelism", str(parallelism)])
+                args = ["sql", "--sql", sql, "--request", "collect", "--bounded", "true",
+                        "--memory-bytes", str(memory_bytes), "--max-parallelism", str(parallelism)]
+                if bindings:
+                    from shardloom._workflow_arguments import _source_bindings_command_arg
+
+                    args.extend(["--source-bindings", _source_bindings_command_arg(bindings)])
+                plan = session.workflow(args)
             constructed = time.perf_counter()
             result = plan.collect(timeout=timeout)
             collected = time.perf_counter()

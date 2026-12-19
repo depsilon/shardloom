@@ -151,6 +151,21 @@ struct HostAllocation {
     lease: MemoryLease,
 }
 
+/// A bounded view can keep the complete source segment alive. This is a
+/// retention cost, never proof that the view covers all the allocation.
+#[cfg(all(feature = "vortex-local-primitives", unix))]
+pub(crate) fn backing_allocation_bytes(
+    buffer: &ByteBuffer,
+    memory: &LiveMemoryPool,
+) -> Option<u64> {
+    let owner = buffer.retained_owner::<HostAllocation>()?;
+    owner
+        .lease
+        .pool()
+        .owns_same_pool(memory)
+        .then(|| owner.lease.bytes())
+}
+
 /// Capacity pinned by one complete native host allocation, if provable.
 /// The owner is attached to the immutable buffer at freeze. A shortened view
 /// shares that owner but cannot recover a larger extent. Extra lifetime
@@ -353,10 +368,19 @@ mod tests {
         let capacity = memory.snapshot().reserved_bytes;
         assert_eq!(whole_allocation(&buffer, &memory), Some(capacity));
         assert_eq!(whole_allocation(&buffer, &foreign), None);
+        assert_eq!(
+            backing_allocation_bytes(&buffer.slice(64..128), &memory),
+            Some(capacity)
+        );
+        assert_eq!(
+            backing_allocation_bytes(&buffer.slice(64..128), &foreign),
+            None
+        );
         assert_eq!(whole_allocation(&buffer.slice(0..512), &memory), None);
         assert_eq!(whole_allocation(&buffer.slice(512..), &memory), None);
         let covered = retain_credit(buffer.clone(), memory.reserve(7).unwrap());
         assert_eq!(whole_allocation(&covered, &memory), None);
+        assert_eq!(backing_allocation_bytes(&covered, &memory), None);
         let imported = retain_credit(ByteBuffer::zeroed(1024), memory.reserve(capacity).unwrap());
         assert_eq!(whole_allocation(&imported, &memory), None);
         drop((buffer, covered, imported));

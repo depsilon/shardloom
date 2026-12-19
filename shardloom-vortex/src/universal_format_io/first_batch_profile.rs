@@ -362,6 +362,13 @@ impl DynamicFirstBatchProfileBuilder {
     }
 
     pub fn observe_named_row(&mut self, values: &[(String, ScalarValue)]) {
+        self.observe_fields(values.iter().map(|(name, value)| (name, value)));
+    }
+
+    pub(super) fn observe_fields<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = (&'a String, &'a ScalarValue)>,
+    ) {
         if self.sample_rows >= MAX_PROFILE_SAMPLE_ROWS {
             return;
         }

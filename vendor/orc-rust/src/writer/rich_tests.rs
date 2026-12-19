@@ -340,3 +340,67 @@ fn original_width_timestamp_endpoints_preserve_validity_through_utc_writer_timez
         .unwrap();
     assert_eq!(decoded, [batch]);
 }
+
+#[test]
+fn required_named_fields_survive_projection_and_parent_nulls() {
+    let child = Arc::new(Field::new("value", DataType::Int32, false));
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![Some(5), None, Some(9)]));
+    let nested: ArrayRef = Arc::new(StructArray::new(
+        vec![child].into(),
+        vec![values],
+        Some(NullBuffer::from(vec![true, false, true])),
+    ));
+    let ids: ArrayRef = Arc::new(Int32Array::from(vec![7, 8, 9]));
+    let batch = RecordBatch::try_from_iter_with_nullable([
+        ("optional", Arc::clone(&ids), true),
+        ("child", nested, true),
+        ("id", ids, false),
+    ])
+    .unwrap();
+    let mut bytes = Vec::new();
+    let mut writer = ArrowWriterBuilder::new(&mut bytes, batch.schema())
+        .try_build()
+        .unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let builder = ArrowReaderBuilder::try_new(Bytes::from(bytes)).unwrap();
+    assert_eq!(builder.schema(), batch.schema());
+    let projection = crate::projection::ProjectionMask::named_roots(
+        builder.file_metadata().root_data_type(),
+        &["child", "id"],
+    );
+    let mut reader = builder.with_projection(projection).build();
+    assert_eq!(
+        reader.next().unwrap().unwrap(),
+        batch.project(&[1, 2]).unwrap()
+    );
+    assert!(reader.next().is_none());
+}
+
+#[test]
+fn required_field_annotations_are_checked_and_optional_by_default() {
+    use crate::schema::{RootDataType, ARROW_REQUIRED_ATTRIBUTE};
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, true)]));
+    let mut types = crate::writer::schema::serialize(&schema).unwrap();
+    let original = RootDataType::from_proto(&types).unwrap();
+    assert_eq!(original.create_arrow_schema(&Default::default()), *schema);
+    let attr = crate::proto::StringPair {
+        key: Some(ARROW_REQUIRED_ATTRIBUTE.to_owned()),
+        value: Some("true".to_owned()),
+    };
+    types[1].attributes.push(attr.clone());
+    let required = RootDataType::from_proto(&types)
+        .unwrap()
+        .create_arrow_schema(&Default::default());
+    assert!(!required.field(0).is_nullable());
+    assert!(RecordBatch::try_new(
+        Arc::new(required),
+        vec![Arc::new(Int32Array::from(vec![None]))],
+    )
+    .is_err());
+    types[1].attributes.push(attr);
+    assert!(RootDataType::from_proto(&types).is_err());
+    types[1].attributes.pop();
+    types[1].attributes[0].value = Some("bad".to_owned());
+    assert!(RootDataType::from_proto(&types).is_err());
+}

@@ -2189,6 +2189,17 @@ fn parse_schema_declared_text_scalar(
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
         return Ok(ScalarValue::Null);
     }
+    if let Some((precision, scale)) = shardloom_core::expression::decimal128_dtype_parts(dtype) {
+        let value = shardloom_core::expression::parse_decimal128_text(trimmed, precision, scale)
+            .map_err(|error| unsupported_sql_error(&format!(
+                "{context} column '{column}' cannot be read as decimal128({precision},{scale}): {error}"
+            )))?;
+        return Ok(ScalarValue::Decimal128 {
+            value,
+            precision,
+            scale,
+        });
+    }
     match dtype {
         LogicalDType::Boolean => trimmed.parse::<bool>().map(ScalarValue::Boolean).map_err(|_| {
             ShardLoomError::InvalidOperation(format!(
@@ -2313,6 +2324,11 @@ fn schema_declared_text_arrow_dtype(
     column: &str,
     context: &str,
 ) -> Result<DataType, ShardLoomError> {
+    if let Some((precision, scale)) = shardloom_core::expression::decimal128_dtype_parts(dtype) {
+        let scale = i8::try_from(scale)
+            .map_err(|_| unsupported_sql_error("decimal scale exceeds the Arrow range"))?;
+        return Ok(DataType::Decimal128(precision, scale));
+    }
     match dtype {
         LogicalDType::Boolean => Ok(DataType::Boolean),
         LogicalDType::Int64 => Ok(DataType::Int64),
@@ -2323,13 +2339,13 @@ fn schema_declared_text_arrow_dtype(
         LogicalDType::Date32 => Ok(DataType::Date32),
         LogicalDType::TimestampMicros => Ok(DataType::Timestamp(TimeUnit::Microsecond, None)),
         LogicalDType::Temporal(dtype) => Ok(shardloom_vortex::temporal_arrow::data_type(dtype)),
-        LogicalDType::Unknown
-        | LogicalDType::List
-        | LogicalDType::Struct
-        | LogicalDType::Extension(_) => Err(ShardLoomError::InvalidOperation(format!(
-            "{context} column '{column}' declares unsupported schema dtype {}; no fallback execution was attempted",
-            dtype.as_str()
-        ))),
+        LogicalDType::List => Ok(DataType::new_list(DataType::Int64, true)),
+        LogicalDType::Unknown | LogicalDType::Struct | LogicalDType::Extension(_) => {
+            Err(ShardLoomError::InvalidOperation(format!(
+                "{context} column '{column}' declares unsupported schema dtype {}; no fallback execution was attempted",
+                dtype.as_str()
+            )))
+        }
     }
 }
 
@@ -2510,7 +2526,14 @@ pub(crate) fn parse_vortex_ingest_schema_hints(
                 "vortex_ingest schema declares duplicate column {name:?}; no fallback execution was attempted"
             )));
         }
-        hints.push((name, parse_cast_target_dtype(dtype_raw)?));
+        // A delimited cell can contain a JSON list. Do not extend SQL CAST
+        // syntax or infer a list element type from the first non-null row.
+        let dtype = if dtype_raw.trim().eq_ignore_ascii_case("list<int64>") {
+            LogicalDType::List
+        } else {
+            parse_cast_target_dtype(dtype_raw)?
+        };
+        hints.push((name, dtype));
     }
     Ok(hints)
 }

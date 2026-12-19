@@ -17,6 +17,12 @@ phase plan first.
 
 ### Recent Completed Session Ledger
 
+- [x] **Shared input verification, December 19 UTC** — [Four additional inputs](../benchmarks/native-requests-formats-2026-12-19/README.md)
+  passed full source readback. CSV, ORC and Avro each passed 159 requests.
+  Direct Vortex passed 158. Window 794 exceeded its memory grant. The
+  separate post-fix check matched all 31 rows under the same grant.
+  The scored column stays incomplete.
+
 - [x] **Declaration and report loading, December 18 UTC** — [Typed sets and optional reports](../benchmarks/native-requests-source-reuse-2026-12-16/README.md#typed-set-declarations-and-optional-reports)
   reduced total workflow time by 2.095168 s across the 489 frozen requests.
   Both engine observations rose. The maintainer retained the change for its

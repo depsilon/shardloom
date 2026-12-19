@@ -11,6 +11,53 @@ use checked::Checked;
 
 type Fields = Vec<(String, ScalarValue)>;
 
+/// The declared delimited list uses the JSON array syntax for nullable int64
+/// elements. Parse flat tokens directly into scalar slots under the reader's
+/// per-record grant. No float conversion, JSON value tree or child inference.
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+pub(super) fn integer_list(
+    raw: &str,
+    name: &str,
+    cancellation: &CancellationToken,
+) -> Result<ScalarValue> {
+    let invalid = || {
+        unsupported_sql_error(&format!(
+            "column '{name}' requires a JSON list of int64 or null elements"
+        ))
+    };
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return Ok(ScalarValue::Null);
+    }
+    let elements = raw
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(invalid)?;
+    let mut values = Vec::new();
+    if !elements.trim_matches([' ', '\t', '\n', '\r']).is_empty() {
+        cancellation.check()?;
+        let count = elements.split(',').count();
+        // Every element takes at least one byte, plus a comma after the first.
+        // Check this before reserving so malformed rows cannot inflate the grant.
+        if count > elements.len().div_ceil(2) {
+            return Err(invalid());
+        }
+        values.try_reserve_exact(count).map_err(|_| invalid())?;
+        for element in elements.split(',') {
+            cancellation.check()?;
+            let value = match element.trim_matches([' ', '\t', '\n', '\r']) {
+                "null" => ScalarValue::Null,
+                "-0" => ScalarValue::Int64(0),
+                token => {
+                    ScalarValue::Int64(serde_json::from_str::<i64>(token).map_err(|_| invalid())?)
+                }
+            };
+            values.push(value);
+        }
+    }
+    Ok(ScalarValue::List(values))
+}
+
 pub(super) fn parse(
     raw: &str,
     requested: impl Fn(&str) -> bool,

@@ -280,3 +280,71 @@ execution provenance. The file inventory is itself a content-addressed archive
 object so the checked-in manifest remains small.
 Large source/native payloads and executables are represented by their identities
 and regeneration/build instructions, not copied into the compact packet.
+
+## Additional input formats for the 159 common requests
+
+`format_plan.py` matches every prepared Vortex slot to its original query, surface,
+profile, typed result and source IPC hashes. Every input uses the same 49 declarations
+on each of three profiles and the original 12 scale requests. The run adds 636 calls.
+It leaves the 489 ShardLoom observations and both saved Polars partner sets intact.
+
+| Input | File creation before measurement | Read contract |
+| --- | --- | --- |
+| CSV | Arrow CSV writer with headers | Explicit types. Int16 widens to Int64, lists use JSON cells and the struct uses canonical UTF-8 JSON. Nullability follows observed values. |
+| ORC | Arrow ORC writer, Zstandard, 8 MiB stripe target | Decimal128(20,0) represents UInt64. Named required fields and timestamp units use ORC type attributes. |
+| Avro | Snappy object container | Decimal128(20,0) represents UInt64. Int16 widens to Int32. |
+| Direct Vortex | Normal ShardLoom `write_vortex` over the frozen IPC relation | Native file scan. No call to explicit preparation. |
+| Prepared Vortex | Existing files from explicit preparation of Parquet | The same native file scan, using the saved measurements. |
+
+One table produces one file. Readback checks the physical schema and reverses only
+the declared storage representations before comparing every field to the original
+IPC. It never alters a query result to make it match. CSV, ORC and Avro requests
+must report the selected reader and zero bytes written to a prepared input.
+The two Vortex columns compare file origins. Neither includes creation time.
+
+### Reproduce on a clean, committed build
+
+Use a fresh local directory outside synced storage, the sealed original inputs
+and a release build with `release-user-surfaces` and the native Python binding.
+The tested environment uses PyArrow 25.0.1. Install fastavro 1.12.2 and cramjam
+2.11.0 into a separate writer-only directory outside the Python search path.
+Place the release CLI and extension in `$root/runtime` as `shardloom` and
+`_native.abi3.so`. All paths must be absolute. Keep the worktree, interpreter,
+runtime binaries and data in place for replay.
+
+```sh
+q=benchmarks/traditional_analytics/query_surface
+mkdir "$root/tmp"
+export TMPDIR="$root/tmp" PYTHONDONTWRITEBYTECODE=1
+export POLARS_MAX_THREADS=2 RAYON_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -IB "$q/format_controls.py" --root "$root" --writer-packages "$writers"
+python -IB "$q/format_prepare.py" --root "$root" --originals "$originals" --writer-packages "$writers"
+python -IB "$q/format_run.py" check --root "$root" --originals "$originals"
+```
+
+The first step checks all shapes on independent data and exercises five public
+interfaces. The second writes and verifies the 80 files. The third admits the
+sealed inputs, expected results and build without submitting a query. Only
+after separate approval, run the following once with other workloads idle.
+
+```sh
+python -IB "$q/format_run.py" observe --root "$root" --originals "$originals"
+python -IB "$q/format_run.py" replay --root "$root" --originals "$originals"
+```
+
+Each request runs in a fresh process with two workers, a 2 GiB engine budget
+and the original 120-second request timeout. An attempt marker precedes launch.
+A started generation cannot be rescored. Replay checks the job, answer, native
+clocks, resource counters and payload hashes without starting any workers.
+Preserve every failure and withhold incomplete column totals. A hash checks
+consistency within this local record. It cannot attest where a binary was built.
+
+The [December 19 record](../../../docs/benchmarks/native-requests-formats-2026-12-19/README.md)
+includes an offline checker. With the original runtime and unmodified checkout,
+export a portable copy by running the exporter from its own absolute path.
+The exporter imports the worker modules from the current checkout and creates
+a new output directory. It performs replay only.
+
+```sh
+python -IB "$exporter" --root "$root" --originals "$originals" --directory "$new_directory"
+```

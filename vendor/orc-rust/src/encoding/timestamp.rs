@@ -128,9 +128,15 @@ pub struct TimestampDecoder<T: ArrowTimestampType> {
     secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     _marker: PhantomData<T>,
     memory: Memory,
+    cpp_writer: bool,
 }
 
 impl<T: ArrowTimestampType> TimestampDecoder<T> {
+    pub(crate) fn with_cpp_writer(mut self, cpp_writer: bool) -> Self {
+        self.cpp_writer = cpp_writer;
+        self
+    }
+
     pub(crate) fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = memory;
         self
@@ -147,6 +153,7 @@ impl<T: ArrowTimestampType> TimestampDecoder<T> {
             secondary,
             _marker: PhantomData,
             memory: None,
+            cpp_writer: false,
         }
     }
 }
@@ -167,8 +174,12 @@ impl<T: ArrowTimestampType> PrimitiveValueDecoder<T::Native> for TimestampDecode
         for (index, (&seconds_since_orc_base, &nanoseconds)) in
             data.iter().zip(secondary.iter()).enumerate()
         {
-            out[index] =
-                decode_timestamp::<T>(self.base_from_epoch, seconds_since_orc_base, nanoseconds)?;
+            out[index] = decode_timestamp::<T>(
+                self.base_from_epoch,
+                seconds_since_orc_base,
+                nanoseconds,
+                self.cpp_writer,
+            )?;
         }
         Ok(())
     }
@@ -182,9 +193,15 @@ pub struct TimestampNanosecondAsDecimalDecoder {
     data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     memory: Memory,
+    cpp_writer: bool,
 }
 
 impl TimestampNanosecondAsDecimalDecoder {
+    pub(crate) fn with_cpp_writer(mut self, cpp_writer: bool) -> Self {
+        self.cpp_writer = cpp_writer;
+        self
+    }
+
     pub(crate) fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = memory;
         self
@@ -200,6 +217,7 @@ impl TimestampNanosecondAsDecimalDecoder {
             data,
             secondary,
             memory: None,
+            cpp_writer: false,
         }
     }
 }
@@ -224,23 +242,26 @@ impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalDecoder {
                 self.base_from_epoch,
                 seconds_since_orc_base,
                 nanoseconds,
+                self.cpp_writer,
             )?;
         }
         Ok(())
     }
 }
 
-fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> Result<(i128, i64, u64)> {
-    let data = seconds_since_orc_base;
-    let mut nanoseconds = u64::try_from(nanoseconds).map_err(|_| {
+fn decode(base: i64, data: i64, encoded: i64, cpp_writer: bool) -> Result<(i128, i64, u64)> {
+    // Some C++ writers split ticks by truncation toward zero and store the
+    // signed remainder in the high bits of SECONDARY. Shift *before* taking
+    // the magnitude because the low three bits are an unsigned zero count.
+    let negative_fraction = encoded < 0;
+    ensure!(
+        !negative_fraction || cpp_writer,
         OutOfSpecSnafu {
-            msg: "negative encoded timestamp nanoseconds",
+            msg: "negative encoded timestamp nanoseconds"
         }
-        .build()
-    })?;
-    // Last 3 bits indicate how many trailing zeros were truncated
-    let zeros = nanoseconds & 0x7;
-    nanoseconds >>= 3;
+    );
+    let zeros = encoded & 0x7;
+    let mut nanoseconds = (encoded >> 3).unsigned_abs();
     // Multiply by powers of 10 to get back the trailing zeros
     // TODO: would it be more efficient to unroll this? (if LLVM doesn't already do so)
     if zeros != 0 {
@@ -268,7 +289,23 @@ fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> Result<(i
     // Timestamps below the UNIX epoch with nanoseconds > 999_999 need to be
     // adjusted to have 1 second subtracted due to ORC-763:
     // https://issues.apache.org/jira/browse/ORC-763
-    let seconds = if seconds_since_epoch < 0 && nanoseconds > 999_999 {
+    let seconds = if negative_fraction {
+        ensure!(
+            seconds_since_epoch <= 0,
+            OutOfSpecSnafu {
+                msg: "negative fraction after the Unix epoch"
+            }
+        );
+        // Canonicalize to the previous second and a positive remainder.
+        // Do not then apply the ORC-763 adjustment a second time.
+        nanoseconds = NANOSECONDS_IN_SECOND as u64 - nanoseconds;
+        seconds_since_epoch.checked_sub(1).ok_or_else(|| {
+            OutOfSpecSnafu {
+                msg: "timestamp signed fraction underflow",
+            }
+            .build()
+        })?
+    } else if seconds_since_epoch < 0 && nanoseconds > 999_999 {
         seconds_since_epoch.checked_sub(1).ok_or_else(|| {
             OutOfSpecSnafu {
                 msg: "timestamp negative fraction adjustment overflow",
@@ -293,9 +330,10 @@ fn decode_timestamp<T: ArrowTimestampType>(
     base: i64,
     seconds_since_orc_base: i64,
     nanoseconds: i64,
+    cpp_writer: bool,
 ) -> Result<i64> {
     let (nanoseconds_since_epoch, seconds, nanoseconds) =
-        decode(base, seconds_since_orc_base, nanoseconds)?;
+        decode(base, seconds_since_orc_base, nanoseconds, cpp_writer)?;
 
     let nanoseconds_in_timeunit = match T::UNIT {
         TimeUnit::Second => 1_000_000_000,
@@ -334,8 +372,10 @@ fn decode_timestamp_as_i128(
     base: i64,
     seconds_since_orc_base: i64,
     nanoseconds: i64,
+    cpp_writer: bool,
 ) -> Result<i128> {
-    let (nanoseconds_since_epoch, _, _) = decode(base, seconds_since_orc_base, nanoseconds)?;
+    let (nanoseconds_since_epoch, _, _) =
+        decode(base, seconds_since_orc_base, nanoseconds, cpp_writer)?;
     Ok(nanoseconds_since_epoch)
 }
 
@@ -366,8 +406,45 @@ mod tests {
             (0, 0, i64::MAX),
             (0, 0, 8_000_000_000),
         ] {
-            assert!(decode(base, seconds, nanos).is_err());
+            assert!(decode(base, seconds, nanos, false).is_err());
         }
+    }
+
+    #[test]
+    fn cpp_signed_fractions_are_checked_before_normalization() {
+        // Independent C++ ORC fixtures (PyArrow). Reconstruct the exact
+        // signed high bits and zero count, including the second before 1970.
+        for (seconds, encoded, micros) in [
+            (-1, -982, -1_000_123),
+            (-1, -9, -1_200_000),
+            (0, -6, -1),
+            (0, -1, -100_000),
+        ] {
+            let data = seconds - ORC_EPOCH_SECONDS;
+            assert_eq!(
+                decode_timestamp::<TimestampMicrosecondType>(
+                    ORC_EPOCH_SECONDS,
+                    data,
+                    encoded,
+                    true
+                )
+                .unwrap(),
+                micros
+            );
+            assert_eq!(
+                decode_timestamp_as_i128(ORC_EPOCH_SECONDS, data, encoded, true).unwrap(),
+                i128::from(micros) * 1000
+            );
+            assert!(decode(ORC_EPOCH_SECONDS, data, encoded, false).is_err());
+        }
+        for (seconds, encoded) in [(1, -6), (i64::MIN, -6), (0, -73), (0, i64::MIN + 7)] {
+            assert!(decode(0, seconds, encoded, true).is_err());
+        }
+        assert_eq!(
+            decode(0, -1, 10, true).unwrap(),
+            decode(0, -1, 10, false).unwrap()
+        );
+        assert!(decode_timestamp::<TimestampMillisecondType>(0, -1, -982, true).is_err());
     }
 
     #[test]

@@ -1,0 +1,30 @@
+{
+  "attempts": 1,
+  "check_sha256": "bd1724b50bdd367f4bcdd16be99c0bd69e08dc8722a0fb9c29c406deef484e33",
+  "entry": [
+    "direct-vortex",
+    794,
+    "scale",
+    "window"
+  ],
+  "memory_bytes": 2147483648,
+  "native_peak_reserved_bytes": 228859756,
+  "original_error": "memory reservation denied: requested=2303564, reserved=2146581380, limit=2147483648",
+  "original_finished": "1e8f7bb1abbedbb3e01fb00d5593b353e35ac2daf5cc6608749a5cdf7ce04076",
+  "original_request_sha256": "e178e4c925373140d89ad54271055d9b4d5073436069495d4b68d175dd268dc1",
+  "original_seal": "7ad1df64e38585cda99e98038d40ac386c018a568e705120ae983e4f9408aab2",
+  "packet_sha256": "2fcd325a20f257831249d42bbc523d2e0b2076c3761a0721ea4c5e98e2a24259",
+  "parallelism": 2,
+  "request_sha256": "281b439785930c05f6d3ac2f1859395d487c506775d1f2804bd12af063eb3243",
+  "revision": "110079484ce40b73b9e486071ea18aa7ca9c44b0",
+  "rows": 31,
+  "runtime": {
+    "binary": "b354c3fb2b5838c2f536af48c1942a55fa4c47b82c3db179771c90f1274540c9",
+    "library": "e32a3fbc0ec84a44d041a6c8e9962adb9df88722c4a8795d45b0bc48342181e3"
+  },
+  "scored": false,
+  "source_sha256": "e7908263428ff7cce42e2fd15ac900b463aaf086f6f8c30bc86dc72587ad0f42",
+  "start_sha256": "60d57d10789f1f4677767729dc9417995493d0eaddc2b54929d6e7f5b0f2ced6",
+  "status": "passed",
+  "tree": "6c5f54d51fb3e20653a8458c88e6b02dc918c5ac"
+}

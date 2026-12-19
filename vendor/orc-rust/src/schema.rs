@@ -31,6 +31,9 @@ use arrow::datatypes::{DataType as ArrowDataType, Field, Schema, TimeUnit, Union
 /// Values are checked against the timestamp stream during decoding.
 pub(crate) const ARROW_TIMESTAMP_UNIT_ATTRIBUTE: &str = "shardloom.arrow.timestamp.unit";
 
+/// Optional marker on a named ORC field. Absent metadata leaves the field nullable.
+pub(crate) const ARROW_REQUIRED_ATTRIBUTE: &str = "shardloom.arrow.required";
+
 /// Configuration for timestamp precision when converting ORC timestamps to Arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TimestampPrecision {
@@ -147,7 +150,7 @@ impl RootDataType {
                 let dt = col
                     .data_type()
                     .to_arrow_data_type_with_options(options.clone());
-                Field::new(col.name(), dt, true)
+                Field::new(col.name(), dt, col.nullable)
             })
             .collect::<Vec<_>>();
         Schema::new_with_metadata(fields, user_metadata.clone())
@@ -225,6 +228,7 @@ fn insert_indices(dtype: &DataType, set: &mut HashSet<usize>) {
 #[derive(Debug, Clone)]
 pub struct NamedColumn {
     name: String,
+    nullable: bool,
     data_type: DataType,
 }
 
@@ -270,7 +274,28 @@ fn parse_struct_children_from_proto(
             let index = index as usize;
             let name = name.to_owned();
             let data_type = DataType::from_proto(types, index)?;
-            Ok(NamedColumn { name, data_type })
+            // The type was bounds-checked by from_proto. A field declaration
+            // belongs to its physical column, even after projection. Never
+            // infer requiredness from statistics or a batch without nulls.
+            let mut nullable = true;
+            for attr in &types[index].attributes {
+                if attr.key.as_deref() == Some(ARROW_REQUIRED_ATTRIBUTE) {
+                    ensure!(
+                        nullable && attr.value.as_deref() == Some("true"),
+                        UnexpectedSnafu {
+                            msg: format!(
+                                "Invalid or duplicate required field attribute at column {index}"
+                            )
+                        }
+                    );
+                    nullable = false;
+                }
+            }
+            Ok(NamedColumn {
+                name,
+                data_type,
+                nullable,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(children)
@@ -582,7 +607,7 @@ impl DataType {
                         let dt = col
                             .data_type()
                             .to_arrow_data_type_with_options(options.clone());
-                        Field::new(col.name(), dt, true)
+                        Field::new(col.name(), dt, col.nullable)
                     })
                     .collect();
                 ArrowDataType::Struct(children)

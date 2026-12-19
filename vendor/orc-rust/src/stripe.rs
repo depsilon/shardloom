@@ -130,6 +130,7 @@ pub struct Stripe {
     stream_map: StreamMap,
     number_of_rows: usize,
     tz: Option<chrono_tz::Tz>,
+    pub(crate) cpp_writer: bool,
 }
 
 impl Stripe {
@@ -202,6 +203,7 @@ impl Stripe {
             },
             number_of_rows: info.number_of_rows() as usize,
             tz,
+            cpp_writer: file_metadata.cpp_writer,
         })
     }
 
@@ -282,6 +284,7 @@ impl Stripe {
             },
             number_of_rows: info.number_of_rows() as usize,
             tz,
+            cpp_writer: file_metadata.cpp_writer,
         })
     }
 

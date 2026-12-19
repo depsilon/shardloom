@@ -144,6 +144,20 @@ impl<'a> Discovery<'a> {
         Ok(())
     }
 
+    pub(super) fn observe_positions(
+        &mut self,
+        values: &[ScalarValue],
+        policy: Option<TextTypePolicy>,
+    ) -> Result<()> {
+        if values.len() != self.fields.len() {
+            return Err(failed("text discovery width differs from the bound header"));
+        }
+        for (field, value) in self.fields.iter_mut().zip(values) {
+            field.observe(value, policy)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn finish(mut self, rows: usize) -> Result<Discovered> {
         if self.fields.is_empty() {
             return Err(failed(

@@ -370,18 +370,7 @@ mod tests {
         .unwrap();
 
         let rows = roundtrip(std::slice::from_ref(&batch));
-        // ORC does not store Arrow nullability; its default reader schema
-        // conservatively permits nulls even when this batch contains none.
-        let expected_schema = Arc::new(Schema::new(
-            batch
-                .schema()
-                .fields()
-                .iter()
-                .map(|field| field.as_ref().clone().with_nullable(true))
-                .collect::<Vec<_>>(),
-        ));
-        let expected = RecordBatch::try_new(expected_schema, batch.columns().to_vec()).unwrap();
-        assert_eq!(expected, rows[0]);
+        assert_eq!(batch, rows[0]);
     }
 
     #[test]
@@ -434,8 +423,8 @@ mod tests {
             "123".as_bytes(),
         ]));
         let schema = Schema::new(vec![
-            Field::new("large_utf8", ArrowDataType::Utf8, true),
-            Field::new("large_binary", ArrowDataType::Binary, true),
+            Field::new("large_utf8", ArrowDataType::Utf8, false),
+            Field::new("large_binary", ArrowDataType::Binary, false),
         ]);
         let batch = RecordBatch::try_new(Arc::new(schema), vec![utf8_array, binary_array]).unwrap();
         assert_eq!(batch, rows[0]);

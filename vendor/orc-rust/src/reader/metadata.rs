@@ -81,6 +81,7 @@ pub struct FileMetadata {
     stripes: Vec<StripeMetadata>,
     user_custom_metadata: HashMap<String, Vec<u8>>,
     timestamp_units: Arc<HashMap<usize, TimeUnit>>,
+    pub(crate) cpp_writer: bool,
     /// The maximum number of rows in each index entry (default 10,000)
     row_index_stride: Option<u32>,
 }
@@ -191,6 +192,8 @@ impl FileMetadata {
             stripes,
             user_custom_metadata,
             timestamp_units: Arc::new(timestamp_units),
+            // Footer.writer identifies the ORC C++ implementation as 1.
+            cpp_writer: footer.writer == Some(1),
             row_index_stride: footer.row_index_stride,
         };
         result.exact_number_of_rows()?;

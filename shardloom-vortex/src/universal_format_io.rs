@@ -5374,6 +5374,10 @@ impl TextRecordBatchBuilder {
                     | DataType::Date32
                     | DataType::Timestamp(TimeUnit::Microsecond, None)
             ) && crate::temporal_arrow::dtype(field.data_type()).is_none()
+                && !matches!(field.data_type(), DataType::Decimal128(precision @ 1..=38, scale)
+                    if *scale >= 0 && scale.cast_unsigned() <= *precision)
+                && !matches!(field.data_type(), DataType::List(child)
+                    if child.data_type() == &DataType::Int64 && child.is_nullable())
             {
                 return Err(ShardLoomError::InvalidOperation(format!(
                     "{context} column '{column}' has unsupported text builder dtype {:?}",
