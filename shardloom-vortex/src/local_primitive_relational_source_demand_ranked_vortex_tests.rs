@@ -3,6 +3,49 @@
 use super::super::indexed::Indexed;
 use super::*;
 use crate::local_primitives::VortexLocalPrimitiveRowExportFormat as Format;
+use arrow_array::BooleanArray;
+
+fn native_scan(path: &std::path::Path) -> VortexRelationalPlan {
+    VortexRelationalPlan::Scan(VortexRelationalScan {
+        source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
+        projection: ProjectionRequest::All,
+        predicate: None,
+    })
+}
+
+fn native_rows(prepared: PreparedVortexRelational, batches: usize, rows: usize) -> Vec<Value> {
+    // Native collection can hand out smaller validation pages within an
+    // 8,192-row source batch. A JSON-only scan can hide that boundary.
+    let pool = prepared.session.shared_memory_pool();
+    let mut sink = crate::local_primitives::collect::JsonRows::new(&pool, 1 << 20, true).unwrap();
+    let execution = prepared
+        .for_each_batch(&CancellationToken::default(), |array, context| {
+            sink.append_native(&array, context)
+        })
+        .unwrap();
+    let cert = &execution.native_io_certificate;
+    assert!(cert.is_certified());
+    assert!(!cert.fallback_attempted);
+    let proof = &cert.source_pushdown_report.proof_basis;
+    for expected in [
+        format!("streaming_ordering_prefix_batches={batches}"),
+        format!("streaming_ordering_prefix_rows_validated={rows}"),
+    ] {
+        assert!(
+            proof.split([' ', ';']).any(|part| part == expected),
+            "{proof}"
+        );
+    }
+    let result = sink.finish().unwrap();
+    let actual = result
+        .value()
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).unwrap())
+        .collect::<Vec<_>>();
+    drop((execution, result, prepared));
+    assert_eq!(pool.snapshot().reserved_bytes, 0);
+    actual
+}
 
 #[test]
 fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
@@ -16,14 +59,9 @@ fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
         .with_policy(policy, |scan| scan)
         .write(&path, Format::Vortex, false)
         .unwrap();
-    let scan = VortexRelationalPlan::Scan(VortexRelationalScan {
-        source_uri: DatasetUri::new(path.display().to_string()).unwrap(),
-        projection: ProjectionRequest::All,
-        predicate: None,
-    });
     let plan = limit(
         sorted(
-            scan,
+            native_scan(&path),
             vec![
                 key("key", true, NullOrder::Last),
                 key("tie", true, NullOrder::Last),
@@ -33,34 +71,15 @@ fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
         31,
     );
     let prepared = prepare_relational(&plan, policy).unwrap();
-    let pool = prepared.session.shared_memory_pool();
     #[cfg(debug_assertions)]
     let work = crate::local_primitives::native_relational_observation::Session::start();
-    // The ordinary native consumer reads 8,192-row ranges and hands smaller
-    // views to the ordering operator. JSON collection alone sizes reads to
-    // its own output batch and can miss those wrapped views.
-    let mut sink = crate::local_primitives::collect::JsonRows::new(&pool, 1 << 20, true).unwrap();
-    let execution = prepared
-        .for_each_batch(&CancellationToken::default(), |array, context| {
-            sink.append_native(&array, context)
-        })
-        .unwrap();
+    let actual = native_rows(prepared, 1, 8192);
     #[cfg(debug_assertions)]
     let counts = work.finish();
-    assert!(execution.native_io_certificate.is_certified());
-    let result = sink.finish().unwrap();
-    let actual = result
-        .value()
-        .lines()
-        .map(|row| serde_json::from_str::<Value>(row).unwrap())
-        .collect::<Vec<_>>();
     assert_eq!(
         actual,
         reference((0..8192).collect(), true, NullOrder::Last, 3, 31)
     );
-    drop((execution, result));
-    drop(prepared);
-    assert_eq!(pool.snapshot().reserved_bytes, 0);
     #[cfg(debug_assertions)]
     {
         assert_eq!(counts.sort_streaming_prefix_rows_validated, 8192);
@@ -74,5 +93,123 @@ fn direct_vortex_top_k_preserves_rich_values_across_import_boundaries() {
             counts.decimal_provider_calls,
             counts.sort_streaming_prefix_rows_copied
         );
+    }
+}
+
+fn ranked_batch(start: i64, count: usize) -> RecordBatch {
+    let ids = start..start + i64::try_from(count).unwrap();
+    let mut items = ListBuilder::new(Int64Builder::new());
+    for id in ids.clone() {
+        if id % 5 == 0 {
+            items.append(false);
+        } else {
+            items.values().append_value(id);
+            items.values().append_null();
+            items.values().append_value(-id);
+            items.append(true);
+        }
+    }
+    let values: [(&str, arrow_array::ArrayRef); 8] = [
+        ("id", Arc::new(Int64Array::from_iter_values(ids.clone()))),
+        (
+            "hidden",
+            Arc::new(Int64Array::from_iter_values(
+                ids.clone().map(|i| i % 37 - 18),
+            )),
+        ),
+        (
+            "amount",
+            Arc::new(
+                Decimal128Array::from_iter_values(ids.clone().map(|i| i128::from(i - 200) * 321))
+                    .with_precision_and_scale(18, 2)
+                    .unwrap(),
+            ),
+        ),
+        (
+            "category",
+            Arc::new(StringArray::from_iter_values(
+                ids.clone().map(|i| format!("group-{}-東京", i % 11)),
+            )),
+        ),
+        (
+            "flag",
+            Arc::new(BooleanArray::from_iter(
+                ids.clone().map(|i| (i % 3 != 0).then_some(i % 2 == 0)),
+            )),
+        ),
+        ("items", Arc::new(items.finish())),
+        (
+            "instant",
+            Arc::new(TimestampMicrosecondArray::from_iter_values(
+                ids.clone().map(|i| (i - 200) * 1_000_000 - 1),
+            )),
+        ),
+        ("unused", Arc::new(Int64Array::from_iter_values(ids))),
+    ];
+    RecordBatch::try_from_iter(values).unwrap()
+}
+
+#[test]
+fn direct_vortex_top_k_validates_full_imports_with_hidden_keys_and_a_short_tail() {
+    const ROWS: usize = 4 * 8192 + 37;
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("wide.vortex");
+    let batches = (0..ROWS)
+        .step_by(8192)
+        .map(|start| ranked_batch(i64::try_from(start).unwrap(), (ROWS - start).min(8192)))
+        .collect::<Vec<_>>();
+    input.write("wide.arrow", &batches, None);
+    let policy = VortexLocalPrimitiveExecutionPolicy::new_with_memory_gb(2, 2).unwrap();
+    input
+        .with_policy(policy, |scan| scan)
+        .write(&path, Format::Vortex, false)
+        .unwrap();
+    let plan = project(
+        limit(
+            sorted(
+                native_scan(&path),
+                vec![
+                    key("hidden", true, NullOrder::Last),
+                    key("id", true, NullOrder::Last),
+                ],
+            ),
+            0,
+            31,
+        ),
+        &["id", "amount", "category", "flag", "items", "instant"].map(|name| (name, name)),
+    );
+    let prepared = prepare_relational(&plan, policy).unwrap();
+    #[cfg(debug_assertions)]
+    let work = crate::local_primitives::native_relational_observation::Session::start();
+    let actual = native_rows(prepared, batches.len(), ROWS);
+    #[cfg(debug_assertions)]
+    let counts = work.finish();
+    let reference = (0..i64::try_from(ROWS).unwrap())
+        .rev()
+        .filter(|i| i % 37 == 36)
+        .take(31)
+        .map(|id| {
+            json!({
+                "id": id, "amount": format!("decimal128(18,2):{}", (id-200) * 321),
+                "category": format!("group-{}-東京", id % 11),
+                "flag": (id % 3 != 0).then_some(id % 2 == 0),
+                "items": if id % 5 == 0 { json!(null) } else { json!([id,null,-id]) },
+                "instant": (id - 200) * 1_000_000 - 1,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, reference);
+    #[cfg(debug_assertions)]
+    {
+        assert!(
+            counts.decimal_provider_calls <= 16 + counts.sort_streaming_prefix_rows_copied,
+            "calls={}, copied={}, rows={}",
+            counts.decimal_provider_calls,
+            counts.sort_streaming_prefix_rows_copied,
+            counts.decimal_provider_rows
+        );
+        assert!(counts.sort_streaming_prefix_rows_copied <= 4 * 31 + 37);
+        assert_eq!(counts.payload_validation_scalar_calls, 0);
     }
 }
