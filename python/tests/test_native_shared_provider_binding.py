@@ -282,7 +282,7 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
             ])
 
     def all_surfaces(self, frame, relation, statement, report_checks=None, *, file_binding=None,
-                     execution_session=None, resources=(128 << 20, 2), report_check=None):
+                     execution_session=None, resources=(128 << 20, 2), report_check=None, file_schema=None):
         """Execute complete declarations through five real public entry points."""
         import shardloom as sl
         session = self.session if execution_session is None else execution_session
@@ -299,7 +299,9 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         self.assertEqual(result.envelope.field("external_engine_invoked"), "false")
         check(result.envelope.field)
         tables = [result.to_arrow()]
-        files = [] if file_binding is None else [(str(file_binding[0]), file_binding[1], None)]
+        from shardloom.client import _schema_command_arg
+        schema_arg = _schema_command_arg(file_schema)
+        files = [] if file_binding is None else [(str(file_binding[0]), file_binding[1], schema_arg)]
         for plan in (session.plan(relation, files=files), session.sql(statement, files=files)):
             result = plan.collect()
             check(result.report.get)
@@ -310,6 +312,8 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         if file_binding is not None:
             query_input = {"input": str(file_binding[0]), "input_format": file_binding[1]}
             arguments.extend(["--input", query_input["input"], "--input-format", query_input["input_format"]])
+            if file_schema is not None:
+                arguments.extend(["--source-schema", schema_arg])
         result = session.workflow(arguments).collect()
         check(result.report.get)
         tables.append(self.table(result))
@@ -317,7 +321,12 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         # point explicitly exercises the CLI bundled in the installed wheel,
         # or an exact local test binary selected by the caller.
         with self.fresh_cli(memory, lanes) as cli:
-            result = sl.sql(statement, client=cli, **query_input).collect(check=True)
+            if file_schema is not None:
+                source = sl.read(file_binding[0], client=cli, input_format=file_binding[1], schema=file_schema)
+                plan = sl.LazyFrame.from_sql(statement, cli, source_bindings=(source.source,))
+            else:
+                plan = sl.sql(statement, client=cli, **query_input)
+            result = plan.collect(check=True)
             self.assertFalse(result.envelope.fallback.attempted)
             self.assertEqual(result.envelope.field("external_engine_invoked"), "false")
             check(result.envelope.field)
@@ -3047,6 +3056,13 @@ class NativeSharedProviderBindingTests(unittest.TestCase):
         else:
             from native_text_projection_cases import check_text_projection
         check_text_projection(self)
+
+    def test_delimited_discovery_reuses_group_inputs_across_public_surfaces(self):
+        if __package__:
+            from .native_text_projection_cases import check_declared_groups
+        else:
+            from native_text_projection_cases import check_declared_groups
+        check_declared_groups(self)
 
     def test_text_discovery_rejects_invalid_skipped_values_after_limit(self):
         if __package__:

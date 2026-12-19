@@ -451,12 +451,17 @@ records completed decisions. Preserve the per-request regressions.
       scale join has 62 independently addressed value segments on both
       Vortex inputs. Preserve the bounded fragment controls and the
       existing refusal for unproved dictionaries.
-    - [ ] **Address the remaining input costs.** Inspect the remaining
-      nested value bytes and owner lifetimes on equivalent layouts.
-      Check the small CSV overhead and bound discovery work for the
-      remaining projected and variable-width columns. For Avro, measure
-      framing and decoding separately before changing the directory.
-      Keep the same verified typed results and ordered error coverage.
+    - [x] **Bound the handoff of declared CSV and TSV columns.** The
+      [reader checks](request-costs-2026-12-17.md#reusing-declared-csv-and-tsv-columns)
+      cover demand under grouping, ordered limits and windows, exact
+      values, partial page refusal, repeated execution and one or two
+      workers. Distinguish physical work from a timing decision.
+    - [ ] **Check the remaining input costs.** Compare all 159 CSV requests
+      with the previous observations when authorized. Include the small
+      inputs. Separate Avro framing from decompression, projection and
+      batch handoff before changing the directory. Inspect nested value
+      bytes and owner lifetimes on equivalent Vortex layouts. Keep the
+      same verified typed results and ordered error coverage.
     - [ ] **Reduce remaining first-use work.** Check declaration metadata,
       resource resolution and reusable transformations against the retained
       parent. Preserve public names, typed plans, first errors and installed

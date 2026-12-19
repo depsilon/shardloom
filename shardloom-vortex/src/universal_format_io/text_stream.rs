@@ -2,7 +2,7 @@
 //!
 //! Syntax and coercion remain the caller's existing adapter. This owner retains
 //! one framed record at a time. Declared sources may lend optional, bounded
-//! fixed-width pages to their first held reader.
+//! column pages to their first held reader.
 //! A schema-free document is scanned twice; the first pass is reported explicitly.
 
 use super::owned_batch::{BatchResult, OwnedBatch};
@@ -320,6 +320,8 @@ impl TextDiscovery {
             profile: super::first_batch_profile::DynamicFirstBatchProfileBuilder::new(),
             #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
             capture,
+            #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+            prefix: None,
         };
         let mut record = reader.new_record()?;
         while reader.next_into(&mut record)? {
@@ -341,7 +343,8 @@ impl TextDiscovery {
         #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
         let coverage = records
             .capture
-            .and_then(|active| active.finish(rows, identity.generation.len));
+            .and_then(|active| active.finish(rows, identity.generation.len))
+            .or(records.prefix);
         let (decoder, coerce_field) = adapter.into_replay();
         let discovery::Discovered {
             schema,
@@ -384,6 +387,8 @@ struct DiscoveryRows<'a> {
     profile: super::first_batch_profile::DynamicFirstBatchProfileBuilder,
     #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
     capture: Option<projection::Capture>,
+    #[cfg(all(feature = "vortex-local-primitives", feature = "vortex-write", unix))]
+    prefix: Option<projection::Coverage>,
 }
 
 impl DiscoveryRows<'_> {
@@ -398,7 +403,9 @@ impl DiscoveryRows<'_> {
         if let Some(active) = &mut self.capture
             && active.append(rows, reader, metrics).is_none()
         {
-            self.capture = None;
+            // Discard the open page and stop requesting cells. Complete
+            // pages are still private until discovery and validation finish.
+            self.prefix = self.capture.take().and_then(projection::Capture::completed);
         }
         if let Some(index) = directory {
             index.observe(rows, reader, metrics)?;
@@ -436,7 +443,7 @@ impl DiscoveryRows<'_> {
                         unix
                     ))]
                     if let Some(active) = &mut self.capture {
-                        row.capture = Some(&mut active.cells);
+                        row.capture = Some(active);
                     }
                     observe(raw, &mut row, cancellation)?;
                     enforce_rows(next, self.max_rows)?;
