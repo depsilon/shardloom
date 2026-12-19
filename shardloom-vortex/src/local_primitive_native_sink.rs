@@ -95,61 +95,95 @@ fn build_native_sink_strategy(
     }
 
     let flat: Arc<dyn vortex::layout::LayoutStrategy> = Arc::new(FlatLayoutStrategy::default());
-    let compressor = BtrBlocksCompressorBuilder::from_session(session).build();
-    let compressed: Arc<dyn vortex::layout::LayoutStrategy> = Arc::new(
-        CompressingStrategy::new(Arc::clone(&flat), compressor)
-            .with_concurrency(1)
-            .with_stats(&[]),
-    );
+    let compressed_field = |compressor: BtrBlocksCompressorBuilder| {
+        Arc::new(
+            CompressingStrategy::new(Arc::clone(&flat), compressor.build())
+                .with_concurrency(1)
+                .with_stats(&[]),
+        ) as Arc<dyn vortex::layout::LayoutStrategy>
+    };
+    let compressed = compressed_field(BtrBlocksCompressorBuilder::from_session(session));
     let chunked: Arc<dyn vortex::layout::LayoutStrategy> =
         Arc::new(ChunkedLayoutStrategy::new(Arc::clone(&compressed)));
     let repartition = zoned_field(Arc::clone(&chunked), Arc::clone(&compressed));
     let nested_fields = crate::vortex_ingest::nested_layout::field_writers(dtype, session);
-    let table = TableStrategy::new(flat, repartition).with_field_writers(nested_fields);
+    let table =
+        TableStrategy::new(Arc::clone(&flat), repartition).with_field_writers(nested_fields);
     #[cfg(feature = "universal-format-io")]
     let table = if input.is_local_scan() && fields.fields().any(|d| matches!(d, DType::Utf8(_))) {
         use vortex::array::dtype::FieldPath;
-        use vortex::layout::layouts::compressed::CompressorPlugin as _;
-        use vortex::layout::layouts::dict::writer::{DictLayoutOptions, DictStrategy};
-        // Keep codes and values independently readable, as on prepared
-        // inputs. Only the held batch participates in the provider's probe.
-        // High-cardinality values can keep the ordinary compressed field.
-        let probe = crate::vortex_ingest::default_layout_probe(session);
-        let dictionary = DictStrategy::new(
-            Arc::clone(&chunked),
-            Arc::clone(&compressed),
-            chunked,
-            DictLayoutOptions {
-                probe_len: SCAN_ROWS,
-                ..Default::default()
-            },
-            Arc::new(
-                move |sample: &vortex::array::ArrayRef, ctx: &mut vortex::array::ExecutionCtx| {
-                    // Do not multiply footer nodes for streams of small fragments.
-                    // A Slice is always a non-Dict probe result, even for an
-                    // input that arrived with an existing dictionary.
-                    if sample.len() < SCAN_ROWS {
-                        use vortex::array::{IntoArray as _, arrays::SliceArray};
-                        Ok(SliceArray::try_new(sample.clone(), 0..sample.len())?.into_array())
-                    } else {
-                        probe.compress_chunk(sample, ctx)
-                    }
-                },
-            ),
-        );
-        let text = zoned_field(Arc::new(dictionary), compressed);
+        use vortex_compressor::{builtins::IntDictScheme, scheme::SchemeExt as _};
+
+        // Follow Vortex's WriteStrategyBuilder for dictionary ordinals. A
+        // second dictionary over these codes can defeat direct key reuse.
+        let code_compressor =
+            BtrBlocksCompressorBuilder::from_session(session).exclude_schemes([IntDictScheme.id()]);
+        let codes: Arc<dyn vortex::layout::LayoutStrategy> = Arc::new(ChunkedLayoutStrategy::new(
+            compressed_field(code_compressor),
+        ));
+        // Share the compressor, but keep the preceding probe decision per field.
+        let probe = Arc::new(crate::vortex_ingest::default_layout_probe(session));
         table.with_field_writers(
             fields
                 .names()
                 .iter()
                 .zip(fields.fields())
                 .filter(|(_, dtype)| matches!(dtype, DType::Utf8(_)))
-                .map(|(name, _)| (FieldPath::from_name(name.clone()), Arc::clone(&text))),
+                .map(|(name, _)| {
+                    let text =
+                        local_scan_text_field(&codes, &chunked, &compressed, Arc::clone(&probe));
+                    (FieldPath::from_name(name.clone()), text)
+                }),
         )
     } else {
         table
     };
     (Arc::new(table), true)
+}
+
+#[cfg(all(feature = "vortex-write", feature = "universal-format-io"))]
+fn local_scan_text_field(
+    codes: &std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+    chunked: &std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+    compressed: &std::sync::Arc<dyn vortex::layout::LayoutStrategy>,
+    probe: std::sync::Arc<impl vortex::layout::layouts::compressed::CompressorPlugin>,
+) -> std::sync::Arc<dyn vortex::layout::LayoutStrategy> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
+    use vortex::array::{
+        IntoArray as _,
+        arrays::{Dict, SliceArray},
+    };
+    use vortex::layout::layouts::dict::writer::{DictLayoutOptions, DictStrategy};
+
+    // BoundedIngestLayout finishes one scan batch before starting the next.
+    // A short plain tail can otherwise prevent dictionary reuse for every
+    // preceding chunk. Allow one short probe after a full dictionary, never
+    // an unbounded stream of extra layouts for fragmented input.
+    let continuation = AtomicBool::new(false);
+    let dictionary = DictStrategy::new(
+        Arc::clone(codes),
+        Arc::clone(compressed),
+        Arc::clone(chunked),
+        DictLayoutOptions {
+            probe_len: SCAN_ROWS,
+            ..Default::default()
+        },
+        Arc::new(
+            move |sample: &vortex::array::ArrayRef, ctx: &mut vortex::array::ExecutionCtx| {
+                if sample.len() < SCAN_ROWS && !continuation.load(Relaxed) {
+                    // Decline even when the original input is a dictionary.
+                    return Ok(SliceArray::try_new(sample.clone(), 0..sample.len())?.into_array());
+                }
+                let candidate = probe.compress_chunk(sample, ctx)?;
+                continuation.store(sample.len() == SCAN_ROWS && candidate.is::<Dict>(), Relaxed);
+                Ok(candidate)
+            },
+        ),
+    );
+    zoned_field(Arc::new(dictionary), Arc::clone(compressed))
 }
 
 #[cfg(feature = "vortex-write")]

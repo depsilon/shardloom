@@ -202,6 +202,65 @@ fn direct_vortex_import_keeps_flat_admission_for_low_memory_and_filtered_rows() 
 }
 
 #[test]
+fn direct_vortex_import_bounds_short_dictionary_continuations_per_field() {
+    use vortex::layout::DynLayout;
+
+    fn dictionaries(layout: &dyn DynLayout) -> usize {
+        usize::from(layout.encoding_id().as_ref() == "vortex.dict")
+            + layout
+                .children()
+                .unwrap()
+                .into_iter()
+                .map(|child| dictionaries(child.as_ref()))
+                .sum::<usize>()
+    }
+
+    let input = Indexed::new();
+    let output = Indexed::new();
+    let path = output.0.join("fragments.vortex");
+    // Only the first short fragment after each full dictionary may split.
+    // The second field has no preceding full dictionary.
+    let batches = [8192, 288, 288, 8192, 288].map(|count| {
+        let labels: arrow_array::ArrayRef = Arc::new(StringArray::from_iter_values(
+            (0..count).map(|i| format!("region-{}", i % 8)),
+        ));
+        let second: arrow_array::ArrayRef = if count == 8192 {
+            Arc::new(StringArray::from_iter_values(
+                (0..count).map(|_| "constant"),
+            ))
+        } else {
+            Arc::clone(&labels)
+        };
+        RecordBatch::try_from_iter([("repeated", labels), ("sometimes", second)]).unwrap()
+    });
+    input.write("in.arrow", &batches, None);
+    let prepared = input.prepare(|scan| scan);
+    let initial = prepared.snapshot().memory.reserved_bytes;
+    let written = prepared.write(&path, Format::Vortex, false).unwrap();
+    assert_eq!(written.output.rows_written, 2 * 8192 + 3 * 288);
+    assert_eq!(
+        written
+            .output
+            .evidence
+            .native_array_sink
+            .as_ref()
+            .unwrap()
+            .native_arrays_submitted,
+        5
+    );
+    drop(written);
+    assert_eq!(prepared.snapshot().memory.reserved_bytes, initial);
+    let session = ResidentVortexSession::new(32 << 20, 1).unwrap();
+    let source = session.prepare_file(&path).unwrap();
+    source
+        .with_native_execution_controlled(&CancellationToken::default(), |file, _| {
+            assert_eq!(dictionaries(file.footer().layout().as_ref()), 4);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn direct_vortex_import_keeps_a_wide_fragmented_scan_bounded_and_projectable() {
     let input = Indexed::new();
     let output = Indexed::new();
